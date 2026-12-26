@@ -250,6 +250,12 @@ impl Engine {
         let Some((project_root, entry, cwd, _)) = self.find_chat_entry(agent_id).await else {
             return Self::agent_not_found(agent_id);
         };
+        // Approving a plan changes the mode.
+        if matches!(action, ConversationAction::ImplementPlan { .. })
+            && let Some(refusal) = super::chat::keeps_its_mode(&session)
+        {
+            return refusal;
+        }
         let capabilities = session.snapshot().await.capabilities;
         // Whether an agent lists sessions is known only once it has started;
         // the listing itself starts it and refuses if it cannot.
@@ -341,6 +347,11 @@ impl Engine {
         else {
             return Err(Self::agent_not_found(agent_id));
         };
+        // What it was made from may do, as far as whoever asks may too.
+        let own = self
+            .roles
+            .of(agent_id, entry.role.as_deref())
+            .map_err(|refused| *refused)?;
         let cfg = pu_core::config::load_config_strict(Path::new(&project_root)).map_err(|e| {
             Response::Error {
                 code: "CONFIG_ERROR".into(),
@@ -405,9 +416,10 @@ impl Engine {
                 placement: None,
                 origin: Some(origin),
                 current_mode,
+                access: Arc::new(own.within(&launched_by.access)),
                 launched_by: Launcher {
                     by: entry.launched_by.and(&launched_by),
-                    agents: launched_by.agents,
+                    ..launched_by
                 },
             })
             .await;
@@ -583,6 +595,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await
         {
@@ -984,6 +997,7 @@ done
                 }),
                 current_mode: None,
                 launched_by: Launcher::default(),
+                access: Default::default(),
             })
             .await;
 

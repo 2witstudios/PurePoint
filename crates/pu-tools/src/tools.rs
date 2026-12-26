@@ -5,7 +5,7 @@
 //! deliveries on the other (the MCP server in [`crate::mcp`], and later the
 //! daemon). A new one of either changes nothing here.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +15,7 @@ pub use rmcp::model::{
     CallToolResponse, CallToolResult, ContentBlock, InputResponses, JsonObject, Tool,
 };
 
-use pu_core::protocol::ToolCall;
+use pu_core::protocol::{Permission, ToolCall};
 
 use crate::Error;
 use crate::client::for_call;
@@ -33,6 +33,17 @@ pub struct Caller {
     /// The agent, as the daemon established it (ROLE-1), or `None` for a
     /// person or a chat outside PurePoint.
     pub agent: Option<String>,
+    /// What its role lets it do, or `None` for anything.
+    pub permissions: Option<BTreeSet<Permission>>,
+}
+
+impl Caller {
+    /// Whether its role lets it use what takes `needs`.
+    pub fn may(&self, needs: Permission) -> bool {
+        self.permissions
+            .as_ref()
+            .is_none_or(|permissions| permissions.contains(&needs))
+    }
 }
 
 /// How far a call has come.

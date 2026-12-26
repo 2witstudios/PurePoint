@@ -174,6 +174,7 @@ impl Engine {
             }
         }
         self.checks.record_in(state.clone());
+        self.roles.open(state.clone()).await?;
         let _ = self.engine_state.set(state);
         Ok(report)
     }

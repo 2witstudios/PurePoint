@@ -8,6 +8,7 @@ fn subject(agent: &str, started_by: &[&str]) -> Subject {
         project_root: "/work".into(),
         terminal: false,
         started_by: started_by.iter().map(|id| (*id).to_owned()).collect(),
+        access: Default::default(),
     }
 }
 

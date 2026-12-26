@@ -16,6 +16,8 @@ pub(super) struct Caller {
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
+    /// Nothing says that an agent could be behind it.
+    person: bool,
 }
 
 /// What a line from the caller comes to.
@@ -24,7 +26,7 @@ pub(super) enum Said {
     Identified,
     /// The line of the audit goes with the answer.
     Request(Box<Request>, Option<Entry>),
-    /// Not a request. The next line may be one.
+    /// Not a request, or not from there. The next line may be one.
     Unreadable(Refusal, Option<Entry>),
     /// It may ask for nothing: tell it, and close.
     Refused(Refusal),
@@ -38,6 +40,7 @@ impl Caller {
         Self {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
+            person: false,
         }
     }
 
@@ -70,6 +73,14 @@ impl Caller {
             engine.turned_away(request.as_ref().ok(), &refusal);
             return Said::Refused(refusal);
         }
+        // Where an agent can type, it could approve what it may do.
+        if let Ok(Request::RoleApprove { .. }) = request
+            && !self.person
+        {
+            let refusal = crate::roles::not_the_person();
+            engine.turned_away(request.as_ref().ok(), &refusal);
+            return Said::Unreadable(Box::new(refusal), None);
+        }
         match request {
             Ok(Request::Identify { .. }) if first => Said::Identified,
             Ok(request) => {
@@ -101,6 +112,11 @@ impl Caller {
             tracing::error!(%error, "could not tell who is calling");
             Err(crate::callers::unknown())
         })?;
+        let named = match request {
+            Some(Request::Identify { run_id, .. }) => run_id.as_deref(),
+            _ => None,
+        };
+        self.person = process.is_the_person() && named.is_none();
         self.principal = match request {
             Some(Request::Identify {
                 credential,

@@ -460,6 +460,7 @@ async fn given_a_sandboxed_chat_should_look_and_not_act() {
             mesh(request, &["here"])
         });
         let me = Caller {
+            permissions: None,
             agent: Some("ag-me".into()),
         };
         let ask = async |name: &str, arguments: Value| {

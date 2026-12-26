@@ -126,6 +126,8 @@ pub struct Launch {
     pub disclaim: bool,
     /// [`pu_core::types::AgentEntry::started_by`] of the chat's agent.
     pub started_by: Vec<String>,
+    /// What the agent's role lets it do.
+    pub access: Arc<pu_core::roles::Access>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -1162,6 +1164,11 @@ impl ChatSession {
         }
     }
 
+    /// What the agent's role lets it do.
+    pub(crate) fn access(&self) -> Arc<pu_core::roles::Access> {
+        Arc::clone(&self.launch.access)
+    }
+
     /// Who its processes act for.
     fn subject(&self) -> crate::callers::Subject {
         crate::callers::Subject {
@@ -1169,6 +1176,7 @@ impl ChatSession {
             project_root: self.project_root.clone(),
             terminal: false,
             started_by: self.launch.started_by.clone(),
+            access: Arc::clone(&self.launch.access),
         }
     }
 
@@ -3093,6 +3101,33 @@ impl ChatSession {
             }
         });
         Ok(())
+    }
+
+    /// Whether whoever has `access` may answer with `decision`. An answer
+    /// that is remembered also sets the chat up for later.
+    pub(crate) async fn may_answer(
+        &self,
+        access: &pu_core::roles::Access,
+        request_id: &str,
+        decision: &Decision,
+    ) -> bool {
+        use pu_core::conversation::OptionKind as Kind;
+        use pu_core::protocol::Permission;
+        if access.allows(Permission::Configure) {
+            return true;
+        }
+        let Some(chosen) = &decision.option_id else {
+            return true;
+        };
+        let snapshot = self.snapshot().await;
+        let request = snapshot.requests.iter().find(|r| r.id == request_id);
+        let Some(request) = request else {
+            // Refused as unknown where it is answered.
+            return true;
+        };
+        let once = [Kind::AllowOnce, Kind::Deny, Kind::Cancel];
+        let option = request.options.iter().find(|option| option.id == *chosen);
+        option.is_some_and(|option| once.contains(&option.kind))
     }
 
     pub async fn respond(
@@ -5566,6 +5601,7 @@ done
 pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
     Launch {
         started_by: Vec::new(),
+        access: Arc::default(),
         version: Default::default(),
         version_note: Default::default(),
         remote_control: None,
@@ -10579,6 +10615,7 @@ rl.on('line', (line) => {
             workspace_context: None,
             tools: None,
             started_by: Vec::new(),
+            access: Arc::default(),
             idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));

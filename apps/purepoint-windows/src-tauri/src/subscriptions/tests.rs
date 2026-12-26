@@ -798,6 +798,7 @@ mod real_daemon {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await
             .unwrap();

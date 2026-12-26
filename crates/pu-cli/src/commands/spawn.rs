@@ -28,6 +28,7 @@ pub async fn run(
     agent_args: Option<String>,
     plan_mode: bool,
     trigger: Option<String>,
+    role: Option<String>,
     mode: Option<pu_core::types::AgentMode>,
     home: bool,
     // `--at`: the project is this machine's checkout, mapped to that
@@ -131,6 +132,7 @@ pub async fn run(
         extra_args,
         plan_mode,
         trigger,
+        role,
         mode,
         // A launch through the mesh names its operation, so a retry after a
         // dropped connection gets the first answer instead of a second agent.

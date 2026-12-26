@@ -15,9 +15,12 @@
 //! it is placed in one of them. The record of the split lives in
 //! `docs/architecture/ipc-api.md` (IPC-006).
 
+use std::sync::Arc;
+
 use pu_core::mesh::policy::{self, Decision, LocalRestrictions, Policy, ProjectScope};
 use pu_core::mesh::root::MemberCert;
 use pu_core::protocol::{Request, Response};
+use pu_core::roles::Access;
 
 /// Who is asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +55,21 @@ impl Principal {
                 Self::Agent(agent) => agent.and_above(),
                 Self::Peer(peer) => vec![peer.member_id().to_owned()],
             },
+            access: self.access(),
+            approved: match self {
+                Self::Peer(peer) => Arc::clone(&peer.within.approved),
+                Self::Local | Self::Agent(_) => Arc::default(),
+            },
+        }
+    }
+
+    /// What it may do, as far as roles say: for a mesh member its grants say
+    /// it too.
+    pub fn access(&self) -> Arc<Access> {
+        match self {
+            Self::Agent(agent) => Arc::clone(&agent.access),
+            Self::Local => Arc::default(),
+            Self::Peer(peer) => Arc::clone(&peer.within.access),
         }
     }
 
@@ -158,6 +176,8 @@ pub struct AgentCaller {
     pub started_by: Vec<String>,
     /// The tool call this is for, by its own word: only the audit reads it.
     pub call: Option<pu_core::protocol::ToolCall>,
+    /// What its role lets it do.
+    pub access: Arc<Access>,
 }
 
 /// The most agents a chain names. An agent this deep keeps the nearest ones
@@ -179,11 +199,17 @@ impl AgentCaller {
 }
 
 /// Who a launch is for, and the agents that asked for it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Launcher {
     pub by: pu_core::types::LaunchedBy,
     /// [`pu_core::types::AgentEntry::started_by`] of what is launched.
     pub agents: Vec<String>,
+    /// What whoever asked may do: what is launched never gets more.
+    pub access: Arc<Access>,
+    /// The digests of role files that the person approved on the computer
+    /// this comes from.
+    pub approved: Arc<[String]>,
 }
 
 impl Launcher {
@@ -196,6 +222,7 @@ impl Launcher {
                 project_root: project_root.into(),
                 started_by: above.to_vec(),
                 call: None,
+                access: Arc::clone(&self.access),
             }),
             _ => Principal::Local,
         }
@@ -210,11 +237,13 @@ impl std::ops::Deref for Launcher {
     }
 }
 
+/// As the person's: only tests may leave out who asked.
+#[cfg(test)]
 impl From<pu_core::types::LaunchedBy> for Launcher {
     fn from(by: pu_core::types::LaunchedBy) -> Self {
         Self {
             by,
-            agents: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -247,6 +276,18 @@ pub struct PeerContext {
     /// request and stream frame must be allowed for it too, so neither the
     /// device nor the computer gets more than its own grants here.
     pub relay: Option<Box<MemberCert>>,
+    /// What the agent there that asks may do, as its computer says
+    /// (`Within`).
+    pub within: Within,
+}
+
+/// The roles side of a call from another computer: that of its own person,
+/// unless it says otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Within {
+    pub access: Arc<Access>,
+    /// The digests of the role files approved there.
+    pub approved: Arc<[String]>,
 }
 
 impl PeerContext {
@@ -256,6 +297,7 @@ impl PeerContext {
             project: None,
             session: 0,
             relay: None,
+            within: Within::default(),
         }
     }
 }
@@ -526,6 +568,7 @@ request_classes! {
         // A grant check, answered only on a device's own connection (C45).
         CheckGrant,
         AsDevice,
+        Within,
         // A device's session and grants (C2.1): answered on a device's own
         // connection (or for a relayed device), never authorized as an op.
         DeviceHello,
@@ -540,6 +583,7 @@ request_classes! {
         // Saved definitions that persist (project or global scope) and run later.
         SaveTemplate,
         DeleteTemplate,
+        RoleApprove,
         SaveAgentDef,
         DeleteAgentDef,
         SaveSwarmDef,
@@ -633,6 +677,7 @@ request_classes! {
         GetConfig,
         ListTemplates,
         GetTemplate,
+        RoleList,
         ListAgentDefs,
         GetAgentDef,
         ListSwarmDefs,

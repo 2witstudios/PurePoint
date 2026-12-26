@@ -43,6 +43,7 @@ pub mod perf;
 pub mod principal;
 pub mod pty_manager;
 pub mod read_source;
+mod roles;
 pub mod run_responsibility;
 pub mod screen;
 mod shorten;

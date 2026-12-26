@@ -1730,6 +1730,9 @@ impl Engine {
         request: &Request,
     ) -> Result<(), Refusal> {
         let Principal::Peer(peer) = principal else {
+            if let Principal::Agent(agent) = principal {
+                crate::roles::check(agent, request)?;
+            }
             let none = pu_core::mesh::policy::ProjectScope::None;
             return principal
                 .authorize(request, None, none)

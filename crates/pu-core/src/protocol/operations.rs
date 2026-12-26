@@ -160,6 +160,7 @@ operations! {
             NestedWorktree { request } => operation(request);
             MeshPeerCall { request } => operation(request);
             AsDevice { request } => operation(request);
+            Within { request } => operation(request);
             Browser { op } => browser_operation(op);
             Sim { op } => sim_operation(op);
             Workspace { command } => workspace_operation(command);
@@ -184,7 +185,7 @@ operations! {
         Read, Tool("worktree_diff"): [Diff];
         Read, Tool("trigger_list"): [AgentTriggersGet, ListTriggerPresets, GetTriggerPreset];
         Read, Tool("definition_list"): [
-            ListTemplates, GetTemplate, ListAgentDefs, GetAgentDef, ListSwarmDefs, GetSwarmDef,
+            RoleList, ListTemplates, GetTemplate, ListAgentDefs, GetAgentDef, ListSwarmDefs, GetSwarmDef,
         ];
         Read, Tool("checks_list"): [CommitChecksGet];
         Read, Tool("project_list"): [SubscribeProjects, ProjectLocations];
@@ -249,6 +250,7 @@ operations! {
         Simulator, App("the pane that shows a simulator"): [SimAttach];
 
         // The person's.
+        Admin, Cli("only the person can say what a role may be"): [RoleApprove];
         Admin, Cli("setting a project up is the person's"): [
             Init, AddProject, ReopenProject, RemoveProject, MigrateWorktrees, PublishProject,
             ProjectSettingsUpdate,

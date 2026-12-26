@@ -286,6 +286,11 @@ impl Access {
         *self == Self::full()
     }
 
+    /// The name of its role, unless that keeps nothing from it.
+    pub fn name(&self) -> Option<&str> {
+        (!self.is_full()).then_some(&self.role)
+    }
+
     /// Whether its harness is held to lists.
     pub fn is_confined(&self) -> bool {
         !self.confines.is_empty()
@@ -319,6 +324,11 @@ impl Access {
             }
         }
         access
+    }
+
+    /// Whether `other` may do all that this one may.
+    pub fn is_within(&self, other: &Self) -> bool {
+        self.within(other) == *self
     }
 
     /// Whether it may run the shell line `line` in `cwd`, which is `home` or

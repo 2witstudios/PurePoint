@@ -29,6 +29,7 @@ pub mod pulse;
 pub mod push;
 pub mod read;
 pub mod recover;
+pub mod role;
 pub mod send;
 pub mod sim;
 pub mod skills;

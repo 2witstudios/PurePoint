@@ -125,6 +125,8 @@ pub(super) struct SpawnParams {
     /// Launched for another computer in the mesh: on macOS its run
     /// disclaims responsibility (C14 Rev 2.2.6).
     launched_by: Launcher,
+    /// The role to start it in; without one, that of who asks.
+    role: Option<String>,
 }
 
 // Project root, agent type, and the configured command at the time of the spawn.
@@ -176,6 +178,8 @@ pub struct Engine {
     mesh_audit_writer: std::sync::OnceLock<crate::audit::AuditWriter>,
     /// What this machine's agents did.
     agents_audit: Arc<crate::audit::AgentsAudit>,
+    /// What each agent may do.
+    roles: crate::roles::Roles,
     /// Revoked mesh members' principal keys (C20).
     revocations: mesh::Revocations,
     /// Held across every mesh request that changes the mesh state, so two
@@ -478,6 +482,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::GetTemplate { .. }
             | Request::ListAgentDefs { .. }
             | Request::GetAgentDef { .. }
+            | Request::RoleList { .. }
             | Request::ListSwarmDefs { .. }
             | Request::GetSwarmDef { .. }
             | Request::ListTriggerPresets { .. }
@@ -635,6 +640,7 @@ impl Engine {
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
             agents_audit: Arc::default(),
+            roles: Default::default(),
             mesh_wake: Default::default(),
             restart: Default::default(),
             updates: Default::default(),
@@ -1412,6 +1418,10 @@ impl Engine {
                 crate::principal::NOT_GRANTED,
                 "AsDevice is sent only by a machine relaying for a device",
             ),
+            Request::Within { .. } => Response::error(
+                crate::principal::NOT_GRANTED,
+                "Within is sent only by a machine, for one of its agents",
+            ),
             // Streams the connection that sent them serves (ipc_server).
             Request::MirrorFetch { .. } | Request::MirrorPush { .. } => Response::error(
                 "INVALID_ARGUMENT",
@@ -1712,7 +1722,7 @@ impl Engine {
                 request_id,
                 decision,
             } => {
-                self.handle_conversation_respond(&agent_id, &request_id, &decision)
+                self.handle_conversation_respond(principal, &agent_id, &request_id, &decision)
                     .await
             }
             Request::Read {
@@ -1887,6 +1897,7 @@ impl Engine {
                 available_in_command_dialog,
                 icon,
                 command,
+                role,
             } => {
                 self.handle_save_agent_def(
                     &project_root,
@@ -1899,8 +1910,18 @@ impl Engine {
                     available_in_command_dialog,
                     icon,
                     command,
+                    role,
                 )
                 .await
+            }
+            Request::RoleList { project_root } => self.handle_role_list(&project_root).await,
+            Request::RoleApprove {
+                project_root,
+                name,
+                digest,
+            } => {
+                self.handle_role_approve(principal, &project_root, &name, &digest)
+                    .await
             }
             Request::DeleteAgentDef {
                 project_root,
@@ -2081,6 +2102,7 @@ impl Engine {
             allow_local_base,
             base_commit,
             op_id: _,
+            role,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
@@ -2112,6 +2134,7 @@ impl Engine {
             fetch_base,
             base_commit,
             launched_by,
+            role,
         })
         .await
     }
@@ -2507,6 +2530,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -2573,6 +2597,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
         let agent_id = match resp {

@@ -121,6 +121,10 @@
           "description": "The task. Needed unless `template` is given.",
           "type": "string"
         },
+        "role": {
+          "description": "What it may do, by a role's name, such as `reviewer`: reads and comments only. Default: the same as you.",
+          "type": "string"
+        },
         "start_id": {
           "description": "Only to repeat an earlier start: the ID it returned.",
           "type": "string"

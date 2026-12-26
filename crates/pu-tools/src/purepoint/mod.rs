@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use pu_core::conversation::SessionInfo;
 use pu_core::mesh::machine_address::{self, IdKind};
-use pu_core::protocol::KillTarget;
+use pu_core::protocol::{KillTarget, Permission};
 use rmcp::ErrorData;
 use rmcp::model::ToolAnnotations;
 use rmcp::schemars::{self, JsonSchema};
@@ -39,6 +39,9 @@ const PATIENCE: Duration = Duration::from_secs(45);
 const LIST_SIZE: usize = 8 * 1024;
 /// The most a read says, in bytes.
 const READ_SIZE: usize = 20 * 1024;
+
+/// What the daemon says when a role keeps something from its agent.
+const ROLE_REFUSED: &str = "ROLE_REFUSED";
 
 /// Makes sure this machine's daemon is running.
 pub type StartDaemon = Arc<dyn Fn() -> Answer<'static, Result<(), Error>> + Send + Sync>;
@@ -74,16 +77,31 @@ impl Source for PurePoint {
         "purepoint"
     }
 
-    fn tools<'a>(&'a self, _caller: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
-        Box::pin(async { Ok(TOOLS.clone()) })
+    fn tools<'a>(&'a self, caller: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
+        let its = TOOLS.iter().filter(|(needs, _)| caller.may(*needs));
+        let its = its.map(|(_, tool)| tool.clone()).collect();
+        Box::pin(async { Ok(its) })
     }
 
     fn call(&self, call: Call) -> Answer<'_, Result<CallToolResponse, ErrorData>> {
         Box::pin(async move {
-            let acts = TOOLS.iter().any(|tool| {
-                let hints = tool.annotations.as_ref();
-                tool.name == call.name && hints.and_then(|hints| hints.read_only_hint) != Some(true)
-            });
+            let Some((needs, tool)) = TOOLS.iter().find(|(_, tool)| tool.name == call.name) else {
+                return Err(unknown_tool(&call.name));
+            };
+            if !call.caller.may(*needs) {
+                // Not listed, so it knows the name from elsewhere.
+                let failure = Failure::new(
+                    ROLE_REFUSED,
+                    format!(
+                        "your role doesn't have the permission `{needs}`, which {} takes",
+                        call.name
+                    ),
+                    next(ROLE_REFUSED),
+                );
+                return Ok(failure.result().into());
+            }
+            let hints = tool.annotations.as_ref();
+            let acts = hints.and_then(|hints| hints.read_only_hint) != Some(true);
             let session = Session {
                 shared: self.0.clone(),
                 acts,
@@ -115,7 +133,8 @@ pub const INSTRUCTIONS: &str = "PurePoint runs coding agents side by side, each 
 - agent_wait returns what the agent said last. Use agent_read for the rest.
 - An ID like `studio:ag-1a2b3c4d` is an agent on another of the person's machines. Pass IDs exactly as you got them.";
 
-static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
+/// Each with the permission it takes.
+static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
     let reads = || ToolAnnotations::new().read_only(true).open_world(false);
     let acts = || {
         ToolAnnotations::new()
@@ -125,48 +144,56 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     };
     vec![
         tool::<list::Agents>(
+            Permission::Read,
             "agent_list",
             "List agents",
             "List PurePoint agents, newest first: ID, name, state and worktree. Covers this project on all the person's machines. States: starting, working, idle (waiting for a message), needs_input (waiting for a person), running (a terminal), suspended, ended.",
             reads(),
         ),
         tool::<read::Read>(
+            Permission::Read,
             "agent_read",
             "Read agents",
             "Read what agents said, and any question or approval they are waiting on. Returns the latest messages; pass the returned cursor as `since` to get only what is new. To wait for an agent to finish, use agent_wait instead of reading repeatedly.",
             reads(),
         ),
         tool::<spawn::Spawn>(
+            Permission::Start,
             "agent_spawn",
             "Start an agent",
             "Start a new agent on a task. It starts at once, in a new git worktree and branch unless you say otherwise, and sees only the prompt: include the goal, the context it needs and what to report back. Uncommitted changes are not in the new worktree. If the result says `starting`, pass its start_id to agent_wait. If a start's outcome is unknown, repeat the call with the same start_id and arguments: that never starts a second agent. Cancelling this call does not stop an agent that has started.",
             acts().idempotent(false),
         ),
         tool::<send::Send>(
+            Permission::Message,
             "agent_send",
             "Message an agent",
             "Send an agent a message. Returns a message_id: pass it to agent_wait to get the reply. Sending again delivers it twice, so if the outcome is unknown, check with agent_wait first. Cancelling this call does not take the message back.",
             acts().idempotent(false),
         ),
         tool::<wait::Wait>(
+            Permission::Read,
             "agent_wait",
             "Wait for agents",
             "Wait until one of several agents, messages or starts finishes or needs a person, and get what the agent said last. Returns early when one is done, else lists what is still running after the time limit: call again to go on waiting. Cancelling only stops the waiting.",
             reads(),
         ),
         tool::<Interrupt>(
+            Permission::Control,
             "agent_interrupt",
             "Stop an agent's turn",
             "Stop what a chat agent is doing now. It keeps its conversation and worktree and can be messaged again.",
             acts().idempotent(true),
         ),
         tool::<End>(
+            Permission::Control,
             "agent_end",
             "End an agent",
             "End an agent for good and remove it from PurePoint. Its worktree and branch stay. You can't end yourself. To stop only its current turn, use agent_interrupt.",
             acts().destructive(true).idempotent(true),
         ),
         tool::<list::Worktrees>(
+            Permission::Read,
             "worktree_list",
             "List worktrees",
             "List the project's PurePoint worktrees: ID, branch, the branch it was made from, folder, and the agents in it.",
@@ -176,14 +203,16 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
 });
 
 fn tool<T: JsonSchema + 'static>(
+    needs: Permission,
     name: &'static str,
     title: &str,
     description: &'static str,
     hints: ToolAnnotations,
-) -> Tool {
-    Tool::new(name, description, schema::<T>())
+) -> (Permission, Tool) {
+    let tool = Tool::new(name, description, schema::<T>())
         .with_title(title)
-        .with_annotations(hints)
+        .with_annotations(hints);
+    (needs, tool)
 }
 
 /// `T`'s schema without what says nothing to a model: type names, `null` for
@@ -262,6 +291,12 @@ impl Failure {
         self
     }
 
+    fn result(&self) -> CallToolResult {
+        let mut value = json!({"error": self.json()});
+        clean(&mut value);
+        CallToolResult::structured_error(value)
+    }
+
     fn json(&self) -> Value {
         let mut error = self.more.clone();
         error.insert("code".into(), json!(self.code));
@@ -320,6 +355,12 @@ fn next(code: &str) -> &'static str {
         }
         "ANSWER_LOST" => {
             "It may have been done. Check with agent_list or agent_read before repeating it."
+        }
+        ROLE_REFUSED => {
+            "Your role keeps you from this, and no other way round it is meant to work. Ask the agent or person who gave you the task to do it."
+        }
+        "ROLE_NOT_APPROVED" => {
+            "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
         }
         "BUSY" | "WORKTREE_BUSY" => "Call again in a few seconds.",
         "AGENT_NOT_FOUND" => {
@@ -423,11 +464,7 @@ impl Session {
                 clean(&mut value);
                 CallToolResult::structured(value)
             }
-            Err(failure) => {
-                let mut value = json!({"error": failure.json()});
-                clean(&mut value);
-                CallToolResult::structured_error(value)
-            }
+            Err(failure) => failure.result(),
         }
     }
 

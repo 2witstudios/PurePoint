@@ -327,6 +327,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         op_id: Option<String>,
+        /// The role to start it in (ROLE-6). Unset: that of the agent that
+        /// asks, or for the person one that may do everything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        role: Option<String>,
     },
     /// The current state of a chat agent's conversation.
     ConversationGet {
@@ -805,6 +810,23 @@ pub enum Request {
         icon: Option<String>,
         #[serde(default)]
         command: Option<String>,
+        /// The role its agents start in (ROLE-6). Left out, a saved one keeps
+        /// the role it has: `full` takes its limits away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        role: Option<String>,
+    },
+    /// The roles an agent can be started in here. → `RoleList`
+    RoleList {
+        project_root: String,
+    },
+    /// The person allows role `name` as its file is now, whose `digest` says
+    /// what they saw. No agent may, nor anything run in one of PurePoint's
+    /// terminals. → `Ok`
+    RoleApprove {
+        project_root: String,
+        name: String,
+        digest: String,
     },
     DeleteAgentDef {
         project_root: String,
@@ -1376,6 +1398,19 @@ pub enum Request {
     /// local client, a device and a nested `AsDevice` are refused.
     AsDevice {
         device: String,
+        request: Box<Request>,
+    },
+    /// Between computers only (ROLE-6): run `request` for an agent of the
+    /// sending computer that has only `access`, or start an agent in a role
+    /// that was approved there. `approved` are the digests of the role files
+    /// the person approved there, which count here too: the roles themselves
+    /// are read here, from this computer's checkout. An `AsDevice` can be
+    /// inside. A local client and a device are refused.
+    Within {
+        access: crate::roles::Access,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        approved: Vec<String>,
         request: Box<Request>,
     },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
@@ -2377,6 +2412,13 @@ pub enum Response {
         icon: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The role its agents start in (ROLE-6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        role: Option<String>,
+    },
+    RoleList {
+        roles: Vec<RoleInfo>,
     },
     SwarmDefList {
         swarm_defs: Vec<SwarmDefInfo>,
@@ -2928,6 +2970,14 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::SaveAgentDef {
+                project_root: $root,
+                ..
+            }
+            | Self::RoleList {
+                project_root: $root,
+                ..
+            }
+            | Self::RoleApprove {
                 project_root: $root,
                 ..
             }

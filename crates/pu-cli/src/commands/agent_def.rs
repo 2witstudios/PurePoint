@@ -62,6 +62,7 @@ pub async fn run_create(
     template: Option<String>,
     inline_prompt: Option<String>,
     command: Option<String>,
+    role: Option<String>,
     tags: &str,
     scope: &str,
     json: bool,
@@ -82,6 +83,7 @@ pub async fn run_create(
             available_in_command_dialog: true,
             icon: None,
             command,
+            role,
         },
     )
     .await?;

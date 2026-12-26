@@ -84,6 +84,8 @@ pub struct Agent {
     /// Names this start, so that a repeat gets the first one's answer and
     /// never a second agent.
     pub op_id: Option<String>,
+    /// What it may do, by a role's name.
+    pub role: Option<String>,
 }
 
 /// Receives each [`Response::CloneProgress`] while a project is cloned.
@@ -271,6 +273,7 @@ fn request(placed: &Placed, agent: Agent) -> Request {
         allow_local_base: place.fetch.allow_local_base,
         base_commit: placed.commit.clone(),
         op_id: agent.op_id,
+        role: agent.role,
     };
     if place.home {
         return Request::SpawnMachineHome {

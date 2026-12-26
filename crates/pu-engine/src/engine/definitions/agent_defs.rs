@@ -23,6 +23,7 @@ impl Engine {
                     available_in_command_dialog: d.available_in_command_dialog,
                     icon: d.icon,
                     command: d.command,
+                    role: d.role,
                 })
                 .collect();
             infos
@@ -60,6 +61,7 @@ impl Engine {
                 available_in_command_dialog: d.available_in_command_dialog,
                 icon: d.icon,
                 command: d.command,
+                role: d.role,
             },
             Ok(None) => Response::Error {
                 code: "NOT_FOUND".into(),
@@ -87,6 +89,7 @@ impl Engine {
         available_in_command_dialog: bool,
         icon: Option<String>,
         command: Option<String>,
+        role: Option<String>,
     ) -> Response {
         let dir = match Self::resolve_scope_dir(
             project_root,
@@ -103,7 +106,12 @@ impl Engine {
                 };
             }
         };
-        let def = pu_core::agent_def::AgentDef {
+        if let Some(name) = &role
+            && let Err(error) = pu_core::roles::check_name(name)
+        {
+            return Response::error("INVALID_ARGUMENT", error);
+        }
+        let mut def = pu_core::agent_def::AgentDef {
             name: name.to_string(),
             agent_type: agent_type.to_string(),
             template,
@@ -113,9 +121,16 @@ impl Engine {
             available_in_command_dialog,
             icon,
             command,
+            role,
         };
-        match tokio::task::spawn_blocking(move || pu_core::agent_def::save_agent_def(&dir, &def))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            // An app that knows nothing of roles must not take one away.
+            if def.role.is_none() {
+                def.role = pu_core::agent_def::saved_role(&dir, &def.name);
+            }
+            pu_core::agent_def::save_agent_def(&dir, &def)
+        })
+        .await
         {
             Ok(Ok(())) => Response::Ok,
             Ok(Err(e)) => Response::Error {

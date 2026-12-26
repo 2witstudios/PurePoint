@@ -356,18 +356,20 @@ impl Engine {
                         .command
                         .clone()
                         .or_else(|| template_command.clone());
+                    let mut params = swarm_spawn_params(
+                        project_root,
+                        worktree_id,
+                        name,
+                        prompt.clone(),
+                        agent_def.agent_type.clone(),
+                        command,
+                        launched_by.clone(),
+                    );
+                    params.role = agent_def.role.clone();
                     jobs.push(SwarmSpawn {
                         worktree_id: worktree_id.clone(),
                         terminal: false,
-                        params: swarm_spawn_params(
-                            project_root,
-                            worktree_id,
-                            name,
-                            prompt.clone(),
-                            agent_def.agent_type.clone(),
-                            command,
-                            launched_by.clone(),
-                        ),
+                        params,
                     });
                 }
             }
@@ -504,6 +506,7 @@ pub(in crate::engine) fn swarm_spawn_params(
         fetch_base: false,
         base_commit: None,
         launched_by,
+        role: None,
     }
 }
 

@@ -497,6 +497,7 @@ mod tests {
             allow_local_base: false,
             base_commit: None,
             op_id: None,
+            role: None,
         };
         assert_eq!(timeout_for(&spawn("review", false, true)), DELIVERY_TIMEOUT);
         assert_eq!(timeout_for(&spawn("  ", true, true)), DELIVERY_TIMEOUT);

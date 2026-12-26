@@ -1,0 +1,319 @@
+use std::path::Path;
+
+use serde_json::json;
+
+use super::*;
+
+const PROJECT: &str = "/work";
+
+fn role(yaml: &str) -> Arc<Access> {
+    Arc::new(Role::parse(yaml).unwrap().within("tester", &Access::full()))
+}
+
+fn agent(access: &Arc<Access>) -> AgentCaller {
+    AgentCaller {
+        agent_id: "ag-1".into(),
+        run_id: "r-1".into(),
+        project_root: PROJECT.into(),
+        started_by: Vec::new(),
+        call: None,
+        access: Arc::clone(access),
+    }
+}
+
+fn request(value: serde_json::Value) -> Request {
+    serde_json::from_value(value).unwrap()
+}
+
+/// What `access` is told of `value`, or nothing when it may.
+fn told(access: &Arc<Access>, value: serde_json::Value) -> Option<String> {
+    let refused = check(&agent(access), &request(value)).err()?;
+    match *refused {
+        Response::Error { code, message, .. } => {
+            assert_eq!(code, ROLE_REFUSED);
+            Some(message)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn permitted(names: &str) -> Arc<Access> {
+    role(&format!("permissions: [{names}]"))
+}
+
+fn confined(names: &str) -> Arc<Access> {
+    role(&format!("permissions: [{names}]\ncommands: [git status]"))
+}
+
+fn spawn(more: serde_json::Value) -> serde_json::Value {
+    let mut spawn = json!({"type": "spawn", "project_root": PROJECT, "prompt": "go"});
+    spawn
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    spawn
+}
+
+#[test]
+fn given_a_request_should_need_its_permission_wherever_it_is_carried() {
+    let kill = json!({"type": "kill", "project_root": PROJECT, "target": {"agent": "ag-2"}});
+    let there = json!({"type": "mesh_peer_call", "member": "m-1", "request": kill});
+    for request in [kill, there] {
+        let refused = told(&permitted("read, message"), request.clone()).unwrap();
+        assert!(
+            refused.contains("`tester`") && refused.contains("`control`"),
+            "{refused}"
+        );
+        assert_eq!(told(&permitted("control"), request), None);
+    }
+}
+
+#[test]
+fn given_a_spawn_should_also_need_what_it_brings() {
+    let access = permitted("read, start");
+    assert_eq!(told(&access, spawn(json!({}))), None);
+    for (more, needs) in [
+        (json!({"command": "make"}), "terminal_input"),
+        (json!({"agent": "terminal"}), "terminal_input"),
+        (json!({"trigger": "ci"}), "automate"),
+    ] {
+        let nested = json!({
+            "type": "nested_worktree", "project_root": PROJECT,
+            "parent_worktree_id": "wt-1", "request": spawn(more.clone()),
+        });
+        for request in [spawn(more), nested] {
+            let refused = told(&access, request).unwrap();
+            assert!(refused.contains(&format!("`{needs}`")), "{refused}");
+        }
+    }
+}
+
+#[test]
+fn given_an_agent_should_never_answer_itself_or_approve_a_role() {
+    let full = Arc::new(Access::full());
+    let respond = |id: &str| {
+        json!({"type": "conversation_respond", "agent_id": id, "request_id": "q",
+               "decision": {"option_id": "allow"}})
+    };
+    assert_eq!(told(&full, respond("ag-2")), None);
+    assert!(
+        told(&full, respond("ag-1"))
+            .unwrap()
+            .contains("own questions")
+    );
+    let approve =
+        json!({"type": "role_approve", "project_root": PROJECT, "name": "x", "digest": "d"});
+    assert!(told(&full, approve).unwrap().contains("only you"));
+}
+
+#[test]
+fn given_a_report_should_need_nothing_more_about_its_own_loop_alone() {
+    let report = |id: &str| {
+        json!({"type": "agent_trigger_report", "project_root": PROJECT, "agent_id": id,
+               "report": "stuck"})
+    };
+    let access = permitted("message");
+    assert_eq!(told(&access, report("ag-1")), None);
+    assert!(
+        told(&access, report("ag-2"))
+            .unwrap()
+            .contains("`automate`")
+    );
+}
+
+#[test]
+fn given_an_address_that_runs_code_should_need_browser_script() {
+    let open = |url: &str| json!({"type": "browser", "project_root": PROJECT, "op": {"action": "open", "url": url}});
+    let access = permitted("browser");
+    assert_eq!(told(&access, open("https://example.com/javascript:")), None);
+    for url in ["javascript:alert(1)", " JaVa\nscript:alert(1)"] {
+        assert!(
+            told(&access, open(url))
+                .unwrap()
+                .contains("`browser_script`"),
+            "{url:?}"
+        );
+    }
+}
+
+#[test]
+fn given_a_confined_role_should_not_reach_past_its_lists_through_the_daemon() {
+    let names = "read, start, files, browser, browser_script, automate";
+    let (held, free) = (
+        confined(names),
+        permitted(&format!("{names}, terminal_input")),
+    );
+    for request in [
+        json!({"type": "fs_write", "project_root": PROJECT, "path": "a", "data_base64": ""}),
+        json!({"type": "browser", "project_root": PROJECT,
+               "op": {"action": "screenshot", "path": "/x.png"}}),
+        json!({"type": "browser", "project_root": PROJECT,
+               "op": {"action": "open", "url": "FILE:///etc/passwd"}}),
+        json!({"type": "browser", "project_root": PROJECT,
+               "op": {"action": "navigate", "url": "data:text/html,x"}}),
+        spawn(json!({"extra_args": ["--dangerously-skip-permissions"]})),
+        spawn(json!({"no_auto": true})),
+        spawn(json!({"mode": "terminal"})),
+        json!({"type": "evaluate_gate", "event": "pre-commit", "project_root": "/other",
+               "worktree_path": "/other"}),
+    ] {
+        let refused = told(&held, request.clone());
+        assert!(
+            refused.as_ref().is_some_and(|said| said.contains("lists")),
+            "{request} {refused:?}"
+        );
+        assert_eq!(told(&free, request), None);
+    }
+    let open = |url: &str| json!({"type": "browser", "project_root": PROJECT, "op": {"action": "open", "url": url}});
+    for request in [
+        spawn(json!({})),
+        open("localhost:3000/a"),
+        open("example.com"),
+        open("https://example.com/file:/x"),
+    ] {
+        assert_eq!(told(&held, request), None);
+    }
+}
+
+async fn state(dir: &Path) -> EngineState {
+    EngineState::open(dir, "none", None, Default::default()).unwrap()
+}
+
+#[tokio::test]
+async fn given_a_daemon_that_starts_again_should_know_what_each_agent_may_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let access = confined("read");
+    {
+        let kept = Roles::default();
+        kept.open(state(dir.path()).await).await.unwrap();
+        kept.give("ag-1", &access).await.unwrap();
+        kept.give("ag-full", &Arc::default()).await.unwrap();
+        kept.give("ag-gone", &access).await.unwrap();
+        kept.forget("ag-gone").await;
+        kept.state.get().unwrap().release();
+    }
+    let opened = state(dir.path()).await;
+    opened
+        .call(|conn| {
+            conn.execute(
+                "INSERT INTO agent_access VALUES ('ag-odd', '{\"role\": 1}', 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kept = Roles::default();
+    kept.open(opened).await.unwrap();
+
+    assert_eq!(kept.of("ag-1", Some("tester")).unwrap(), access);
+    // Its manifest entry says nothing: what was kept counts.
+    assert_eq!(kept.of("ag-1", None).unwrap(), access);
+    assert!(kept.of("ag-full", None).unwrap().is_full());
+    // Nobody knows any more what these may do.
+    for (id, role) in [("ag-gone", Some("tester")), ("ag-odd", None)] {
+        let refused = kept.of(id, role).unwrap_err();
+        assert!(matches!(*refused, Response::Error { code, .. } if code == ROLE_INVALID));
+    }
+}
+
+fn launcher(access: &Arc<Access>) -> Launcher {
+    Launcher {
+        access: Arc::clone(access),
+        ..Launcher::default()
+    }
+}
+
+fn code(answer: &Response) -> &str {
+    match answer {
+        Response::Error { code, .. } => code,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn given_a_project_role_should_start_agents_only_as_it_was_approved() {
+    let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let root = project.path().to_str().unwrap();
+    let dir = project.path().join(".pu/roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |content: &str| std::fs::write(dir.join("builder.yaml"), content).unwrap();
+    write("permissions: [read]");
+
+    let full = launcher(&Arc::default());
+    let start = async || settle(engine.roles(), root, Some("builder"), &full, false).await;
+    assert_eq!(code(&start().await.unwrap_err()), ROLE_NOT_APPROVED);
+
+    let Response::RoleList { roles } = engine.handle_role_list(root).await else {
+        panic!("no roles");
+    };
+    let listed = roles.iter().find(|role| role.name == "builder").unwrap();
+    assert!(!listed.approved);
+    let approve = async |digest: &str| {
+        let person = Principal::Local;
+        engine
+            .handle_role_approve(&person, root, "builder", digest)
+            .await
+    };
+    assert_eq!(code(&approve("something else").await), "ROLE_CHANGED");
+    assert!(matches!(approve(&listed.digest).await, Response::Ok));
+    let access = start().await.unwrap();
+    assert_eq!(access.name(), Some("builder"));
+    assert!(access.allows(Permission::Read) && !access.allows(Permission::Start));
+
+    // One word more, and it is another role.
+    write("permissions: [read, start]");
+    assert_eq!(code(&start().await.unwrap_err()), ROLE_NOT_APPROVED);
+    // Unless it was approved where the start comes from.
+    let role = roles::find(Some(project.path()), "builder")
+        .unwrap()
+        .unwrap();
+    let there = Launcher {
+        approved: vec![digest(&role)].into(),
+        ..full.clone()
+    };
+    let access = settle(engine.roles(), root, Some("builder"), &there, false).await;
+    assert!(access.unwrap().allows(Permission::Start));
+}
+
+#[tokio::test]
+async fn given_an_agent_with_a_role_should_start_no_one_above_it() {
+    let kept = Roles::default();
+    let start = async |yaml: &str, name: Option<&str>| {
+        settle(&kept, PROJECT, name, &launcher(&role(yaml)), false).await
+    };
+    // Its own role goes on, whole.
+    let own = "permissions: [read, start]";
+    assert_eq!(start(own, None).await.unwrap(), role(own));
+    // Another only if its role says so, and never with more than it has.
+    assert_eq!(
+        code(&start(own, Some(roles::REVIEWER)).await.unwrap_err()),
+        ROLE_REFUSED
+    );
+    let lead = "permissions: [read, start]\nmay_start: [reviewer]";
+    let reviewer = start(lead, Some(roles::REVIEWER)).await.unwrap();
+    assert!(reviewer.is_confined());
+    assert!(!reviewer.allows(Permission::Message));
+    assert_eq!(code(&start(lead, None).await.unwrap_err()), ROLE_REFUSED);
+    let none = start("permissions: [read]", None).await.unwrap_err();
+    assert!(matches!(&none, Response::Error { message, .. } if message.contains("`start`")));
+}
+
+#[tokio::test]
+async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
+    let kept = Roles::default();
+    let person = Principal::Local;
+    let plain = kept.sent(&person, request(spawn(json!({})))).await.unwrap();
+    assert!(matches!(plain, Request::Spawn { .. }));
+    let named = request(spawn(json!({"role": "reviewer"})));
+    let sent = kept.sent(&person, named).await.unwrap();
+    assert!(matches!(&sent, Request::Within { access, .. } if access.is_full()));
+    let limited = Principal::Agent(agent(&permitted("read, start")));
+    let sent = kept
+        .sent(&limited, request(spawn(json!({}))))
+        .await
+        .unwrap();
+    assert!(matches!(&sent, Request::Within { access, .. } if access.role == "tester"));
+}

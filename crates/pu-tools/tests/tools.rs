@@ -79,3 +79,44 @@ async fn given_an_operation_with_a_tool_should_have_that_tool() {
         assert_eq!(reads, only_reads, "{}", tool.name);
     }
 }
+
+/// A role leaves out whole tools, each by one permission that its operations
+/// take (ROLE-7).
+#[tokio::test]
+async fn given_a_role_should_list_the_tools_its_permissions_allow() {
+    let here = Here {
+        named: None,
+        session: None,
+        cwd: ".".into(),
+    };
+    let start = Arc::new(|| unreachable!("listing needs no daemon"));
+    let toolbox = pu_tools::mcp::purepoint(PurePoint::new("unused".into(), here, start));
+    let mut seen = BTreeSet::new();
+    for needs in Permission::ALL {
+        let caller = Caller {
+            agent: Some("ag-1".into()),
+            permissions: Some([needs].into()),
+        };
+        for tool in toolbox.tools(&caller).await {
+            assert!(seen.insert(tool.name.clone()), "{} twice", tool.name);
+            let takes = operations::all().any(|operation| {
+                matches!(operation.reach, Reach::Tool(name) if name == tool.name)
+                    && operation.needs == Some(needs)
+            });
+            assert!(takes || tool.name == "worktree_list", "{}", tool.name);
+        }
+    }
+    let all: BTreeSet<_> = tools().await.into_iter().map(|tool| tool.name).collect();
+    assert_eq!(seen, all);
+
+    let call = pu_tools::tools::Call {
+        name: "agent_end".into(),
+        caller: Caller {
+            agent: Some("ag-1".into()),
+            permissions: Some([Permission::Read].into()),
+        },
+        ..Default::default()
+    };
+    let refused = format!("{:?}", toolbox.call(call).await.unwrap());
+    assert!(refused.contains("ROLE_REFUSED"), "{refused}");
+}

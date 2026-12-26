@@ -54,6 +54,10 @@ pub struct CallingAgent {
     pub started_by: Vec<String>,
     /// Its chat was given PurePoint's tools.
     pub has_tools: bool,
+    /// The name of its role.
+    pub role: String,
+    /// What its role lets it do.
+    pub permissions: std::collections::BTreeSet<super::Permission>,
 }
 
 /// One line of the audit.

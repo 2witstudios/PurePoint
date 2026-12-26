@@ -58,6 +58,7 @@ impl Daemon {
             project_root: self.project_root.clone(),
             terminal: false,
             started_by: vec!["ag-0".into()],
+            access: Default::default(),
         };
         self.engine.callers().accepted(RUN, subject);
     }
@@ -213,6 +214,8 @@ async fn given_a_process_of_an_agents_run_should_be_it_whatever_it_says() {
             project_root: daemon.project_root.clone(),
             started_by: vec!["ag-0".into()],
             has_tools: false,
+            role: "full".into(),
+            permissions: pu_core::protocol::Permission::ALL.into(),
         }
     );
     let mut client = daemon.dial().await;
@@ -301,6 +304,7 @@ async fn given_a_run_of_an_earlier_daemons_should_refuse_an_agents_and_know_the_
             project_root: daemon.project_root.clone(),
             terminal: false,
             started_by: Vec::new(),
+            access: Default::default(),
         };
         let run = launcher.accept(subject, "spawn", None).await.unwrap();
         let run_id = run.run_id().to_owned();
@@ -517,6 +521,7 @@ async fn given_a_machines_own_socket_should_ask_who_is_calling_there_too() {
         project_root: "/work".into(),
         terminal: false,
         started_by: Vec::new(),
+        access: Default::default(),
     };
     a.engine.callers().accepted(RUN, subject);
     a.engine.callers().started(RUN, std::process::id());

@@ -126,6 +126,9 @@ enum Commands {
         /// Add a trigger preset to the new chat (name in .pu/triggers/)
         #[arg(long, conflicts_with = "home")]
         trigger: Option<String>,
+        /// Limit what the agent may do to a role, such as `reviewer` (`pu role list`)
+        #[arg(long, value_name = "NAME", conflicts_with = "command")]
+        role: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
         #[arg(long, conflicts_with = "terminal")]
         chat: bool,
@@ -447,6 +450,11 @@ enum Commands {
     },
     /// Show what agents and other machines did through this daemon
     Audit(commands::audit::Command),
+    /// What agents may do: list, show and approve roles
+    Role {
+        #[command(subcommand)]
+        action: commands::role::Action,
+    },
     /// Manage saved prompt templates
     Prompt {
         #[command(subcommand)]
@@ -709,6 +717,9 @@ enum AgentAction {
         /// Command to run (for terminal agents)
         #[arg(long)]
         command: Option<String>,
+        /// Role its agents start in (`pu role list`)
+        #[arg(long, value_name = "NAME")]
+        role: Option<String>,
         /// Comma-separated tags
         #[arg(long, default_value = "")]
         tags: String,
@@ -1358,6 +1369,7 @@ async fn async_main() {
             agent_args,
             plan,
             trigger,
+            role,
             chat,
             terminal,
             json,
@@ -1387,6 +1399,7 @@ async fn async_main() {
                 agent_args,
                 plan,
                 trigger,
+                role,
                 mode,
                 cli.home,
                 at.is_some(),
@@ -1583,6 +1596,7 @@ async fn async_main() {
             json,
         } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
+        Commands::Role { action } => commands::role::run(&socket, action).await,
         Commands::Audit(command) => commands::audit::run(&socket, command).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
@@ -1631,6 +1645,7 @@ async fn async_main() {
                 template,
                 inline_prompt,
                 command,
+                role,
                 tags,
                 scope,
                 json,
@@ -1642,6 +1657,7 @@ async fn async_main() {
                     template,
                     inline_prompt,
                     command,
+                    role,
                     &tags,
                     &scope,
                     json,

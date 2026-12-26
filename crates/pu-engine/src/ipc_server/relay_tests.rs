@@ -1106,6 +1106,7 @@ mod detail {
 
     fn side(op: &str, admin: bool) -> Detail {
         Detail {
+            needs_roles: false,
             op: op.into(),
             member_id: "m-target".into(),
             admin_me: admin.then(|| "m-admin".into()),

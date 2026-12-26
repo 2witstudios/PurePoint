@@ -19,6 +19,7 @@ fn caller() -> AgentCaller {
         run_id: "r-2".into(),
         project_root: "/work".into(),
         started_by: vec!["ag-1".into()],
+        access: Default::default(),
         call: None,
     }
 }

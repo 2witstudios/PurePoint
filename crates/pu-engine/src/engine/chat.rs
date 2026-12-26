@@ -144,6 +144,21 @@ fn managed_agent_sender(root: &Path, id: &str) -> Option<pu_core::conversation::
     })
 }
 
+/// A confined chat's mode and settings are part of what holds it: nobody
+/// changes them, not even the person.
+pub(super) fn keeps_its_mode(session: &ChatSession) -> Option<Response> {
+    let access = session.access();
+    access.is_confined().then(|| {
+        Response::error(
+            crate::roles::ROLE_REFUSED,
+            format!(
+                "the role `{}` holds this chat to its lists, so its mode and settings stay as they are",
+                access.role
+            ),
+        )
+    })
+}
+
 /// The ID a loop stuck since `at_ms` asks for the person under.
 pub(super) fn stuck_request(at_ms: i64) -> String {
     format!("stuck:{at_ms}")
@@ -315,12 +330,31 @@ impl Engine {
         extra_args: &[String],
     ) -> Result<Launch, Response> {
         let agent_type = entry.agent_type.as_str();
+        let access = self
+            .roles
+            .of(&entry.id, entry.role.as_deref())
+            .map_err(|refused| *refused)?;
         let ChatCommand {
             kind,
             command,
             args,
             session,
-        } = Self::prepare_chat_command(agent_cfg, agent_type, entry.bare_launch, extra_args)?;
+        } = if access.is_confined() {
+            confinable(&access, agent_type, agent_cfg)?;
+            // Only the program and the model are taken from how it is set up:
+            // its arguments could lift what the role holds it to.
+            let command = Self::prepare_chat_command(agent_cfg, agent_type, true, &[])?;
+            ChatCommand {
+                args: Vec::new(),
+                session: ConfiguredSession {
+                    model: command.session.model,
+                    ..configured_session(DriverKind::Claude, Vec::new())
+                },
+                ..command
+            }
+        } else {
+            Self::prepare_chat_command(agent_cfg, agent_type, entry.bare_launch, extra_args)?
+        };
 
         // Also reached when a saved chat is only reopened: a program the
         // project chose is not run for it (a spawn has already asked).
@@ -342,6 +376,7 @@ impl Engine {
             // disclaiming: its origin is on its entry.
             disclaim: crate::run_responsibility::disclaims(&entry.launched_by),
             started_by: entry.started_by.clone(),
+            access,
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
                 format!(
@@ -962,6 +997,9 @@ impl Engine {
                 .collect()
         };
         self.checks.stop(agent_ids).await;
+        for id in agent_ids {
+            self.roles.forget(id).await;
+        }
         for session in sessions {
             // Forgotten first, so nothing the stop saves can outlive the kill.
             session.forget();
@@ -1370,7 +1408,10 @@ impl Engine {
         mode: &str,
     ) -> Response {
         match self.chat_for_activation(agent_id).await {
-            Ok((_activity, session)) => ok_or_error(session.set_mode(mode).await),
+            Ok((_activity, session)) => match keeps_its_mode(&session) {
+                Some(refusal) => refusal,
+                None => ok_or_error(session.set_mode(mode).await),
+            },
             Err(e) => e,
         }
     }
@@ -1393,7 +1434,10 @@ impl Engine {
         value: &str,
     ) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.set_setting(setting_id, value).await),
+            Ok(session) => match keeps_its_mode(&session) {
+                Some(refusal) => refusal,
+                None => ok_or_error(session.set_setting(setting_id, value).await),
+            },
             Err(e) => e,
         }
     }
@@ -1518,11 +1562,25 @@ impl Engine {
 
     pub(super) async fn handle_conversation_respond(
         &self,
+        principal: &Principal,
         agent_id: &str,
         request_id: &str,
         decision: &Decision,
     ) -> Response {
         match self.chat(agent_id).await {
+            Ok(session)
+                if !session
+                    .may_answer(&principal.access(), request_id, decision)
+                    .await =>
+            {
+                Response::error(
+                    crate::roles::ROLE_REFUSED,
+                    format!(
+                        "the role `{}` may answer this for once, not for good: that needs the permission `configure`",
+                        principal.access().role
+                    ),
+                )
+            }
             Ok(session) => match session.respond(request_id, decision).await {
                 Ok(()) => Response::Ok,
                 Err(e) => chat_error(e),
@@ -1796,6 +1854,38 @@ pub(super) fn cannot_plan(agent_type: &str, agent_cfg: &AgentConfig) -> Option<S
 pub(super) fn is_wrapper(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
     pu_core::types::known_agents().any(|agent| agent.id == agent_type)
         && !starts_known_agent(agent_type, agent_cfg)
+}
+
+/// Whether PurePoint can hold `agent_type` to the lists of `access`, or why
+/// not. Only Claude Code is known to ask before everything it does.
+#[allow(clippy::result_large_err)]
+pub(super) fn confinable(
+    access: &pu_core::roles::Access,
+    agent_type: &str,
+    agent_cfg: &AgentConfig,
+) -> Result<(), Response> {
+    let claude =
+        agent_type == "claude" && Engine::chat_driver(agent_cfg, agent_type)? == DriverKind::Claude;
+    if !claude {
+        return Err(cannot_confine(
+            access,
+            &format!("PurePoint can hold only Claude Code to a list of commands, not {agent_type}"),
+        ));
+    }
+    if command_chosen_by_project(agent_type, agent_cfg) || is_wrapper(agent_type, agent_cfg) {
+        return Err(cannot_confine(
+            access,
+            "`claude` has a command of its own in the config, which may not keep to the list",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn cannot_confine(access: &pu_core::roles::Access, why: &str) -> Response {
+    Response::error(
+        crate::roles::ROLE_REFUSED,
+        format!("can't start an agent as `{}`: {why}", access.role),
+    )
 }
 
 /// The command is a known agent's own program and names no other
@@ -2714,6 +2804,7 @@ mod tests {
             allow_local_base: false,
             base_commit: None,
             op_id: None,
+            role: None,
         }
     }
 
@@ -3579,6 +3670,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = response else {
@@ -4185,6 +4277,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -4580,6 +4673,7 @@ done
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -4643,6 +4737,7 @@ done
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await
     }
@@ -6277,6 +6372,7 @@ esac
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
