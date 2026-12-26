@@ -6,6 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use pu_core::canon::canonicalize;
 use pu_core::conversation::{GateAnswer, GatedCall, ToolGate};
 use pu_core::protocol::Permission;
 use pu_core::roles::Access;
@@ -105,9 +106,7 @@ fn verdict(access: &Access, home: &Path, call: GatedCall<'_>) -> Result<GateAnsw
 
 /// Whether `path` is a file of the project's in `home`, links followed.
 fn editable(path: &Path, home: &Path) -> Result<(), String> {
-    let real_home = home
-        .canonicalize()
-        .map_err(|error| format!("{}: {error}", home.display()))?;
+    let real_home = canonicalize(home).map_err(|error| format!("{}: {error}", home.display()))?;
     let real = resolved(path).ok_or_else(|| format!("can't tell where {} is", path.display()))?;
     let Ok(inside) = real.strip_prefix(&real_home) else {
         return Err(format!("this role edits only in {}", home.display()));
@@ -137,7 +136,7 @@ fn resolved(path: &Path) -> Option<PathBuf> {
     let mut there = path;
     let mut missing = Vec::new();
     loop {
-        match there.canonicalize() {
+        match canonicalize(there) {
             Ok(mut real) => {
                 real.extend(missing.iter().rev());
                 return Some(real);

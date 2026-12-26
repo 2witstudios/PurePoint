@@ -454,7 +454,7 @@ fn go(cwd: &Path, home: &Path, args: &[String]) -> Result<(), String> {
 /// Whether `folder` is in `home`, links followed, as Git follows them.
 fn inside(folder: &Path, home: &Path) -> Result<(), String> {
     let real = |path: &Path| {
-        let real = path.canonicalize();
+        let real = crate::canon::canonicalize(path);
         real.map_err(|error| format!("{}: {error}", path.display()))
     };
     if real(folder)?.starts_with(real(home)?) {
