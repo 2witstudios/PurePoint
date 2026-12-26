@@ -90,10 +90,21 @@ pub fn local_project_root_string() -> Result<String, CliError> {
 
 /// Where this command stands on this machine.
 pub fn here() -> Result<pu_tools::Here, CliError> {
+    let named = explicit_project();
+    let session = std::env::var("PU_PROJECT_ROOT").ok();
+    let given = named
+        .as_ref()
+        .or(session.as_ref().filter(|root| !root.is_empty()));
+    let cwd = match (std::env::current_dir(), given) {
+        (Ok(cwd), _) => cwd,
+        // A shell left in a deleted folder still knows its project.
+        (Err(_), Some(root)) => root.into(),
+        (Err(error), None) => return Err(error.into()),
+    };
     Ok(pu_tools::Here {
-        named: explicit_project(),
-        session: std::env::var("PU_PROJECT_ROOT").ok(),
-        cwd: std::env::current_dir()?,
+        named,
+        session,
+        cwd,
     })
 }
 

@@ -66,13 +66,17 @@ class World:
             path = self.dir / "bin" / name
             path.write_text(f"#!/bin/sh\n{first}{exports}exec '{pu}' --socket '{self.socket}' \"$@\"\n")
             path.chmod(0o755)
+        # A command of one word: PurePoint splits it at spaces, quoted or not.
+        agent = self.dir / "bin/agent"
+        agent.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{HERE / 'scripted_agent.py'}' '{self.state}'\n")
+        agent.chmod(0o755)
         self.repository()
         self.pu("init")
         (self.project / ".pu/config.yaml").write_text(json.dumps({
             "worktrees": {"dir": str(self.dir / "trees")}, "defaultAgent": "claude",
             "agents": {"claude": {
                 "name": "claude", "driver": "acp", "mode": "chat",
-                "command": f"{sys.executable} {HERE / 'scripted_agent.py'} {self.state}"}},
+                "command": str(self.dir / "bin/agent")}},
         }))
         self.replies()
 
@@ -208,6 +212,14 @@ class Run:
     def sent(self, name):
         """The messages that reached one of the agents that were there."""
         return self.since[self.ids[name]].prompts
+
+    def verbs(self):
+        """What was asked of PurePoint, in order: `spawn`, `wait` and so on."""
+        if not self.world.calls.exists():
+            return [call["tool"].removeprefix("agent_") for call in self.calls]
+        known = {"spawn", "wait", "read", "send", "status", "stop", "kill"}
+        ran = (json.loads(line) for line in self.world.calls.read_text().splitlines())
+        return [next((word for word in words if word in known), "") for words in ran]
 
     def used(self, *tools):
         return [call for call in self.calls if call["tool"] in tools]

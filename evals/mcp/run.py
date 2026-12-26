@@ -66,7 +66,8 @@ def claude(world, prompt, arm, model):
     else:
         shutil.copytree(SKILL, world.project / ".claude/skills/pu")
         command += ["--append-system-prompt", CLI_NOTE, "--allowedTools", "Skill"]
-    seen = {"text": "", "calls": [], "model": model, "tokens": 0, "cost": 0}
+    seen = {"text": "", "calls": [], "model": model, "tokens": 0, "cost": 0,
+            "error": True}  # until it says it is done
     for event in stream(command, world):
         if event.get("type") == "system" and event.get("subtype") == "init":
             seen["model"] = event["model"]
@@ -104,7 +105,8 @@ def codex(world, prompt, arm, model):
     else:
         shutil.copytree(SKILL, world.project / ".agents/skills/pu")
         command += ["-c", f"developer_instructions={json.dumps(CLI_NOTE)}"]
-    seen = {"text": "", "calls": [], "model": model or "default", "tokens": 0, "cost": 0}
+    seen = {"text": "", "calls": [], "model": model or "default", "tokens": 0,
+            "cost": 0, "error": True}  # until it says it is done
     for event in stream([*command, prompt], world):
         item = event.get("item", {})
         if event.get("type") == "item.completed":
@@ -119,6 +121,7 @@ def codex(world, prompt, arm, model):
         elif event.get("type") == "turn.completed":
             usage = event["usage"]
             seen["tokens"] += usage["input_tokens"] + usage["output_tokens"]
+            seen["error"] = False
         elif event.get("type") in ("error", "turn.failed"):
             seen.update(error=True, text=json.dumps(event))
     return seen
@@ -178,7 +181,7 @@ def once(case, arm, options):
         calls = purepoint_calls(world, arm, seen["calls"])
         problems = judge(case, world, seen["text"], calls)
         if seen.get("error"):
-            problems.insert(0, f"the harness failed: {seen['text'][:200]}")
+            problems.insert(0, f"the harness failed or never finished: {seen['text'][:200]}")
         if arm == "tools" and world.calls.exists():
             problems.append("went round the tools, to the CLI")
         result = {"case": case.name, "arm": arm, "passed": not problems, "problems": problems,
@@ -196,13 +199,15 @@ def once(case, arm, options):
 def dry(case, options):
     """Without a model: the right way passes, the wrong way and doing nothing don't."""
     wrong = []
-    for way in ("solve", "mistake", "nothing"):
+    ways = [("solve", case.solve), *((mistake.__name__, mistake) for mistake in case.mistakes),
+            ("nothing", lambda world, mcp: "")]
+    for way, act in ways:
         world = World(options.pu, pace=0.02)
         try:
             case.setup(world)
             world.ready()
             mcp = Mcp(world)
-            text = getattr(case, way)(world, mcp) if way != "nothing" else ""
+            text = act(world, mcp)
             mcp.close()
             problems = judge(case, world, text, mcp.calls)
         finally:

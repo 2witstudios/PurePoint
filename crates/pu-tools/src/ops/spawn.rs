@@ -639,9 +639,11 @@ async fn send_once(daemon: &Daemon, request: &Request) -> (Result<Response, Erro
         wait = (wait * 2).min(Duration::from_secs(15));
         answer = daemon.send(request).await;
     }
-    // A daemon that is gone by the second time says nothing about the first.
-    let gone = doubted && matches!(answer, Err(Error::DaemonNotRunning));
-    let unsettled = gone || in_doubt(&answer) || in_progress(&answer);
+    // A daemon that is gone by the second time, or too busy to read it, says
+    // nothing about the first.
+    let silent = matches!(&answer, Err(Error::DaemonNotRunning))
+        || matches!(&answer, Ok(Response::Error { code, .. }) if code == "BUSY");
+    let unsettled = (doubted && silent) || in_doubt(&answer) || in_progress(&answer);
     (answer, unsettled)
 }
 
@@ -651,15 +653,22 @@ mod tests {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
     /// The one repeat after a lost answer names the same launch, which the
-    /// target then answers from its receipt instead of starting another.
+    /// target then answers from its receipt instead of starting another. When
+    /// it doesn't, the first may still have started.
     #[tokio::test]
     async fn given_a_lost_answer_should_ask_once_more_for_the_same_launch() {
+        for second in ["ANSWER_LOST", "BUSY"] {
+            lost_then(second).await;
+        }
+    }
+
+    async fn lost_then(second: &'static str) {
         let temp = tempfile::tempdir().unwrap();
         let socket = temp.path().join("daemon.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let server = tokio::spawn(async move {
             let mut asked = Vec::new();
-            for _ in 0..2 {
+            for code in ["ANSWER_LOST", second] {
                 let (client, _) = listener.accept().await.unwrap();
                 let (read, mut write) = client.into_split();
                 let mut line = String::new();
@@ -667,7 +676,8 @@ mod tests {
                 asked.push(line);
                 write
                     .write_all(
-                        b"{\"type\":\"error\",\"code\":\"ANSWER_LOST\",\"message\":\"lost\"}\n",
+                        format!("{{\"type\":\"error\",\"code\":\"{code}\",\"message\":\"\"}}\n")
+                            .as_bytes(),
                     )
                     .await
                     .unwrap();
@@ -684,8 +694,8 @@ mod tests {
 
         let (answer, unsettled) = send_once(&Daemon::new(&socket, None), &request).await;
 
-        assert!(matches!(answer, Ok(Response::Error { code, .. }) if code == "ANSWER_LOST"));
-        assert!(unsettled);
+        assert!(matches!(answer, Ok(Response::Error { code, .. }) if code == second));
+        assert!(unsettled, "{second}");
         let (asked, third) = server.await.unwrap();
         assert!(asked[0].contains("o-one"), "{asked:?}");
         assert_eq!(asked[0], asked[1]);

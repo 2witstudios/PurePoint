@@ -103,6 +103,13 @@ pub fn refused(error: CliError, json: bool) -> CliError {
                 Ok(_) => CliError::Reported,
             }
         }
+        // Refused before anything was sent. Without JSON, `error` says it.
+        CliError::Refused { code, message, .. } if json => {
+            print_json(serde_json::json!({
+                "type": "error", "code": code, "message": message,
+            }));
+            CliError::Reported
+        }
         error => error,
     }
 }

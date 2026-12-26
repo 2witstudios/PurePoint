@@ -81,15 +81,18 @@ impl Cursors {
         if kept.len() > KEPT {
             kept.pop_front();
         }
-        let mut size = 0;
-        for (_, marks) in kept.iter_mut().rev() {
-            for mark in marks.values_mut() {
-                size += mark.rest.as_ref().map_or(0, |rest| rest.text.len());
-                if size > RESTS {
-                    mark.rest = None;
-                }
-            }
+        // Past the limit a cursor goes as a whole: without its rest it would
+        // pass over text nobody read. The latest always stays.
+        let (mut size, mut older) = (0, false);
+        let mut stays: Vec<bool> = Vec::with_capacity(kept.len());
+        for (_, marks) in kept.iter().rev() {
+            let rests = marks.values().filter_map(|mark| mark.rest.as_ref());
+            let held: usize = rests.map(|rest| rest.text.len()).sum();
+            size += held;
+            stays.push(held == 0 || !older || size <= RESTS);
+            older = true;
         }
+        kept.retain(|_| stays.pop().unwrap_or(true));
         name
     }
 
@@ -113,7 +116,9 @@ pub async fn read(session: Session, args: Read) -> Outcome {
         Some(name) => session.shared.cursors.get(name).ok_or_else(|| {
             Failure::new(
                 "UNKNOWN_CURSOR",
-                format!("there is no cursor {name}: this server gave none, or has restarted"),
+                format!(
+                    "there is no cursor {name}: it is too old, or this server has restarted since"
+                ),
                 "Call again without `since` for the latest messages.",
             )
         })?,
@@ -396,5 +401,41 @@ impl Found {
     pub async fn last_words(&self, turn: Option<&str>, most: usize) -> Option<String> {
         let chat = snapshot(&self.daemon(), &self.id, RECORDS).await.ok()??;
         last_words(&chat, turn, most)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marks(text: Option<usize>) -> Marks {
+        let rest = text.map(|size| Rest {
+            row: json!({}),
+            text: "x".repeat(size).into(),
+            from: 0,
+        });
+        let cursor = "c".to_owned();
+        [("ag-one".to_owned(), Mark { cursor, rest })].into()
+    }
+
+    /// Without its rest, a cursor would pass over text nobody has read.
+    #[test]
+    fn given_more_unread_text_than_is_kept_should_drop_whole_cursors() {
+        let cursors = Cursors::default();
+        let short = cursors.keep(marks(None));
+        let first = cursors.keep(marks(Some(RESTS / 2)));
+        let second = cursors.keep(marks(Some(RESTS / 2)));
+        assert!(cursors.get(&first).is_some());
+
+        let third = cursors.keep(marks(Some(RESTS / 2)));
+        assert!(cursors.get(&first).is_none());
+        for (name, long) in [(&short, false), (&second, true), (&third, true)] {
+            let mark = &cursors.get(name).unwrap()["ag-one"];
+            assert_eq!(mark.rest.is_some(), long);
+        }
+
+        let huge = cursors.keep(marks(Some(RESTS + 1)));
+        assert!(cursors.get(&huge).unwrap()["ag-one"].rest.is_some());
+        assert!(cursors.get(&third).is_none() && cursors.get(&short).is_some());
     }
 }

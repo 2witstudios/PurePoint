@@ -210,6 +210,14 @@ async fn remote(
             Err(refusal) => accepted(refusal).map(|_| Sent::Written),
         };
     }
+    if mode != AgentMode::Chat && message.how != How::FollowUp {
+        // As the agent's own machine refuses it.
+        return Err(Error::DaemonError {
+            code: "NOT_A_CHAT".into(),
+            message: format!("agent {agent_id} is a terminal, not a chat"),
+            detail: None,
+        });
+    }
     let request = input_request(
         agent_id,
         mode,

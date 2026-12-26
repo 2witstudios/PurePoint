@@ -46,7 +46,7 @@ A few things differ from the commands of the same name:
 
 - **The project** is the chat's own, else the one of the folder the harness runs in. Tools that list or start take another as `project`.
 - **A slow start** isn't waited for. After 45 seconds `agent_spawn` returns `starting` with a `start_id`, which `agent_wait` takes. Repeating a start with the same `start_id` and arguments never starts a second agent, so it is safe after a lost connection.
-- **A message is never sent twice.** If its fate is unknown, the answer says so and gives a `message_id`, and `agent_wait` on that says whether it arrived.
+- **A message is never sent twice.** If its fate is unknown, the answer says so and gives a `message_id`, and `agent_wait` on that says whether it arrived. Agents in a terminal give no receipt: `agent_read` shows what came of it.
 - **An agent can't end, interrupt, message or wait for itself.**
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
 

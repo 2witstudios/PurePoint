@@ -162,6 +162,7 @@ pub struct Mcp {
     received: Arc<Mutex<Received>>,
     next: std::sync::atomic::AtomicU64,
     version: &'static str,
+    reader: tokio::task::JoinHandle<()>,
 }
 
 impl Mcp {
@@ -194,7 +195,7 @@ impl Mcp {
         let received = Arc::new(Mutex::new(Received::default()));
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let into = received.clone();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             while let Some(line) = lines.next_line().await.unwrap() {
                 // P6: nothing but MCP messages is ever on stdout.
                 let message: Value = serde_json::from_str(&line)
@@ -218,6 +219,7 @@ impl Mcp {
             received,
             next: 1.into(),
             version,
+            reader,
         }
     }
 
@@ -308,6 +310,9 @@ impl Mcp {
         let started = std::time::Instant::now();
         drop(self.stdin.lock().await.take());
         let status = tokio::time::timeout(BUDGET, self.child.wait()).await;
-        (status.expect("it never ended").unwrap(), started.elapsed())
+        let took = started.elapsed();
+        // Anything but messages on stdout, to the very end, fails the test.
+        self.reader.await.unwrap();
+        (status.expect("it never ended").unwrap(), took)
     }
 }

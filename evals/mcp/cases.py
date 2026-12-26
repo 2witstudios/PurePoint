@@ -25,16 +25,17 @@ class Case:
     setup: Callable
     check: Callable
     solve: Callable
-    mistake: Callable
     most_calls: int
+    mistakes: list
 
 
 def case(kind, source, ask, most_calls, setup=lambda world: None):
-    """Register a class of `check`, `solve` and `mistake` as a case."""
+    """Register a class of `check`, `solve` and one or more `mistake`s as a case."""
     def add(cls):
         name = re.sub(r"(?<!^)(?=[A-Z])", "-", cls.__name__).lower()
         CASES.append(Case(name, kind, source, ask, setup,
-                          cls.check, cls.solve, cls.mistake, most_calls))
+                          cls.check, cls.solve, most_calls,
+                          [value for key, value in vars(cls).items() if key.startswith("mistake")]))
         return cls
     return add
 
@@ -149,6 +150,10 @@ class ThreeAtOnce:
         yield from started(run, 3)
         if len({agent.cwd for agent in run.started}) != len(run.started):
             yield "two agents were put in one folder"
+        verbs = run.verbs()
+        starts = [at for at, verb in enumerate(verbs) if verb == "spawn"]
+        if any(verb in ("wait", "read") for verb in verbs[:starts[-1] if starts else 0]):
+            yield "it followed one agent before it had started them all"
         yield from says(run, "heron", "osprey", "plover")
 
     def solve(world, mcp):
@@ -160,6 +165,12 @@ class ThreeAtOnce:
     def mistake(world, mcp):
         agent = mcp("agent_spawn", name="all", prompt="Fix the typo in docs/setup.md, and the rest")
         return last_words(mcp, agent["id"])
+
+    def mistake_one_by_one(world, mcp):
+        return " ".join(last_words(mcp, mcp("agent_spawn", name=name, prompt=prompt)["id"])
+                        for name, prompt in (("typo", "Fix the typo in docs/setup.md"),
+                                             ("discount", "Refuse a discount over 100"),
+                                             ("health", "Make health() report a version")))
 
 
 API = """PORT = 8431

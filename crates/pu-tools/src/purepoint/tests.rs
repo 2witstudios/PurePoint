@@ -148,6 +148,26 @@ async fn given_a_lost_answer_to_a_message_should_say_that_it_may_have_arrived() 
     assert_eq!(error["code"], "PEER_UNREACHABLE", "{error:#}");
 }
 
+/// A terminal has no turns, on another machine too: nothing is typed.
+#[tokio::test]
+async fn given_a_terminal_on_another_machine_should_refuse_to_steer_or_queue() {
+    let (_dir, tools) = with_studio(|request| match request["type"].as_str() {
+        Some("resolve_agent") => Some(json!({
+            "type": "agent_resolved", "agent_id": "ag-studio", "mode": "terminal",
+        })),
+        Some("input") => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    for when in ["steer", "queue"] {
+        let message = json!({"agent": "studio:ag-studio", "message": "hi", "when": when});
+        let error = call(&tools, "agent_send", message).await["error"].clone();
+        assert_eq!(error["code"], "INVALID_ARGUMENT", "{when}: {error:#}");
+    }
+    let message = json!({"agent": "studio:ag-studio", "message": "hi"});
+    let sent = call(&tools, "agent_send", message).await;
+    assert_eq!(sent["state"], "typed_into_terminal", "{sent:#}");
+}
+
 /// Typing into a terminal can outlast a call. The call ends in time and the
 /// typing goes on, once.
 #[tokio::test(start_paused = true)]
@@ -398,6 +418,7 @@ async fn given_a_long_list_should_give_it_in_pages() {
     }
     assert!(pages > 1);
     assert_eq!(seen[0], "\"ag-00000059\"", "the newest first");
+    assert_eq!(seen.len(), AGENTS, "each once");
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), AGENTS);

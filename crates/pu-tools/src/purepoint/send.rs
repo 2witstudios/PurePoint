@@ -134,14 +134,36 @@ async fn deliver(found: Found, mut message: Message, when: When) -> Outcome {
 /// Where the message is now, for the sender.
 fn state(delivery: &Delivery) -> &'static str {
     match (delivery.state, delivery.steer_outcome) {
-        (_, Some(SteerOutcome::JoinedRunningTurn)) => "joined_current_turn",
-        (_, Some(SteerOutcome::InterruptedAndSentNext)) => "interrupted_and_delivered",
-        (_, Some(SteerOutcome::QueuedForNextTurn)) | (DeliveryState::Queued, _) => "queued",
-        (DeliveryState::Uncertain, _) | (_, Some(SteerOutcome::Uncertain)) => "uncertain",
+        // How it ended comes before how it got there.
         (DeliveryState::Failed, _) => "failed",
         (DeliveryState::Interrupted, _) => "interrupted",
         (DeliveryState::Withdrawn, _) => "withdrawn",
         (DeliveryState::Completed, _) => "completed",
+        (_, Some(SteerOutcome::JoinedRunningTurn)) => "joined_current_turn",
+        (_, Some(SteerOutcome::InterruptedAndSentNext)) => "interrupted_and_delivered",
+        (_, Some(SteerOutcome::QueuedForNextTurn)) | (DeliveryState::Queued, _) => "queued",
+        (DeliveryState::Uncertain, _) | (_, Some(SteerOutcome::Uncertain)) => "uncertain",
         (DeliveryState::Starting | DeliveryState::Accepted, _) => "delivered",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_steered_message_should_say_how_it_ended_once_it_has() {
+        for (now, steer, said) in [
+            ("completed", "queued_for_next_turn", "completed"),
+            ("failed", "joined_running_turn", "failed"),
+            ("accepted", "joined_running_turn", "joined_current_turn"),
+            ("queued", "queued_for_next_turn", "queued"),
+        ] {
+            let delivery = serde_json::from_value(json!({
+                "request_id": "r", "message_id": "m", "turn_id": "t",
+                "state": now, "steer_outcome": steer,
+            }));
+            assert_eq!(state(&delivery.unwrap()), said, "{now}");
+        }
     }
 }

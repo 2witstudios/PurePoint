@@ -196,14 +196,16 @@ impl ServerHandler for Server {
             answers: request.input_responses,
             state: request.request_state,
         });
-        tokio::pin!(call);
+        // Once for the whole call: progress must not put the end off.
+        let abandoned = self.abandoned();
+        tokio::pin!(call, abandoned);
         loop {
             tokio::select! {
                 // What was reported goes out before the answer.
                 biased;
                 // Nobody reads the answer to a cancelled request.
                 _ = context.ct.cancelled() => return Err(stopped()),
-                _ = self.abandoned() => return Err(stopped()),
+                _ = &mut abandoned => return Err(stopped()),
                 Some(update) = updates.recv(), if token.is_some() => {
                     let token = token.clone().expect("checked");
                     let mut note = ProgressNotificationParam::new(token, update.progress);
