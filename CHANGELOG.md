@@ -2,6 +2,13 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.20
+
+- **Update every machine, iPhone and iPad together**, each machine with its app, CLI and daemon. An iPhone or iPad on v0.20 can't connect to a machine on v0.21, or the other way round, and a Mac or Windows app on v0.20 can't show a machine on v0.21. Devices already in your mesh stay in it: there is nothing to pair again. The daemon protocol is now version 28.
+- **If you installed the CLI with a script, restart the daemon right after updating it**: `pu daemon stop && pu daemon start`. Until you do, `pu` refuses to work with the old daemon, and commits and pushes can be refused in projects that have PurePoint's Git hooks. A restart stops running agents, so let them finish first. The Mac and Windows apps replace the daemon themselves when they update, and so does an update asked for from another machine.
+- **Chats get PurePoint's tools the next time their agent starts.** If you don't want them, turn off **PurePoint tools in chats** in Settings › Agents.
+- **Access you gave covers your own tools too.** A machine or device that may start agents on a machine can use, add and change the tools there. Change its access in Settings › Machines & devices.
+
 ## Upgrading from v0.19
 
 - **Update every machine, iPhone and iPad together**, each machine with its app, CLI and daemon. An iPhone or iPad on v0.19 can't connect to a machine on v0.20, or the other way round, and a Mac or Windows app on v0.19 can't show a machine on v0.20. Devices already in your mesh stay in it: there is nothing to pair again. The daemon protocol is now version 27.
@@ -103,12 +110,22 @@ relaunch. If recovery already ran, you're done.
 
 ### Added
 
-- **PurePoint's agents as tools for any coding agent (MCP).** Add `pu mcp` to Claude Code, Codex, OpenCode or another harness that takes MCP servers, and the agent in it can list, start, message, wait for, stop and end PurePoint agents without the `pu` commands, on every machine you own. It waits for several agents at once instead of checking on them again and again, and repeating a start after a lost connection never starts a second agent. The commands stay as they are. See [PurePoint's tools over MCP](docs/guide/mcp.md).
+- **Agents have PurePoint as tools.** Every chat with Claude Code, Codex, pi, OpenCode or another ACP agent can start, message, wait for and end other agents, look at worktrees, use the browser and simulators, and show you a page, without the `pu` commands. Pictures come straight into the answer, and an agent waits for several others at once instead of checking on them again and again. There is nothing to set up, and the commands stay as they are. A Codex chat in a sandbox can look but not act. Turn it off under **PurePoint tools in chats** in Settings › Agents. See [PurePoint's tools over MCP](docs/guide/mcp.md).
+- **The same tools in a coding agent outside PurePoint**: add `pu mcp` to Claude Code, Codex, OpenCode or another harness that takes MCP servers.
+- **Your own tools, added once for every agent.** Add an MCP server or a program under **Agents & skills › Tools** on the Mac, iPad or Windows, or with `pu tool`, and agents have it in every harness and on every machine in your mesh. You sign in once, and no agent is shown the key. You can bring in the servers that Claude Code, Codex and OpenCode already have, and ask an agent to add one. See [Your own tools](docs/guide/your-tools.md).
+- **Roles limit what an agent may do.** Start one as `reviewer`, and it can read the code and comment on the pull request, but can't edit, push or start agents. Choose a role in the palette, or with `pu spawn --role`, or write your own in `.pu/roles/`. A role counts only once you have approved it, and again after each change. An agent never starts one that may do more than itself. Only Claude Code can be held to a list of commands, as `reviewer` has. A role isn't a sandbox: see [what it doesn't stop](docs/guide/roles.md#what-a-role-doesnt-stop).
+- **See what your agents did in PurePoint** with `pu audit`: who started, messaged, stopped or removed what, and what was refused. It records no message, path or output.
 
 ### Changed
 
+- **PurePoint knows which agent is calling** from its process, not from what the agent says, so one can no longer pass for another.
+- **An agent can't change its own permission mode**, answer its own requests, or end, interrupt or message itself.
 - **With `--json`, `pu spawn` also prints JSON when it refuses to start an agent on another machine.** It used to print plain text for a few of those.
 - **`pu spawn --at <machine>` finds a branch that is only on origin.** Give the branch's name as `--base`, without checking it out first.
+
+### Fixed
+
+- **Help and errors in the list on Agents & skills are shown in full** on the Mac and iPad, not cut to one line.
 
 ## [0.20.1] — 2026-12-25
 
