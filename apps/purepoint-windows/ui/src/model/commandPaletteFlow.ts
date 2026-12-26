@@ -11,6 +11,7 @@ import {
   showsPromptField,
   skipsPromptPhase,
 } from './commandPalette';
+import { FULL_ROLE, startsInRole } from './roles';
 
 export type CommandPalettePhase =
   { readonly kind: 'selection' } | { readonly kind: 'prompt'; readonly item: CommandPaletteItem };
@@ -23,6 +24,8 @@ export class CommandPaletteFlow {
   name = '';
   /** Prompt field text. */
   prompt = '';
+  /** The role the agent starts in, for an item that takes one. */
+  role = FULL_ROLE;
 
   private currentPhase: CommandPalettePhase = { kind: 'selection' };
   private draftItemId: string | null = null;
@@ -82,10 +85,16 @@ export class CommandPaletteFlow {
               kind: 'spawnBuiltIn',
               variant: item.variant,
               prompt: promptOrNull,
+              ...withRole(this.role),
             };
         break;
       case 'agentDef':
-        result = { kind: 'spawnAgentDef', def: item.def, prompt: promptOrNull };
+        result = {
+          kind: 'spawnAgentDef',
+          def: item.def,
+          prompt: promptOrNull,
+          ...withRole(this.role),
+        };
         break;
       default:
         result = immediateResult(item);
@@ -116,16 +125,24 @@ export class CommandPaletteFlow {
     if (this.draftItemId !== id) {
       this.prompt = '';
       this.name = '';
+      this.role = startsInRole(item)?.role ?? FULL_ROLE;
       this.draftItemId = id;
     }
   }
 }
 
+const withRole = (role: string) => (role === FULL_ROLE ? {} : { role });
+
 /** The result of an item that runs without a prompt; null for built-ins, which always prompt. */
 function immediateResult(item: CommandPaletteItem): CommandPaletteResult | null {
   switch (item.kind) {
     case 'agentDef':
-      return { kind: 'spawnAgentDef', def: item.def, prompt: null };
+      return {
+        kind: 'spawnAgentDef',
+        def: item.def,
+        prompt: null,
+        ...withRole(startsInRole(item)?.role ?? FULL_ROLE),
+      };
     case 'swarm':
       return { kind: 'runSwarm', def: item.swarm };
     case 'files':

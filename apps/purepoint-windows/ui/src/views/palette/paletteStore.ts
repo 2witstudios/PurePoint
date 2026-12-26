@@ -9,6 +9,7 @@ import {
   cycleSpawnLocation,
   isSpawnLocationEnabled,
 } from '../../model/locationPicker.ts';
+import type { RoleSource } from '../../model/roles.ts';
 import { CommandPaletteOpenCoordinator } from '../../state/commandPaletteOpenCoordinator.ts';
 
 export interface PalettePresentation {
@@ -18,6 +19,8 @@ export interface PalettePresentation {
   readonly initialItem: CommandPaletteItem | null;
   /** Which computer a new agent or worktree starts on (MESH-FOUNDATION); null for no choice. */
   readonly location: SpawnLocationChoice | null;
+  /** The roles an agent can start in at a Location; null where agents take none. */
+  readonly roles: ((location: SpawnLocationChoice | null) => RoleSource) | null;
   readonly onSelect: (result: CommandPaletteResult) => void;
   /** Tells one presentation from the next, so a reopened palette starts fresh. */
   readonly id: number;
@@ -56,6 +59,7 @@ export function showPalette(options: {
   initialItem?: CommandPaletteItem | null;
   scopeLabel?: string;
   location?: SpawnLocationChoice | null;
+  roles?: PalettePresentation['roles'];
   /** The choice, and the Location as it stood then (null without one). */
   onSelect: (result: CommandPaletteResult, location: SpawnLocationChoice | null) => void;
 }): void {
@@ -69,6 +73,7 @@ export function showPalette(options: {
       items: options.items,
       initialItem: options.initialItem ?? null,
       location: options.location ?? null,
+      roles: options.roles ?? null,
       ...(options.scopeLabel === undefined ? {} : { scopeLabel: options.scopeLabel }),
       onSelect: (result) => {
         const location = usePaletteStore.getState().presentation?.location ?? null;

@@ -50,6 +50,7 @@ import type { ReadRecord } from './ReadRecord';
 import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
+import type { RoleInfo } from './RoleInfo';
 import type { RootKey } from './RootKey';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { SignedJoinRequest } from './SignedJoinRequest';
@@ -485,7 +486,12 @@ export type Response =
       available_in_command_dialog: boolean;
       icon: string | null;
       command?: string | null;
+      /**
+       * The role its agents start in (ROLE-6).
+       */
+      role?: string;
     }
+  | { type: 'role_list'; roles: Array<RoleInfo> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {
       type: 'swarm_def_detail';

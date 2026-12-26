@@ -141,6 +141,8 @@
 .palette-item-phase {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
   padding: 16px;
 }
 
@@ -178,7 +180,8 @@
   font-weight: 500;
 }
 
-.palette-location select {
+.palette-location select,
+.palette-role select {
   min-width: 0;
   padding: 1px 4px;
   font: inherit;
@@ -202,6 +205,87 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The role (ROLE-13): "Role <role>", its note, and what there is to approve. */
+.palette-role {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--secondary-text);
+}
+
+.palette-role-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+}
+
+.palette-role label {
+  font-weight: 500;
+}
+
+.palette-role-note {
+  margin-top: 4px;
+}
+
+.palette-role-note[data-blocks='true'] {
+  color: var(--pp-app-text);
+}
+
+.palette-role-lines {
+  flex: none;
+  max-height: 176px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid var(--palette-field-border);
+  border-radius: 6px;
+  background: var(--palette-field-background);
+  color: var(--pp-app-text);
+  font: 11px/16px var(--pp-font-mono);
+  white-space: pre;
+}
+
+.palette-role-lines > div {
+  width: max-content;
+  min-width: 100%;
+}
+
+.palette-role-lines [data-kind='added'] {
+  background: rgba(46, 160, 67, 0.18);
+}
+
+.palette-role-lines [data-kind='removed'] {
+  background: rgba(248, 81, 73, 0.18);
+}
+
+.palette-role-lines [data-kind='gap'] {
+  color: var(--secondary-text);
+}
+
+.palette-role-kind {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.palette-role-approve {
+  margin-top: 8px;
+  padding: 3px 12px;
+  border: 1px solid var(--palette-field-border);
+  border-radius: 5px;
+  background: var(--palette-field-background);
+  color: var(--pp-app-text);
+  font: 500 12px var(--pp-font-ui);
+  cursor: pointer;
+}
+
+.palette-role-approve:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .palette-name {

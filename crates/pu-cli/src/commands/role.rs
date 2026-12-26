@@ -159,7 +159,7 @@ fn plain(text: &str) -> String {
     plain
 }
 
-/// The lines between the first and the last that differ, as `-` and `+`.
+/// The lines that are only in `before` (`-`) and only in `now` (`+`).
 fn changes(before: &str, now: &str) -> Vec<String> {
     let (before, now): (Vec<_>, Vec<_>) = (before.lines().collect(), now.lines().collect());
     let same = |(a, b): &(&&str, &&str)| a == b;
@@ -167,11 +167,41 @@ fn changes(before: &str, now: &str) -> Vec<String> {
     let (before, now) = (&before[first..], &now[first..]);
     let last = before.iter().rev().zip(now.iter().rev());
     let last = last.take_while(same).count();
-    let gone = before[..before.len() - last]
-        .iter()
-        .map(|l| format!("- {l}"));
-    let new = now[..now.len() - last].iter().map(|l| format!("+ {l}"));
-    gone.chain(new).collect()
+    let (before, now) = (&before[..before.len() - last], &now[..now.len() - last]);
+    // How many lines both still have in common from each place on. Two files
+    // too long for that count as having none.
+    let width = now.len() + 1;
+    let small = before.len().saturating_mul(width) <= 4_000_000;
+    let mut common = vec![0_u32; if small { (before.len() + 1) * width } else { 0 }];
+    if small {
+        for b in (0..before.len()).rev() {
+            for n in (0..now.len()).rev() {
+                common[b * width + n] = if before[b] == now[n] {
+                    common[(b + 1) * width + n + 1] + 1
+                } else {
+                    common[(b + 1) * width + n].max(common[b * width + n + 1])
+                };
+            }
+        }
+    }
+    let (mut b, mut n) = (0, 0);
+    let mut changes = Vec::new();
+    while b < before.len() || n < now.len() {
+        let both = small && b < before.len() && n < now.len();
+        if both && before[b] == now[n] {
+            (b, n) = (b + 1, n + 1);
+        } else if n == now.len()
+            || (b < before.len()
+                && (!both || common[(b + 1) * width + n] >= common[b * width + n + 1]))
+        {
+            changes.push(format!("- {}", before[b]));
+            b += 1;
+        } else {
+            changes.push(format!("+ {}", now[n]));
+            n += 1;
+        }
+    }
+    changes
 }
 
 pub fn print(roles: &[RoleInfo]) {
@@ -208,6 +238,16 @@ mod tests {
         );
         assert_eq!(changes(before, "a: 1\nb: 2\nb: 2\nc: 3\n"), ["+ b: 2"]);
         assert_eq!(changes("", "a: 1"), ["+ a: 1"]);
+        assert_eq!(
+            changes(
+                "p: 1\nc:\n- test\n- status\n",
+                "p: 2\nc:\n- test\n- push\n- status\n"
+            ),
+            ["- p: 1", "+ p: 2", "+ - push"]
+        );
+        let long = |word: &str| format!("{word}\n").repeat(3000);
+        let all = changes(&long("a"), &long("b"));
+        assert_eq!((all.len(), &*all[0], &*all[5999]), (6000, "- a", "+ b"));
     }
 
     #[test]

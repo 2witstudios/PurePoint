@@ -343,6 +343,7 @@ export const decodeAgentEntry: Decoder<AgentEntry> = (v, p) => {
     sessionId: at(o, 'sessionId', optional(string, undefined), p),
     suspendedAt,
     command: at(o, 'command', optional(string, undefined), p),
+    role: at(o, 'role', optional(string, undefined), p),
   };
   for (const [key, value] of Object.entries(optionalFields)) {
     if (value !== undefined) Object.assign(entry, { [key]: value });
@@ -388,6 +389,7 @@ const templateInfo: Decoder<TemplateInfo> = (v, p) => {
 
 const agentDefInfo: Decoder<AgentDefInfo> = (v, p) => {
   const o = object(v, p);
+  const role = at(o, 'role', optional(string, undefined), p);
   return {
     name: at(o, 'name', string, p),
     agent_type: at(o, 'agent_type', string, p),
@@ -398,6 +400,7 @@ const agentDefInfo: Decoder<AgentDefInfo> = (v, p) => {
     available_in_command_dialog: at(o, 'available_in_command_dialog', optional(boolean, false), p),
     icon: at(o, 'icon', optional(string, null), p),
     command: at(o, 'command', optional(string, null), p),
+    ...(role === undefined ? {} : { role }),
   };
 };
 
@@ -748,6 +751,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     agent_defs: at(o, 'agent_defs', array(agentDefInfo), '$'),
   }),
   agent_def_detail: passthrough(),
+  role_list: passthrough(),
   // Agent skills (the Agents & skills page's Skills section).
   skill_list: passthrough(),
   skill_detail: passthrough(),

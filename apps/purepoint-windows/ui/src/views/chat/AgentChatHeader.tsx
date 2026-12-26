@@ -26,6 +26,7 @@ import {
   type UsageRow,
   type UsageSummary,
 } from '../../model/agentChatSession.ts';
+import { roleEnforcement } from '../../model/roles.ts';
 import { type ChatMenuItem, ChatIcon } from './agentChatParts.tsx';
 import { AgentChatShells, type ShellsProps, ShellsList } from './AgentChatShells.tsx';
 import { AgentChatTriggers, type TriggersProps } from './AgentChatTriggers.tsx';
@@ -517,6 +518,7 @@ function useHeaderTier() {
 export function AgentChatHeader({
   title,
   subtitle,
+  role = null,
   status,
   usage,
   cost,
@@ -527,6 +529,8 @@ export function AgentChatHeader({
 }: {
   title: string;
   subtitle: string;
+  /** The role the agent is held to; null when it may do everything. */
+  role?: string | null;
   status: ChatStatus;
   usage: UsagePopoverData | null;
   cost: string | null;
@@ -593,7 +597,15 @@ export function AgentChatHeader({
       data-context-line={contextLine !== null ? true : undefined}
     >
       <div className="agent-chat-header-title">
-        <div className="agent-chat-title">{title}</div>
+        <div className="agent-chat-title-row">
+          <div className="agent-chat-title">{title}</div>
+          {role !== null && (
+            <span className="agent-chat-role" title={roleEnforcement(role)}>
+              <span className="agent-chat-role-word">Role: </span>
+              {role}
+            </span>
+          )}
+        </div>
         {subtitle !== '' && <div className="agent-chat-subtitle">{subtitle}</div>}
       </div>
       {/* Sized to their words on one line: the title gives way, never these. */}
