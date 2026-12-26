@@ -608,6 +608,9 @@ const statusPayload = (o: Record<string, unknown>) => ({
  * the app's state reads the message; passed through where only its type matters here.
  */
 const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
+  // Only `pu` asks for these two.
+  caller: passthrough(),
+  audit: passthrough(),
   inventory: passthrough(),
   machine_stats: passthrough(),
   agent_resolved: passthrough(),

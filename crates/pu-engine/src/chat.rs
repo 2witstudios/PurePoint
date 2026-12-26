@@ -10578,6 +10578,7 @@ rl.on('line', (line) => {
             disclaim: false,
             workspace_context: None,
             tools: None,
+            started_by: Vec::new(),
             idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
