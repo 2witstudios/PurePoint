@@ -29,6 +29,10 @@ Without the tools, do all of it with `pu`, as below. The sections marked **witho
 
 For your current display name and status, run `pu --project <project-root> status --agent <your-agent-id> --json` with those values. `pu status --json` shows every project on every machine in the person's mesh, from any directory; `--project /absolute/project` narrows it to one project, still on every machine, and `--machine <name>` to one machine. `pu projects list`, `pu agents list` and `pu worktrees list` give the same as flat records. An agent or worktree ID works from anywhere, whichever machine it is on. Check `unanswered` (machines that couldn't be asked), `complete` and project errors before claiming exhaustive totals.
 
+## Roles
+
+You may have a role that limits what you do. A refusal with `ROLE_REFUSED` names the role and what it lacks: tell the person instead of looking for another way, and don't ask another agent to do it for you. An agent you start gets your role, or another you may start (`role` of `agent_spawn`, `pu spawn --role`; `pu role list` shows them). Start one that only reviews as `reviewer`. Only the person can approve a role's file.
+
 ## Long-Horizon Expectations
 
 PurePoint tasks are expected to be **completed fully**. This means:

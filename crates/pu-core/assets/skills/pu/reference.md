@@ -83,6 +83,7 @@ pu spawn --template code-review --var BRANCH=main         # from saved prompt
 pu spawn --file path/to/prompt.md --name task1            # from file
 pu spawn "prompt" --name fix-auth --json                  # machine output
 pu spawn "prompt" --name task --plan                      # agent starts in plan mode
+pu spawn "prompt" --name check --role reviewer             # limited to what the role allows (`pu role list`)
 ```
 
 ### Check status

@@ -57,6 +57,8 @@ To share `.pu/config.yaml` with your team and your other machines, commit it and
 !.pu/config.yaml
 ```
 
+Add `!.pu/roles/` to share the project's [roles](roles.md). Each person approves them on their own machine.
+
 Agent settings (`agents:`: commands, launch args, modes) are personal, so PurePoint saves them in `.pu/config.local.yaml`, and an agent there replaces the one of the same name in `config.yaml`. If you had agent settings in a `config.yaml` that git doesn't track, PurePoint moves them to `config.local.yaml` the first time it opens the project. An `agents:` section in a tracked file stays there and applies to everyone.
 
 ## Setting up new worktrees

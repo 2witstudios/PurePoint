@@ -489,6 +489,19 @@ pu prompt delete <name> [--scope local|global] [--json]
 project's locals under its name. `--scope global` on `create`/`delete` needs
 no project; `show` resolves global definitions from any directory.
 
+## role
+
+Limit what an agent may do. See [Roles](roles.md).
+
+```sh
+pu role list                # built in, the project's and this machine's
+pu role show reviewer       # what it allows
+pu role approve fixer       # allow it as its file is now; shows what changed
+pu spawn "review PR 42" --role reviewer
+```
+
+Each change to a role's file has to be approved again. Only you can do that: `approve` is refused from an agent, another machine, and a terminal inside PurePoint.
+
 ## agent
 
 Manage saved agent definitions.
@@ -496,7 +509,7 @@ Manage saved agent definitions.
 ```sh
 pu agent list [--project <root>] [--json]
 pu agent show <name> [--project <root>] [--json]
-pu agent create <name> [--agent-type <type>] [--template <name>] [--inline-prompt <text>] [--command <cmd>] [--tags <csv>] [--scope local|global] [--json]
+pu agent create <name> [--agent-type <type>] [--template <name>] [--inline-prompt <text>] [--command <cmd>] [--role <name>] [--tags <csv>] [--scope local|global] [--json]
 pu agent delete <name> [--scope local|global] [--json]
 ```
 
