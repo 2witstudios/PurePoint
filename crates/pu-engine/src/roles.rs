@@ -6,6 +6,8 @@
 //! without a row has everything; one whose manifest entry names a role and
 //! that has no row is not opened, as nobody knows any more what it was given.
 
+mod confine;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -18,6 +20,8 @@ use crate::callers::Refusal;
 use crate::engine::Engine;
 use crate::engine_state::{EngineState, StateError, now_ms};
 use crate::principal::{AgentCaller, Launcher, Principal};
+
+pub(crate) use confine::{gate, git_env};
 
 /// The error code of what an agent's role doesn't allow.
 pub const ROLE_REFUSED: &str = "ROLE_REFUSED";

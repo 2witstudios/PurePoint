@@ -786,6 +786,16 @@ enum HooksFolder {
     Custom(PathBuf),
 }
 
+/// The hooks folder in the repository of `folder` itself, whatever its
+/// settings name instead: a checkout can't write there.
+pub(crate) async fn own_hooks(folder: &Path) -> String {
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    match run_git(&args, folder).await {
+        Ok(common) => Path::new(&common).join("hooks").display().to_string(),
+        Err(_) => "/dev/null".into(),
+    }
+}
+
 async fn hooks_folder(worktree: &Path, project_root: &Path) -> std::io::Result<HooksFolder> {
     let common = run_git(
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],

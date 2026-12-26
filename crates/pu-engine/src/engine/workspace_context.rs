@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pu_core::conversation::DriverKind;
+use pu_core::roles::Access;
 
 use super::Engine;
 
@@ -19,6 +20,7 @@ pub(crate) struct WorkspaceContext {
     /// The agent's running process was given PurePoint's tools. Shared by
     /// clones: the note is also written when the agent is renamed.
     tools: Arc<AtomicBool>,
+    access: Arc<Access>,
 }
 
 impl Engine {
@@ -40,11 +42,45 @@ impl Engine {
             simulator: !self.is_machine_home(project) && self.sims.available(),
             machine_home: self.is_machine_home(project),
             tools: Arc::default(),
+            access: self.roles().of(id, None).unwrap_or_default(),
         }
     }
 }
 
 impl WorkspaceContext {
+    /// For an agent whose role isn't kept yet.
+    pub(super) fn with_access(mut self, access: Arc<Access>) -> Self {
+        self.access = access;
+        self
+    }
+
+    /// What its role keeps it from, so that it needn't find out by trying.
+    fn role(&self) -> String {
+        let Some(role) = self.access.name() else {
+            return String::new();
+        };
+        let list = |items: Vec<String>| match items.is_empty() {
+            true => "none".to_owned(),
+            false => items.join(", "),
+        };
+        let permissions = self.access.permissions.iter().map(|p| format!("`{p}`"));
+        let mut note = format!(
+            "- Your role is `{role}`. In PurePoint you have only these permissions: {}. What you may not do is refused: don't look for a way around it, ask whoever started you.\n",
+            list(permissions.collect()),
+        );
+        if self.access.is_confined() {
+            for confine in &self.access.confines {
+                let commands = confine.commands.iter().map(ToString::to_string).collect();
+                note.push_str(&format!(
+                    "- Your shell runs only commands that begin with these, without variables, substitution or writing to files: {}. Read and search files with your own tools.\n",
+                    list(commands),
+                ));
+            }
+            note.push_str("- The project's own instructions, skills and settings are not loaded for you. Before you start, read `CLAUDE.md` or `AGENTS.md` in your folder, if there is one.\n");
+        }
+        note
+    }
+
     pub(crate) fn path(&self) -> PathBuf {
         pu_core::paths::pu_dir(Path::new(&self.project))
             .join("agent-context")
@@ -113,6 +149,11 @@ impl WorkspaceContext {
                 - Avoid targeting your own ID with lifecycle commands. Read this note at the path in `PU_AGENT_CONTEXT`.\n",
                 self.id,
             ));
+        }
+        note.push_str(&self.role());
+        if self.access.is_confined() {
+            // The rest is done with commands.
+            return note;
         }
         if self.browser {
             note.push_str("- Browser (its sign-ins are shared by every project on this machine; your tabs are your project's): `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes. A login page is the person's to complete: show it to them and ask them to click Sign In… in its pane, on the machine this project runs on.\n");
@@ -331,6 +372,7 @@ mod tests {
             simulator: true,
             machine_home: false,
             tools: Arc::default(),
+            access: Arc::default(),
         };
         let second = WorkspaceContext {
             id: "ag-second".into(),
@@ -341,6 +383,7 @@ mod tests {
             simulator: false,
             machine_home: false,
             tools: Arc::default(),
+            access: Arc::default(),
             ..first.clone()
         };
         let (note, guard) = tokio::join!(first.write(), second.write());
@@ -438,6 +481,7 @@ mod tests {
             simulator: true,
             machine_home: false,
             tools: Arc::default(),
+            access: Arc::default(),
         };
         let note = context.write().await.unwrap();
         assert!(note.contains(pu_core::guidance::WORKSPACE));
@@ -476,6 +520,7 @@ mod tests {
             simulator: false,
             machine_home: true,
             tools: Arc::default(),
+            access: Arc::default(),
         };
         assert!(!context.write().await.unwrap().contains("agent_list"));
         context.set_tools(true);
@@ -494,5 +539,24 @@ mod tests {
         assert_eq!(terminal_prompt("codex", "/usr/bin/codex", "go"), "go");
         assert_eq!(terminal_prompt("terminal", "zsh", "ls"), "ls");
         assert_eq!(terminal_prompt("opencode", "opencode", ""), "");
+    }
+
+    #[test]
+    fn given_a_role_should_say_what_it_allows_and_where_the_projects_instructions_are() {
+        let engine = Engine::new();
+        let note = |yaml: Option<&str>| {
+            let role = yaml.map(|yaml| pu_core::roles::Role::parse(yaml).unwrap());
+            let access =
+                role.map_or_else(Access::full, |role| role.within("tester", &Access::full()));
+            let context = engine.workspace_context("/p", "ag-1", "River", None, "/p");
+            context.with_access(Arc::new(access)).render()
+        };
+        assert!(!note(None).contains("Your role"));
+        let limited = note(Some("permissions: [read, message]"));
+        assert!(limited.contains("Your role is `tester`") && limited.contains("`read`, `message`"));
+        assert!(!limited.contains("CLAUDE.md"));
+        let confined = note(Some("permissions: [read]\ncommands: [git status]"));
+        assert!(confined.contains("`git status`") && confined.contains("read `CLAUDE.md`"));
+        assert!(!confined.contains("`pu browser"));
     }
 }

@@ -371,6 +371,10 @@ impl Engine {
         crate::build_cache::apply_cargo_target_env(&mut env, worktree_id.map(|_| Path::new(cwd)));
         crate::signals::strip_inherited(&mut env);
         driver_env(kind, &mut env);
+        if access.is_confined() {
+            let hooks = crate::git::own_hooks(Path::new(cwd)).await;
+            crate::roles::git_env(&mut env, &hooks);
+        }
         Ok(Launch {
             // Whoever reopens it, a chat launched for another computer keeps
             // disclaiming: its origin is on its entry.

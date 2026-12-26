@@ -380,15 +380,32 @@ impl Access {
         )
     }
 
-    /// Whether it has `tool` of the person's own server `server`.
+    /// Whether it is confined, and still has tools of the person's own.
+    pub fn names_tools(&self) -> bool {
+        self.is_confined()
+            && self
+                .confines
+                .iter()
+                .all(|confine| !confine.tools.is_empty())
+    }
+
+    /// Whether it has `tool` of the person's own server `server`, as a
+    /// harness writes the name: with `_` for what a tool's name can't have.
     pub fn has_tool(&self, server: &str, tool: &str) -> bool {
+        let is = |listed: &str, name: &str| {
+            let plain = |c: char| match c {
+                c if c.is_ascii_alphanumeric() || c == '-' => c,
+                _ => '_',
+            };
+            listed.chars().map(plain).eq(name.chars().map(plain))
+        };
         self.confines.iter().all(|confine| {
             confine
                 .tools
                 .iter()
                 .any(|listed| match listed.split_once('/') {
-                    None => listed == server,
-                    Some((on, name)) => on == server && name == tool,
+                    None => is(listed, server),
+                    Some((on, name)) => is(on, server) && is(name, tool),
                 })
         })
     }

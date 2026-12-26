@@ -3698,6 +3698,8 @@ impl ChatSession {
                     .or_else(|| snapshot.session.current_mode.clone()),
             )
         };
+        // A confined chat has no other mode than the one it opens in.
+        let mode = mode.filter(|_| !self.launch.access.is_confined());
         let background = matches!(start, Start::Early | Start::Restore(_));
         // A chat that asked must be asking again before it is sent anything,
         // or not open.
@@ -3823,6 +3825,9 @@ impl ChatSession {
                 approval_extension,
                 ephemeral: false,
                 mcp_servers,
+                tool_gate: self.launch.access.is_confined().then(|| {
+                    crate::roles::gate(Arc::clone(&self.launch.access), Path::new(&self.launch.cwd))
+                }),
             },
         );
         let mut args = self.launch.args.clone();
@@ -3921,6 +3926,7 @@ impl ChatSession {
             let mut capabilities = inner.conversation.snapshot().capabilities;
             capabilities.steer = driver.capabilities().steer;
             capabilities.native_follow_up = driver.capabilities().native_follow_up;
+            capabilities.set_mode = driver.capabilities().set_mode;
             effects.push(Effect::event(Event::Capabilities { capabilities }));
         }
         if restoring {

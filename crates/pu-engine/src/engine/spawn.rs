@@ -1142,13 +1142,15 @@ impl Engine {
             agent_type.as_str()
         };
         let mut env = self.pty_env(launch_type).await;
-        let context = self.workspace_context(
-            &project_root,
-            &agent_id,
-            &agent_name,
-            worktree_id.as_deref(),
-            &cwd,
-        );
+        let context = self
+            .workspace_context(
+                &project_root,
+                &agent_id,
+                &agent_name,
+                worktree_id.as_deref(),
+                &cwd,
+            )
+            .with_access(Arc::clone(&access));
         context.set_env(&mut env);
         if let Some(run) = &run {
             run.set_env(&mut env);
