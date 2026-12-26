@@ -55,7 +55,7 @@ async fn own_agent(socket: &Path) -> Option<CallingAgent> {
     let daemon = pu_tools::Daemon::new(socket, None).within(KNOWN_WITHIN);
     match daemon.ask(&Request::WhoAmI).await {
         Ok(Response::Caller { agent }) => agent,
-        Ok(_) => None,
+        Ok(_) | Err(pu_tools::Error::DaemonNotRunning) => None,
         Err(error) => {
             // Its calls are refused with the reason, if there is one.
             eprintln!("pu mcp: could not tell which agent this is for: {error}");

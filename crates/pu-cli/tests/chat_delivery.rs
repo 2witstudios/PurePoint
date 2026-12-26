@@ -110,8 +110,10 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     let root = temp.path().canonical().unwrap();
     let socket = root.join("test.sock");
     let registry = pu_core::paths::project_registry_path(&socket);
-    let server =
-        IpcServer::bind(&socket, Engine::with_project_registry(registry).unwrap()).unwrap();
+    let engine = Engine::with_project_registry(registry).unwrap();
+    // Its agents have runs, which is how it knows them.
+    engine.init_engine_state(&root.join("state")).await.unwrap();
+    let server = IpcServer::bind(&socket, engine).unwrap();
     let server = tokio::spawn(async move { server.run().await.unwrap() });
     assert_eq!(cli(&socket, &root, &["init"]).await.0, 0);
     let script = root.join("agent.sh");
