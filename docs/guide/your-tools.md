@@ -47,7 +47,7 @@ A tool's own tools are named `<name>__<tool>`, such as `linear__search_issues`. 
 - **Time limit.** A call stops after 5 minutes unless you say otherwise, up to an hour.
 - **Each chat gets its own copy** (`--per-chat`) is for a server that remembers what a chat did, such as a browser. Otherwise one copy serves every chat. It starts when it is first needed and stops when it has been idle for a while.
 - **[Roles](roles.md).** A role with `commands` has none of your tools unless its `tools` names them. A role without has them all.
-- **A sandboxed Codex chat** can't use them, for the reason it [can't act with PurePoint's own](mcp.md#in-purepoints-chats).
+- **A sandboxed Codex chat** has them too. They work outside its sandbox. Codex asks you before it uses one, unless the tool says that it only reads, or that it deletes nothing and stays on this computer.
 
 ## Manage them
 
