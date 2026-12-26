@@ -1,0 +1,27 @@
+description: Reads code and comments on pull requests. Can't edit files, push, or start agents.
+permissions: [read, message]
+commands:
+  - git status
+  # `--output` writes a file.
+  - { run: git diff, without: ["--ou"] }
+  - { run: git log, without: ["--ou"] }
+  - { run: git show, without: ["--ou"] }
+  - git blame
+  - git merge-base
+  - git rev-parse
+  - git ls-files
+  - gh pr view
+  - gh pr list
+  - gh pr diff
+  - gh pr checks
+  - gh pr comment
+  - gh issue view
+  - gh issue list
+  - gh run view
+  - ls
+  - cat
+  - head
+  - tail
+  - wc
+  - grep
+  - pwd

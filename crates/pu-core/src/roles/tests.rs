@@ -1,0 +1,197 @@
+use super::*;
+
+fn role(content: &str) -> Role {
+    Role::parse(content).unwrap()
+}
+
+fn reviewer() -> Access {
+    role(builtin::content(REVIEWER).unwrap()).within(REVIEWER, &Access::full())
+}
+
+fn runs(access: &Access, line: &str) -> bool {
+    access.runs(line).is_ok()
+}
+
+#[test]
+fn given_the_built_in_roles_should_be_everything_and_only_looking() {
+    let full = role(builtin::content(FULL).unwrap());
+    assert_eq!(full.within(FULL, &Access::full()), Access::full());
+
+    let reviewer = reviewer();
+    assert_eq!(
+        reviewer.permissions,
+        BTreeSet::from([Permission::Read, Permission::Message])
+    );
+    for line in [
+        "git status && git diff main...HEAD -- src",
+        "gh pr comment 7 --body 'Two things: a && b > c'",
+        "cd crates && git log --oneline -5 | head -3",
+        "cat README.md 2>/dev/null",
+    ] {
+        assert_eq!(reviewer.runs(line), Ok(()), "{line}");
+    }
+    for line in [
+        "git push",
+        "git -c alias.status=push status",
+        "git diff --output=x",
+        "git log -p --output x",
+        "git diff; git push",
+        "gh pr merge 7",
+        "gh api -X POST repos",
+        "./git status",
+        "sh -c 'git status'",
+        "xargs git diff",
+        "touch x",
+    ] {
+        assert!(!runs(&reviewer, line), "{line}");
+    }
+    assert!(!reviewer.has_tool("linear", "list_issues"));
+    assert!(!reviewer.may_start(REVIEWER));
+}
+
+#[test]
+fn given_a_command_it_does_not_have_should_say_which_it_has() {
+    let why = reviewer().runs("gh pr merge 7").unwrap_err();
+    assert!(
+        why.contains("`reviewer`") && why.contains("`gh pr merge 7`"),
+        "{why}"
+    );
+    assert!(
+        why.contains("`gh pr view`") && !why.contains("`ls`"),
+        "{why}"
+    );
+}
+
+/// A role that can't be kept must not look as if it were.
+#[test]
+fn given_a_role_that_can_not_be_kept_should_refuse_it() {
+    for (content, why) in [
+        ("permissions: [read]\ntools: [linear]", "needs `commands`"),
+        (
+            "permissions: [read, terminal_input]\ncommands: []",
+            "`terminal_input`",
+        ),
+        ("permissions: [configure]\ncommands: [ls]", "`configure`"),
+        ("permissions: [admin]\ncommands: [ls]", "`admin`"),
+        (
+            "permissions: [read]\nmay_start: [reviewer]",
+            "needs the permission `start`",
+        ),
+        (
+            "permissions: [start]\nmay_start: [../x]",
+            "can't be a role's name",
+        ),
+        ("permissions: [fly]", "fly"),
+        ("permissions: [read]\ncomands: [ls]", "comands"),
+        ("commands: [ls]", "permissions"),
+        ("permissions: []\ncommands: ['']", "first words"),
+        (
+            "permissions: []\ncommands: ['git diff | cat']",
+            "first words",
+        ),
+        ("permissions: []\ncommands: ['A=b git']", "variable"),
+        (
+            "permissions: []\ncommands: [{run: ls, without: ['']}]",
+            "`without`",
+        ),
+        (
+            "permissions: []\ncommands: [{run: ls, wihtout: ['-l']}]",
+            "commands",
+        ),
+        ("permissions: []\ncommands: []\ntools: [a/b/c]", "a/b/c"),
+        ("", "permissions"),
+    ] {
+        let error = Role::parse(content).unwrap_err();
+        assert!(error.contains(why), "{content}: {error}");
+    }
+}
+
+#[test]
+fn given_a_child_should_have_only_what_both_it_and_its_parent_have() {
+    let lead = role(
+        "permissions: [read, message, start, control]
+commands: [git status, git push]
+tools: [linear, github/list]
+may_start: [reviewer, tester]",
+    )
+    .within("lead", &Access::full());
+    assert!(lead.may_start("tester") && !lead.may_start("lead"));
+
+    // More than its parent has.
+    let tester = role(
+        "permissions: [read, start, delete]
+commands: [cargo test, git status]
+tools: [linear/create, github]
+may_start: [tester, other]",
+    )
+    .within("tester", &lead);
+    assert_eq!(
+        tester.permissions,
+        BTreeSet::from([Permission::Read, Permission::Start])
+    );
+    assert!(runs(&tester, "git status"));
+    assert!(!runs(&tester, "git push") && !runs(&tester, "cargo test"));
+    assert!(tester.has_tool("linear", "create") && tester.has_tool("github", "list"));
+    assert!(!tester.has_tool("linear", "delete") && !tester.has_tool("github", "push"));
+    assert!(tester.may_start("tester") && !tester.may_start("other"));
+
+    // A third, called Full, has what is left.
+    let full = role(builtin::content(FULL).unwrap()).within(FULL, &tester);
+    assert_eq!(full.permissions, tester.permissions);
+    assert_eq!(full.confines, tester.confines);
+    assert_eq!(full.may_start, tester.may_start);
+    assert!(!full.is_full());
+}
+
+#[test]
+fn given_a_copy_made_by_another_should_have_only_what_both_have() {
+    let copy = Access::full().within(&reviewer());
+    assert_eq!(copy.role, FULL);
+    assert!(copy.is_confined() && !copy.allows(Permission::Start));
+    assert_eq!(reviewer().within(&Access::full()), reviewer());
+}
+
+#[test]
+fn given_an_access_should_read_back_as_it_was_written() {
+    for access in [Access::full(), reviewer()] {
+        let text = serde_json::to_string(&access).unwrap();
+        assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), access);
+    }
+}
+
+fn save(dir: &Path, name: &str, content: &str) {
+    let dir = dir.join("roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.yaml")), content).unwrap();
+}
+
+#[test]
+fn given_roles_in_several_places_should_find_the_nearest_and_never_replace_a_built_in_one() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    paths::set_home_override(Some(home.path().to_path_buf()));
+    let (machine, here) = (
+        paths::global_pu_dir().unwrap(),
+        paths::pu_dir(project.path()),
+    );
+    save(&machine, "tester", "machine");
+    save(&machine, "writer", "machine");
+    save(&here, "tester", "project");
+    save(&here, "reviewer", "permissions: [admin]");
+    save(&here, "Not-One", "x");
+
+    let place = |root, name| find(root, name).unwrap().map(|found| found.place);
+    let root = Some(project.path());
+    assert_eq!(place(root, "tester"), Some(RolePlace::Project));
+    assert_eq!(place(None, "tester"), Some(RolePlace::Machine));
+    assert_eq!(place(root, "reviewer"), Some(RolePlace::BuiltIn));
+    assert_eq!(place(root, "nobody"), None);
+    assert!(find(root, "../roles/tester").is_err());
+    let names: Vec<_> = list(root).into_iter().map(|found| found.name).collect();
+    assert_eq!(names, ["full", "reviewer", "tester", "writer"]);
+
+    // Too long to be one: the machine's does not take its place.
+    save(&here, "writer", &"#".repeat(LONGEST as usize + 1));
+    assert!(find(root, "writer").is_err());
+    paths::set_home_override(None);
+}
