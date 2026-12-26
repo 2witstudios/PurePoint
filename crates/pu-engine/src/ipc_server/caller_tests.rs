@@ -403,6 +403,48 @@ async fn given_an_agent_that_starts_one_should_record_whose_it_is() {
     }
 }
 
+/// Git runs the project's own hooks, and those may run `pu`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_hook_of_a_git_the_daemon_runs_should_be_whoever_asked() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let daemon = Daemon::start().await;
+    daemon.run_here();
+    let root = Path::new(&daemon.project_root);
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "x"],
+    ] {
+        let mut git = crate::test_isolation::git();
+        git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+        assert!(git.args(args).current_dir(root).status().unwrap().success());
+    }
+    let hook = root.join(".git/hooks/post-checkout");
+    let said = daemon.dir.path().join("said");
+    let ask = "use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]); \
+               print $s qq({\"type\":\"who_am_i\"}\\n); print scalar <$s>";
+    let socket = daemon.dir.path().join("d.sock");
+    let script = format!(
+        "#!/bin/sh\nperl -e '{ask}' '{}' > '{}'\n",
+        socket.display(),
+        said.display()
+    );
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let create = serde_json::json!({
+        "type": "create_worktree", "project_root": daemon.project_root, "name": "a",
+    });
+    let answer = daemon.ask(&serde_json::from_value(create).unwrap()).await;
+    assert!(
+        matches!(answer, Response::CreateWorktreeResult { .. }),
+        "{answer:?}"
+    );
+    let said = std::fs::read_to_string(said).unwrap();
+    let agent = me(serde_json::from_str(&said).unwrap()).unwrap();
+    assert_eq!(agent.agent_id, "ag-1");
+}
+
 /// The other machine knows only this one: what the agent did there is
 /// recorded here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
