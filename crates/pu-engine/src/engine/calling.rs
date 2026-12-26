@@ -39,6 +39,10 @@ impl Engine {
         machine: Option<&str>,
     ) -> Option<Entry> {
         let caller = principal.agent()?;
+        // `pu mcp` starting: it does nothing yet.
+        if matches!(request, Some(Request::WhoAmI)) {
+            return None;
+        }
         let asked = match request {
             None => Asked::unreadable(),
             // Another machine's projects mean nothing here.

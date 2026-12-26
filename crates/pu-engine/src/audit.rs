@@ -156,6 +156,8 @@ impl AgentsAudit {
             audit: Arc::clone(self),
             run: caller.map_or_else(|| "-".into(), |caller| caller.run_id.clone()),
             who: who(caller),
+            via: via(caller),
+            call: call(caller),
             asked,
             started: Instant::now(),
             written: false,
@@ -183,18 +185,15 @@ impl AgentsAudit {
                     opened: Instant::now(),
                     lines: 0,
                     read: HashSet::new(),
-                    // Not the call: what is left out can be from others.
-                    who: entry
-                        .who
-                        .split(" via=")
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    who: entry.who.clone(),
                     left_out: HashMap::new(),
                 })
             }
         };
-        if *reads && window.read.contains(&format!("{op} {target} {outcome}")) {
+        let Entry { who, via, call, .. } = entry;
+        // Another tool that asks the same is another line, another call isn't.
+        let read = reads.then(|| format!("{via} {op} {target} {outcome}"));
+        if read.as_ref().is_some_and(|read| window.read.contains(read)) {
             return;
         }
         if window.lines == LINES {
@@ -206,10 +205,8 @@ impl AgentsAudit {
             return;
         }
         window.lines += 1;
-        if *reads {
-            window.read.insert(format!("{op} {target} {outcome}"));
-        }
-        let mut line = format!("{} op={op}{target}", entry.who);
+        window.read.extend(read);
+        let mut line = format!("{who}{via}{call} op={op}{target}");
         if let Some(made) = made {
             let _ = write!(line, " made={}", field(made));
         }
@@ -276,7 +273,7 @@ impl Window {
     }
 }
 
-/// `by=… run=… role=… from=… via=…`, and the tool call if it was one.
+/// `by=… run=… role=… from=…`.
 fn who(caller: Option<&AgentCaller>) -> String {
     let Some(caller) = caller else {
         return "by=-".into();
@@ -286,25 +283,29 @@ fn who(caller: Option<&AgentCaller>) -> String {
     let person = from.is_none_or(|first| first.starts_with("ag-"));
     let above = caller.started_by.iter().map(String::as_str);
     let above: Vec<_> = above.chain(person.then_some("person")).collect();
-    let mut who = format!(
+    format!(
         "by={} run={} role=full from={}",
         field(&caller.agent_id),
         field(&caller.run_id),
         field(&above.join(",")),
-    );
-    match &caller.call {
-        None => who.push_str(" via=cli"),
-        Some(call) => {
-            let id = call.id.as_deref().unwrap_or_default();
-            let _ = write!(
-                who,
-                " via=tool tool={} call={}",
-                short(&call.tool),
-                short(id)
-            );
-        }
+    )
+}
+
+/// ` via=…`, and the tool if it was one.
+fn via(caller: Option<&AgentCaller>) -> String {
+    match caller.map(|caller| &caller.call) {
+        None => String::new(),
+        Some(None) => " via=cli".into(),
+        Some(Some(call)) => format!(" via=tool tool={}", short(&call.tool)),
     }
-    who
+}
+
+/// ` call=…`, the harness's ID of a tool call.
+fn call(caller: Option<&AgentCaller>) -> String {
+    let call = caller.and_then(|caller| caller.call.as_ref());
+    call.map_or_else(String::new, |call| {
+        format!(" call={}", short(call.id.as_deref().unwrap_or_default()))
+    })
 }
 
 /// A field whose text the caller chose.
@@ -396,6 +397,8 @@ pub(crate) struct Entry {
     audit: Arc<AgentsAudit>,
     run: String,
     who: String,
+    via: String,
+    call: String,
     asked: Asked,
     started: Instant,
     written: bool,

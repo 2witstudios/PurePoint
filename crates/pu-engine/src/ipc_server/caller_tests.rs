@@ -202,6 +202,8 @@ async fn given_a_process_of_an_agents_run_should_be_it_whatever_it_says() {
     let mut client = daemon.dial().await;
     client.say(&from_shell_of("r-of-another")).await;
     assert_eq!(me(client.ask(&Request::WhoAmI).await).unwrap(), agent);
+    // To be told who it is, is to do nothing.
+    assert_eq!(daemon.operations().await, [""; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

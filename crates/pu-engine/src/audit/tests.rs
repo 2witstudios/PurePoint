@@ -104,7 +104,7 @@ async fn given_a_new_agent_should_name_it() {
 async fn given_an_agent_another_machine_started_should_not_say_the_person_here_did() {
     let mut started_there = caller();
     started_there.started_by = vec!["ag-1".into(), "m-mini".into()];
-    assert!(who(Some(&started_there)).contains(" from=ag-1,m-mini "));
+    assert!(who(Some(&started_there)).ends_with(" from=ag-1,m-mini"));
 }
 
 #[tokio::test]
@@ -137,6 +137,31 @@ async fn given_the_same_look_again_should_write_it_once_and_every_act_each_time(
     let ops: Vec<_> = written(&audit, &dir).await;
     let count = |op: &str| ops.iter().filter(|entry| get(entry, "op") == op).count();
     assert_eq!((count("status"), count("kill")), (2, 5));
+}
+
+#[tokio::test]
+async fn given_the_same_look_by_a_tool_and_by_pu_should_write_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    let by_tool = |id: &str| {
+        let mut caller = caller();
+        caller.call = Some(ToolCall {
+            tool: "agent_list".into(),
+            id: Some(id.into()),
+        });
+        caller
+    };
+    for caller in [by_tool("toolu_1"), by_tool("toolu_2"), caller()] {
+        audit
+            .asked(Some(&caller), status())
+            .answered_with(&Response::Ok);
+    }
+    let lines = written(&audit, &dir).await;
+    let how: Vec<_> = lines
+        .iter()
+        .map(|entry| (get(entry, "via"), get(entry, "call")))
+        .collect();
+    assert_eq!(how, [("tool", "toolu_1"), ("cli", "")]);
 }
 
 /// A run in a loop costs a bounded number of lines, and is told how much it
