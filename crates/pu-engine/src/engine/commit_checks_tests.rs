@@ -369,8 +369,6 @@ async fn given_a_confined_chats_check_should_take_no_hooks_of_the_branch() {
             .unwrap();
         String::from_utf8(asked.stdout).unwrap().trim().to_owned()
     };
-    let own = project.root.join(".git").join("hooks");
-    let is_own = |hooks: &str| pu_core::canon::same_path(Path::new(hooks), &own);
     assert_eq!(asks("permissions: [read]").await, ".husky");
     let hooks = asks("permissions: [read]\ncommands: [git status]").await;
     let own = project.root.join(".git").join("hooks");

@@ -253,7 +253,7 @@ struct AgentChatRoleBadge: View {
         Text(role).font(.system(size: 11)).foregroundStyle(AgentChatTheme.textSecondary)
             .lineLimit(1).fixedSize()
             .padding(.horizontal, 6).padding(.vertical, 1)
-            .overlay(Capsule().strokeBorder(AgentChatTheme.border))
+            .outline(AgentChatTheme.border, in: .capsule)
             .help(Roles.enforcement(role))
             .accessibilityLabel("Role: \(role)")
     }

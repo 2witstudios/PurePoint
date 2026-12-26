@@ -139,7 +139,7 @@ private struct RoleReviewView: View {
         }
         .frame(height: min(CGFloat(max(lines.count, 3)) * Self.lineHeight, 200) + 12)
         .background(Color(nsColor: .textBackgroundColor), in: .rect(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
+        .outline(Color(nsColor: .separatorColor), in: .rect(cornerRadius: 6))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isChange ? "What changed" : "The role")
     }
