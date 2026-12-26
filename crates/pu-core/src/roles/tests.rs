@@ -172,18 +172,15 @@ may_start: [tester, other]",
     assert!(!tester.has_tool("linear", "delete") && !tester.has_tool("github", "push"));
     assert!(tester.may_start("tester") && !tester.may_start("other"));
 
-    // A third, called Full, has what is left.
+    // All of what a limited one has is that and no more.
     let full = role(builtin::content(FULL).unwrap()).within(FULL, &tester);
-    assert_eq!(full.permissions, tester.permissions);
-    assert_eq!(full.confines, tester.confines);
-    assert_eq!(full.may_start, tester.may_start);
-    assert!(!full.is_full());
+    assert_eq!(full, tester);
 }
 
 #[test]
 fn given_a_copy_made_by_another_should_have_only_what_both_have() {
     let copy = Access::full().within(&reviewer());
-    assert_eq!(copy.role, FULL);
+    assert_eq!(copy, reviewer());
     assert!(copy.is_confined() && !copy.allows(Permission::Start));
     assert_eq!(reviewer().within(&Access::full()), reviewer());
 }
@@ -193,6 +190,8 @@ fn given_an_access_should_read_back_as_it_was_written() {
     for access in [Access::full(), reviewer()] {
         let text = serde_json::to_string(&access).unwrap();
         assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), access);
+        let odd = text.replacen(&access.role, "x\\nby=ag-9", 1);
+        assert!(serde_json::from_str::<Access>(&odd).is_err());
     }
 }
 

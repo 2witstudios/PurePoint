@@ -198,12 +198,14 @@ impl Role {
     /// The access of an agent in this role, called `name`, that `parent`
     /// starts.
     pub fn within(&self, name: &str, parent: &Access) -> Access {
+        if name == FULL {
+            return parent.clone();
+        }
         let own = match &self.may_start {
             Some(roles) => roles.clone(),
             None => BTreeSet::from([name.to_owned()]),
         };
         let may_start = match &parent.may_start {
-            _ if name == FULL => parent.may_start.clone(),
             None => Some(own),
             Some(above) => Some(own.intersection(above).cloned().collect()),
         };
@@ -230,6 +232,13 @@ impl Role {
     }
 }
 
+/// Another computer says it, and it goes into files and texts here.
+fn role_name<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let name = String::deserialize(from)?;
+    check_name(&name).map_err(serde::de::Error::custom)?;
+    Ok(name)
+}
+
 /// Whether `name` can be a role's: it is a file's name too.
 pub fn check_name(name: &str) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_');
@@ -247,6 +256,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
 #[serde(deny_unknown_fields)]
 pub struct Access {
     /// The name of its role, for people and refusals.
+    #[serde(deserialize_with = "role_name")]
     pub role: String,
     pub permissions: BTreeSet<Permission>,
     /// `None`: any.
@@ -309,8 +319,11 @@ impl Access {
     }
 
     /// What both allow: for a copy of an agent that another one makes. It
-    /// keeps this one's role.
+    /// keeps this one's role, or has the other's if this one has everything.
     pub fn within(&self, other: &Self) -> Self {
+        if self.is_full() {
+            return other.clone();
+        }
         let mut access = self.clone();
         access.permissions.retain(|p| other.allows(*p));
         access.may_start = match (&self.may_start, &other.may_start) {

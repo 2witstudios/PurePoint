@@ -643,6 +643,7 @@ async fn given_an_agent_with_a_role_should_do_what_it_allows_and_record_what_it_
     daemon.recorded().await;
     let refused = format!("kill error:{ROLE_REFUSED}");
     assert!(daemon.operations().await.contains(&refused));
+    assert_eq!(daemon.audit().await[0].fields["role"], "tester");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
