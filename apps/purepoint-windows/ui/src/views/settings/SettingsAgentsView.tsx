@@ -370,6 +370,16 @@ export function SettingsAgentsView({ app, config }: { app: AppState; config: Age
           Show whether Claude Code, Codex, OpenCode and Pi agents are working, idle or waiting on
           you. Works with any version of those tools. Applies to new and resumed sessions.
         </SettingsCaption>
+        <SettingsToggle
+          label="PurePoint tools in chats"
+          checked={state.agentTools}
+          disabled={globalDisabled}
+          onChange={(enabled) => void config.updateAgentTools(enabled)}
+        />
+        <SettingsCaption>
+          Give agents tools to start, message, wait for and read other agents. Your own MCP servers
+          stay as they are. Applies the next time a chat's agent starts.
+        </SettingsCaption>
         {state.globalError !== null && (
           <div className="settings-error-row">
             <span className="settings-error">{state.globalError}</span>

@@ -316,6 +316,8 @@ export const decodeAgentStatusReport: Decoder<AgentStatusReport> = (v, p) => {
   if (o.mode === 'chat') report.mode = 'chat';
   const triggers = at(o, 'triggers', lenient(triggerSummary), p);
   if (triggers !== null) report.triggers = triggers;
+  const role = at(o, 'role', optional(string, undefined), p);
+  if (role !== undefined) report.role = role;
   return report;
 };
 
@@ -343,6 +345,7 @@ export const decodeAgentEntry: Decoder<AgentEntry> = (v, p) => {
     sessionId: at(o, 'sessionId', optional(string, undefined), p),
     suspendedAt,
     command: at(o, 'command', optional(string, undefined), p),
+    role: at(o, 'role', optional(string, undefined), p),
   };
   for (const [key, value] of Object.entries(optionalFields)) {
     if (value !== undefined) Object.assign(entry, { [key]: value });
@@ -388,6 +391,7 @@ const templateInfo: Decoder<TemplateInfo> = (v, p) => {
 
 const agentDefInfo: Decoder<AgentDefInfo> = (v, p) => {
   const o = object(v, p);
+  const role = at(o, 'role', optional(string, undefined), p);
   return {
     name: at(o, 'name', string, p),
     agent_type: at(o, 'agent_type', string, p),
@@ -398,6 +402,7 @@ const agentDefInfo: Decoder<AgentDefInfo> = (v, p) => {
     available_in_command_dialog: at(o, 'available_in_command_dialog', optional(boolean, false), p),
     icon: at(o, 'icon', optional(string, null), p),
     command: at(o, 'command', optional(string, null), p),
+    ...(role === undefined ? {} : { role }),
   };
 };
 
@@ -608,6 +613,9 @@ const statusPayload = (o: Record<string, unknown>) => ({
  * the app's state reads the message; passed through where only its type matters here.
  */
 const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
+  // Only `pu` asks for these two.
+  caller: passthrough(),
+  audit: passthrough(),
   inventory: passthrough(),
   machine_stats: passthrough(),
   agent_resolved: passthrough(),
@@ -695,6 +703,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   browser_tabs: passthrough(),
   browser_snapshot: passthrough(),
   browser_screenshot: passthrough(),
+  pictures: passthrough(),
   browser_console: passthrough(),
   browser_eval_result: passthrough(),
   browser_attached: passthrough(),
@@ -745,6 +754,14 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     agent_defs: at(o, 'agent_defs', array(agentDefInfo), '$'),
   }),
   agent_def_detail: passthrough(),
+  role_list: passthrough(),
+  own_tools: passthrough(),
+  own_tool: passthrough(),
+  own_tools_found: passthrough(),
+  own_tool_sign_in_at: passthrough(),
+  own_tool_catalog: passthrough(),
+  own_tool_progress: passthrough(),
+  own_tool_result: passthrough(),
   // Agent skills (the Agents & skills page's Skills section).
   skill_list: passthrough(),
   skill_detail: passthrough(),
@@ -766,6 +783,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   commit_checks: passthrough(),
   gate_result: passthrough(),
   diff_result: passthrough(),
+  worktree_changes: passthrough(),
   pulse_report: passthrough(),
   fs_list_result: passthrough(),
   fs_stat_result: (o) => ({

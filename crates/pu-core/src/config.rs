@@ -4,12 +4,21 @@ use crate::error::PuError;
 use crate::types::{AgentConfig, Config, LaunchArgs};
 use crate::{paths, private_fs};
 
+/// What the daemon gives the `pu mcp` of a chat, and nothing else, to prove
+/// whose it is ([`crate::protocol::Credential`]).
+pub const CREDENTIAL_ENV: &str = "PU_CREDENTIAL";
+/// Every process of a run inherits its run ID (C14).
+pub const RUN_ID_ENV: &str = "PU_RUN_ID";
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalAgentSettings {
     /// Observe agent status (working/idle/question) through the native adapters.
     #[serde(default = "crate::serde_defaults::default_true")]
     pub agent_status_tracking: bool,
+    /// Give every chat PurePoint's own tools, over MCP.
+    #[serde(default = "crate::serde_defaults::default_true")]
+    pub agent_tools: bool,
     /// Per-agent command for every project on this machine, used when a
     /// project's `.pu/config.yaml` leaves `command` unset. An agent type that
     /// is not built in is an agent the user added.
@@ -173,6 +182,7 @@ impl Default for GlobalAgentSettings {
     fn default() -> Self {
         Self {
             agent_status_tracking: true,
+            agent_tools: true,
             commands: indexmap::IndexMap::new(),
             launch_args: indexmap::IndexMap::new(),
             macos_responsibility: MacosResponsibility::default(),
@@ -191,6 +201,7 @@ impl Default for GlobalAgentSettings {
 #[derive(Debug, Default)]
 pub struct GlobalAgentSettingsUpdate {
     pub agent_status_tracking: Option<bool>,
+    pub agent_tools: Option<bool>,
     /// Machine-level command per agent type; a blank string removes it.
     pub commands: indexmap::IndexMap<String, String>,
     /// Machine-level launch args string per agent type; a blank string removes it.
@@ -256,6 +267,9 @@ pub fn save_global_agent_settings(
     let mut settings = load_global_agent_settings()?;
     if let Some(enabled) = update.agent_status_tracking {
         settings.agent_status_tracking = enabled;
+    }
+    if let Some(enabled) = update.agent_tools {
+        settings.agent_tools = enabled;
     }
     for (agent, command) in update.commands {
         match non_blank(&command) {
@@ -605,6 +619,20 @@ mod tests {
         .unwrap();
         assert!(!settings.agent_status_tracking);
         assert!(!load_global_agent_settings().unwrap().agent_status_tracking);
+    }
+
+    #[test]
+    fn agent_tools_default_on_and_update_alone() {
+        let _home = TestHome::new();
+        assert!(load_global_agent_settings().unwrap().agent_tools);
+        save_global_agent_settings(GlobalAgentSettingsUpdate {
+            agent_tools: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        let settings = load_global_agent_settings().unwrap();
+        assert!(!settings.agent_tools);
+        assert!(settings.agent_status_tracking);
     }
 
     #[test]

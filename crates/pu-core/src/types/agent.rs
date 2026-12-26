@@ -175,6 +175,18 @@ pub struct AgentEntry {
     #[serde(default, skip_serializing_if = "LaunchedBy::is_local")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub launched_by: LaunchedBy,
+    /// Who is between this agent and the person: the agent that started it,
+    /// the one that started that, and so on, ending with the machine or phone
+    /// that asked, if one did. Empty when the person started it here.
+    /// Written once, whole, so it outlives any of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub started_by: Vec<String>,
+    /// The name of its role, when that keeps anything from it. What the role
+    /// lets it do is not here: the daemon settled that when it made the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
     /// A chat's triggers, in the order they run. Not in status reports,
     /// which carry `trigger_summary`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -303,6 +315,11 @@ impl<'de> Deserialize<'de> for AgentEntry {
             placement: Option<SpawnPlacement>,
             #[serde(default)]
             mode: AgentMode,
+            // Last, as an old manifest can hold an entry as a list.
+            #[serde(default)]
+            started_by: Vec<String>,
+            #[serde(default)]
+            role: Option<String>,
         }
         let raw = Raw::deserialize(deserializer)?;
         // Backward compat: old manifests have suspended_at set but no suspended field.
@@ -326,6 +343,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             command: raw.command,
             plan_mode: raw.plan_mode,
             launched_by: raw.launched_by,
+            started_by: raw.started_by,
+            role: raw.role,
             triggers: raw.triggers,
             trigger_revision: raw.trigger_revision,
             trigger_turn: raw.trigger_turn,
@@ -446,6 +465,8 @@ mod tests {
             has_chat_launch_args: false,
             placement: None,
             launched_by: Default::default(),
+            started_by: Vec::new(),
+            role: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         // Should use camelCase per manifest compat
@@ -526,6 +547,8 @@ mod tests {
             has_chat_launch_args: false,
             placement: None,
             launched_by: Default::default(),
+            started_by: Vec::new(),
+            role: None,
         };
 
         // when

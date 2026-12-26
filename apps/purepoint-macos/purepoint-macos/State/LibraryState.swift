@@ -9,6 +9,7 @@ final class LibraryState {
     let definitions: DefinitionsState
     let triggers: TriggerSettingsState
     let skills: SkillsState
+    let tools: ToolsState
 
     private(set) var selection: LibraryItemID?
     var query = ""
@@ -22,8 +23,14 @@ final class LibraryState {
     /// The section whose first item is selected once it has loaded.
     @ObservationIgnored private var selecting: LibraryKind?
 
-    init(definitions: DefinitionsState, triggers: TriggerSettingsState, skills: SkillsState) {
-        (self.definitions, self.triggers, self.skills) = (definitions, triggers, skills)
+    init(
+        definitions: DefinitionsState, triggers: TriggerSettingsState, skills: SkillsState, tools: ToolsState
+    ) {
+        (self.definitions, self.triggers, self.skills, self.tools) = (definitions, triggers, skills, tools)
+        tools.onChange = { [weak self] in
+            await self?.reconcile(.tools)
+            if self?.selection == nil { self?.selectDefault() }
+        }
     }
 
     // MARK: - Loading
@@ -39,6 +46,7 @@ final class LibraryState {
     func load(_ kind: LibraryKind, projectRoots: [String]) async {
         switch kind {
         case .skills: await skills.load(projectRoots: projectRoots)
+        case .tools: break  // Followed while the page is open.
         case .prompts: await definitions.loadTemplates(projectRoots: projectRoots)
         case .agents: await definitions.loadAgentDefs(projectRoots: projectRoots)
         case .swarms: await definitions.loadSwarmDefs(projectRoots: projectRoots)
@@ -60,7 +68,10 @@ final class LibraryState {
             selecting = nil
             if let first = rows(kind).first { select(first.id) }
         }
-        if let selection, selection.kind == kind { await drafts[selection]?.refresh() }
+        if let selection, selection.kind == kind, let draft = drafts[selection] {
+            // A tool's computer may be away for long, and the lists of the others don't wait for it.
+            if kind == .tools { Task { await draft.refresh() } } else { await draft.refresh() }
+        }
     }
 
     // MARK: - Selecting
@@ -126,6 +137,7 @@ final class LibraryState {
     private func listed(_ id: LibraryItemID) -> LibraryItem? {
         switch id {
         case .skill, .skillFile: nil
+        case .tool(let id): tools.tool(id).map(Self.item)
         case .prompt(let id): definitions.prompts.first { $0.id == id }.map(LibraryItem.prompt)
         case .agent(let id): definitions.agents.first { $0.id == id }.map(LibraryItem.agent)
         case .swarm(let id): definitions.swarms.first { $0.id == id }.map(LibraryItem.swarm)
@@ -133,11 +145,16 @@ final class LibraryState {
         }
     }
 
+    private static func item(_ tool: ListedTool) -> LibraryItem {
+        .tool(ToolDraft(tool.info.tool, on: tool.place.machineId))
+    }
+
     /// A section's items by name, with those only their unsaved edits keep.
     private func items(_ kind: LibraryKind) -> [LibraryItem] {
         let listed: [LibraryItem] =
             switch kind {
             case .skills: []
+            case .tools: tools.tools.map(Self.item)
             case .prompts: definitions.prompts.map(LibraryItem.prompt)
             case .agents: definitions.agents.map(LibraryItem.agent)
             case .swarms: definitions.swarms.map(LibraryItem.swarm)
@@ -198,6 +215,10 @@ final class LibraryState {
             return .init(
                 read: { try await definitions.stored(def).map(LibraryItem.swarm) }, write: write,
                 hostIdentity: hostIdentity)
+        case .tool(let draft):
+            return .init(
+                read: { [tools] in try await tools.stored(draft).map(LibraryItem.tool) }, write: write,
+                hostIdentity: hostIdentity)
         case .preset(let saved):
             return .init(
                 read: { try await triggers.stored(saved).map(LibraryItem.preset) }, write: write,
@@ -210,6 +231,7 @@ final class LibraryState {
         case .prompt(let prompt): try await definitions.save(prompt)
         case .agent(let def): try await definitions.save(def)
         case .swarm(let def): try await definitions.save(def)
+        case .tool(let draft): try await tools.save(draft)
         case .preset(let saved): try await triggers.save(saved.preset, root: saved.root)
         }
     }
@@ -222,6 +244,12 @@ final class LibraryState {
         var isGlobal = false
     }
 
+    /// The computer a tool is on, also one that is gone.
+    func place(of draft: ToolDraft) -> ToolPlace {
+        tools.places.first { $0.place.machineId == draft.machineId }?.place
+            ?? .init(machineId: draft.machineId, name: "That computer", isReachable: false)
+    }
+
     /// Whether `name` is in use where the item would go, as far as the list knows.
     func isTaken(_ name: String, kind: LibraryKind, reach: Reach) -> Bool {
         let items: [Place] =
@@ -231,6 +259,7 @@ final class LibraryState {
                 skills.skills.map { ($0.name, $0.projectRoot) }.filter {
                     $0.projectRoot == (reach.isGlobal ? nil : reach.root)
                 }
+            case .tools: []  // Its computer says, when it is added.
             case .prompts: definitions.prompts.map { ($0.name, $0.projectRoot) }
             case .agents: definitions.agents.map { ($0.name, $0.projectRoot) }
             case .swarms: definitions.swarms.map { ($0.name, $0.projectRoot) }
@@ -252,7 +281,7 @@ final class LibraryState {
     /// What the daemon holds now in one project, with what it has of every project.
     private func places(_ kind: LibraryKind, root: String) async throws -> [Place] {
         switch kind {
-        case .skills: []
+        case .skills, .tools: []
         case .prompts: try await definitions.listPrompts(root: root).map { ($0.name, $0.projectRoot) }
         case .agents: try await definitions.listAgents(root: root).map { ($0.name, $0.projectRoot) }
         case .swarms: try await definitions.listSwarms(root: root).map { ($0.name, $0.projectRoot) }
@@ -272,11 +301,11 @@ final class LibraryState {
         return candidate
     }
 
-    /// A new item as it is first saved; nil for a skill, which `SkillsState` makes.
+    /// A new item as it is first saved; nil for a skill or a tool, which their own states make.
     static func new(_ kind: LibraryKind, name: String, reach: Reach) -> LibraryItem? {
         let scope = reach.isGlobal ? "global" : "local"
         switch kind {
-        case .skills: return nil
+        case .skills, .tools: return nil
         case .prompts:
             let prompt = SavedPrompt(name: name, description: "", agent: "", body: "", source: scope, variables: [])
             return LibraryItem.prompt(prompt).placed(name: name, reach: reach)
@@ -315,6 +344,20 @@ final class LibraryState {
         try await create(stored.placed(name: name, reach: reach), projectRoots: projectRoots)
     }
 
+    /// Adds a tool to a computer, and opens it.
+    func add(_ tool: OwnTool, to place: ToolPlace) async throws {
+        try await tools.add(tool, to: place)
+        select(.tool(ListedTool.id(place.machineId, tool.name)))
+    }
+
+    /// Brings in the servers of these names, and opens the first.
+    func bringIn(_ names: [String], on place: ToolPlace) async throws {
+        try await tools.bringIn(names, on: place)
+        if let name = names.min(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+            select(.tool(ListedTool.id(place.machineId, name)))
+        }
+    }
+
     func delete(_ id: LibraryItemID, projectRoots: [String]) async throws {
         if let skill = skill(id) {
             await skills.delete(skill, projectRoots: projectRoots)
@@ -326,6 +369,7 @@ final class LibraryState {
         case .agent(let def)?: try await definitions.delete(def)
         case .swarm(let def)?: try await definitions.delete(def)
         case .preset(let saved)?: try await triggers.delete(saved)
+        case .tool(let draft)?: if let tool = tools.tool(draft.id) { try await tools.remove(tool) }
         case nil: break  // Only its unsaved edits are left.
         }
         // Dropped with its item, even when the list can't be read again.
@@ -361,6 +405,7 @@ final class LibraryState {
     func isLoaded(_ kind: LibraryKind) -> Bool {
         switch kind {
         case .skills: skills.hasLoaded
+        case .tools: tools.hasLoaded
         case .prompts: definitions.loaded.contains(.prompts)
         case .agents: definitions.loaded.contains(.agents)
         case .swarms: definitions.loaded.contains(.swarms)
@@ -380,6 +425,9 @@ final class LibraryState {
             section.error = skills.loadFailed ? skills.error : nil
             section.groups = !skills.hasLoaded ? [] : skills.groups.map(skillGroup)
             return section
+        case .tools:
+            section.groups = section.isLoaded ? toolGroups : []
+            return section
         case .prompts: section.error = failure(kind, definitions.errors[.prompts])
         case .agents: section.error = failure(kind, definitions.errors[.agents])
         case .swarms: section.error = failure(kind, definitions.errors[.swarms])
@@ -396,7 +444,7 @@ final class LibraryState {
         case .prompt(let prompt): row.description = prompt.description
         case .preset(let saved):
             (row.description, row.isInvalid) = (saved.preset.description, saved.preset.error != nil)
-        case .agent, .swarm: break
+        case .agent, .swarm, .tool: break
         }
         return row
     }
@@ -404,6 +452,29 @@ final class LibraryState {
     /// What a section says when its list can't be read. Skills words its own.
     private func failure(_ kind: LibraryKind, _ reason: String?) -> String? {
         reason.map { "Could not load \(kind.title.lowercased()): \($0)" }
+    }
+
+    /// The tools by the computer that runs them, under its name when there are several.
+    private var toolGroups: [LibraryGroup] {
+        let rows = Dictionary(
+            grouping: items(.tools).compactMap { item in
+                if case .tool(let draft) = item { draft } else { nil }
+            }, by: \.machineId)
+        let groups = tools.places.compactMap { of -> LibraryGroup? in
+            let rows = (rows[of.place.machineId] ?? []).map(toolRow)
+            guard !rows.isEmpty || of.failure != nil else { return nil }
+            var group = LibraryGroup(id: "tools:\(of.id)", rows: rows)
+            if tools.places.count > 1 { (group.title, group.note) = (of.place.name, of.place.note) }
+            group.error = of.failure.map { "Could not load its tools: \($0)" }
+            return group
+        }
+        return groups.isEmpty ? [.init(id: "tools", isFirstRun: true, rows: [])] : groups
+    }
+
+    private func toolRow(_ draft: ToolDraft) -> LibraryRow {
+        var row = LibraryRow(id: .tool(draft.id), title: draft.tool.name, description: draft.tool.runs.text)
+        if let listed = tools.tool(draft.id) { (row.note, row.needsPerson) = (listed.note, listed.needsPerson) }
+        return row
     }
 
     private func skillGroup(_ group: SkillGroup) -> LibraryGroup {
@@ -447,6 +518,7 @@ extension LibraryItem {
                 name: name, description: saved.preset.description, scope: reach.isGlobal ? .global : .local,
                 triggers: saved.preset.triggers)
             return .preset(.init(preset: preset, root: reach.root, projectName: projectName))
+        case .tool: return self  // It belongs to a computer, not to projects.
         }
     }
 
@@ -458,6 +530,7 @@ extension LibraryItem {
             case .agent: "Agent"
             case .swarm: "Swarm"
             case .preset: "Trigger preset"
+            case .tool: "Tool"
             }
         return "\(noun) for \(projectName ?? "every project")"
     }

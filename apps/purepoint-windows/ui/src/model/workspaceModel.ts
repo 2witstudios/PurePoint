@@ -43,6 +43,8 @@ export interface AgentModel {
   readonly exitCode: number | null;
   /** How many of its triggers are on and paused; null for a terminal. */
   readonly triggers: TriggerSummary | null;
+  /** What it may do, by name; null when it may do everything. */
+  readonly role: string | null;
 }
 
 export interface WorktreeModel {
@@ -68,6 +70,7 @@ export type AgentModelInit = Defaulted<
   | 'isChat'
   | 'exitCode'
   | 'triggers'
+  | 'role'
 >;
 
 export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch' | 'parentWorktreeId'>;
@@ -89,6 +92,7 @@ export function makeAgentModel(init: AgentModelInit): AgentModel {
     isChat: init.isChat ?? false,
     exitCode: init.exitCode ?? null,
     triggers: init.triggers ?? null,
+    role: init.role ?? null,
   };
 }
 
@@ -126,6 +130,7 @@ export function agentModelFromEntry(entry: AgentEntryInput): AgentModel {
     isChat: entry.mode === 'chat',
     exitCode: entry.exitCode ?? null,
     triggers: entry.triggerSummary ?? null,
+    role: entry.role ?? null,
   });
 }
 

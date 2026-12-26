@@ -121,7 +121,7 @@ describe('DaemonWorkspaceService.loadWorkspace', () => {
     expect(workspaceSnapshot(entries, []).worktrees[0]?.agents[0]?.signal).toBeNull();
   });
 
-  it('reads each chat’s trigger counts from the wire, in a worktree and at the root', () => {
+  it('reads each chat’s trigger counts and role from the wire, in a worktree and at the root', () => {
     const summary = { on: 2, paused: 1, revision: 7, offer_pr_events: false };
     const response = parseDaemonResponse(
       JSON.stringify({
@@ -143,12 +143,20 @@ describe('DaemonWorkspaceService.loadWorkspace', () => {
                 startedAt: '1',
                 mode: 'chat',
                 triggerSummary: summary,
+                role: 'reviewer',
               },
             },
           },
         ],
         agents: [
-          { id: 'chat', name: 'c', status: 'running', mode: 'chat', triggers: summary },
+          {
+            id: 'chat',
+            name: 'c',
+            status: 'running',
+            mode: 'chat',
+            triggers: summary,
+            role: 'reviewer',
+          },
           { id: 'terminal', name: 't', status: 'running' },
         ],
       }),
@@ -157,6 +165,8 @@ describe('DaemonWorkspaceService.loadWorkspace', () => {
     const snapshot = workspaceSnapshot(response.worktrees, response.agents);
     expect(snapshot.worktrees[0]?.agents[0]?.triggers).toEqual(summary);
     expect(snapshot.rootAgents.map((agent) => agent.triggers)).toEqual([summary, null]);
+    expect(snapshot.worktrees[0]?.agents[0]?.role).toBe('reviewer');
+    expect(snapshot.rootAgents.map((agent) => agent.role)).toEqual(['reviewer', null]);
   });
 
   it('throws daemon errors and unexpected responses', async () => {

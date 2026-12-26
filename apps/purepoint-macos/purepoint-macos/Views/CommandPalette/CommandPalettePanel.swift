@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import SwiftUI
 
 // MARK: - CommandPalettePanel
 
@@ -51,7 +52,15 @@ class CommandPalettePanel: NSPanel {
         }
         // ⌃Tab and ⌃⇧Tab step through the Location's computers from any field (MESH-FOUNDATION).
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self, event.keyCode == 48,
+            guard let self, event.window === self else { return event }
+            // While a role waits for approval no field is there to take Esc.
+            if event.keyCode == 53, let vc = self.contentViewController as? CommandPaletteViewController,
+                vc.awaitsApproval
+            {
+                vc.handleEscape()
+                return nil
+            }
+            guard event.keyCode == 48,
                 event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.control),
                 let vc = self.contentViewController as? CommandPaletteViewController,
                 vc.cycleLocation(by: event.modifierFlags.contains(.shift) ? -1 : 1)
@@ -111,6 +120,7 @@ class CommandPalettePanel: NSPanel {
         initialItem: CommandPaletteItem? = nil,
         scopeLabel: String? = nil,
         location: SpawnLocationChoice? = nil,
+        roles: ((SpawnLocationChoice?) -> RoleSource)? = nil,
         onSelect: @escaping (CommandPaletteResult) -> Void
     ) -> CommandPalettePanel {
         if let existing = current, existing.isVisible {
@@ -130,6 +140,7 @@ class CommandPalettePanel: NSPanel {
         }
         vc.scopeLabel = scopeLabel
         vc.location = location
+        vc.roles = roles
         _ = vc.view
         vc.setItems(items)
         panel.showRelativeTo(window: window)
@@ -150,6 +161,9 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     var location: SpawnLocationChoice? {
         didSet { location?.onChange = { [weak self] in self?.refreshLocation() } }
     }
+
+    /// The roles an agent can start in at a Location (ROLE-13); nil where there is no choice.
+    var roles: ((SpawnLocationChoice?) -> RoleSource)?
 
     private enum Phase {
         case selection
@@ -188,6 +202,15 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     private var promptHeaderTopConstraint: NSLayoutConstraint?
     /// The prompt step's height below the Location.
     private var promptPanelHeight: CGFloat = 170
+    /// Which role the picked agent starts in, kept with its drafts; nil for an item without one.
+    private(set) var role: PaletteRole?
+    private var roleView: NSHostingView<AnyView>?
+    /// Its height at the panel's width, which it says itself.
+    private var roleHeight: CGFloat = 0
+    private var roleHeightConstraint: NSLayoutConstraint?
+    /// The Location's computer whose roles are shown.
+    private var rolePlace: String?
+    private var roleReading: Task<Void, Never>?
     private let containerView = NSVisualEffectView()
     private let separatorView = NSBox()
     private var promptScrollTopConstraint: NSLayoutConstraint?
@@ -446,6 +469,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             locationPopUp.toolTip = shown.selected?.warning ?? "Where this starts. \u{2303}Tab to change"
             locationPopUp.selectItem(at: shown.options.firstIndex { $0.id == shown.selectedId } ?? -1)
         }
+        refreshRole()
         let height = locationHeight
         guard height != before else { return }
         for constraint in [searchTopConstraint, promptHeaderTopConstraint] {
@@ -566,6 +590,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         nameLabel.isHidden = true
         nameField.isHidden = true
         slugPreview.isHidden = true
+        roleView?.isHidden = true
         NSLayoutConstraint.deactivate(nameFieldConstraints)
         promptScrollTopConstraint?.isActive = false
 
@@ -603,6 +628,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             promptTextView.string = ""
             nameField.stringValue = ""
             draftItemID = item.id
+            startRole(for: item)
         }
         promptTextView.setPlaceholder(item.promptPlaceholder)
     }
@@ -643,6 +669,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
                 equalTo: promptHeader.bottomAnchor, constant: 16)
         }
         promptScrollTopConstraint?.isActive = true
+        roleView?.isHidden = false
 
         let showPrompt = item.showsPromptField
 
@@ -663,6 +690,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         focus(showName ? nameField : promptTextView)
         promptPanelHeight = panelHeight + (scopeLabel == nil ? 0 : 14)
         refreshLocation()
+        refreshRole()
         resizePanel()
     }
 
@@ -677,7 +705,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     private func resizePanel(animate: Bool = true) {
         guard case .selection = phase else {
-            resizePanelHeight(to: promptPanelHeight + locationHeight, animate: animate)
+            resizePanelHeight(to: promptStepHeight + locationHeight, animate: animate)
             return
         }
         let headerHeight: CGFloat = (scopeLabel == nil ? 57 : 71) + locationHeight
@@ -735,6 +763,87 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         refreshLocation()
     }
 
+    // MARK: - Role
+
+    /// The role the agent starts in, as its request carries it; nil for Full.
+    private var chosenRole: String? { role.flatMap { Roles.sent($0.name) } }
+
+    /// Whether the chosen role is waiting to be read and approved, which takes the prompt's place.
+    var awaitsApproval: Bool {
+        if case .prompt = phase { return role?.note?.awaitsApproval == true }
+        return false
+    }
+
+    /// Whether the agent can't start in the chosen role now. The line under it says why.
+    private var isRoleBlocked: Bool {
+        guard role?.note?.blocks == true else { return false }
+        NSSound.beep()
+        return true
+    }
+
+    /// A picked agent's own role, or none for an item that takes no role.
+    private func startRole(for item: CommandPaletteItem) {
+        roleReading?.cancel()
+        role?.onChange = nil
+        roleView?.removeFromSuperview()
+        (role, roleView, rolePlace, roleHeight) = (nil, nil, nil, 0)
+        guard roles != nil, let starts = item.startsInRole else { return }
+        let role = PaletteRole(agent: starts.agent, name: starts.role)
+        self.role = role
+        role.onChange = { [weak self] in self?.refreshRole() }
+        let content = PaletteRoleView(role: role)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self, weak role] height in
+                guard let self, let role, self.role === role, self.roleHeight != height else { return }
+                self.roleHeight = height
+                self.roleHeightConstraint?.constant = height
+                self.refreshRole()
+            }
+        let view = NSHostingView(rootView: AnyView(content))
+        view.sizingOptions = []
+        view.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(view)
+        let height = view.heightAnchor.constraint(equalToConstant: 0)
+        roleHeightConstraint = height
+        NSLayoutConstraint.activate([
+            height,
+            view.topAnchor.constraint(equalTo: promptHeader.bottomAnchor, constant: 12),
+            view.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
+            view.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
+        ])
+        roleView = view
+    }
+
+    /// Reads the roles where the Location says the agent starts, and makes room for what is shown.
+    /// What there is to approve comes first and needs the room, so the prompt is hidden, not cleared.
+    private func refreshRole() {
+        guard case .prompt(let item) = phase, item.showsPromptField else { return }
+        let place = location?.selectedId ?? ""
+        if let role, let source = roles?(location), rolePlace != place {
+            rolePlace = place
+            roleReading?.cancel()
+            roleReading = Task { await role.read(from: source) }
+        }
+        roleView?.isHidden = role?.roles == nil
+        let waits = awaitsApproval
+        let returns = !waits && promptScrollView.isHidden
+        promptScrollView.isHidden = waits
+        promptHint.isHidden = waits
+        if waits, view.window?.firstResponder === promptTextView { view.window?.makeFirstResponder(nil) }
+        if returns { focus(promptTextView) }
+        promptScrollTopConstraint?.constant = 16 + roleRoom
+        resizePanel(animate: false)
+    }
+
+    /// The room the role takes between the item's header and its prompt.
+    private var roleRoom: CGFloat { role?.roles == nil ? 0 : roleHeight + 12 }
+
+    /// The prompt step's height below the Location.
+    private var promptStepHeight: CGFloat {
+        guard awaitsApproval else { return promptPanelHeight + (currentItem?.showsPromptField == true ? roleRoom : 0) }
+        return (scopeLabel == nil ? 16 : 30) + 22 + 12 + roleHeight + 16
+    }
+
     // MARK: - Actions
 
     private func selectCurrentItem() {
@@ -748,7 +857,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             if isBlocked(item) { return }
             let result: CommandPaletteResult
             switch item {
-            case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil)
+            case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil, role: d.role)
             case .swarm(let s): result = .runSwarm(def: s)
             case .files: result = .openFilePane(path: nil)
             case .browser: result = .openBrowserPane
@@ -765,7 +874,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     private func submitPrompt() {
         guard case .prompt(let item) = phase else { return }
-        if isBlocked(item) { return }
+        if isBlocked(item) || isRoleBlocked { return }
         let prompt = promptTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptOrNil = prompt.isEmpty ? nil : prompt
 
@@ -776,9 +885,9 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
                 let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 result = .createWorktree(name: name.isEmpty ? nil : name, nested: v.kind == .childWorktree)
             } else {
-                result = .spawnBuiltIn(variant: v, prompt: promptOrNil)
+                result = .spawnBuiltIn(variant: v, prompt: promptOrNil, role: chosenRole)
             }
-        case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil)
+        case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil, role: chosenRole)
         case .swarm(let s): result = .runSwarm(def: s)
         case .files: result = .openFilePane(path: nil)
         case .browser: result = .openBrowserPane

@@ -121,7 +121,7 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"cancel_clone","request_id":"clone-1"}"#,
     r#"{"type":"update_agent_config","project_root":"/test","agent_name":"claude","launch_args":"--model opus --append-system-prompt 'be terse'"}"#,
     r#"{"type":"update_agent_config","project_root":"/test","agent_name":"claude","launch_args":["--model","opus"],"remove":true}"#,
-    r#"{"type":"update_global_agent_settings","agent_status_tracking":false,"launch_args":{"claude":"--verbose"}}"#,
+    r#"{"type":"update_global_agent_settings","agent_status_tracking":false,"agent_tools":false,"launch_args":{"claude":"--verbose"}}"#,
     r#"{"type":"fs_list","path":"/p"}"#,
     r#"{"type":"fs_write","path":"/p/a","data_base64":"aGk="}"#,
     r#"{"type":"attach_file","upload_id":"u1","name":"a.png","data_base64":"aGk="}"#,

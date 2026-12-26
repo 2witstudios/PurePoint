@@ -43,6 +43,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Serve PurePoint's tools to a coding agent over MCP (stdin and stdout)
+    #[command(after_help = "Your agent starts this itself. To add it:
+  Claude Code:  claude mcp add --scope user purepoint -- pu mcp
+  OpenCode:     opencode mcp add --global purepoint -- pu mcp
+  Codex:        see https://purepoint.dev/docs/guide/mcp")]
+    Mcp {
+        /// How the daemon starts it for a chat of its own
+        #[arg(long, hide = true)]
+        for_chat: bool,
+    },
     /// Spawn an agent (chat by default when supported)
     Spawn {
         /// The prompt for the agent (optional if --template or --file provided)
@@ -116,6 +126,9 @@ enum Commands {
         /// Add a trigger preset to the new chat (name in .pu/triggers/)
         #[arg(long, conflicts_with = "home")]
         trigger: Option<String>,
+        /// Limit what the agent may do to a role, such as `reviewer` (`pu role list`)
+        #[arg(long, value_name = "NAME", conflicts_with = "command")]
+        role: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
         #[arg(long, conflicts_with = "terminal")]
         chat: bool,
@@ -435,6 +448,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show what agents and other machines did through this daemon
+    Audit(commands::audit::Command),
+    /// What agents may do: list, show and approve roles
+    Role {
+        #[command(subcommand)]
+        action: commands::role::Action,
+    },
+    /// Your own tools for every agent: MCP servers and programs
+    Tool {
+        #[command(subcommand)]
+        action: commands::tool::Action,
+    },
     /// Manage saved prompt templates
     Prompt {
         #[command(subcommand)]
@@ -697,6 +722,9 @@ enum AgentAction {
         /// Command to run (for terminal agents)
         #[arg(long)]
         command: Option<String>,
+        /// Role its agents start in (`pu role list`)
+        #[arg(long, value_name = "NAME")]
+        role: Option<String>,
         /// Comma-separated tags
         #[arg(long, default_value = "")]
         tags: String,
@@ -919,6 +947,7 @@ fn main() {
         signal_helper::run();
         return;
     }
+    pu_tools::client::identify_as(identity());
     // Boxed so the command dispatch future, which holds the state of every
     // subcommand, lives on the heap. Windows also needs the larger main-thread
     // stack that build.rs reserves.
@@ -927,6 +956,19 @@ fn main() {
         .build()
         .unwrap()
         .block_on(Box::pin(async_main()));
+}
+
+/// Who this command runs for. The credential of a chat's `pu mcp` leaves the
+/// environment, so nothing it starts inherits it.
+fn identity() -> pu_tools::client::Identity {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let credential = set(pu_core::config::CREDENTIAL_ENV);
+    // SAFETY: no other thread runs yet.
+    unsafe { std::env::remove_var(pu_core::config::CREDENTIAL_ENV) };
+    pu_tools::client::Identity {
+        credential: credential.map(pu_core::protocol::Credential::new),
+        run_id: set(pu_core::config::RUN_ID_ENV),
+    }
 }
 
 /// The ID a command works on, wherever it is.
@@ -1114,9 +1156,9 @@ async fn resolve_machine(
     } else {
         None
     };
-    let mesh = mesh.as_ref().map(|(mesh, roster)| address::MeshView {
+    let mesh = mesh.as_ref().map(|(mesh, policy)| address::MeshView {
         me: &mesh.member_id,
-        roster,
+        roster: &policy.members,
     });
     address::resolve(machine, mesh).map_err(|e| CliError::DaemonError {
         code: e.code.into(),
@@ -1189,9 +1231,6 @@ async fn route_address(cli: &mut Cli) -> Result<(), error::CliError> {
 /// Send this invocation to `target`: this machine, or a mesh machine
 /// through the local daemon's router (C29).
 fn route_to(target: address::Target) {
-    if let address::Target::Mesh { member_id, .. } = &target {
-        client::set_mesh_member(member_id.clone());
-    }
     address::set_routed(target);
 }
 
@@ -1291,6 +1330,20 @@ async fn async_main() {
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
+        Commands::Mcp { for_chat } => {
+            let served = if address::is_remote() {
+                Err(error::CliError::Other(
+                    "`pu mcp` runs on this machine; its tools take a `machine`".into(),
+                ))
+            } else {
+                commands::mcp::run(&socket, for_chat).await
+            };
+            // Not a return: that would wait for one more line from stdin.
+            if let Err(error) = &served {
+                eprintln!("error: {error}");
+            }
+            std::process::exit(served.is_err().into());
+        }
         Commands::MigrateWorktrees { apply, json, .. } => {
             commands::worktrees::migrate_on_daemon(&socket, apply, json).await
         }
@@ -1321,6 +1374,7 @@ async fn async_main() {
             agent_args,
             plan,
             trigger,
+            role,
             chat,
             terminal,
             json,
@@ -1350,10 +1404,11 @@ async fn async_main() {
                 agent_args,
                 plan,
                 trigger,
+                role,
                 mode,
                 cli.home,
                 at.is_some(),
-                commands::spawn::FetchBase {
+                pu_tools::ops::spawn::FetchBase {
                     fetch,
                     allow_local_base,
                     no_publish,
@@ -1408,7 +1463,13 @@ async fn async_main() {
             if follow {
                 commands::conversation::follow(&socket, &agent_id, limit, json).await
             } else {
-                commands::read::run(&socket, &agent_id, limit, since, session_id, json).await
+                let read = pu_tools::ops::agent::Read {
+                    agent_id,
+                    limit,
+                    since,
+                    session_id,
+                };
+                commands::read::run(&socket, read, json).await
             }
         }
         Commands::Doctor { json } => commands::conversation::doctor(&socket, json).await,
@@ -1425,10 +1486,8 @@ async fn async_main() {
             let outcome = match (request_id, turn) {
                 (None, None) => commands::wait::run(&socket, &agent_id, timeout, json).await,
                 (request_id, turn_id) => {
-                    commands::conversation::wait_delivery(
-                        &socket, &agent_id, request_id, turn_id, timeout, json,
-                    )
-                    .await
+                    commands::wait::delivery(&socket, &agent_id, request_id, turn_id, timeout, json)
+                        .await
                 }
             };
             outcome.map(|code| exit_code = code)
@@ -1542,6 +1601,9 @@ async fn async_main() {
             json,
         } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
+        Commands::Role { action } => commands::role::run(&socket, action).await,
+        Commands::Tool { action } => commands::tool::run(&socket, action).await,
+        Commands::Audit(command) => commands::audit::run(&socket, command).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,
         Commands::Prompt { action } => match action {
@@ -1589,6 +1651,7 @@ async fn async_main() {
                 template,
                 inline_prompt,
                 command,
+                role,
                 tags,
                 scope,
                 json,
@@ -1600,6 +1663,7 @@ async fn async_main() {
                     template,
                     inline_prompt,
                     command,
+                    role,
                     &tags,
                     &scope,
                     json,
@@ -1656,20 +1720,14 @@ async fn async_main() {
             queue,
             json,
         } => {
-            commands::send::run(
-                &socket,
-                &agent_id,
+            let message = pu_tools::ops::send::Message {
                 text,
-                commands::send::SendOptions {
-                    no_enter,
-                    keys,
-                    request_id,
-                    steer,
-                    queue,
-                    json,
-                },
-            )
-            .await
+                keys,
+                no_enter,
+                how: commands::send::how(steer, queue),
+                request_id,
+            };
+            commands::send::run(&socket, &agent_id, message, json).await
         }
         Commands::Workspace { all, target } => {
             commands::workspace::run(

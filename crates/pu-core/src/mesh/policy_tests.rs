@@ -1213,7 +1213,14 @@ fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
     for (action, reads) in [
         (
             "spawn",
-            ["get_config", "list_agent_defs", "skills_list", "skill_read"].as_slice(),
+            [
+                "get_config",
+                "list_agent_defs",
+                "role_list",
+                "skills_list",
+                "skill_read",
+            ]
+            .as_slice(),
         ),
         ("conversation_get", &["agent_triggers_get"]),
         (

@@ -281,7 +281,13 @@ async fn given_a_commit_before_the_daemon_has_moved_its_checks_should_still_refu
     };
     let answer = project
         .engine
-        .handle_evaluate_hook_gate(&root, &root, &git_dir, input)
+        .handle_evaluate_hook_gate(
+            &crate::principal::Principal::Local,
+            &root,
+            &root,
+            &git_dir,
+            input,
+        )
         .await;
     let Response::GateResult { passed, output } = answer else {
         panic!("{answer:?}");
@@ -323,12 +329,53 @@ async fn given_a_worktree_should_run_checks_with_its_own_build_cache() {
     env.push(("EXPECTED".into(), target));
     let limit = Duration::from_secs(60);
     let run = gate::RunningChecks::default()
-        .start(None, command, &project.root, &env, &[])
+        .start(
+            gate::Whose::persons(None),
+            command,
+            &project.root,
+            &env,
+            &[],
+        )
         .unwrap()
         .finish(limit)
         .await
         .unwrap();
     assert_eq!(run.exit_code, Some(0), "{}", run.output);
+}
+
+/// The check of a chat held to its role's lists runs on the branch, which
+/// may bring hooks of its own.
+#[tokio::test]
+async fn given_a_confined_chats_check_should_take_no_hooks_of_the_branch() {
+    let project = Project::new("").await;
+    let worktree = project.root.with_file_name("wt");
+    let path = worktree.to_str().unwrap();
+    git(&project.root, &["worktree", "add", "-q", path]);
+    git(&project.root, &["config", "core.hooksPath", ".husky"]);
+    let asks = async |yaml: &str| {
+        let role = pu_core::roles::Role::parse(yaml).unwrap();
+        let access = role.within("tester", &pu_core::roles::Access::full());
+        let env = project
+            .engine
+            .chat_check_env(&access, &worktree, &project.root)
+            .await;
+        assert!(env.iter().any(|(name, _)| name == "CARGO_TARGET_DIR"));
+        let asked = pu_core::git_env::git()
+            .args(["config", "core.hooksPath"])
+            .current_dir(&worktree)
+            .env_clear()
+            .envs(env)
+            .output()
+            .unwrap();
+        String::from_utf8(asked.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(asks("permissions: [read]").await, ".husky");
+    let hooks = asks("permissions: [read]\ncommands: [git status]").await;
+    let own = project.root.join(".git").join("hooks");
+    assert!(
+        pu_core::canon::same_path(Path::new(&hooks), &own),
+        "{hooks}"
+    );
 }
 
 #[tokio::test]

@@ -27,6 +27,7 @@ export type BrowserOp =
   | { action: 'press'; tab_id?: string | null; key: string }
   | { action: 'scroll'; tab_id?: string | null; dx?: number; dy: number }
   | { action: 'screenshot'; tab_id?: string | null; path?: string | null; full_page?: boolean }
+  | { action: 'picture'; tab_id?: string; full_page?: boolean }
   | { action: 'console'; tab_id?: string | null; clear?: boolean }
   | { action: 'eval'; tab_id?: string | null; expression: string }
   | { action: 'wait'; tab_id?: string | null; text?: string | null; timeout_ms?: number | null }

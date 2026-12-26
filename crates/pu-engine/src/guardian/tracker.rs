@@ -6,7 +6,7 @@
 //! leaf, before the run is recorded exited and its capacity released: a
 //! backgrounded or detached child does not outlive its run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, Once};
 use std::time::Duration;
 
@@ -21,10 +21,24 @@ const SCAN: Duration = if cfg!(target_os = "macos") {
     Duration::from_millis(500)
 };
 
-static RUNS: Mutex<Option<HashMap<String, RunTree>>> = Mutex::new(None);
+/// How often what outlives its root is looked for, when nothing else runs.
+const LEFT_SCAN: Duration = Duration::from_secs(2);
+
+struct Tracked {
+    tree: RunTree,
+    /// The members whose ID still names them, or a session or group that one
+    /// of them led. The ID of any other can be somebody else's by now.
+    leaders: HashSet<Member>,
+    /// Its root is gone: called once everything else is.
+    gone: Option<Gone>,
+}
+
+type Gone = Box<dyn FnOnce() + Send>;
+
+static RUNS: Mutex<Option<HashMap<String, Tracked>>> = Mutex::new(None);
 static SCANNER: Once = Once::new();
 
-fn runs() -> std::sync::MutexGuard<'static, Option<HashMap<String, RunTree>>> {
+fn runs() -> std::sync::MutexGuard<'static, Option<HashMap<String, Tracked>>> {
     RUNS.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -37,15 +51,20 @@ pub fn track(run_id: &str, root: Member) {
         sid: Some(root.0),
         ..RunTree::new(run_id)
     };
-    runs()
-        .get_or_insert_with(HashMap::new)
-        .insert(run_id.to_string(), tree);
+    runs().get_or_insert_with(HashMap::new).insert(
+        run_id.to_string(),
+        Tracked {
+            tree,
+            leaders: HashSet::new(),
+            gone: None,
+        },
+    );
     SCANNER.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("pu-run-members".into())
             .spawn(|| {
                 loop {
-                    std::thread::sleep(SCAN);
+                    std::thread::sleep(if only_left_overs() { LEFT_SCAN } else { SCAN });
                     scan();
                 }
             });
@@ -53,10 +72,48 @@ pub fn track(run_id: &str, root: Member) {
     scan();
 }
 
+/// The runs that the process `own` belongs to: it is a member itself, or one
+/// led its session or group, whose IDs are `led`. `alive` says when the
+/// process that has an ID now started. A session or group keeps its leader's
+/// ID in use after the leader is gone, but not after its last member is.
+pub fn runs_of(own: Member, led: [u32; 2], alive: impl Fn(u32) -> Option<u64>) -> Vec<String> {
+    let leads = |&(pid, at): &Member| {
+        led.contains(&pid) && at <= own.1 && alive(pid).is_none_or(|now| now == at)
+    };
+    let runs = runs();
+    let runs = runs.iter().flat_map(HashMap::values);
+    runs.filter(|run| run.tree.known.contains(&own) || run.leaders.iter().any(leads))
+        .map(|run| run.tree.run_id.clone())
+        .collect()
+}
+
+/// The root of `run_id` is gone. Call `gone` once everything it started is.
+pub fn until_gone(run_id: &str, gone: impl FnOnce() + Send + 'static) {
+    if let Some(run) = runs().as_mut().and_then(|runs| runs.get_mut(run_id)) {
+        run.gone = Some(Box::new(gone));
+    } else {
+        return gone();
+    }
+    scan();
+}
+
+fn only_left_overs() -> bool {
+    let runs = runs();
+    let mut runs = runs.iter().flat_map(HashMap::values);
+    runs.all(|run| run.gone.is_some())
+}
+
+/// The members of `run_id` seen so far.
+pub fn seen(run_id: &str) -> std::collections::HashSet<Member> {
+    let runs = runs();
+    let run = runs.as_ref().and_then(|runs| runs.get(run_id));
+    run.map(|run| run.tree.known.clone()).unwrap_or_default()
+}
+
 /// Stop tracking `run_id` and return everything learned about it.
 pub fn finish(run_id: &str) -> Option<RunTree> {
     scan();
-    runs().as_mut()?.remove(run_id)
+    Some(runs().as_mut()?.remove(run_id)?.tree)
 }
 
 fn scan() {
@@ -65,10 +122,30 @@ fn scan() {
     }
     let table = table::snapshot();
     let (uid, own) = (sweep::current_uid(), sweep::own_ids());
+    let mut gone = Vec::new();
     if let Some(runs) = runs().as_mut() {
-        for tree in runs.values_mut() {
-            let found = sweep::members(tree, &table, uid, &own, None);
-            tree.known.extend(found);
-        }
+        let alive: HashMap<u32, u64> = table.iter().map(|e| (e.pid, e.start_time)).collect();
+        let led: HashSet<u32> = table.iter().flat_map(|e| [e.pgid, e.sid]).collect();
+        runs.retain(|_, run| {
+            let found = sweep::members(&run.tree, &table, uid, &own, None);
+            let over = found.is_empty() && run.gone.is_some();
+            if over {
+                gone.extend(run.gone.take());
+            }
+            run.leaders.extend(&found);
+            run.leaders.retain(|(pid, at)| match alive.get(pid) {
+                Some(now) => now == at,
+                None => led.contains(pid),
+            });
+            run.tree.known.extend(found);
+            !over
+        });
+    }
+    for gone in gone {
+        gone();
     }
 }
+
+#[cfg(test)]
+#[path = "tracker_tests.rs"]
+mod tests;

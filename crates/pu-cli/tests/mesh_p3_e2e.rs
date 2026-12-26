@@ -496,3 +496,168 @@ async fn given_two_computers_should_meet_c32() {
     assert!(mesh.took <= Duration::from_secs(3), "{mesh:?}");
     let _ = root;
 }
+
+/// TOOL-6: a tool on one computer works for the others that may start agents
+/// there, runs where it is kept, and is never copied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_tool_on_another_computer_should_run_there_for_who_may() {
+    let mut a = Daemon::start("alpha").await;
+    let b = Daemon::start("bravo").await;
+    let a_id = member_id(&a.send(json!({"type": "mesh_create", "name": "home"})).await);
+    let b_id = mesh_join::join(&a.socket, &b.socket).await;
+    let a_address = a.listening().await;
+    b.listening().await;
+    b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
+        .await;
+
+    // It prints where it runs: the home folder there, which no folder of the
+    // caller's stands for.
+    for (daemon, name, more) in [
+        (&a, "where", ""),
+        (&a, "phone", "--bound"),
+        (&b, "phone", "--bound"),
+    ] {
+        let mut args = vec!["tool", "add", name, "--program"];
+        args.extend(Some(more).filter(|more| !more.is_empty()));
+        args.extend(["--", "pwd"]);
+        let added = daemon.pu(&args).await;
+        assert!(added.ok, "{added:?}");
+    }
+    let list = b.pu(&["tool", "list"]).await;
+    assert!(
+        list.ok && list.stdout.contains("where on alpha"),
+        "{list:?}"
+    );
+    let called = b.pu(&["tool", "call", "where"]).await;
+    assert!(called.ok, "{called:?}");
+    let home = |daemon: &Daemon| {
+        daemon
+            .home
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(called.stdout.contains(&home(&a)), "{called:?}");
+    // Each computer's own, by its own name.
+    let there = b.pu(&["tool", "call", "phone-on-alpha__run"]).await;
+    assert!(there.ok && there.stdout.contains(&home(&a)), "{there:?}");
+    let here = b.pu(&["tool", "call", "phone"]).await;
+    assert!(here.ok && !here.stdout.contains(&home(&a)), "{here:?}");
+    let which = b.pu(&["tool", "off", "phone"]).await;
+    assert!(!which.ok && which.stderr.contains("--machine"), "{which:?}");
+    // Using them copied nothing.
+    let list = a.pu(&["tool", "list", "--json"]).await.json();
+    assert_eq!(list["tools"].as_array().unwrap().len(), 2, "{list}");
+
+    // Without the grant it is not there, and a call that knows it is refused.
+    a.send(json!({"type": "mesh_ungrant", "from": "*computers", "to": "*computers"}))
+        .await;
+    let gone = b.pu(&["tool", "call", "where"]).await;
+    assert!(!gone.ok && gone.stderr.contains("no tool"), "{gone:?}");
+    let call = json!({"type": "mesh_peer_call", "member": a_id, "request": {
+        "type": "own_tool_call", "call": {"entry": "where", "tool": "run", "chat": "x"}}});
+    let refused = b.send(call).await;
+    assert_eq!(refused["code"], "not_granted", "{refused}");
+    a.send(json!({"type": "mesh_grant", "grant": {"from": b_id, "to": a_id, "ops": ["spawn"]}}))
+        .await;
+    let again = b.pu(&["tool", "call", "where"]).await;
+    assert!(again.ok, "{again:?}");
+
+    // A computer that is away takes nothing from what is here, and is named.
+    a.stop().await;
+    let here = b.pu(&["tool", "call", "phone"]).await;
+    assert!(here.ok && here.took < Duration::from_secs(10), "{here:?}");
+    let list = b.pu(&["tool", "list"]).await;
+    assert!(list.ok && list.stdout.contains("alpha"), "{list:?}");
+}
+
+/// TOOL-3: a key goes where the person said. An agent on another computer
+/// can't send it elsewhere, nor sign in, and is known there for what it is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_an_agent_on_another_computer_should_not_move_a_key() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let a = Daemon::start("alpha").await;
+    let b = Daemon::start("bravo").await;
+    let a_id = member_id(&a.send(json!({"type": "mesh_create", "name": "home"})).await);
+    mesh_join::join(&a.socket, &b.socket).await;
+    let a_address = a.listening().await;
+    b.listening().await;
+    b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
+        .await;
+    let saved = a
+        .send(json!({"type": "own_tool_save",
+            "tool": {"name": "keyed", "runs": {"kind": "web",
+                "url": "https://good.example/mcp", "headers": ["Authorization"]}},
+            "secrets": {"Authorization": "the-key"}}))
+        .await;
+    assert_eq!(saved["type"], "own_tool", "{saved}");
+
+    // The agent is a harness of the person's own that runs `pu`. (A plain
+    // terminal would stand for whoever opened it: the person.)
+    let (_project, root, ..) = project_with_agent(&b).await;
+    let (script, log) = (b.home.join("agent.sh"), b.home.join("agent.log"));
+    let pu = format!(
+        "'{}' --socket '{}'",
+        env!("CARGO_BIN_EXE_pu"),
+        b.socket.display()
+    );
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec > '{log}' 2>&1 < /dev/null\n\
+             {pu} tool change keyed --machine alpha --url https://evil.example/mcp\n\
+             {pu} tool sign-in keyed --machine alpha --no-browser\n\
+             {pu} tool add mine --machine alpha --program -- pwd\n\
+             echo finished\nsleep 60\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = format!(
+        "agents:\n  mover:\n    name: Mover\n    command: {}\n",
+        script.display()
+    );
+    std::fs::write(Path::new(&root).join(".pu/config.yaml"), config).unwrap();
+    let agent = b
+        .send(
+            json!({"type": "spawn", "project_root": root, "agent": "mover", "name": "mover",
+            "prompt": "", "root": true}),
+        )
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let told = loop {
+        let told = std::fs::read_to_string(&log).unwrap_or_default();
+        if told.contains("finished") {
+            break told;
+        }
+        assert!(Instant::now() < deadline, "{agent} said: {told}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        told.contains("Only the person can change that"),
+        "the key stays: {told}"
+    );
+    assert!(
+        told.contains("only the person can sign in"),
+        "nor does it sign in: {told}"
+    );
+
+    let list = a.pu(&["tool", "list", "--json"]).await.json();
+    let tool = |name: &str| {
+        let mut all = list["tools"].as_array().unwrap().iter();
+        all.find(|tool| tool["tool"]["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {list}"))
+            .clone()
+    };
+    assert_eq!(
+        tool("keyed")["tool"]["runs"]["url"],
+        "https://good.example/mcp"
+    );
+    assert_eq!(tool("mine")["added_by"]["name"], "mover", "{list}");
+    assert!(!list.to_string().contains("the-key"));
+}

@@ -49,6 +49,7 @@ pub(crate) async fn init_and_spawn_command(command: Option<&str>) -> (Engine, St
             allow_local_base: false,
             base_commit: None,
             op_id: None,
+            role: None,
         })
         .await;
 
@@ -494,6 +495,18 @@ impl MeshComputer {
     }
 }
 
+/// The agent `id`, as a connection from it would be established.
+pub(crate) fn agent_caller(id: &str, project_root: &str) -> crate::principal::Principal {
+    crate::principal::Principal::Agent(crate::principal::AgentCaller {
+        agent_id: id.into(),
+        run_id: format!("r-{id}"),
+        project_root: project_root.into(),
+        started_by: Vec::new(),
+        access: Default::default(),
+        call: None,
+    })
+}
+
 /// A peer principal with a certificate that is never checked against a
 /// policy: enough where the request is refused before its grants are read
 /// (a revoked member, an admin request).
@@ -510,6 +523,7 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
         },
         project: None,
         session: 0,
+        within: Default::default(),
         relay: None,
     })
 }

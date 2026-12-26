@@ -112,6 +112,8 @@ pub struct Launch {
     /// the one this chat mode was tested with.
     pub version_note: Option<String>,
     pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
+    /// PurePoint's own tools, given to each process the chat starts.
+    pub tools: Option<crate::chat_tools::ChatTools>,
     /// Stop the process after this long with nothing to do. `None` keeps it
     /// running between turns for as long as the agent is in play, so what
     /// the agent left running (background shell commands, watches, session
@@ -122,6 +124,10 @@ pub struct Launch {
     /// 2.2.6), as [`crate::run_responsibility::disclaims`] decides for who
     /// the chat was launched for.
     pub disclaim: bool,
+    /// [`pu_core::types::AgentEntry::started_by`] of the chat's agent.
+    pub started_by: Vec<String>,
+    /// What the agent's role lets it do.
+    pub access: Arc<pu_core::roles::Access>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -345,8 +351,34 @@ struct Process {
     wanted_mode: Option<String>,
     /// It was started to ask first, or not to open at all.
     must_ask: bool,
+    /// Why it has no PurePoint tools, until the person has been told.
+    tools_note: Option<String>,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
+}
+
+/// Why this chat has no PurePoint tools.
+fn tools_notice(text: String) -> Effect {
+    Effect::event(Event::Item {
+        item: notice("tools-note".into(), text),
+    })
+}
+
+/// Something the person should know about this chat, once per `id`.
+fn notice(id: String, text: String) -> pu_core::conversation::Item {
+    pu_core::conversation::Item {
+        id,
+        turn_id: None,
+        status: ItemStatus::Completed,
+        body: ItemBody::Notice {
+            level: NoticeLevel::Warning,
+            text,
+        },
+        sender: None,
+        parent_item_id: None,
+        started_at_ms: None,
+        ended_at_ms: None,
+    }
 }
 
 /// How to stop the running process, kept outside the session lock so a stop
@@ -358,6 +390,8 @@ struct Done {
     done: watch::Sender<bool>,
     exit: watch::Sender<Option<i32>>,
     shutdown_killed: Option<Arc<StdMutex<std::collections::HashSet<u32>>>>,
+    /// The file that names this process's MCP servers, for as long as it runs.
+    _servers: Option<crate::chat_tools::ServersFile>,
 }
 
 impl Done {
@@ -1127,6 +1161,22 @@ impl ChatSession {
     pub(crate) fn hint_name(&self, hint: crate::naming::Hint) {
         if let Some(hints) = self.name_hints.get() {
             let _ = hints.send(hint);
+        }
+    }
+
+    /// What the agent's role lets it do.
+    pub(crate) fn access(&self) -> Arc<pu_core::roles::Access> {
+        Arc::clone(&self.launch.access)
+    }
+
+    /// Who its processes act for.
+    fn subject(&self) -> crate::callers::Subject {
+        crate::callers::Subject {
+            agent_id: self.agent_id.clone(),
+            project_root: self.project_root.clone(),
+            terminal: false,
+            started_by: self.launch.started_by.clone(),
+            access: Arc::clone(&self.launch.access),
         }
     }
 
@@ -3053,6 +3103,33 @@ impl ChatSession {
         Ok(())
     }
 
+    /// Whether whoever has `access` may answer with `decision`. An answer
+    /// that is remembered also sets the chat up for later.
+    pub(crate) async fn may_answer(
+        &self,
+        access: &pu_core::roles::Access,
+        request_id: &str,
+        decision: &Decision,
+    ) -> bool {
+        use pu_core::conversation::OptionKind as Kind;
+        use pu_core::protocol::Permission;
+        if access.allows(Permission::Configure) {
+            return true;
+        }
+        let Some(chosen) = &decision.option_id else {
+            return true;
+        };
+        let snapshot = self.snapshot().await;
+        let request = snapshot.requests.iter().find(|r| r.id == request_id);
+        let Some(request) = request else {
+            // Refused as unknown where it is answered.
+            return true;
+        };
+        let once = [Kind::AllowOnce, Kind::Deny, Kind::Cancel];
+        let option = request.options.iter().find(|option| option.id == *chosen);
+        option.is_some_and(|option| once.contains(&option.kind))
+    }
+
     pub async fn respond(
         self: &Arc<Self>,
         request_id: &str,
@@ -3437,6 +3514,7 @@ impl ChatSession {
             if start == Start::Explicit {
                 let was_background = std::mem::take(&mut process.background);
                 let mut effects = process.driver.activate();
+                let tools_note = process.tools_note.take();
                 if was_background {
                     let mode = inner
                         .conversation
@@ -3444,7 +3522,10 @@ impl ChatSession {
                         .session
                         .current_mode
                         .as_deref();
-                    effects.extend(self.start_notes(mode));
+                    effects.extend(self.start_notes(mode, tools_note));
+                } else {
+                    // A session the person switched to says it once used.
+                    effects.extend(tools_note.map(tools_notice));
                 }
                 if !effects.is_empty() {
                     self.run(inner, effects);
@@ -3617,14 +3698,62 @@ impl ChatSession {
                     .or_else(|| snapshot.session.current_mode.clone()),
             )
         };
+        // A confined chat has no other mode than the one it opens in.
+        let mode = mode.filter(|_| !self.launch.access.is_confined());
         let background = matches!(start, Start::Early | Start::Restore(_));
         // A chat that asked must be asking again before it is sent anything,
         // or not open.
         let must_ask =
             self.launch.permission == PermissionMode::AgentDefault && self.asks_in(mode.as_deref());
         let scope = process_scope();
+        // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
+        // on Linux with a delegated cgroup, the run's leaf (C12, C14).
+        let run = match self.runs.get() {
+            Some(launcher) => Some((
+                launcher
+                    .accept(self.subject(), "chat", None)
+                    .await
+                    .map_err(run_refused)?,
+                launcher.shutdown_killed(),
+            )),
+            None => None,
+        };
+        // A chat never fails to open over its tools: it says it has none.
+        let mut tools_note = None;
+        let given = match &self.launch.tools {
+            Some(tools) => {
+                let version = self.launch.version.as_deref();
+                let context = self.launch.workspace_context.as_ref();
+                let project = context.map_or(self.project_root.as_str(), |c| c.tools_project());
+                let credential = run.as_ref().and_then(|(run, _)| run.credential());
+                let given = tools.give(
+                    self.launch.kind,
+                    version,
+                    &self.agent_id,
+                    project,
+                    credential,
+                );
+                given.await.unwrap_or_else(|reason| {
+                    tracing::warn!(agent = %self.agent_id, %reason, "a chat has no PurePoint tools");
+                    tools_note = Some(format!("This chat has no PurePoint tools: {reason}"));
+                    None
+                })
+            }
+            None => None,
+        };
+        let has_tools = given.is_some();
+        if let Some((run, _)) = run.as_ref().filter(|_| !has_tools) {
+            run.without_tools();
+        }
+        let crate::chat_tools::Given {
+            servers: mcp_servers,
+            file: servers_file,
+        } = given.unwrap_or_default();
         let workspace_note = match &self.launch.workspace_context {
-            Some(context) => context.refresh().await,
+            Some(context) => {
+                context.set_tools(has_tools);
+                context.refresh().await
+            }
             None => None,
         };
         let claude_flags = if self.launch.kind == DriverKind::Claude {
@@ -3695,6 +3824,10 @@ impl ChatSession {
                 auth_method: None,
                 approval_extension,
                 ephemeral: false,
+                mcp_servers,
+                tool_gate: self.launch.access.is_confined().then(|| {
+                    crate::roles::gate(Arc::clone(&self.launch.access), Path::new(&self.launch.cwd))
+                }),
             },
         );
         let mut args = self.launch.args.clone();
@@ -3718,18 +3851,6 @@ impl ChatSession {
         for key in &self.launch.env_remove {
             command.env_remove(key);
         }
-        // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
-        // on Linux with a delegated cgroup, the run's leaf (C12, C14).
-        let run = match self.runs.get() {
-            Some(launcher) => Some((
-                launcher
-                    .accept(&self.agent_id, "chat", None)
-                    .await
-                    .map_err(run_refused)?,
-                launcher.shutdown_killed(),
-            )),
-            None => None,
-        };
         if let Some((run, _)) = &run {
             command.env(crate::engine_state::RUN_ID_ENV, run.run_id());
             #[cfg(target_os = "linux")]
@@ -3788,6 +3909,7 @@ impl ChatSession {
             done: done_tx,
             exit: exit_tx,
             shutdown_killed,
+            _servers: servers_file,
         };
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
         let writer = tokio::spawn(write_stdin(stdin, stdin_rx, self.agent_id.clone(), pid));
@@ -3804,6 +3926,7 @@ impl ChatSession {
             let mut capabilities = inner.conversation.snapshot().capabilities;
             capabilities.steer = driver.capabilities().steer;
             capabilities.native_follow_up = driver.capabilities().native_follow_up;
+            capabilities.set_mode = driver.capabilities().set_mode;
             effects.push(Effect::event(Event::Capabilities { capabilities }));
         }
         if restoring {
@@ -3839,7 +3962,7 @@ impl ChatSession {
             effects.extend(more);
         }
         if start == Start::Explicit {
-            effects.extend(self.start_notes(mode.as_deref()));
+            effects.extend(self.start_notes(mode.as_deref(), tools_note.take()));
         }
         inner.process = Some(Process {
             driver,
@@ -3860,6 +3983,7 @@ impl ChatSession {
                     .is_some_and(|record| record.prompted),
             wanted_mode: mode,
             must_ask,
+            tools_note,
             _containment: containment,
         });
         if start == Start::List {
@@ -3961,7 +4085,7 @@ impl ChatSession {
 
     /// What a start shows once: the version note and the launch flags chat
     /// mode cannot honour. Fixed IDs, so restarts do not repeat them.
-    fn start_notes(&self, mode: Option<&str>) -> Vec<Effect> {
+    fn start_notes(&self, mode: Option<&str>, tools: Option<String>) -> Vec<Effect> {
         let asks = matches!(mode, Some("ask" | "accept_edits"));
         let flags = self
             .launch
@@ -3971,44 +4095,22 @@ impl ChatSession {
             .filter(|(_, note)| !(asks && *note == PI_DOES_NOT_ASK))
             .map(|(at, note)| {
                 Effect::event(Event::Item {
-                    item: pu_core::conversation::Item {
-                        id: format!("launch-note-{at}"),
-                        turn_id: None,
-                        status: ItemStatus::Completed,
-                        body: ItemBody::Notice {
-                            level: NoticeLevel::Warning,
-                            text: note.clone(),
-                        },
-                        sender: None,
-                        parent_item_id: None,
-                        started_at_ms: None,
-                        ended_at_ms: None,
-                    },
+                    item: notice(format!("launch-note-{at}"), note.clone()),
                 })
             });
-        self.version_note().into_iter().chain(flags).collect()
+        self.version_note()
+            .into_iter()
+            .chain(flags)
+            .chain(tools.map(tools_notice))
+            .collect()
     }
 
     fn version_note(&self) -> Option<Effect> {
-        if let Some(note) = &self.launch.version_note {
-            // One fixed ID: shown once, however often the process restarts.
-            return Some(Effect::event(Event::Item {
-                item: pu_core::conversation::Item {
-                    id: "version-note".into(),
-                    turn_id: None,
-                    status: ItemStatus::Completed,
-                    body: ItemBody::Notice {
-                        level: NoticeLevel::Warning,
-                        text: note.clone(),
-                    },
-                    sender: None,
-                    parent_item_id: None,
-                    started_at_ms: None,
-                    ended_at_ms: None,
-                },
-            }));
-        }
-        None
+        let text = self.launch.version_note.clone()?;
+        // One fixed ID: shown once, however often the process restarts.
+        Some(Effect::event(Event::Item {
+            item: notice("version-note".into(), text),
+        }))
     }
 
     /// Queue frames for the agent, apply events, publish what changed.
@@ -5053,6 +5155,26 @@ pub(crate) async fn terminate(child: &mut AgentChild, pid: u32) {
     let _ = child.start_kill();
 }
 
+/// End a process started with [`spawn_contained`] and all it started, also
+/// what outlives it and ignores being asked.
+pub(crate) async fn end_with_descendants(child: &mut AgentChild, pid: u32) {
+    terminate(child, pid).await;
+    kill_group(pid);
+    #[cfg(unix)]
+    if let Some(group) = group_id(pid) {
+        use nix::sys::signal::{Signal, killpg};
+        // While any of them lives, no other group can have this ID.
+        let until = tokio::time::Instant::now() + STOP_GRACE;
+        while killpg(group, None).is_ok() {
+            if tokio::time::Instant::now() >= until {
+                let _ = killpg(group, Signal::SIGKILL);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
 /// On Unix the agent leads its own process group, which is signalled as a
 /// whole. Windows does not end a process's children with it, so there the
 /// agent runs in a kill-on-close job: closing the handle, when the process is
@@ -5504,6 +5626,8 @@ done
 #[cfg(test)]
 pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
     Launch {
+        started_by: Vec::new(),
+        access: Arc::default(),
         version: Default::default(),
         version_note: Default::default(),
         remote_control: None,
@@ -5518,6 +5642,7 @@ pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
         env: std::env::vars().collect(),
         env_remove: vec![],
         workspace_context: None,
+        tools: None,
         permission: PermissionMode::AgentDefault,
         codex_sandbox: None,
         model: None,
@@ -10514,6 +10639,9 @@ rl.on('line', (line) => {
             launch_notes: Vec::new(),
             disclaim: false,
             workspace_context: None,
+            tools: None,
+            started_by: Vec::new(),
+            access: Arc::default(),
             idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));

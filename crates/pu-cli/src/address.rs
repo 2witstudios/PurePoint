@@ -6,8 +6,8 @@
 pub use pu_core::mesh::machine_address::{
     IdKind, LOCAL, MeshView, Target, check_machine_flag, parse, resolve,
 };
-use pu_core::mesh::policy::RosterEntry;
-use pu_core::mesh::store::MeshSummary;
+pub use pu_tools::route::{has_membership, local_mesh};
+use pu_tools::{Route as Routed, machines::Reach};
 
 /// The refusal for a command that does not take an address.
 pub fn not_addressable(command: &str) -> String {
@@ -21,17 +21,25 @@ pub fn set_routed(target: Target) {
     let _ = ROUTED.set(target);
 }
 
+/// This invocation's route, for an operation to work on.
+pub fn route(socket: &std::path::Path) -> Routed {
+    Routed::new(socket, ROUTED.get().cloned().unwrap_or(Target::Local))
+}
+
+/// The machines this invocation covers: every one, or the one it names.
+pub fn reach(socket: &std::path::Path) -> Reach {
+    match ROUTED.get() {
+        Some(_) => Reach::One(route(socket)),
+        None => Reach::Every,
+    }
+}
+
 /// The mesh machine this invocation addresses, if any: `(member_id, name)`.
 pub fn routed_member() -> Option<(&'static str, &'static str)> {
     match ROUTED.get()? {
         Target::Mesh { member_id, name } => Some((member_id, name)),
         Target::Local => None,
     }
-}
-
-/// Whether this invocation names this machine alone (`--machine local`).
-pub fn names_this_machine() -> bool {
-    matches!(ROUTED.get(), Some(Target::Local))
 }
 
 /// Whether this invocation runs on another machine, where this machine's
@@ -117,48 +125,6 @@ fn label_text_for(
         _ => return None,
     }
     Some(response)
-}
-
-/// Whether the daemon behind `socket` keeps a mesh membership: its mesh
-/// folder has `root.pem`, the marker a create or join moves into place
-/// last. Read from disk so an address outside a mesh never starts the local daemon.
-pub fn has_membership(socket: &std::path::Path) -> bool {
-    socket.parent().is_some_and(|pu_dir| {
-        pu_core::mesh::store::mesh_dir(pu_dir)
-            .join("root.pem")
-            .exists()
-    })
-}
-
-/// The mesh as the local daemon reports it (`MeshStatus`): its summary, with
-/// this machine's member ID, and the roster, or `None` when it is in no mesh. Only that
-/// answer means "no mesh" (ruling 12.4): any other failure is an error, so
-/// a hiccup never reads as "no machine is called that".
-pub async fn local_mesh(
-    socket: &std::path::Path,
-) -> Result<Option<(MeshSummary, Vec<RosterEntry>)>, crate::error::CliError> {
-    use crate::error::CliError;
-    use pu_core::protocol::{Request, Response};
-    match crate::client::send_local_request(socket, &Request::MeshStatus).await? {
-        Response::MeshResult { mesh: None, .. } => Ok(None),
-        Response::MeshResult {
-            mesh: Some(mesh),
-            policy: Some(policy),
-            ..
-        } => Ok(Some((mesh, policy.members))),
-        Response::Error {
-            code,
-            message,
-            detail,
-        } => Err(CliError::DaemonError {
-            code,
-            message,
-            detail,
-        }),
-        other => Err(CliError::Other(format!(
-            "this machine's daemon did not say which mesh it is in: {other:?}"
-        ))),
-    }
 }
 
 #[cfg(test)]

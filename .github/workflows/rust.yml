@@ -11,6 +11,7 @@ on:
       - "rustfmt.toml"
       - "clippy.toml"
       - "deny.toml"
+      - "evals/**"
       - ".github/workflows/rust.yml"
       - "scripts/windows-smoke.ps1"
       - "scripts/install.sh"
@@ -73,6 +74,11 @@ jobs:
         run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --all-targets
+      # Without a model: each case tells right from wrong with the tools as they are now.
+      - name: Dry run of the tool evals
+        run: |
+          cargo build -p pu-cli -p pu-engine
+          evals/mcp/run.py --dry-run --pu "$CARGO_TARGET_DIR/debug/pu"
       # Hundreds of streams over one device's session: memory within its
       # budget, speed and echo latency against the same run's baseline. One at
       # a time, with the machine to itself. They run after a failed test too:

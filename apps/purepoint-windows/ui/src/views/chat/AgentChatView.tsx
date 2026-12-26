@@ -126,6 +126,8 @@ import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 export interface AgentChatHost {
   readonly machineIdentity?: string | null;
   readonly projectName?: string | null;
+  /** The role the agent is held to; null when it may do everything. */
+  readonly role?: string | null;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
   /** Mesh member names, for messages from another machine or device. */
   readonly meshMemberNames?: MeshMemberNames | undefined;
@@ -200,6 +202,7 @@ export function AgentChatPane({
     project?.worktrees.find((candidate) => candidate.agents.some((a) => a.id === agentId)) ?? null;
   const projectRoot = project?.projectRoot ?? null;
   const triggers = agent?.triggers ?? null;
+  const role = agent?.role ?? null;
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
@@ -228,6 +231,7 @@ export function AgentChatPane({
     return {
       machineIdentity: project?.machineId == null ? 'local' : `machine:${project.machineId}`,
       projectName: project?.projectName ?? null,
+      role,
       agentNames,
       meshMemberNames,
       branch: worktree?.branch ?? null,
@@ -280,6 +284,7 @@ export function AgentChatPane({
     agentNames,
     meshMemberNames,
     isListed,
+    role,
   ]);
   return (
     <AgentChatView
@@ -949,6 +954,7 @@ export function AgentChatView({
       <AgentChatHeader
         title={header.title}
         subtitle={header.subtitle}
+        role={host.role ?? null}
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}

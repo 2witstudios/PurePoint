@@ -650,7 +650,7 @@ final class ProjectState: Identifiable {
     /// `onStarted` runs once the daemon has started the agent, and not when it fails or is cancelled.
     func createAgent(
         agent: String, prompt: String, isWorktree: Bool = false, selection: SidebarSelection?,
-        command: String? = nil, fetch: WorktreeFetch? = nil, onStarted: (() -> Void)? = nil
+        command: String? = nil, role: String? = nil, fetch: WorktreeFetch? = nil, onStarted: (() -> Void)? = nil
     ) {
         let root = projectRoot
         let target = SpawnTargetResolver.resolve(
@@ -659,7 +659,7 @@ final class ProjectState: Identifiable {
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
         let fetch = fetch ?? (isWorktree && target.parentWorktreeId == nil && !isMachineHome
-            ? defaultWorktreeFetch(kind: .agent(agent: agent, prompt: prompt, command: command)) : nil)
+            ? defaultWorktreeFetch(kind: .agent(agent: agent, prompt: prompt, command: command, role: role)) : nil)
 
         let container: WorkspaceContainer = target.worktree.map { .worktree($0) } ?? .projectRoot
         let title = OptimisticAgents.placeholderTitle(agent: agent)
@@ -670,7 +670,8 @@ final class ProjectState: Identifiable {
         guard let registry, let placement = registry.addReservedWorkspace(projectRoot: projectId, container: container)
         else {
             sendUnplacedSpawn(
-                agent: agent, prompt: prompt, target: target, command: command, fetch: fetch, onStarted: onStarted)
+                agent: agent, prompt: prompt, target: target, command: command, role: role, fetch: fetch,
+                onStarted: onStarted)
             return
         }
         beginSpawn(placement, title: title, container: container)
@@ -684,7 +685,7 @@ final class ProjectState: Identifiable {
             root: target.root, worktree: target.worktree,
             command: command, placement: placement, mode: AgentChatPreference.spawnMode(),
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
-            baseCommit: fetch?.baseCommit)
+            baseCommit: fetch?.baseCommit, role: role)
         let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
         afterPublishing(fetch?.baseCommit) {
             self.sendReservedSpawn(request, placement: placement, fetch: fetch, onStarted: onStarted)
@@ -707,7 +708,7 @@ final class ProjectState: Identifiable {
     /// A spawn with no placeholder, for a project whose layout could not be loaded: the agent
     /// shows once the manifest lists it.
     private func sendUnplacedSpawn(
-        agent: String, prompt: String, target: SpawnTarget, command: String?, fetch: WorktreeFetch?,
+        agent: String, prompt: String, target: SpawnTarget, command: String?, role: String?, fetch: WorktreeFetch?,
         onStarted: (() -> Void)?
     ) {
         let spawn = DaemonRequest.spawn(
@@ -715,7 +716,7 @@ final class ProjectState: Identifiable {
             root: target.root, worktree: target.worktree,
             command: command, mode: AgentChatPreference.spawnMode(),
             fetchBase: fetch?.fetchBase ?? false, allowLocalBase: fetch?.allowLocalBase ?? false,
-            baseCommit: fetch?.baseCommit)
+            baseCommit: fetch?.baseCommit, role: role)
         let request = isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)
         afterPublishing(fetch?.baseCommit) {
             self.sendDaemonRequest(request, onFailure: { fetch?.onResult(.failed) }) { response in
@@ -747,7 +748,7 @@ final class ProjectState: Identifiable {
     /// surfaces as a workspace of its own. The request also names the tab, which the daemon
     /// records on the agent, so any other Mac showing this project places it there too.
     func spawnAgentForSurface(
-        agent: String, prompt: String, workspaceId: String, surfaceId: Int, command: String? = nil
+        agent: String, prompt: String, workspaceId: String, surfaceId: Int, command: String? = nil, role: String? = nil
     ) {
         guard let registry, let workspace = registry.workspace(id: workspaceId) else { return }
         let root = projectId
@@ -762,7 +763,7 @@ final class ProjectState: Identifiable {
             projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
             placement: registry.storedPlacement(placement, inProject: root),
-            mode: AgentChatPreference.spawnMode()
+            mode: AgentChatPreference.spawnMode(), role: role
         )
         sendReservedSpawn(spawnRequest(request), placement: placement)
     }
@@ -997,20 +998,39 @@ final class ProjectState: Identifiable {
         return (parentId, subtitle, "Create under \(branch)")
     }
 
+    // MARK: - Roles
+
+    /// The roles that count in this project, or nil when its daemon tells of none.
+    func roles() async -> [RoleInfo]? {
+        guard case .roleList(let roles)? = try? await client.send(.roleList(projectRoot: projectRoot)) else { return nil }
+        return roles
+    }
+
+    /// Approves `role` as it was shown; what went wrong, or nil.
+    func approve(_ role: RoleInfo) async -> String? {
+        do {
+            let response = try await client.send(
+                .roleApprove(projectRoot: projectRoot, name: role.name, digest: role.digest))
+            if case .error(_, let message, _) = response { return message }
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
     func handlePaletteResult(
         _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, definitions: DefinitionsState,
         onAgentStarted: (() -> Void)? = nil
     ) {
         switch result {
-        case .spawnBuiltIn(let variant, let prompt):
+        case .spawnBuiltIn(let variant, let prompt, let role):
             createAgent(
                 agent: variant.id, prompt: prompt ?? "", isWorktree: variant.createsWorktree,
-                selection: selection, onStarted: onAgentStarted)
-        case .spawnAgentDef(let def, let prompt):
+                selection: selection, role: role, onStarted: onAgentStarted)
+        case .spawnAgentDef(let def, let prompt, let role):
             definitions.launch(def, typed: prompt, root: projectRoot, failed: { [weak self] in self?.appState?.showError($0) }) {
                 [weak self] in
                 self?.createAgent(
-                    agent: $0.agent, prompt: $0.prompt, selection: selection, command: $0.command, onStarted: onAgentStarted)
+                    agent: $0.agent, prompt: $0.prompt, selection: selection, command: $0.command, role: role,
+                    onStarted: onAgentStarted)
             }
         case .runSwarm(let def):
             let root = projectRoot

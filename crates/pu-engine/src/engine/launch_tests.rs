@@ -171,12 +171,12 @@ async fn given_a_launch_for_another_computer_should_keep_that_origin_on_the_agen
     };
     let local = agent_of(
         &engine
-            .dispatch_spawn(terminal(&waits(30)), None, LaunchedBy::Local)
+            .dispatch_spawn(terminal(&waits(30)), None, LaunchedBy::Local.into())
             .await,
     );
     let remote = agent_of(
         &engine
-            .dispatch_spawn(terminal(&waits(31)), None, peer("m-bravo"))
+            .dispatch_spawn(terminal(&waits(31)), None, peer("m-bravo").into())
             .await,
     );
     let origin = |id: &str| {
@@ -259,20 +259,24 @@ async fn given_a_peers_launch_should_disclaim_on_every_path_that_starts_a_proces
     // spawn, as a peer and (the control) locally
     let spawned = agent_of(
         &engine
-            .dispatch_spawn(terminal(&waits(30)), None, bravo.clone())
+            .dispatch_spawn(terminal(&waits(30)), None, bravo.clone().into())
             .await,
     );
     let local = agent_of(
         &engine
-            .dispatch_spawn(terminal(&waits(31)), None, LaunchedBy::Local)
+            .dispatch_spawn(terminal(&waits(31)), None, LaunchedBy::Local.into())
             .await,
     );
     // a shell
-    let shell = agent_of(&engine.handle_spawn_shell(&root, bravo.clone()).await);
+    let shell = agent_of(
+        &engine
+            .handle_spawn_shell(&root, &crate::test_helpers::unchecked_peer("m-bravo"))
+            .await,
+    );
     // a peer's resume of an agent first launched here
     let resumed = agent_of(
         &engine
-            .dispatch_spawn(terminal(&waits(32)), None, LaunchedBy::Local)
+            .dispatch_spawn(terminal(&waits(32)), None, LaunchedBy::Local.into())
             .await,
     );
     let suspended = engine
@@ -344,9 +348,9 @@ async fn given_a_peers_launch_should_disclaim_on_every_path_that_starts_a_proces
         String::new(),
         "terminal".into(),
         None,
-        bravo.clone(),
+        bravo.clone().into(),
     );
-    assert_eq!(params.launched_by, bravo);
+    assert_eq!(params.launched_by.by, bravo);
 }
 
 /// Wait until `pid` is its own program. Between the fork and that, it is a

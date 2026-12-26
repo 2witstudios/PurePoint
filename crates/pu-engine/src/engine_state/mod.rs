@@ -33,10 +33,10 @@ use rusqlite::{Connection, OpenFlags};
 pub use operations::{OpBegin, OpState, Operation};
 pub use process_identity::ProcessIdentity;
 pub use reconcile::{ReconcileReport, RunSweeper, SweepOutcome, WorktreeOutcome};
+pub(crate) use runs::get_run;
 pub use runs::{AgentControl, CurrentRun, Launch, LaunchAccepted, RunRecord, RunStage};
 
-/// Every process of a run inherits its run ID (C14).
-pub const RUN_ID_ENV: &str = "PU_RUN_ID";
+pub use pu_core::config::RUN_ID_ENV;
 
 /// `Error` codes for the new failure modes (C15). Strings, no protocol bump.
 pub mod codes {

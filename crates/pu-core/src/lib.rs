@@ -10,6 +10,7 @@ pub const VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
 };
 
 pub mod agent_def;
+pub mod audit;
 pub mod canon;
 pub mod commit_checks;
 pub mod config;
@@ -53,5 +54,6 @@ mod ts_export;
 
 #[cfg(windows)]
 pub mod engine_binary;
+pub mod roles;
 #[cfg(windows)]
 pub mod win_security;

@@ -625,6 +625,7 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
             Request::DeleteWorktreeLocal {
                 project_root: h.project_root(),
                 worktree_id: worktree_id.clone(),
+                agreed: None,
             }
         } else {
             Request::DeleteWorktree {
@@ -725,6 +726,7 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         .send(&Request::DeleteWorktreeLocal {
             project_root: h.project_root(),
             worktree_id: wt_id.clone(),
+            agreed: None,
         })
         .await;
 
@@ -789,6 +791,7 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         .send(&Request::DeleteWorktreeLocal {
             project_root: h.project_root(),
             worktree_id: wt_id,
+            agreed: None,
         })
         .await;
     assert!(

@@ -74,6 +74,20 @@ fn message_text(project_root: &Path, draft: MessageDraft) -> Result<TriggerMessa
     })
 }
 
+/// Whether an agent with `access` in `cwd` may have the checks of `specs`.
+pub(super) fn checks_allowed(
+    access: &pu_core::roles::Access,
+    cwd: &Path,
+    specs: &[TriggerSpec],
+) -> Result<(), Refused> {
+    for command in specs.iter().filter_map(TriggerSpec::command) {
+        access
+            .runs(command, cwd, cwd)
+            .map_err(|why| refuse(crate::roles::ROLE_REFUSED, why))?;
+    }
+    Ok(())
+}
+
 impl Engine {
     pub(super) async fn handle_trigger_request(
         &self,
@@ -90,6 +104,7 @@ impl Engine {
         principal: &Principal,
         request: Request,
     ) -> Result<Response, Refused> {
+        self.may_change_triggers(principal, &request).await?;
         match request {
             Request::AgentTriggersGet {
                 project_root,
@@ -123,6 +138,7 @@ impl Engine {
             } => {
                 self.chat_entry(&project_root, &agent_id).await?;
                 let mut specs = self.resolve_triggers(&project_root, vec![trigger]).await?;
+                self.role_runs(&project_root, &agent_id, &specs).await?;
                 self.may_run(principal, &project_root, &specs).await?;
                 let spec = specs.remove(0);
                 self.edit(&project_root, &agent_id, move |agent| {
@@ -291,6 +307,70 @@ impl Engine {
         self.may_spawn(principal, project_root).await
     }
 
+    /// A trigger acts for its chat, so an agent changes only those of a chat
+    /// that may do no more than it may.
+    async fn may_change_triggers(
+        &self,
+        principal: &Principal,
+        request: &Request,
+    ) -> Result<(), Refused> {
+        let (project_root, agent_id) = match request {
+            Request::AgentTriggerAdd {
+                project_root,
+                agent_id,
+                ..
+            }
+            | Request::AgentTriggerAddPreset {
+                project_root,
+                agent_id,
+                ..
+            }
+            | Request::AgentTriggerUpdate {
+                project_root,
+                agent_id,
+                ..
+            }
+            | Request::AgentTriggerSet {
+                project_root,
+                agent_id,
+                ..
+            }
+            | Request::AgentPrSubscribe {
+                project_root,
+                agent_id,
+            } => (project_root, agent_id),
+            _ => return Ok(()),
+        };
+        let mine = principal.access();
+        if mine.is_full() {
+            return Ok(());
+        }
+        let entry = self.chat_entry(project_root, agent_id).await?;
+        let theirs = self.roles().of(agent_id, entry.role.as_deref())?;
+        if theirs.is_within(&mine) {
+            return Ok(());
+        }
+        Err(refuse(
+            crate::roles::ROLE_REFUSED,
+            format!(
+                "the agent {agent_id} may do things that your role `{}` can't, so you can't change its triggers",
+                mine.role
+            ),
+        ))
+    }
+
+    /// A confined chat's checks keep to its lists too.
+    async fn role_runs(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        specs: &[TriggerSpec],
+    ) -> Result<(), Refused> {
+        let entry = self.chat_entry(project_root, agent_id).await?;
+        let access = self.roles().of(agent_id, entry.role.as_deref())?;
+        checks_allowed(&access, Path::new(project_root), specs)
+    }
+
     async fn may_spawn(&self, principal: &Principal, project_root: &str) -> Result<(), Refused> {
         let spawn = serde_json::from_value(serde_json::json!({
             "type": "spawn", "project_root": project_root, "agent": "", "prompt": "",
@@ -307,6 +387,7 @@ impl Engine {
         specs: Vec<TriggerSpec>,
     ) -> Result<Response, Refused> {
         self.may_run(principal, project_root, &specs).await?;
+        self.role_runs(project_root, agent_id, &specs).await?;
         // The turn that is last now is not news to them.
         let turn = self.chat(agent_id).await?.trigger_view().await.ended_turn();
         self.edit(project_root, agent_id, move |agent| {

@@ -532,9 +532,9 @@ pub async fn accept_dial_back(
 fn audit(engine: &Engine, member: &str, source: SocketAddr, outcome: &str) {
     engine.mesh_audit(format!(
         "session=- event=splice peer={} address={} alpn=- outcome={}",
-        crate::mesh::ingress::field(member),
-        crate::mesh::ingress::field(&source.to_string()),
-        crate::mesh::ingress::field(outcome),
+        pu_core::audit::field(member),
+        pu_core::audit::field(&source.to_string()),
+        pu_core::audit::field(outcome),
     ));
 }
 

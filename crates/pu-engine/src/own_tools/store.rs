@@ -1,0 +1,302 @@
+//! What is kept of the person's tools: three files in a private folder of
+//! this daemon's, changed only here.
+//!
+//! - `tools.json`: the entries, without a secret.
+//! - `secrets.json`: their secrets and sign-ins.
+//! - `offers.json`: what each server had when it was last asked, so a chat
+//!   opens without starting any. It can always be asked again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use pu_core::private_fs::{create_private_dir, write_private_file};
+use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
+use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
+use rmcp::transport::auth::StoredCredentials;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The most entries kept.
+const MOST: usize = 200;
+/// The longest a secret may be, in bytes.
+const LONGEST_SECRET: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Kept {
+    pub tool: OwnTool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<AddedBy>,
+    pub added_at: i64,
+}
+
+/// The secrets of one entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Hidden {
+    #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+    values: Secrets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_in: Option<SignedIn>,
+}
+
+/// A sign-in, and what it is good for: nothing else is ever given it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct SignedIn {
+    /// Tells it from the entry's earlier and later ones.
+    pub id: String,
+    /// [`place`] of the server the person signed in to.
+    pub place: String,
+    pub credentials: StoredCredentials,
+}
+
+/// Names the address that `tool` has with `secrets`, which may be in it.
+pub(super) fn place(tool: &OwnTool, secrets: &Secrets) -> Option<String> {
+    let Runs::Web { url, .. } = &tool.runs else {
+        return None;
+    };
+    Some(digest(fill(url, secrets).ok()?.trim_end_matches('/')))
+}
+
+/// What a server had, and how it was spoken to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Offer {
+    /// What was run then: of anything else this says nothing.
+    pub of: Runs,
+    /// It speaks only versions from before 2026-07-28.
+    #[serde(default)]
+    pub old: bool,
+    pub tools: Vec<Value>,
+}
+
+/// By [`key`], in every map here.
+#[derive(Debug)]
+pub(super) struct Store {
+    /// `None` keeps it all in memory (tests without a daemon).
+    dir: Option<PathBuf>,
+    kept: BTreeMap<String, Kept>,
+    hidden: BTreeMap<String, Hidden>,
+    offers: BTreeMap<String, Offer>,
+}
+
+fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+            // Its message can quote a value.
+            let at = format!("line {}, column {}", error.line(), error.column());
+            io::Error::other(format!("{} can't be read ({at})", path.display()))
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error),
+    }
+}
+
+impl Store {
+    pub fn in_memory() -> Self {
+        Self {
+            dir: None,
+            kept: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+            offers: BTreeMap::new(),
+        }
+    }
+
+    pub fn open(dir: PathBuf) -> io::Result<Self> {
+        let kept: Vec<Kept> = read(&dir.join("tools.json"))?;
+        let hidden = read(&dir.join("secrets.json"))?;
+        // Only ever a copy of what the servers say.
+        let offers = read(&dir.join("offers.json")).unwrap_or_default();
+        let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
+        Ok(Self {
+            kept: kept.collect(),
+            hidden,
+            offers,
+            dir: Some(dir),
+        })
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Kept> {
+        self.kept.values()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Kept> {
+        self.kept.get(&key(name))
+    }
+
+    /// Every secret of `name` there is a value for.
+    pub fn secrets(&self, name: &str) -> Secrets {
+        let hidden = self.hidden.get(&key(name));
+        hidden.map(|it| it.values.clone()).unwrap_or_default()
+    }
+
+    /// The secrets it uses that have none.
+    pub fn missing(&self, tool: &OwnTool) -> Vec<String> {
+        let have = self.hidden.get(&key(&tool.name));
+        let has = |name: &String| have.is_some_and(|it| it.values.contains_key(name));
+        tool.uses().into_iter().filter(|it| !has(it)).collect()
+    }
+
+    /// The same, unless the entry is something else than `tool` by now: what
+    /// `tool` runs then has no claim to them.
+    pub fn secrets_for(&self, tool: &OwnTool) -> Option<Secrets> {
+        let still = self.get(&tool.name)?.tool.runs == tool.runs;
+        still.then(|| self.secrets(&tool.name))
+    }
+
+    /// The address of `name` as it is now.
+    pub fn place(&self, name: &str) -> Option<String> {
+        place(&self.get(name)?.tool, &self.secrets(name))
+    }
+
+    pub fn sign_in(&self, name: &str) -> Option<&SignedIn> {
+        self.hidden.get(&key(name))?.sign_in.as_ref()
+    }
+
+    pub fn set_sign_in(&mut self, name: &str, it: Option<SignedIn>) -> io::Result<()> {
+        let mut hidden = self.hidden.clone();
+        hidden.entry(key(name)).or_default().sign_in = it;
+        self.write_hidden(hidden)
+    }
+
+    /// What it had, if that was this same entry.
+    pub fn offer(&self, tool: &OwnTool) -> Option<&Offer> {
+        let offer = self.offers.get(&key(&tool.name))?;
+        (offer.of == tool.runs).then_some(offer)
+    }
+
+    /// Whether that is something else than was known.
+    pub fn set_offer(&mut self, name: &str, offer: Offer) -> bool {
+        let still = self
+            .get(name)
+            .is_some_and(|kept| kept.tool.runs == offer.of);
+        if !still || self.offers.get(&key(name)) == Some(&offer) {
+            return false;
+        }
+        self.offers.insert(key(name), offer);
+        self.write_offers();
+        true
+    }
+
+    /// Keep `kept`, in place of `change`.
+    pub fn save(&mut self, kept: Kept, secrets: Secrets, change: Option<&str>) -> io::Result<()> {
+        let (new, old) = (key(kept.name()), change.map(key));
+        if !self.kept.contains_key(&new) && old.is_none() && self.kept.len() >= MOST {
+            return Err(io::Error::other(format!("there are {MOST} tools already")));
+        }
+        if let Some((name, _)) = secrets.iter().find(|(_, it)| {
+            it.expose().len() > LONGEST_SECRET || it.expose().contains(['\0', '\r', '\n'])
+        }) {
+            return Err(io::Error::other(format!(
+                "the value of `{name}` is too long, or has a line break"
+            )));
+        }
+        let before = old.as_ref().and_then(|old| self.hidden.get(old));
+        let mut now = before.cloned().unwrap_or_default();
+        now.values.extend(secrets);
+        let uses: BTreeSet<String> = kept.tool.uses();
+        now.values.retain(|name, _| uses.contains(name));
+        let place = place(&kept.tool, &now.values);
+        now.sign_in = now.sign_in.filter(|it| Some(&it.place) == place.as_ref());
+
+        let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
+        if let Some(old) = &old {
+            all.remove(old);
+            hidden.remove(old);
+        }
+        all.insert(new.clone(), kept);
+        hidden.insert(new, now);
+        // The secrets first: an entry never waits for its own.
+        self.write_hidden(hidden)?;
+        self.write_kept(all)
+    }
+
+    pub fn remove(&mut self, name: &str) -> io::Result<()> {
+        let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
+        all.remove(&key(name));
+        hidden.remove(&key(name));
+        self.write_kept(all)?;
+        self.write_hidden(hidden)?;
+        if self.offers.remove(&key(name)).is_some() {
+            self.write_offers();
+        }
+        Ok(())
+    }
+
+    fn write_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
+        self.write("tools.json", &kept.values().collect::<Vec<_>>())?;
+        self.kept = kept;
+        Ok(())
+    }
+
+    fn write_hidden(&mut self, mut hidden: BTreeMap<String, Hidden>) -> io::Result<()> {
+        hidden.retain(|_, it| !it.values.is_empty() || it.sign_in.is_some());
+        self.write("secrets.json", &hidden)?;
+        self.hidden = hidden;
+        Ok(())
+    }
+
+    fn write_offers(&self) {
+        if let Err(error) = self.write("offers.json", &self.offers) {
+            tracing::warn!(%error, "could not keep what the person's tools offer");
+        }
+    }
+
+    fn write(&self, name: &str, what: &impl Serialize) -> io::Result<()> {
+        let Some(dir) = &self.dir else { return Ok(()) };
+        create_private_dir(dir)?;
+        write_private_file(&dir.join(name), &serde_json::to_vec_pretty(what)?)
+    }
+}
+
+impl Kept {
+    pub fn new(tool: OwnTool, added_by: Option<AddedBy>, added_at: i64) -> Self {
+        Self {
+            tool,
+            added_by,
+            added_at,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.tool.name
+    }
+}
+
+/// `text` without any of `secrets`, for what people and agents read.
+pub(super) fn without(secrets: &Secrets, text: &str) -> String {
+    let values = secrets.values().map(Secret::expose);
+    // One this short is in any text.
+    let values = values.filter(|value| value.len() >= 6);
+    values.fold(text.to_owned(), |text, value| {
+        let text = text.replace(value, "[secret]");
+        // As it is written in an address.
+        let query = reqwest::Url::parse_with_params("http://x/", [("x", value)]).ok();
+        let query = query
+            .as_ref()
+            .and_then(|url| url.query()?.strip_prefix("x="));
+        let path = reqwest::Url::parse(&format!("http://x/?{value}")).ok();
+        let path = path.as_ref().and_then(reqwest::Url::query);
+        let written = [query, path].into_iter().flatten();
+        written
+            .filter(|written| written.len() >= 6)
+            .fold(text, |text, written| text.replace(written, "[secret]"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_secret_should_be_gone_however_an_address_writes_it() {
+        let secrets = Secrets::from([("K".to_owned(), Secret::new("a+b/c d\u{e9}"))]);
+        let url = reqwest::Url::parse("https://x.com/?k=a+b/c d\u{e9}&l=1").unwrap();
+        let form =
+            reqwest::Url::parse_with_params("https://x.com/", [("k", "a+b/c d\u{e9}")]).unwrap();
+        for text in ["see a+b/c d\u{e9}", url.as_str(), form.as_str()] {
+            let told = without(&secrets, text);
+            assert!(told.contains("[secret]"), "{told}");
+            assert!(!told.contains("c%20d") && !told.contains("c+d"), "{told}");
+        }
+    }
+}

@@ -27,4 +27,8 @@ export type AgentInventoryEntry = {
    * Its triggers in short, present for every chat.
    */
   triggers?: TriggerSummary | null;
+  /**
+   * The name of its role, when that keeps anything from it.
+   */
+  role?: string;
 };

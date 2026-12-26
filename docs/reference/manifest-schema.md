@@ -72,6 +72,7 @@ A retry can finish from the backup after an interrupted conversion.
 | `status` | AgentStatus | yes | Current state |
 | `prompt` | string | no | Initial prompt text |
 | `startedAt` | datetime | yes | When the agent was spawned |
+| `startedBy` | string[] | no | Who started it, nearest first: agents (`ag-…`) up to the person, or to the machine or device (`m-…`, `d-…`) that asked. Absent when the person did |
 | `completedAt` | datetime | no | When the agent exited |
 | `exitCode` | number | no | Process exit code |
 | `error` | string | no | Error message if failed |
@@ -81,6 +82,7 @@ A retry can finish from the backup after an interrupted conversion.
 | `suspendedAt` | datetime | no | When suspended |
 | `command` | string | no | Shell command used to spawn |
 | `planMode` | bool | no | Whether spawned in plan/architect mode |
+| `role` | string | no | The [role](../guide/roles.md) it was started in, unless that is `full`. What it may do is in the daemon's database, not here |
 | `triggers` | StoredTrigger[] | no | A chat's triggers, in the order they run |
 | `triggerRevision` | number | no | Goes up with every change to `triggers` |
 | `triggerTurn` | string | no | The last turn its triggers took into account; empty before the first |

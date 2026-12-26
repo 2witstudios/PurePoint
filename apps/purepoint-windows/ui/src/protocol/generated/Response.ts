@@ -9,8 +9,10 @@ import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
 import type { AgentTriggers } from './AgentTriggers';
+import type { AuditEntry } from './AuditEntry';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
+import type { CallingAgent } from './CallingAgent';
 import type { ClonePhase } from './ClonePhase';
 import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
@@ -22,6 +24,7 @@ import type { EffectiveOp } from './EffectiveOp';
 import type { Envelope } from './Envelope';
 import type { ErrorDetail } from './ErrorDetail';
 import type { Event } from './Event';
+import type { FoundTool } from './FoundTool';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
@@ -34,8 +37,11 @@ import type { MeshJoining } from './MeshJoining';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
+import type { OwnToolInfo } from './OwnToolInfo';
+import type { OwnToolset } from './OwnToolset';
 import type { PeerHint } from './PeerHint';
 import type { PendingMember } from './PendingMember';
+import type { Picture } from './Picture';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
@@ -48,6 +54,7 @@ import type { ReadRecord } from './ReadRecord';
 import type { ReadReport } from './ReadReport';
 import type { RecoveredRun } from './RecoveredRun';
 import type { ReviewSources } from './ReviewSources';
+import type { RoleInfo } from './RoleInfo';
 import type { RootKey } from './RootKey';
 import type { RuntimeRequest } from './RuntimeRequest';
 import type { SignedJoinRequest } from './SignedJoinRequest';
@@ -67,6 +74,7 @@ import type { UnboundMachineSocket } from './UnboundMachineSocket';
 import type { UpdateState } from './UpdateState';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
+import type { WorktreeChanges } from './WorktreeChanges';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
 import type { WorktreeEntry } from './WorktreeEntry';
 import type { WorktreeInventoryEntry } from './WorktreeInventoryEntry';
@@ -75,6 +83,15 @@ import type { WorktreePulseEntry } from './WorktreePulseEntry';
 import type { JsonValue } from './serde_json/JsonValue';
 
 export type Response =
+  | { type: 'caller'; agent: CallingAgent | null }
+  | {
+      type: 'audit';
+      entries: Array<AuditEntry>;
+      /**
+       * Older ones matched too.
+       */
+      more: boolean;
+    }
   | ({ type: 'inventory' } & InventoryReport)
   | ({ type: 'machine_stats' } & MachineStats)
   | {
@@ -236,6 +253,21 @@ export type Response =
        * A PNG on the daemon's machine.
        */
       path: string;
+    }
+  | {
+      type: 'pictures';
+      /**
+       * The tab's or simulator's ID.
+       */
+      of: string;
+      /**
+       * One, or a long page from top to bottom in several.
+       */
+      pictures: Array<Picture>;
+      /**
+       * The page goes on below the last one.
+       */
+      goes_on?: boolean;
     }
   | { type: 'browser_console'; tab_id: string; entries: Array<BrowserConsoleEntry> }
   | { type: 'browser_eval_result'; tab_id: string; value: JsonValue }
@@ -474,7 +506,38 @@ export type Response =
       available_in_command_dialog: boolean;
       icon: string | null;
       command?: string | null;
+      /**
+       * The role its agents start in (ROLE-6).
+       */
+      role?: string;
     }
+  | { type: 'role_list'; roles: Array<RoleInfo> }
+  | {
+      type: 'own_tools';
+      /**
+       * Names these contents, for `after`.
+       */
+      revision: string;
+      tools: Array<OwnToolInfo>;
+    }
+  | { type: 'own_tool'; tool: OwnToolInfo }
+  | { type: 'own_tools_found'; found: Array<FoundTool> }
+  | { type: 'own_tool_sign_in_at'; url: string }
+  | {
+      type: 'own_tool_catalog';
+      /**
+       * Names these contents, for `after`.
+       */
+      revision: string;
+      sets: Array<OwnToolset>;
+      /**
+       * What the caller's harness gives it itself, by
+       * [`OwnTool::sameness`]: it needs those only once.
+       */
+      has?: Array<string>;
+    }
+  | { type: 'own_tool_progress'; progress: number; total?: number; message?: string }
+  | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {
       type: 'swarm_def_detail';
@@ -501,6 +564,7 @@ export type Response =
        */
       codex_yolo: boolean;
       agent_status_tracking: boolean;
+      agent_tools: boolean;
       /**
        * Machine-level launch args string per agent type.
        */
@@ -522,6 +586,7 @@ export type Response =
   | ({ type: 'commit_checks' } & CommitChecks)
   | { type: 'gate_result'; passed: boolean; output: string }
   | { type: 'diff_result'; diffs: Array<WorktreeDiffEntry> }
+  | { type: 'worktree_changes'; changes: WorktreeChanges }
   | {
       type: 'pulse_report';
       worktrees: Array<WorktreePulseEntry>;

@@ -27,7 +27,7 @@ import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
 import type { Response, WorkspaceAnswer, WorktreeMigrationReport } from '../protocol';
-import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
+import { isReachable, type ConnectionLogEntry } from '../model/machineConnectionPolicy';
 import { type DaemonRefusal, meshRefusalMessage, refusalMessage } from '../model/meshMachines';
 import { MachineOpenProjectError } from './machineStateOpenProject';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
@@ -62,6 +62,7 @@ import {
 } from '../model/projectGroup';
 import { sidebarProjectGroups } from '../model/sidebarOutline';
 import { localMachineName } from '../model/meshName.ts';
+import type { ToolPlace } from '../model/ownTools.ts';
 import { hostNameStore, loadHostName } from '../services/hostName.ts';
 import type {
   MachineSnapshot,
@@ -146,6 +147,7 @@ import {
   spawnLocations,
   withProjectLocations,
 } from '../model/locationPicker.ts';
+import type { RoleSource } from '../model/roles.ts';
 import { type CommandPaletteResult, startsAtLocation } from '../model/commandPalette.ts';
 import {
   type MeshFollower,
@@ -728,6 +730,43 @@ export class AppState implements ProjectStateOwner {
     }
   }
 
+  /**
+   * The roles an agent of `from`'s palette can start in where `choice` puts it. A project that is
+   * yet to be cloned there has the same files as here. The person approves a role on this
+   * computer, whose approvals go along with what it starts elsewhere.
+   */
+  rolesAt(from: ProjectState, choice: SpawnLocationChoice | null): RoleSource {
+    const chosen = choice?.options.find((option) => option.id === choice.selectedId);
+    const target = this.projectState(chosen?.checkoutId ?? from.projectId) ?? from;
+    if (!target.isRemote) {
+      return { list: () => target.roles(), approve: (role) => target.approveRole(role) };
+    }
+    const checkouts = this.groupContaining(target.projectId)?.checkouts ?? [];
+    const here = checkouts
+      .map((checkout) => this.projectState(checkout.project.projectId))
+      .find((project) => project?.isRemote === false);
+    return {
+      list: async () => {
+        const [there, own] = await Promise.all([target.roles(), here?.roles()]);
+        const approved = new Set(
+          (own ?? []).filter((role) => role.approved).map((role) => role.digest),
+        );
+        return (
+          there?.map((role) => ({
+            ...role,
+            approved: role.approved || approved.has(role.digest),
+          })) ?? null
+        );
+      },
+      approve: async (role) => {
+        const same = (await here?.roles())?.some((own) => own.digest === role.digest) === true;
+        return here != null && same
+          ? here.approveRole(role)
+          : `This computer doesn't have the role as it is there. On that computer, run: pu role approve ${role.name}`;
+      },
+    };
+  }
+
   /** Clones the project onto `at` into the folder its daemon suggests, then runs `start` there. */
   private async cloneThenStart(
     groupId: string,
@@ -865,6 +904,26 @@ export class AppState implements ProjectStateOwner {
   /** The project roots the library screens list and create in. */
   get libraryProjectRoots(): string[] {
     return this.projects.map((project) => project.projectRoot);
+  }
+
+  /** The computers that can keep the person's own tools: this PC, then the mesh's others. */
+  get toolPlaces(): ToolPlace[] {
+    const roster = this.mesh.roster;
+    const hub = roster?.hub ?? null;
+    return [
+      {
+        machineId: null,
+        name: this.localMachineName,
+        isHub: hub?.isHub === true,
+        isReachable: true,
+      },
+      ...this.machineSnapshots().map(({ id, name, state }) => ({
+        machineId: id,
+        name,
+        isHub: hub?.isHub !== true && hub?.memberId === id,
+        isReachable: isReachable(state),
+      })),
+    ];
   }
 
   /** The agent in the focused pane of the on-screen workspace, or null. */

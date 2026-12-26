@@ -2070,6 +2070,21 @@ impl Shared {
                     path,
                 })
             }
+            BrowserOp::Picture { full_page, .. } => {
+                let png = capture(page, full_page).await?;
+                let made =
+                    tokio::task::spawn_blocking(move || crate::picture::pictures(&png, full_page));
+                let (pictures, goes_on) = made
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|made| made.map_err(|e| e.to_string()))
+                    .map_err(|e| BrowserError::new("BROWSER_ERROR", e))?;
+                Ok(Response::Pictures {
+                    of: tab.id.clone(),
+                    pictures,
+                    goes_on,
+                })
+            }
             BrowserOp::Console { clear, .. } => Ok(Response::BrowserConsole {
                 tab_id: tab.id.clone(),
                 entries: tab.console(clear),
@@ -2760,18 +2775,7 @@ async fn screenshot(
             dir.join(format!("{short}-{stamp}.png"))
         }
     };
-    let result = page
-        .call(
-            "Page.captureScreenshot",
-            json!({ "format": "png", "captureBeyondViewport": full_page }),
-        )
-        .await?;
-    let data = result.get("data").and_then(Value::as_str).ok_or_else(|| {
-        BrowserError::new("BROWSER_ERROR", "Page.captureScreenshot returned no image")
-    })?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|e| BrowserError::new("BROWSER_ERROR", format!("bad screenshot data: {e}")))?;
+    let bytes = capture(page, full_page).await?;
     let write_path = path.clone();
     tokio::task::spawn_blocking(move || {
         if let Some(parent) = write_path.parent() {
@@ -2783,6 +2787,22 @@ async fn screenshot(
     .map_err(|e| BrowserError::new("BROWSER_ERROR", e.to_string()))?
     .map_err(|e| BrowserError::new("BROWSER_INVALID_PATH", format!("{}: {e}", path.display())))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// The page as a PNG.
+async fn capture(page: &Page, full_page: bool) -> Result<Vec<u8>> {
+    let result = page
+        .call(
+            "Page.captureScreenshot",
+            json!({ "format": "png", "captureBeyondViewport": full_page }),
+        )
+        .await?;
+    let data = result.get("data").and_then(Value::as_str).ok_or_else(|| {
+        BrowserError::new("BROWSER_ERROR", "Page.captureScreenshot returned no image")
+    })?;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| BrowserError::new("BROWSER_ERROR", format!("bad screenshot data: {e}")))
 }
 
 async fn evaluate(page: &Page, expression: &str) -> Result<Value> {

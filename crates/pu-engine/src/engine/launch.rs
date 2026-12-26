@@ -38,8 +38,9 @@ pub(super) fn take_op_id(request: &mut Request) -> Option<(&'static str, String)
 /// The digest a repeat must match: the whole request, its op ID left out.
 /// Pinned to an exact `base_commit`, a spawn's `base` only labels the
 /// worktree, so a repeat that names the commit (`--base <sha>`) is the same
-/// launch whatever branch it names.
-fn digest(request: &Request) -> String {
+/// launch whatever branch it names. An agent's holds for it alone, with what
+/// it may do.
+fn digest(principal: &Principal, request: &Request) -> String {
     let mut request = request.clone();
     if let Request::Spawn {
         base,
@@ -49,7 +50,12 @@ fn digest(request: &Request) -> String {
     {
         *base = None;
     }
-    let bytes = serde_json::to_vec(&request).unwrap_or_default();
+    let mut bytes = serde_json::to_vec(&request).unwrap_or_default();
+    if let Some(agent) = principal.agent() {
+        let access = serde_json::to_vec(&*agent.access).unwrap_or_default();
+        bytes.extend_from_slice(agent.agent_id.as_bytes());
+        bytes.extend_from_slice(&access);
+    }
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -84,7 +90,7 @@ impl Engine {
         };
         let key = principal.key();
         match state
-            .begin_launch_request(&key, &op_id, kind, &digest(&request))
+            .begin_launch_request(&key, &op_id, kind, &digest(principal, &request))
             .await
         {
             Ok(OpBegin::Fresh { .. }) => {}
@@ -159,7 +165,9 @@ impl Engine {
         principal: &Principal,
         request: &Request,
     ) -> Option<Response> {
-        if !principal.is_peer() {
+        // Nor does a confined agent choose what is set up to run there.
+        let confined = principal.access().is_confined();
+        if !principal.is_peer() && !confined {
             return None;
         }
         if matches!(

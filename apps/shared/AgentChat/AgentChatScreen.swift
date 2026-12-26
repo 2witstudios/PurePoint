@@ -568,6 +568,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct AgentChatRoleKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    /// The role the chat's agent is held to; nil when it may do everything.
+    var agentChatRole: String? {
+        get { self[AgentChatRoleKey.self] }
+        set { self[AgentChatRoleKey.self] = newValue }
+    }
+}
+
 private struct AgentChatIsCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }

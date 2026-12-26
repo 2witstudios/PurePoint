@@ -1126,6 +1126,7 @@ impl Engine {
                         idle_seconds: handle.map(|h| h.output_buffer.content_idle_seconds()),
                         started_at: agent.started_at,
                         triggers: agent.summarize_triggers(),
+                        role: agent.role.clone(),
                     });
                 }
             };
@@ -1225,6 +1226,7 @@ impl Engine {
                     idle_seconds: Some(handle.output_buffer.content_idle_seconds()),
                     started_at: handle.started_at,
                     triggers: None,
+                    role: None,
                 });
             }
         }
@@ -1310,6 +1312,7 @@ impl Engine {
                 suspended: false,
                 placement: None,
                 triggers: None,
+                role: None,
                 run: Default::default(),
             }));
         }

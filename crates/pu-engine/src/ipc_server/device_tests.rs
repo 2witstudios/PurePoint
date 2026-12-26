@@ -173,7 +173,7 @@ async fn given_check_grant_from_a_computer_should_answer_not_granted() {
 
 /// The audit lines written so far.
 async fn audit_of(mesh: &crate::test_helpers::TestMesh, engine: &Engine) -> String {
-    engine.flush_mesh_audit(Duration::from_secs(5)).await;
+    engine.flush_audits(Duration::from_secs(5)).await;
     std::fs::read_to_string(pu_core::mesh::store::mesh_dir(&mesh.home).join("audit.log"))
         .unwrap_or_default()
 }
@@ -1218,4 +1218,27 @@ async fn given_a_status_too_large_to_send_should_close_the_connection_after_the_
     let refused = client.next().await.expect("the error");
     assert_eq!(code(&refused), Some("REPLY_TOO_LARGE"));
     assert!(client.next().await.is_none(), "the connection stays open");
+}
+
+/// Only a computer may say which of its agents a request is for: a device
+/// has none, and what it wraps doesn't run.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_device_that_speaks_for_an_agent_should_refuse_it() {
+    let (_mesh, engine, open, _close) = device_session(&["push_register"]);
+    let mut client = channel(&engine, &open.id).await;
+    let inner = Request::CheckGrant {
+        op: "push_register".into(),
+        project_id: None,
+        any_project: false,
+    };
+    let within = Request::Within {
+        access: pu_core::roles::Access::default(),
+        agent: None,
+        approved: vec!["anything".into()],
+        request: Box::new(inner.clone()),
+    };
+    let refused = client.call(&within).await;
+    assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    let granted = client.call(&inner).await;
+    assert!(matches!(granted, Response::Ok), "{granted:?}");
 }

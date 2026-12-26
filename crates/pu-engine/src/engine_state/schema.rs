@@ -76,6 +76,20 @@ const MIGRATIONS: &[&str] = &[
          process_identity TEXT NOT NULL,
          created_at       INTEGER NOT NULL
      );",
+    // 3: ROLE-6. What each agent that has less than everything may do, and
+    // the role files the person approved, by their contents.
+    "CREATE TABLE agent_access (
+         agent_id TEXT PRIMARY KEY,
+         access   TEXT NOT NULL,
+         given_at INTEGER NOT NULL
+     );
+     CREATE TABLE approved_roles (
+         root        TEXT NOT NULL,
+         name        TEXT NOT NULL,
+         content     TEXT NOT NULL,
+         approved_at INTEGER NOT NULL,
+         PRIMARY KEY (root, name)
+     );",
 ];
 
 /// The schema version this daemon writes.

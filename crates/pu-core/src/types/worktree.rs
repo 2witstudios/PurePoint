@@ -92,6 +92,8 @@ mod tests {
                 has_chat_launch_args: false,
                 placement: None,
                 launched_by: Default::default(),
+                started_by: Vec::new(),
+                role: None,
             },
         );
         let entry = WorktreeEntry {

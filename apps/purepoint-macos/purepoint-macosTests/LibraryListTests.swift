@@ -46,7 +46,8 @@ struct LibraryListTests {
     }
 
     @Test func theSectionsShouldBeInTheirOrder() {
-        #expect(LibraryKind.allCases.map(\.title) == ["Skills", "Prompts", "Agents", "Swarms", "Trigger presets"])
+        #expect(LibraryKind.allCases.map(\.title)
+                == ["Skills", "Tools", "Prompts", "Agents", "Swarms", "Trigger presets"])
     }
 
     @Test func aNarrowPageShouldShrinkTheListFirstThenStopAt220() {

@@ -31,11 +31,15 @@ export type CommandPaletteResult =
       readonly kind: 'spawnBuiltIn';
       readonly variant: AgentVariant;
       readonly prompt: string | null;
+      /** The role it starts in; absent for Full. */
+      readonly role?: string;
     }
   | {
       readonly kind: 'spawnAgentDef';
       readonly def: AgentDefInfo;
       readonly prompt: string | null;
+      /** The role it starts in; absent for Full. */
+      readonly role?: string;
     }
   | { readonly kind: 'runSwarm'; readonly def: SwarmDefInfo }
   /**

@@ -152,7 +152,7 @@ pub const GROUP_OPS: &[&str] = &[
 ];
 
 /// What an action reads first, which its grant allows too, in the same
-/// projects: the agents, saved prompts and skills a launch picks from, the prompt
+/// projects: the agents, swarms, saved prompts and skills a launch picks from, the prompt
 /// templates a message is filled in from, and the branches and commits a
 /// review action lists. Whoever may act learns nothing more from these (a
 /// `spawn` runs any command). Decided here and not signed into a preset, so
@@ -174,8 +174,36 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
     ),
     (
         "spawn",
-        &["get_config", "list_agent_defs", "skills_list", "skill_read"],
+        &[
+            "get_config",
+            "list_agent_defs",
+            "get_agent_def",
+            "list_swarm_defs",
+            "get_swarm_def",
+            // Nothing but several spawns.
+            "run_swarm",
+            "role_list",
+            "skills_list",
+            "skill_read",
+            // Of the computer itself, and no more than an agent there can do.
+            "own_tool_list",
+            "own_tool_save",
+            "own_tool_switch",
+            "own_tool_remove",
+            "own_tool_try",
+            "own_tools_find",
+            "own_tools_bring_in",
+            "own_tool_sign_in",
+            "own_tool_signed_in",
+            "own_tool_sign_out",
+            "own_tool_catalog",
+            "own_tool_call",
+        ],
     ),
+    // The same changes, with the names of the files that aren't committed. The
+    // contents of one Git doesn't track take `fs_read`, which the engine asks
+    // for.
+    ("diff", &["worktree_changes"]),
     ("conversation_get", &["agent_triggers_get"]),
     (
         "conversation_submit",

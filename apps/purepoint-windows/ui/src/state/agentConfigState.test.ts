@@ -20,6 +20,7 @@ const json = (request: Request) => JSON.parse(JSON.stringify(request)) as Record
 
 function report(fields: {
   agentStatusTracking: boolean;
+  agentTools?: boolean;
   launchArgs?: Record<string, string>;
   commands?: Record<string, string>;
 }): Response {
@@ -28,6 +29,7 @@ function report(fields: {
     type: 'global_agent_settings_report',
     codex_yolo: false,
     agent_status_tracking: fields.agentStatusTracking,
+    ...(fields.agentTools === undefined ? {} : { agent_tools: fields.agentTools }),
     ...(fields.launchArgs === undefined ? {} : { launch_args: fields.launchArgs }),
     ...(fields.commands === undefined ? {} : { commands: fields.commands }),
   } as Response;
@@ -211,6 +213,7 @@ describe('GlobalAgentSettingsTests', () => {
       throw new Error('Expected global settings response');
     }
     const settings = readGlobalAgentSettings(response);
+    expect(settings.agentTools).toBe(true);
     expect(settings.agentStatusTracking).toBe(true); // Older daemons always track status
     expect(settings.launchArgs).toBeNull(); // Older daemons have no machine launch args
     expect(settings.commands).toBeNull(); // Older daemons have no machine commands
@@ -327,6 +330,19 @@ describe('GlobalAgentSettingsTests', () => {
     expect(aider.project_command).toBe('aider');
     expect(aider.inherited_command).toBe('aider');
     expect(aider.origin).toBe('project');
+  });
+
+  it('agentToolsUpdateSendsOnlyItsOwnField', async () => {
+    const sent = json(updateGlobalAgentSettingsRequest({ agentTools: false }));
+    expect(sent.agent_tools).toBe(false);
+    expect(sent).not.toHaveProperty('agent_status_tracking');
+    const state = new AgentConfigState({
+      ensureDaemon: () => Promise.resolve(),
+      sendRequest: () => Promise.resolve(report({ agentStatusTracking: true, agentTools: false })),
+    });
+    await state.updateAgentTools(false);
+    expect(state.agentTools).toBe(false);
+    expect(state.agentStatusTracking).toBe(true);
   });
 
   it('statusTrackingUpdateSendsOnlyItsOwnField', async () => {

@@ -1,0 +1,73 @@
+# Your own tools
+
+Add an MCP server or a program to PurePoint once, and every agent in a chat can use it: whichever harness it runs in, and on every machine in your mesh. The machine you add it on keeps it and runs it.
+
+They come beside [PurePoint's own tools](mcp.md), through the same `pu mcp`. The servers you set up in a harness itself stay as they are.
+
+## Add one
+
+In the app, open **Agents & skills** (the book beside the Settings gear), then **New › Tool**. Or in a terminal:
+
+```sh
+pu tool add linear --url https://mcp.linear.app/mcp          # a server on the web
+pu tool add memory -- npx -y @modelcontextprotocol/server-memory   # a server started here
+pu tool add ffmpeg --program -- ffmpeg                       # any program
+```
+
+A **program** needs no MCP: agents get one tool that runs it with the arguments they give, in the folder they work in.
+
+You can also ask an agent to add one. It can name the keys a tool needs, but not see or set them: you give their values. Once a tool has a key, an agent can't change what runs with it, since that decides where the key goes; it asks you to.
+
+**Bring in what you have.** **New › Bring in tools**, or `pu tool import`, lists the servers that Claude Code, Codex and OpenCode have on a machine, and copies the ones you choose, with their keys. Their own settings aren't changed. A chat whose harness already has the same server doesn't get it twice.
+
+A new tool reaches chats that are already open, usually within seconds. It takes effect in a harness when that harness looks at its tools again: some do at once, others with the next session.
+
+## Keys and sign-ins
+
+- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too.
+- **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
+
+Values and sign-ins stay on the machine that runs the tool, in a file only your user can read. No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files that are shared; it doesn't stop a program that goes looking for them.
+
+## Where it runs
+
+A server on the web is added to your mesh's hub, and anything else to the machine you are on, unless you choose another. Agents elsewhere call it there, so the tool needs to be set up on one machine only.
+
+- **The same tool on several machines** is one tool to an agent: its own machine's, else the hub's.
+- **A tool that uses its machine's own apps, devices or files** is another tool on each. Tick **It uses apps or files on …** (`--bound`), and agents elsewhere see it as `desk-on-mini`.
+- **A machine that is out of reach** keeps its tools in the list. A call says which machine can't be reached.
+- **Access.** Any machine or device that may start agents on a machine can use, add and change the tools there: it could do the same through an agent.
+
+## What agents see
+
+A tool's own tools are named `<name>__<tool>`, such as `linear__search_issues`. A program is `<name>__run`.
+
+- **Guide.** Markdown that tells agents how to use the tool well. They see its first paragraph, or its `description` field, with each tool, and read the rest when they need it.
+- **A question from a server** comes to you in the chat, as a card. So does a page it wants you to open.
+- **Time limit.** A call stops after 5 minutes unless you say otherwise, up to an hour.
+- **Each chat gets its own copy** (`--per-chat`) is for a server that remembers what a chat did, such as a browser. Otherwise one copy serves every chat. It starts when it is first needed and stops when it has been idle for a while.
+- **[Roles](roles.md).** A role with `commands` has none of your tools unless its `tools` names them. A role without has them all.
+- **A sandboxed Codex chat** can't use them, for the reason it [can't act with PurePoint's own](mcp.md#in-purepoints-chats).
+
+## Manage them
+
+The Tools section lists them by machine. Each says what it runs, where, who added it, what tools it has, and what it is waiting for. Turning one off keeps it, with its keys. Removing it forgets those too; the program itself stays.
+
+```sh
+pu tool list                 # on every machine
+pu tool show linear          # with its guide and tools
+pu tool change linear --guide linear.md
+pu tool off linear           # and: on, remove
+pu tool try linear           # start it again and see whether it works
+pu tool call linear__search_issues '{"query": "login"}'
+```
+
+`--machine <name>` before `tool` picks a machine.
+
+## When something is wrong
+
+- **Not working.** The tool's page and `pu tool try <name>` give the reason, with the last lines a server printed. A command is looked up as your login shell would, so one that works only in a terminal with extra set-up needs its full path.
+- **Needs a value.** A key has no value yet.
+- **Can't sign in.** Some services only let apps in that were registered with them beforehand. Use a header with a key or token of yours there.
+- **An older server** that only speaks HTTP with SSE (an address that often ends in `/sse`) isn't supported. Most services have a newer address beside it.
+- **An agent doesn't have a tool you added.** Check that the tool is on, that the agent runs in a chat and not in a terminal, and that its role allows it. If so, start a new session in that chat.

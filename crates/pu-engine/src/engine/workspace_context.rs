@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pu_core::conversation::DriverKind;
+use pu_core::roles::Access;
 
 use super::Engine;
 
@@ -14,6 +17,10 @@ pub(crate) struct WorkspaceContext {
     browser: bool,
     simulator: bool,
     machine_home: bool,
+    /// The agent's running process was given PurePoint's tools. Shared by
+    /// clones: the note is also written when the agent is renamed.
+    tools: Arc<AtomicBool>,
+    access: Arc<Access>,
 }
 
 impl Engine {
@@ -34,15 +41,62 @@ impl Engine {
             browser: !self.is_machine_home(project) && self.browsers.available(),
             simulator: !self.is_machine_home(project) && self.sims.available(),
             machine_home: self.is_machine_home(project),
+            tools: Arc::default(),
+            access: self.roles().of(id, None).unwrap_or_default(),
         }
     }
 }
 
 impl WorkspaceContext {
+    /// For an agent whose role isn't kept yet.
+    pub(super) fn with_access(mut self, access: Arc<Access>) -> Self {
+        self.access = access;
+        self
+    }
+
+    /// What its role keeps it from, so that it needn't find out by trying.
+    fn role(&self) -> String {
+        let Some(role) = self.access.name() else {
+            return String::new();
+        };
+        let list = |items: Vec<String>| match items.is_empty() {
+            true => "none".to_owned(),
+            false => items.join(", "),
+        };
+        let permissions = self.access.permissions.iter().map(|p| format!("`{p}`"));
+        let mut note = format!(
+            "- Your role is `{role}`. In PurePoint you have only these permissions: {}. What you may not do is refused: don't look for a way around it, ask whoever started you.\n",
+            list(permissions.collect()),
+        );
+        if self.access.is_confined() {
+            for confine in &self.access.confines {
+                let commands = confine.commands.iter().map(ToString::to_string).collect();
+                note.push_str(&format!(
+                    "- Your shell runs only commands that begin with these, without variables, substitution or writing to files: {}. Read and search files with your own tools.\n",
+                    list(commands),
+                ));
+            }
+            note.push_str("- The project's own instructions, skills and settings are not loaded for you. Before you start, read `CLAUDE.md` or `AGENTS.md` in your folder, if there is one.\n");
+        }
+        note
+    }
+
     pub(crate) fn path(&self) -> PathBuf {
         pu_core::paths::pu_dir(Path::new(&self.project))
             .join("agent-context")
             .join(format!("{}.md", self.id))
+    }
+
+    /// Teach the tools instead of the commands that do the same, from the
+    /// next time the note is written.
+    pub(crate) fn set_tools(&self, has_tools: bool) {
+        self.tools.store(has_tools, Ordering::Release);
+    }
+
+    /// The project the agent's tools work in unless told otherwise: none for
+    /// machine Home, which is no project.
+    pub(crate) fn tools_project(&self) -> &str {
+        if self.machine_home { "" } else { &self.project }
     }
 
     pub(crate) fn set_env(&self, env: &mut Vec<(String, String)>) {
@@ -51,23 +105,30 @@ impl WorkspaceContext {
             ("PU_PROJECT_ROOT", self.project.clone()),
             ("PU_AGENT_CONTEXT", self.path().display().to_string()),
         ];
+        // What another launch was given says nothing about this one.
         env.retain(|(key, _)| {
-            !identity
-                .iter()
-                .any(|(name, _)| key.eq_ignore_ascii_case(name))
+            !key.eq_ignore_ascii_case(pu_core::config::CREDENTIAL_ENV)
+                && !identity
+                    .iter()
+                    .any(|(name, _)| key.eq_ignore_ascii_case(name))
         });
         env.extend(identity.map(|(key, value)| (key.to_owned(), value)));
     }
 
     fn render(&self) -> String {
+        let tools = self.tools.load(Ordering::Acquire);
         if self.machine_home {
-            return format!(
+            let mut note = format!(
                 "# PurePoint workspace context\n\nYou are {:?} ({:?}), a machine Home agent working in {:?}.\n\n\
                 - Use `pu --home status --agent {} --json` for your current name and exact identity.\n\
                 - Use `pu --home status` to list Home sessions. `pu read <agent-id>` reads an agent’s conversation.\n\
                 - `PU_AGENT_ID` is your own ID. Avoid targeting it with lifecycle commands.\n",
                 self.name, self.id, self.cwd, self.id,
             );
+            if tools {
+                note.push_str(HOME_TOOLS);
+            }
+            return note;
         }
         // Quote display data so embedded newlines cannot introduce instructions.
         let role = match &self.worktree {
@@ -75,28 +136,52 @@ impl WorkspaceContext {
             None => "project-root agent".to_owned(),
         };
         let mut note = format!(
-            "# PurePoint workspace context\n\nYou are {:?} ({:?}), a {role}.\nProject on this host: {:?}.\n\n\
-            - `pu --project <project-root> status --agent {} --json` is your exact self lookup. Use its current name if you are renamed. `PU_AGENT_ID` is your own ID.\n\
-            - `pu status` lists agents in your project. `pu read <agent-id>` reads an agent’s conversation. `pu send <agent-id> \"message\"` sends a message to that agent.\n\
-            - Use the value of `PU_PROJECT_ROOT` for `<project-root>`. Quote the path when routing explicitly.\n\
-            - Avoid targeting your own ID with lifecycle commands. Read this note at the path in `PU_AGENT_CONTEXT`.\n",
-            self.name, self.id, self.project, self.id,
+            "# PurePoint workspace context\n\nYou are {:?} ({:?}), a {role}.\nProject on this host: {:?}.\n\n",
+            self.name, self.id, self.project,
         );
-        if self.browser {
+        if tools {
+            note.push_str(TOOLS);
+        } else {
+            note.push_str(&format!(
+                "- `pu --project <project-root> status --agent {} --json` is your exact self lookup. Use its current name if you are renamed. `PU_AGENT_ID` is your own ID.\n\
+                - `pu status` lists agents in your project. `pu read <agent-id>` reads an agent’s conversation. `pu send <agent-id> \"message\"` sends a message to that agent.\n\
+                - Use the value of `PU_PROJECT_ROOT` for `<project-root>`. Quote the path when routing explicitly.\n\
+                - Avoid targeting your own ID with lifecycle commands. Read this note at the path in `PU_AGENT_CONTEXT`.\n",
+                self.id,
+            ));
+        }
+        note.push_str(&self.role());
+        if self.access.is_confined() {
+            // The rest is done with commands.
+            return note;
+        }
+        if self.browser && tools {
+            note.push_str("- Browser (its sign-ins are shared by every project on this machine; your tabs are your project's): `browser_open`, then `browser_act` by the refs in the outline it returns. A login page is the person's to complete: show it to them with `page_show` and ask them to click Sign In… in its pane, on the machine this project runs on.\n");
+        } else if self.browser {
             note.push_str("- Browser (its sign-ins are shared by every project on this machine; your tabs are your project's): `pu browser open <url>`, `pu browser tabs`, then `pu browser --tab <tab-id> snapshot`. Use the snapshot refs with `click` or `type` and refresh the snapshot after the page changes. A login page is the person's to complete: show it to them and ask them to click Sign In… in its pane, on the machine this project runs on.\n");
+        }
+        if self.browser {
             note.push_str("- To design an interface (a mock-up the person can look at), use the `pu-design` skill.\n");
         }
-        if self.simulator {
+        if self.simulator && tools {
+            note.push_str("- Phone simulator: `sim_power` starts one and shows it to the person, then `sim_act` by the refs in the outlines of `sim_snapshot`.\n");
+        } else if self.simulator {
             note.push_str("- Phone simulator: `pu sim open` starts one and shows it to the person, then `pu sim snapshot` and `tap` or `type` by its refs. `pu sim --help` has the rest.\n");
         }
         note.push_str("- PurePoint's skills reach every agent, whatever its harness: the `pu` skill has the CLI reference.");
         if self.worktree.is_none() {
             note.push_str(" If assigned as Point Guard, use the `pu-orchestrate` skill.");
         }
-        note.push_str(" Run CLI commands in the shell.\n");
+        note.push_str(match tools {
+            true => " Run CLI commands in the shell, for what the tools don't do.\n",
+            false => " Run CLI commands in the shell.\n",
+        });
         if self.browser {
             note.push('\n');
-            note.push_str(pu_core::guidance::WORKSPACE);
+            note.push_str(match tools {
+                true => pu_core::guidance::WORKSPACE_TOOLS,
+                false => pu_core::guidance::WORKSPACE,
+            });
         }
         note
     }
@@ -231,6 +316,18 @@ impl WorkspaceContext {
     }
 }
 
+/// How an agent with PurePoint's tools works with other agents. The tools'
+/// own descriptions say how each is used.
+const TOOLS: &str = "\
+- You have PurePoint's tools: `agent_*` and `worktree_*` to work with other agents, `browser_*` and `sim_*` to check your work, `workspace_*` and `page_show` for the person's screen, and `trigger_*`, `swarm_run`, `machine_list` and others. Use them, not the `pu` commands that do the same. If you don't see them, search your tools for `purepoint`; if they aren't there either, the `pu` skill has the commands.
+- `agent_list` marks you with `you`, and shows your current name if you were renamed. `PU_AGENT_ID` is your own ID, and this note is at the path in `PU_AGENT_CONTEXT`.
+";
+
+/// The same for an agent of the machine Home, which the tools don't cover.
+const HOME_TOOLS: &str = "\
+- For agents in projects, use PurePoint's tools: `agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait` and the others. Name the `project`, or list with `all_projects`. If you don't see them, search your tools for `purepoint`; if they aren't there either, the `pu` skill has the commands.
+";
+
 /// The driver whose instruction flags `command` takes, when it is that agent's own CLI.
 /// Wrapper and arbitrary terminal commands have no inferred flag contract.
 fn flag_contract(agent_type: &str, command: &str) -> Option<DriverKind> {
@@ -283,6 +380,8 @@ mod tests {
             browser: true,
             simulator: true,
             machine_home: false,
+            tools: Arc::default(),
+            access: Arc::default(),
         };
         let second = WorkspaceContext {
             id: "ag-second".into(),
@@ -292,6 +391,8 @@ mod tests {
             browser: false,
             simulator: false,
             machine_home: false,
+            tools: Arc::default(),
+            access: Arc::default(),
             ..first.clone()
         };
         let (note, guard) = tokio::join!(first.write(), second.write());
@@ -388,11 +489,63 @@ mod tests {
             browser: true,
             simulator: true,
             machine_home: false,
+            tools: Arc::default(),
+            access: Arc::default(),
         };
         let note = context.write().await.unwrap();
         assert!(note.contains(pu_core::guidance::WORKSPACE));
         assert!(note.contains("the `pu-design` skill"));
         assert!(note.contains("the `pu` skill"));
+        assert!(note.contains("`pu read <agent-id>`"));
+        assert!(!note.contains("agent_read"));
+
+        // Given the tools, it is taught those and not the same commands.
+        let renamed = context.clone();
+        context.set_tools(true);
+        let note = renamed.write().await.unwrap();
+        assert!(note.contains("You are \"Ada\" (\"ag-design\")"));
+        assert!(note.contains("`agent_*`"));
+        for command in [
+            "status",
+            "read",
+            "send",
+            "--project",
+            "browser",
+            "sim",
+            "tab",
+        ] {
+            assert!(!note.contains(&format!("pu {command}")), "{command}");
+        }
+        assert!(note.contains("`browser_open`") && note.contains("`sim_power`"));
+        assert!(note.contains(pu_core::guidance::WORKSPACE_TOOLS));
+
+        // Reopened without them.
+        context.set_tools(false);
+        assert!(!context.write().await.unwrap().contains("agent_read"));
+    }
+
+    #[tokio::test]
+    async fn given_a_home_agent_with_tools_should_be_told_to_name_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pu_core::paths::pu_dir(temp.path())).unwrap();
+        let context = WorkspaceContext {
+            project: temp.path().display().to_string(),
+            id: "ag-home".into(),
+            name: "Ada".into(),
+            worktree: None,
+            cwd: temp.path().display().to_string(),
+            browser: false,
+            simulator: false,
+            machine_home: true,
+            tools: Arc::default(),
+            access: Arc::default(),
+        };
+        assert!(!context.write().await.unwrap().contains("agent_list"));
+        context.set_tools(true);
+        let note = context.write().await.unwrap();
+        assert!(note.contains("pu --home status"));
+        assert!(note.contains("Name the `project`"));
+        assert_eq!(context.tools_project(), "");
     }
 
     #[test]
@@ -404,5 +557,24 @@ mod tests {
         assert_eq!(terminal_prompt("codex", "/usr/bin/codex", "go"), "go");
         assert_eq!(terminal_prompt("terminal", "zsh", "ls"), "ls");
         assert_eq!(terminal_prompt("opencode", "opencode", ""), "");
+    }
+
+    #[test]
+    fn given_a_role_should_say_what_it_allows_and_where_the_projects_instructions_are() {
+        let engine = Engine::new();
+        let note = |yaml: Option<&str>| {
+            let role = yaml.map(|yaml| pu_core::roles::Role::parse(yaml).unwrap());
+            let access =
+                role.map_or_else(Access::full, |role| role.within("tester", &Access::full()));
+            let context = engine.workspace_context("/p", "ag-1", "River", None, "/p");
+            context.with_access(Arc::new(access)).render()
+        };
+        assert!(!note(None).contains("Your role"));
+        let limited = note(Some("permissions: [read, message]"));
+        assert!(limited.contains("Your role is `tester`") && limited.contains("`read`, `message`"));
+        assert!(!limited.contains("CLAUDE.md"));
+        let confined = note(Some("permissions: [read]\ncommands: [git status]"));
+        assert!(confined.contains("`git status`") && confined.contains("read `CLAUDE.md`"));
+        assert!(!confined.contains("`pu browser"));
     }
 }

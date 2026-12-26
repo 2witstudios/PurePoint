@@ -24,7 +24,7 @@ Config domains:
 
 ## Decisions
 
-! [CFG-001] Store machine settings (launch args for all projects, agent status tracking) in `~/.pu/agent-settings.yaml`, separate from project configuration — they cover CLI and future projects and survive repository merges. There is no Codex-specific permission policy: Codex full access is a launch arg the user writes (`--dangerously-bypass-approvals-and-sandbox`), like any other flag (CFG-004). The former `codexYolo` key is ignored when loading and dropped on the next save.
+! [CFG-001] Store machine settings (launch args for all projects, agent status tracking, PurePoint tools in chats) in `~/.pu/agent-settings.yaml`, separate from project configuration — they cover CLI and future projects and survive repository merges. There is no Codex-specific permission policy: Codex full access is a launch arg the user writes (`--dangerously-bypass-approvals-and-sandbox`), like any other flag (CFG-004). The former `codexYolo` key is ignored when loading and dropped on the next save.
 
 ! [CFG-002] Read the machine settings on each config resolution — future spawn and resume operations apply changes without a daemon restart or project sync. Existing agent processes must restart to pick them up. Save the file under a lock with atomic replacement; malformed settings return an error rather than being silently replaced.
 
@@ -82,19 +82,25 @@ Config domains:
 - Given a save fails, Settings should show the error and retain the last
   confirmed state. Settings should be available without an open project.
 - Daemon IPC: `get_global_agent_settings`, `update_global_agent_settings`
-  (optional `agent_status_tracking: bool`; an omitted field keeps its stored
+  (optional `agent_status_tracking: bool` and `agent_tools: bool`; an omitted field keeps its stored
   value; a `codex_yolo` field from older clients is ignored), response
-  `global_agent_settings_report` (`agent_status_tracking`, `launch_args`).
+  `global_agent_settings_report` (`agent_status_tracking`, `agent_tools`,
+  `launch_args`).
 - YAML: `agentStatusTracking: bool`, default `true`. When `false`, new and
   resumed agents launch without status adapters, so they report no status.
   Tracking works with any version of Claude Code, Codex, OpenCode or Pi;
   adapters record the observed version but never gate on it.
+- YAML: `agentTools: bool`, default `true`. Each time a chat's agent process
+  starts, the daemon gives it PurePoint's tools (`pu mcp`, the one beside the
+  running daemon) as an MCP server named `purepoint`, beside the person's own
+  servers. When `false`, it doesn't, and the workspace note teaches the `pu`
+  commands instead. A chat whose tools can't be given still opens and says why.
 
 ## Inspecting managed workspace context
 
 PurePoint writes the per-agent note to `.pu/agent-context/<agent-id>.md` in the primary project on the daemon's host. Agent processes get the absolute path in `PU_AGENT_CONTEXT`, alongside `PU_AGENT_ID` and `PU_PROJECT_ROOT`. Open the note directly to inspect it or point an adapter at it when automatic exposure is unavailable. A worktree reads the note from the primary project, including when both are hosted on another machine.
 
-The note carries the workspace guidance every agent shares (`crates/pu-core/assets/guidance/workspace.md`, also in the `pu` skill) and names PurePoint's [skills](skills.md) (`pu`, `pu-orchestrate`, `pu-design`), which every harness finds in `~/.agents/skills`. A terminal launch the note cannot reach through launch flags (a wrapper command, or an agent with no instruction flag) gets a closing line in its prompt asking it to read the file in `PU_AGENT_CONTEXT`. Nothing requires a change to project instructions or provider configuration files.
+The note carries the workspace guidance every agent shares (`crates/pu-core/assets/guidance/workspace.md`, also in the `pu` skill) and names PurePoint's [skills](skills.md) (`pu`, `pu-orchestrate`, `pu-design`), which every harness finds in `~/.agents/skills`. A terminal launch the note cannot reach through launch flags (a wrapper command, or an agent with no instruction flag) gets a closing line in its prompt asking it to read the file in `PU_AGENT_CONTEXT`. A chat that was given PurePoint's tools reads about those in its note instead of the `pu` commands that do the same. Nothing requires a change to project instructions or provider configuration files.
 
 On macOS and Linux, agent processes never inherit `NO_COLOR` or `CLAUDECODE` from the daemon's environment (the PTY child unsets them, and chat agents start from a cleared environment): a daemon started inside a Claude Code shell would otherwise pass on Claude's `NO_COLOR=1`, which strips the dim placeholder the screen heuristics read, and its nesting marker. Terminal sessions keep both, and `CLAUDE_CODE_*` provider settings reach agents unchanged. Windows removes all of these from agents and terminals alike (WINAPP-007).
 

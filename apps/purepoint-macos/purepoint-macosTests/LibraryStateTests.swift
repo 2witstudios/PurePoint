@@ -12,7 +12,9 @@ struct LibraryStateTests {
         let (definitions, triggers) = (
             DefinitionsState(client: daemon.client), TriggerSettingsState(client: daemon.client)
         )
-        return LibraryState(definitions: definitions, triggers: triggers, skills: SkillsState(client: daemon.client))
+        return LibraryState(
+            definitions: definitions, triggers: triggers, skills: SkillsState(client: daemon.client),
+            tools: ToolsState())
     }
 
     private func until(_ what: Comment, _ done: () -> Bool) async throws {
@@ -58,7 +60,7 @@ struct LibraryStateTests {
     }
 
     @Test func givenAnAgentShouldSendBackWhatThePageDoesNotShow() async throws {
-        daemon.agent("reviewer", root: nil, ["icon": "shield", "inline_prompt": "Review it."])
+        daemon.agent("reviewer", root: nil, ["icon": "shield", "inline_prompt": "Review it.", "role": "reviewer"])
         let library = library()
         await library.load(projectRoots: roots)
         let draft = try await open(.agent("global:reviewer"), in: library)
@@ -68,6 +70,7 @@ struct LibraryStateTests {
         await draft.save()
         let sent = daemon.requests("save_agent_def").last
         #expect(sent?["icon"] as? String == "shield")
+        #expect(sent?["role"] as? String == "reviewer")
         #expect(sent?["inline_prompt"] as? String == "Review it.")
         #expect(sent?["tags"] as? [String] == ["review"])
         #expect(sent?["scope"] as? String == "global")

@@ -98,6 +98,7 @@ icon: magnifying-glass
 | `template` | string | (none) | Template name to use |
 | `inline_prompt` | string | (none) | Raw prompt text (alternative to template) |
 | `command` | string | (none) | Shell command (for terminal agents) |
+| `role` | string | (none) | What its agents may do: a [role](../roles.md). Not for a terminal or a `command` |
 | `tags` | string[] | `[]` | Tags for categorization |
 | `available_in_command_dialog` | bool | `true` | Show in macOS command palette |
 | `icon` | string | (none) | Icon name for UI |
@@ -154,7 +155,7 @@ include_terminal: true
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `agent_def` | string | (required) | Agent def name |
-| `role` | string | (required) | Role identifier |
+| `role` | string | (required) | A label for its part in the swarm. It limits nothing: for that, give the agent def a [role](../roles.md) |
 | `quantity` | number | `1` | Number of instances per worktree |
 
 ### Worktree naming

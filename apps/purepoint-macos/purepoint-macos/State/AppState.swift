@@ -88,6 +88,25 @@ final class AppState {
         #endif
     }
 
+    /// The computers whose tools the Agents & skills page has: this Mac and the mesh's others, or the
+    /// machine the iPad's page is about.
+    var toolPlaces: [ToolPlace] {
+        #if os(macOS)
+        let isHub = meshRoster.hub?.isHub == true
+        let hub = isHub ? nil : meshRoster.hub.map { MeshMachines.uuid(memberId: $0.memberId) }
+        return [ToolPlace(machineId: nil, name: localMachineName, isHub: isHub)] + machines.map { toolPlace($0, hub: hub) }
+        #else
+        let hub = deviceMesh.membership.membership?.hub.map(MeshMachines.uuid(memberId:))
+        return libraryMachine.map { [toolPlace($0, hub: hub)] } ?? []
+        #endif
+    }
+
+    private func toolPlace(_ machine: MachineState, hub: UUID?) -> ToolPlace {
+        ToolPlace(
+            machineId: machine.machine.id, name: machine.machine.name, isHub: machine.machine.id == hub,
+            isReachable: machine.state.isDaemonRunning)
+    }
+
     /// The project the Agents & skills page starts an item in: the item's own, or for one of every
     /// project the active one.
     func libraryProject(at root: String?) -> ProjectState? {
@@ -180,7 +199,7 @@ final class AppState {
     var triggerSettingsState = TriggerSettingsState()
     /// What the Agents & skills page shows: its selected item and unsaved edits.
     @ObservationIgnored private(set) lazy var libraryState = LibraryState(
-        definitions: definitionsState, triggers: triggerSettingsState, skills: skillsState)
+        definitions: definitionsState, triggers: triggerSettingsState, skills: skillsState, tools: ToolsState())
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).
     var pickedLibraryMachineId: UUID?
@@ -1078,6 +1097,35 @@ final class AppState {
         }
     }
 
+    /// The roles an agent of `checkout`'s palette can start in where `location` puts it. A project
+    /// that is yet to be cloned there has the same files as here. The person approves a role on this
+    /// computer, whose approvals go along with what it starts elsewhere.
+    func roles(from checkout: ProjectState, at location: SpawnLocationChoice?) -> RoleSource {
+        let chosen = location?.options.first { $0.id == location?.selectedId }?.checkoutId
+        let target = chosen.flatMap { projectState(forId: $0) } ?? checkout
+        guard target.isRemote else {
+            return RoleSource(list: { await target.roles() }, approve: { await target.approve($0) })
+        }
+        let here = projectGroup(containing: target)?.checkouts.map(\.project).first { !$0.isRemote }
+        guard let here else { return RoleSource(list: { await target.roles() }, approve: nil) }
+        return RoleSource(
+            list: {
+                async let there = target.roles()
+                async let own = here.roles()
+                guard var roles = await there else { return nil }
+                let approved = Set((await own ?? []).filter(\.approved).map(\.digest))
+                for index in roles.indices where approved.contains(roles[index].digest) { roles[index].approved = true }
+                return roles
+            },
+            approve: { role in
+                guard await here.roles()?.contains(where: { $0.digest == role.digest }) == true else {
+                    return "This computer doesn't have the role as it is there. "
+                        + "On that computer, run: pu role approve \(role.name)"
+                }
+                return await here.approve(role)
+            })
+    }
+
     /// This computer's daemon's `ProjectLocations` for a local checkout (MESH-PLACE); nil when it
     /// can't say (the iPad has no local daemon).
     private func projectLocations(projectRoot: String) async -> ProjectLocationsReport? {
@@ -1150,10 +1198,10 @@ final class AppState {
         switch model.kind {
         case .worktree(let name):
             checkout.createWorktree(name: name, fetch: fetch)
-        case .agent(let agent, let prompt, let command):
+        case .agent(let agent, let prompt, let command, let role):
             checkout.createAgent(
                 agent: agent, prompt: prompt, isWorktree: true, selection: nil, command: command,
-                fetch: fetch)
+                role: role, fetch: fetch)
         }
     }
 

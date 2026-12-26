@@ -122,7 +122,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     let labelled = crate::address::label_text(response);
     let response = labelled.as_ref().unwrap_or(response);
     match response {
-        Response::Resync | Response::PtySize { .. } => {}
+        Response::Resync | Response::PtySize { .. } | Response::Caller { .. } => {}
+        Response::Audit { entries, more } => crate::commands::audit::print(entries, *more),
         Response::MachineStats(stats) => {
             println!("{}", crate::commands::machine_rows::load_summary(stats));
         }
@@ -528,6 +529,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             available_in_command_dialog,
             icon,
             command,
+            role,
         } => {
             definitions::print_agent_def_detail(
                 name,
@@ -539,8 +541,17 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 *available_in_command_dialog,
                 icon,
                 command,
+                role,
             );
         }
+        Response::OwnTools { .. }
+        | Response::OwnTool { .. }
+        | Response::OwnToolsFound { .. }
+        | Response::OwnToolSignInAt { .. }
+        | Response::OwnToolCatalog { .. }
+        | Response::OwnToolProgress { .. }
+        | Response::OwnToolResult { .. } => crate::commands::tool::print(response),
+        Response::RoleList { roles } => crate::commands::role::print(roles),
         Response::SkillList { skills, conflicts } => {
             print!("{}", skills::skill_list_lines(skills, conflicts));
         }
@@ -616,11 +627,13 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         }
         Response::GlobalAgentSettingsReport {
             agent_status_tracking,
+            agent_tools,
             launch_args,
             commands,
             ..
         } => {
             println!("Agent status tracking: {agent_status_tracking}");
+            println!("PurePoint tools in chats: {agent_tools}");
             for (agent, command) in commands.iter().flatten() {
                 println!("Command for {agent} (all projects): {command}");
             }
@@ -645,6 +658,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::ReadRecords { .. }
         | Response::ConversationActionResult { .. }
         | Response::ConversationReviewSources { .. }
+        | Response::WorktreeChanges { .. }
+        | Response::Pictures { .. }
         | Response::FsWriteResult { .. }
         | Response::FsSubscribed
         | Response::FsEvent { .. }

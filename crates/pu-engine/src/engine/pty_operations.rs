@@ -549,7 +549,13 @@ impl Engine {
 
     /// Exclude relative PATH entries and implicit current-directory lookup for agents.
     pub(super) async fn agent_env(&self) -> Vec<(String, String)> {
-        let mut env = Self::terminal_env_from(&self.login_env).await;
+        Self::agent_env_from(&self.login_env).await
+    }
+
+    pub(crate) async fn agent_env_from(
+        login_env: &super::LoginEnvironment,
+    ) -> Vec<(String, String)> {
+        let mut env = Self::terminal_env_from(login_env).await;
         if let Some((_, path)) = env.iter_mut().find(|(key, _)| key == "PATH") {
             *path =
                 std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
@@ -617,6 +623,10 @@ impl Engine {
     }
 
     fn augment_terminal_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+        // Of the agent this daemon was started from, if it was.
+        env.retain(|(name, _)| {
+            ![pu_core::config::RUN_ID_ENV, pu_core::config::CREDENTIAL_ENV].contains(&&**name)
+        });
         // Extract login PATH for augmentation
         let login_path = env
             .iter()

@@ -29,9 +29,10 @@ use std::sync::Arc;
 use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::sync::{Semaphore, watch};
 
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::Response;
 use pu_transport::{Endpoint, Listener, Stream};
 
+use super::caller::{Caller, Said};
 use super::relay::{self, Carry};
 use super::{
     FIRST_LINE_TIMEOUT, Frame, IpcReader, IpcWriter, PeerCheck, confirm_peer, conn, read_frame,
@@ -98,13 +99,17 @@ fn now() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
-/// How long a virtual socket that could not be bound waits to be tried
-/// again.
+/// How long a virtual socket that could not be bound, or a mesh state that
+/// could not be read, waits to be tried again.
 const BIND_RETRY: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(100)
 } else {
     std::time::Duration::from_secs(5)
 };
+
+/// How long an endpoint that was removed still takes connections: whoever had
+/// connected by then is told why it ends.
+const LAST_ACCEPTS: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// One served endpoint.
 struct Served {
@@ -178,14 +183,14 @@ async fn serve(
     served: Arc<std::sync::Mutex<HashMap<String, Served>>>,
 ) {
     let mut changes = engine.mesh_changes();
-    let mut retry = false;
     loop {
         let unbound = {
             let mut served = served.lock().unwrap_or_else(|e| e.into_inner());
             reconcile(&engine, &conn_limit, peer_allowed, &mut served)
         };
+        // A state that can't be read may be the one that ends them all.
+        let retry = unbound.as_ref().is_none_or(|unbound| !unbound.is_empty());
         if let Some(unbound) = unbound {
-            retry = !unbound.is_empty();
             engine.set_unbound_machine_sockets(unbound);
         }
         tokio::select! {
@@ -298,10 +303,10 @@ fn bind(path: &Path) -> std::io::Result<Listener> {
     Listener::bind(&Endpoint::for_socket(path)?)
 }
 
-/// Stop serving: no new connection, and every open one ends with `code`.
+/// Stop serving: every open connection ends with `code`, and so does one that
+/// waits to be accepted ([`accept_loop`] ends by itself).
 fn remove(endpoint: Served, code: &'static str) {
     let _ = endpoint.close.send(Some(code));
-    endpoint.accept.abort();
     remove_files(&endpoint.path);
 }
 
@@ -323,8 +328,18 @@ async fn accept_loop(
     member: String,
     closed: watch::Receiver<Option<&'static str>>,
 ) {
+    let mut ends = closed.clone();
+    let mut last = None;
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = removed(&mut ends), if last.is_none() => {
+                last = Some(tokio::time::Instant::now() + LAST_ACCEPTS);
+                continue;
+            }
+            () = until(last) => return,
+        };
+        let (stream, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
                 tracing::warn!(%member, "virtual socket accept failed: {error}");
@@ -341,11 +356,20 @@ async fn accept_loop(
         let closed = closed.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let pid = peer.pid;
             if !confirm_peer(&stream, peer, peer_allowed, FIRST_LINE_TIMEOUT).await {
                 return;
             }
-            handle_connection(stream, engine, member, closed).await;
+            let caller = Caller::of(&engine, pid);
+            handle_connection(stream, engine, caller, member, closed).await;
         });
+    }
+}
+
+async fn until(end: Option<tokio::time::Instant>) {
+    match end {
+        Some(end) => tokio::time::sleep_until(end).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -366,12 +390,13 @@ async fn removed(closed: &mut watch::Receiver<Option<&'static str>>) -> &'static
 async fn handle_connection(
     stream: Stream,
     engine: Arc<Engine>,
+    mut caller: Caller,
     member: String,
     mut closed: watch::Receiver<Option<&'static str>>,
 ) {
     let (reader, writer) = stream.into_split();
-    let mut reader: IpcReader = BufReader::new(conn::ConnReader::Local(reader));
-    let mut writer: IpcWriter = conn::ConnWriter::machine(writer);
+    let mut reader: IpcReader = BufReader::new(conn::ConnReader::local(reader));
+    let mut writer: IpcWriter = conn::ConnWriter::local(writer);
     let mut pending = Vec::new();
     let mut first = true;
     loop {
@@ -396,23 +421,33 @@ async fn handle_connection(
             Some(Ok(Frame::TooLarge)) => return reject_frame_too_large(&mut writer).await,
             _ => return,
         };
-        first = false;
-        let request: Request = match serde_json::from_str(line.trim()) {
-            Ok(request) => request,
-            Err(error) => {
-                let refused = Response::error("PARSE_ERROR", error.to_string());
+        let (request, entry) = match caller.said(&engine, &line, Some(&member)).await {
+            // It may still take its time over its first request.
+            Said::Identified => continue,
+            Said::Request(request, entry) => (request, entry),
+            Said::Unreadable(refused, entry) => {
+                first = false;
+                writer.answers(entry);
                 if write_response(&mut writer, &refused).await.is_err() {
                     return;
                 }
                 continue;
             }
+            Said::Refused(refused) => {
+                let _ = write_response(&mut writer, &refused).await;
+                return;
+            }
         };
+        first = false;
+        writer.answers(entry);
+        reader.get_mut().ends_with(caller.over(&engine));
         let relayed = tokio::select! {
             keep = relay::relay(
                 &mut reader,
                 &mut pending,
                 &mut writer,
                 &engine,
+                caller.principal(),
                 &member,
                 &request,
                 Carry::Socket,
@@ -420,6 +455,9 @@ async fn handle_connection(
             ) => Ok(keep),
             code = removed(&mut closed) => Err(code),
         };
+        if reader.get_mut().is_over() {
+            return;
+        }
         match relayed {
             Ok(true) => {}
             Ok(false) => return,

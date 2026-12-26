@@ -30,6 +30,16 @@ pub fn update_id() -> String {
     random_id("up-")
 }
 
+/// Names one request to start an agent, so a repeat never starts another.
+pub fn start_id() -> String {
+    random_id("st-")
+}
+
+/// Names one message to an agent, to follow it with.
+pub fn message_id() -> String {
+    random_id("ms-")
+}
+
 pub fn session_id() -> String {
     Uuid::new_v4().to_string()
 }

@@ -11,6 +11,7 @@ struct LibraryColumn: View {
     @Bindable var library: LibraryState
     let projectRoots: [String]
     let onNew: (LibraryKind) -> Void
+    let onBringInTools: () -> Void
 
     @Environment(AppState.self) private var appState
     @FocusState private var listFocused: Bool
@@ -53,11 +54,12 @@ struct LibraryColumn: View {
             Menu("New") {
                 ForEach(LibraryKind.allCases) { kind in
                     Button(kind.singular) { onNew(kind) }
-                        // Everything but a person's own skill is saved through a project.
-                        .disabled(projectRoots.isEmpty && kind != .skills)
+                        // Everything but a person's own skill or tool is saved through a project.
+                        .disabled(projectRoots.isEmpty && kind != .skills && kind != .tools)
                 }
+                Divider()
+                Button("Bring in tools", action: onBringInTools)
                 #if os(macOS)
-                    Divider()
                     Button("Import skills", action: chooseImportFolder)
                 #endif
             }
@@ -119,14 +121,7 @@ struct LibraryColumn: View {
     @ViewBuilder
     private func content(_ section: LibrarySection) -> some View {
         if section.kind == .skills, library.query.isEmpty { skillNotices }
-        if let error = section.error {
-            Label(error, systemImage: "exclamationmark.triangle")
-                .font(.system(size: 11))
-                .foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .modifier(LibraryNote())
-        }
+        if let error = section.error { failure(error) }
         if !section.isLoaded {
             note("Loading…")
         } else if section.groups.isEmpty, section.error == nil {
@@ -134,15 +129,26 @@ struct LibraryColumn: View {
         }
         ForEach(section.groups) { group in
             if let title = group.title { groupHeading(title, note: group.note) }
+            if let error = group.error { failure(error) }
             if group.isFirstRun {
-                firstRun
-            } else if group.rows.isEmpty, section.error == nil {
+                if section.kind == .tools { firstTool } else { firstRun }
+            } else if group.rows.isEmpty, group.error == nil, section.error == nil {
                 note("None yet")
             }
             ForEach(group.rows) { row in
                 LibraryRowView(row: row, library: library)
             }
         }
+    }
+
+    private func failure(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .font(.system(size: 11))
+            .foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .modifier(LibraryNote())
     }
 
     private func groupHeading(_ title: String, note: String?) -> some View {
@@ -209,13 +215,30 @@ struct LibraryColumn: View {
             Text(
                 "Skills teach agents how you work. Write one once and every agent can use it, whichever harness it runs in."
             )
-            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
             suggestion("Write a skill", detail: "Start from a blank SKILL.md") { onNew(.skills) }
             #if os(macOS)
                 suggestion(
                     "Bring in existing skills", detail: "From Claude, Codex or OpenCode folders",
                     action: chooseImportFolder)
             #endif
+        }
+        .padding(.vertical, 4)
+        .modifier(LibraryNote())
+    }
+
+    /// The person has no tool of their own on any computer.
+    private var firstTool: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No tools yet").font(.system(size: 13, weight: .semibold))
+            Text(
+                "Add an MCP server or a program once, and every agent on all your computers can use it, whichever harness it runs in."
+            )
+            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            suggestion("Add a tool", detail: "A service on the web, or a command here") { onNew(.tools) }
+            suggestion("Bring in what you have", detail: "From Claude, Codex or OpenCode", action: onBringInTools)
         }
         .padding(.vertical, 4)
         .modifier(LibraryNote())
@@ -279,7 +302,8 @@ private struct LibraryRowView: View {
                     .font(.system(size: 11))
             }
             if !row.note.isEmpty {
-                Text(row.note).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(row.note).font(.system(size: 11)).lineLimit(1)
+                    .foregroundStyle(row.needsPerson && library.selection != row.id ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
             }
         }
         .padding(.leading, row.isFile ? 14 : 0)

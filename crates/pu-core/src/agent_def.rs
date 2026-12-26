@@ -26,6 +26,9 @@ pub struct AgentDef {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The role its agents start in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 impl DefinitionFile for AgentDef {
@@ -70,6 +73,11 @@ pub fn list_agent_defs(project_root: &Path) -> Vec<AgentDef> {
     }
 
     result
+}
+
+/// The role that the definition `name` in `dir` has now.
+pub fn saved_role(dir: &Path, name: &str) -> Option<String> {
+    definition_file::find::<AgentDef>(dir, name, "")?.role
 }
 
 /// Find an agent definition by name. Checks local first, then global.
@@ -215,6 +223,7 @@ mod tests {
             available_in_command_dialog: true,
             icon: None,
             command: None,
+            role: None,
         };
 
         save_agent_def(&dir, &def).unwrap();
@@ -298,6 +307,7 @@ mod tests {
             available_in_command_dialog: true,
             icon: None,
             command: Some("cargo test".to_string()),
+            role: None,
         };
         let yaml = serde_yaml_ng::to_string(&def).unwrap();
         assert!(yaml.contains("command: cargo test"));

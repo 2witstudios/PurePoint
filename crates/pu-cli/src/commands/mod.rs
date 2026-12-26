@@ -1,5 +1,6 @@
 pub mod agent_def;
 pub mod attach;
+pub mod audit;
 pub mod bench;
 pub mod browser;
 pub mod chat_controls;
@@ -20,20 +21,22 @@ pub mod logs;
 pub mod machine_rows;
 pub mod machine_view;
 pub mod machines;
+pub mod mcp;
 pub mod mesh;
-pub mod project_root;
 pub mod projects;
 pub mod prompt;
 pub mod pulse;
 pub mod push;
 pub mod read;
 pub mod recover;
+pub mod role;
 pub mod send;
 pub mod sim;
 pub mod skills;
 pub mod spawn;
 pub mod status;
 pub mod swarm;
+pub mod tool;
 pub mod trigger;
 pub mod wait;
 pub mod watch;
@@ -67,20 +70,6 @@ pub fn cwd_string() -> Result<String, CliError> {
     Ok(std::env::current_dir()?.to_string_lossy().to_string())
 }
 
-pub(super) fn project_command(program: &str, directory: &std::path::Path) -> std::process::Command {
-    let mut command = pu_core::process::command(program);
-    command
-        .current_dir(directory)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_NAMESPACE")
-        .env_remove("GIT_CONFIG")
-        .env_remove("GIT_CONFIG_COUNT")
-        .env_remove("GIT_CONFIG_PARAMETERS");
-    command
-}
-
 /// Resolve the project root directory.
 /// Checks --project first, then PU_PROJECT_ROOT (set for worktree agents),
 /// then the project whose worktree home holds the current working directory
@@ -99,19 +88,27 @@ pub fn project_root_string() -> Result<String, CliError> {
 /// The project here, even when the command is routed to a mesh machine:
 /// `pu spawn --at` finds that machine's checkout of this one.
 pub fn local_project_root_string() -> Result<String, CliError> {
-    if let Some(root) = explicit_project() {
-        return Ok(root);
-    }
-    if let Ok(root) = std::env::var("PU_PROJECT_ROOT")
-        && !root.is_empty()
-    {
-        return Ok(root);
-    }
-    let cwd = std::env::current_dir()?;
-    if let Some(root) = pu_core::worktree_layout::project_for_worktree(&cwd) {
-        return Ok(root.to_string_lossy().into_owned());
-    }
-    Ok(cwd.to_string_lossy().into_owned())
+    Ok(here()?.root())
+}
+
+/// Where this command stands on this machine.
+pub fn here() -> Result<pu_tools::Here, CliError> {
+    let named = explicit_project();
+    let session = std::env::var("PU_PROJECT_ROOT").ok();
+    let given = named
+        .as_ref()
+        .or(session.as_ref().filter(|root| !root.is_empty()));
+    let cwd = match (std::env::current_dir(), given) {
+        (Ok(cwd), _) => cwd,
+        // A shell left in a deleted folder still knows its project.
+        (Err(_), Some(root)) => root.into(),
+        (Err(error), None) => return Err(error.into()),
+    };
+    Ok(pu_tools::Here {
+        named,
+        session,
+        cwd,
+    })
 }
 
 pub fn remote_project_required(machine: &str) -> CliError {

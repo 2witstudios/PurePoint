@@ -664,13 +664,13 @@ pub(crate) async fn serve<S>(
     let audit = |member: &str, outcome: &str| {
         let via = via_hub
             .as_deref()
-            .map(|hub| format!(" via_hub={}", super::ingress::field(hub)))
+            .map(|hub| format!(" via_hub={}", pu_core::audit::field(hub)))
             .unwrap_or_default();
         engine.mesh_audit(format!(
             "session=- event=enrol peer={} address={} alpn=pu-enroll/1 outcome={}{via}",
-            super::ingress::field(member),
-            super::ingress::field(&address.to_string()),
-            super::ingress::field(outcome)
+            pu_core::audit::field(member),
+            pu_core::audit::field(&address.to_string()),
+            pu_core::audit::field(outcome)
         ));
     };
     let refuse = |reason: Reason| ToDevice::JoinRefused {

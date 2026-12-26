@@ -1,4 +1,5 @@
 #if os(iOS)
+import SwiftUI
 import UIKit
 
 // MARK: - CommandPaletteViewController
@@ -14,6 +15,9 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     var location: SpawnLocationChoice? {
         didSet { location?.onChange = { [weak self] in self?.refreshLocation() } }
     }
+
+    /// The roles an agent can start in at a Location (ROLE-13); nil where there is no choice.
+    var roles: ((SpawnLocationChoice?) -> RoleSource)?
 
     private enum Phase {
         case selection
@@ -51,6 +55,15 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     private var promptHeaderTopConstraint: NSLayoutConstraint?
     /// The prompt step's height below the Location.
     private var promptPanelHeight: CGFloat = 170
+    /// Which role the picked agent starts in, kept with its drafts; nil for an item without one.
+    private(set) var role: PaletteRole?
+    private var roleView: UIHostingController<AnyView>?
+    /// Its height at the panel's width, which it says itself.
+    private var roleHeight: CGFloat = 0
+    private var roleHeightConstraint: NSLayoutConstraint?
+    /// The Location's computer whose roles are shown.
+    private var rolePlace: String?
+    private var roleReading: Task<Void, Never>?
     private let containerView = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     private var contentView: UIView { containerView.contentView }
     private let separatorView = UIView()
@@ -301,6 +314,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
             })
             locationButton.setTitle(shown.options.first { $0.id == shown.selectedId }?.name ?? "Choose", for: .normal)
         }
+        refreshRole()
         let height = locationHeight
         guard height != before else { return }
         for constraint in [searchTopConstraint, promptHeaderTopConstraint] { constraint?.constant = 16 + height }
@@ -432,6 +446,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         nameLabel.isHidden = true
         nameField.isHidden = true
         slugPreview.isHidden = true
+        roleView?.view.isHidden = true
         NSLayoutConstraint.deactivate(nameFieldConstraints)
         promptScrollTopConstraint?.isActive = false
 
@@ -469,6 +484,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
             promptTextView.text = ""
             nameField.text = ""
             draftItemID = item.id
+            startRole(for: item)
         }
         promptPlaceholder.text = item.promptPlaceholder
         updatePromptPlaceholder()
@@ -510,6 +526,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
                 equalTo: promptHeader.bottomAnchor, constant: 16)
         }
         promptScrollTopConstraint?.isActive = true
+        roleView?.view.isHidden = false
 
         let showPrompt = item.showsPromptField
 
@@ -530,6 +547,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         focus(showName ? nameField : promptTextView)
         promptPanelHeight = panelHeight
         refreshLocation()
+        refreshRole()
         resizePanel()
     }
 
@@ -539,7 +557,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
 
     private func resizePanel(animate: Bool = true) {
         guard case .selection = phase else {
-            resizePanelHeight(to: promptPanelHeight + locationHeight, animate: animate)
+            resizePanelHeight(to: promptStepHeight + locationHeight, animate: animate)
             return
         }
         let height = Self.selectionPanelHeight(rowCount: filteredItems.count, locationHeight: locationHeight)
@@ -608,6 +626,92 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         tableView.scrollToRow(at: IndexPath(row: selectedIndex, section: 0), at: .none, animated: false)
     }
 
+    // MARK: - Role
+
+    /// The role the agent starts in, as its request carries it; nil for Full.
+    private var chosenRole: String? { role.flatMap { Roles.sent($0.name) } }
+
+    /// Whether the chosen role is waiting to be read and approved, which takes the prompt's place.
+    var awaitsApproval: Bool {
+        if case .prompt = phase { return role?.note?.awaitsApproval == true }
+        return false
+    }
+
+    /// Whether the agent can't start in the chosen role now. The line under it says why.
+    private var isRoleBlocked: Bool {
+        guard role?.note?.blocks == true else { return false }
+        return true
+    }
+
+    /// A picked agent's own role, or none for an item that takes no role.
+    private func startRole(for item: CommandPaletteItem) {
+        roleReading?.cancel()
+        role?.onChange = nil
+        roleView?.willMove(toParent: nil)
+        roleView?.view.removeFromSuperview()
+        roleView?.removeFromParent()
+        (role, roleView, rolePlace, roleHeight) = (nil, nil, nil, 0)
+        guard roles != nil, let starts = item.startsInRole else { return }
+        let role = PaletteRole(agent: starts.agent, name: starts.role)
+        self.role = role
+        role.onChange = { [weak self] in self?.refreshRole() }
+        let content = PaletteRoleView(role: role)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self, weak role] height in
+                guard let self, let role, self.role === role, self.roleHeight != height else { return }
+                self.roleHeight = height
+                self.roleHeightConstraint?.constant = height
+                self.refreshRole()
+            }
+        let host = UIHostingController(rootView: AnyView(content))
+        host.sizingOptions = []
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        contentView.addSubview(host.view)
+        let height = host.view.heightAnchor.constraint(equalToConstant: 0)
+        roleHeightConstraint = height
+        NSLayoutConstraint.activate([
+            height,
+            host.view.topAnchor.constraint(equalTo: promptHeader.bottomAnchor, constant: 12),
+            host.view.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            host.view.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+        ])
+        host.didMove(toParent: self)
+        roleView = host
+    }
+
+    /// Reads the roles where the Location says the agent starts, and makes room for what is shown.
+    /// What there is to approve comes first and needs the room, so the prompt is hidden, not cleared.
+    private func refreshRole() {
+        guard case .prompt(let item) = phase, item.showsPromptField else { return }
+        let place = location?.selectedId ?? ""
+        if let role, let source = roles?(location), rolePlace != place {
+            rolePlace = place
+            roleReading?.cancel()
+            roleReading = Task { await role.read(from: source) }
+        }
+        roleView?.view.isHidden = role?.roles == nil
+        let waits = awaitsApproval
+        let returns = !waits && promptTextView.isHidden
+        promptTextView.isHidden = waits
+        promptHint.isHidden = waits
+        // Its keys (Esc, the Location's) still reach the palette.
+        if waits, promptTextView.isFirstResponder { becomeFirstResponder() }
+        if returns { focus(promptTextView) }
+        promptScrollTopConstraint?.constant = 16 + roleRoom
+        resizePanel(animate: false)
+    }
+
+    /// The room the role takes between the item's header and its prompt.
+    private var roleRoom: CGFloat { role?.roles == nil ? 0 : roleHeight + 12 }
+
+    /// The prompt step's height below the Location.
+    private var promptStepHeight: CGFloat {
+        guard awaitsApproval else { return promptPanelHeight + (currentItem?.showsPromptField == true ? roleRoom : 0) }
+        return 16 + 22 + 12 + roleHeight + 16
+    }
+
     // MARK: - Actions
 
     private func selectCurrentItem() {
@@ -621,7 +725,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
             if isBlocked(item) { return }
             let result: CommandPaletteResult
             switch item {
-            case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil)
+            case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil, role: d.role)
             case .swarm(let s): result = .runSwarm(def: s)
             case .files: result = .openFilePane(path: nil)
             case .browser: result = .openBrowserPane
@@ -638,7 +742,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
 
     private func submitPrompt() {
         guard case .prompt(let item) = phase else { return }
-        if isBlocked(item) { return }
+        if isBlocked(item) || isRoleBlocked { return }
         let prompt = promptTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptOrNil = prompt.isEmpty ? nil : prompt
 
@@ -649,9 +753,9 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
                 let name = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 result = .createWorktree(name: name.isEmpty ? nil : name, nested: v.kind == .childWorktree)
             } else {
-                result = .spawnBuiltIn(variant: v, prompt: promptOrNil)
+                result = .spawnBuiltIn(variant: v, prompt: promptOrNil, role: chosenRole)
             }
-        case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil)
+        case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil, role: chosenRole)
         case .swarm(let s): result = .runSwarm(def: s)
         case .files: result = .openFilePane(path: nil)
         case .browser: result = .openBrowserPane
@@ -700,6 +804,8 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     }
 
     // MARK: - Keys
+
+    override var canBecomeFirstResponder: Bool { true }
 
     override var keyCommands: [UIKeyCommand]? {
         var commands = [Self.command(UIKeyCommand.inputEscape, #selector(escapePressed))]

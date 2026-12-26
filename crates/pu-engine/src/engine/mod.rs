@@ -1,7 +1,8 @@
 mod agent_lifecycle;
-pub(crate) use mesh::configured_hub_addresses;
+pub(crate) use mesh::{addressed_agent, configured_hub_addresses};
 mod attach_file;
 mod build_cache;
+mod calling;
 mod channel_removal;
 mod chat;
 mod chat_actions;
@@ -27,6 +28,7 @@ mod mesh;
 mod mesh_admin;
 mod mesh_devices;
 mod mesh_role;
+pub(crate) mod own_tools;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;
@@ -70,8 +72,6 @@ mod worktree_setup;
 #[cfg(test)]
 use session_repair::repair_session_file;
 
-use pu_core::types::LaunchedBy;
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Weak};
@@ -86,7 +86,7 @@ use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
 
 use crate::parts::{Parts, TooLarge, send_inventory, send_records};
-use crate::principal::Principal;
+use crate::principal::{Launcher, Principal};
 use crate::pty_manager::{AgentHandle, NativePtyHost};
 #[cfg(unix)]
 use crate::pty_manager::{descendants_from_tree, snapshot_process_tree};
@@ -125,7 +125,9 @@ pub(super) struct SpawnParams {
     base_commit: Option<String>,
     /// Launched for another computer in the mesh: on macOS its run
     /// disclaims responsibility (C14 Rev 2.2.6).
-    launched_by: LaunchedBy,
+    launched_by: Launcher,
+    /// The role to start it in; without one, that of who asks.
+    role: Option<String>,
 }
 
 // Project root, agent type, and the configured command at the time of the spawn.
@@ -174,7 +176,11 @@ pub struct Engine {
     /// them (C51).
     updates: machine_update::Updates,
     /// The mesh audit's writer thread, started by the first line.
-    mesh_audit_writer: std::sync::OnceLock<mesh::AuditWriter>,
+    mesh_audit_writer: std::sync::OnceLock<crate::audit::AuditWriter>,
+    /// What this machine's agents did.
+    agents_audit: Arc<crate::audit::AgentsAudit>,
+    /// What each agent may do.
+    roles: crate::roles::Roles,
     /// Revoked mesh members' principal keys (C20).
     revocations: mesh::Revocations,
     /// Held across every mesh request that changes the mesh state, so two
@@ -314,6 +320,8 @@ pub struct Engine {
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
+    /// Who is behind each process this daemon started.
+    pub(crate) callers: Arc<crate::callers::Callers>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
     #[cfg(test)]
     early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
@@ -348,6 +356,10 @@ pub struct Engine {
     /// The machine browser every project's tabs are in (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
     sims: crate::sim::SimManager,
+    /// The person's own tools, and what runs of them.
+    own_tools: Arc<crate::own_tools::OwnTools>,
+    /// What gives chats PurePoint's own tools; unset, they get none.
+    chat_tools: Option<crate::chat_tools::ChatTools>,
     /// Records what the simulator engines run as this daemon's.
     sim_owner: crate::sim::Owner,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
@@ -473,6 +485,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::GetTemplate { .. }
             | Request::ListAgentDefs { .. }
             | Request::GetAgentDef { .. }
+            | Request::RoleList { .. }
             | Request::ListSwarmDefs { .. }
             | Request::GetSwarmDef { .. }
             | Request::ListTriggerPresets { .. }
@@ -482,6 +495,8 @@ fn is_long_read(request: &Request) -> bool {
             | Request::MeshProjectSettingsGet
             | Request::SkillsList { .. }
             | Request::SkillRead { .. }
+            | Request::OwnToolList { .. }
+            | Request::OwnToolCatalog { .. }
     )
 }
 
@@ -518,6 +533,12 @@ impl Engine {
     pub fn start_browser_profile_adoption(&self) {
         let browsers = self.browsers.clone();
         tokio::spawn(async move { browsers.adopt_old_profiles().await });
+    }
+
+    /// Give every chat PurePoint's own tools.
+    pub fn with_chat_tools(mut self, tools: crate::chat_tools::ChatTools) -> Self {
+        self.chat_tools = Some(tools);
+        self
     }
 
     /// Show and drive this machine's simulators. What a daemon starts and notes about them
@@ -578,7 +599,7 @@ impl Engine {
     }
 
     /// Who asks for a simulator: the agent named `id`, or the person.
-    async fn sim_caller(
+    pub(crate) async fn sim_caller(
         &self,
         id: Option<String>,
         asker: crate::sim::Asker<'_>,
@@ -615,6 +636,15 @@ impl Engine {
         #[cfg(any(test, feature = "test-support"))]
         crate::test_isolation::isolate_worktrees();
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
+        let callers: Arc<crate::callers::Callers> = Arc::default();
+        let login_env = Arc::new(OnceCell::new());
+        let home = pu_core::paths::home_dir().ok();
+        let own_tools = crate::own_tools::OwnTools::new(
+            None,
+            Arc::clone(&callers),
+            Arc::clone(&login_env),
+            home.clone().unwrap_or_default(),
+        );
         Self {
             machine_identity: Default::default(),
             machine_identity_home: Default::default(),
@@ -622,6 +652,8 @@ impl Engine {
             skills_lock: Arc::default(),
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
+            agents_audit: Arc::default(),
+            roles: Default::default(),
             mesh_wake: Default::default(),
             restart: Default::default(),
             updates: Default::default(),
@@ -667,7 +699,7 @@ impl Engine {
             native_sources: Arc::default(),
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
-            home: pu_core::paths::home_dir().ok(),
+            home,
             machine_home_state: None,
             machine_home: OnceCell::new(),
             home_launch_admission: Mutex::new(()),
@@ -678,7 +710,7 @@ impl Engine {
             worktree_activity: Default::default(),
             delivery_locks: Arc::new(Mutex::new(HashMap::new())),
             other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            login_env: Arc::new(OnceCell::new()),
+            login_env,
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             canonical_roots: Default::default(),
             workspace_channels: Arc::new(Mutex::new(HashMap::new())),
@@ -697,6 +729,8 @@ impl Engine {
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
+            checks: crate::gate::RunningChecks::known_to(Arc::clone(&callers)),
+            callers,
             chat_epochs: None,
             #[cfg(test)]
             early_chat_start_probe: Default::default(),
@@ -707,7 +741,6 @@ impl Engine {
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
-            checks: Default::default(),
             agent_probes: Arc::default(),
             machine_stats: Arc::default(),
             agent_probe_flights: Default::default(),
@@ -717,6 +750,8 @@ impl Engine {
             action_routes: Arc::default(),
             browsers: Arc::default(),
             sims: Default::default(),
+            own_tools,
+            chat_tools: None,
             sim_owner: Default::default(),
             trash_lock: Arc::default(),
             #[cfg(test)]
@@ -868,13 +903,14 @@ impl Engine {
                 self.kill_all_sessions(pty_grace),
                 // Beside the sessions: a recording may take long to save.
                 self.sims.shutdown(budget),
+                self.own_tools.shutdown(budget),
                 self.shutdown_routes()
             )
         })
         .await;
         // The audit lines the shutdown itself queued, written before the
         // daemon exits (MESH-ISSUE.46).
-        self.flush_mesh_audit(Duration::from_secs(1)).await;
+        self.flush_audits(Duration::from_secs(1)).await;
         // This incarnation's cgroup base goes with it (P0 gate C6).
         #[cfg(unix)]
         if let Some(delegation) = self.guardian.delegation.get() {
@@ -1071,7 +1107,7 @@ impl Engine {
         if let Err(refusal) = self.authorize_request(principal, &request).await {
             return *refusal;
         }
-        principal.strip_peer_claims(&mut request);
+        principal.settle_claims(&mut request);
         if let Some(refusal) = self.refuse_unregistered_root(principal, &request) {
             return refusal;
         }
@@ -1203,6 +1239,17 @@ impl Engine {
                 }
                 health
             }
+            Request::WhoAmI => self.who_am_i(principal),
+            Request::Audit {
+                about,
+                since,
+                limit,
+            } => self.read_audits(about, since, limit).await,
+            // The connection takes it as its first line (ipc_server).
+            Request::Identify { .. } => Response::error(
+                "INVALID_ARGUMENT",
+                "Identify is the first line of a daemon connection",
+            ),
             Request::MachineStats => match self.machine_stats().await {
                 Ok(stats) => Response::MachineStats(stats),
                 Err(why) => Response::error("MACHINE_STATS_UNAVAILABLE", why),
@@ -1236,7 +1283,7 @@ impl Engine {
                     &scope,
                     &request_id,
                     *launch,
-                    principal.launched_by(),
+                    principal.launcher(),
                 ))
                 .await
             }
@@ -1281,11 +1328,13 @@ impl Engine {
             Request::UpdateGlobalAgentSettings {
                 launch_args,
                 agent_status_tracking,
+                agent_tools,
                 commands,
                 remove_agents,
             } => {
                 self.handle_global_agent_settings(Some(config::GlobalAgentSettingsUpdate {
                     agent_status_tracking,
+                    agent_tools,
                     commands: commands.unwrap_or_default(),
                     launch_args: launch_args.unwrap_or_default(),
                     remove_agents: remove_agents.unwrap_or_default(),
@@ -1384,6 +1433,10 @@ impl Engine {
                 crate::principal::NOT_GRANTED,
                 "AsDevice is sent only by a machine relaying for a device",
             ),
+            Request::Within { .. } => Response::error(
+                crate::principal::NOT_GRANTED,
+                "Within is sent only by a machine, for one of its agents",
+            ),
             // Streams the connection that sent them serves (ipc_server).
             Request::MirrorFetch { .. } | Request::MirrorPush { .. } => Response::error(
                 "INVALID_ARGUMENT",
@@ -1422,14 +1475,12 @@ impl Engine {
                 project_root,
                 agent_id,
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
-            Request::SpawnShell { cwd } => {
-                self.handle_spawn_shell(&cwd, principal.launched_by()).await
-            }
+            Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd, principal).await,
             // Boxed, like the other launches: a spawn's future (placement,
             // fetching an exact commit) is the largest of the dispatcher's
             // and would otherwise sit inline in every request's future.
             request @ Request::Spawn { .. } => {
-                Box::pin(self.dispatch_spawn(request, parent_worktree_id, principal.launched_by()))
+                Box::pin(self.dispatch_spawn(request, parent_worktree_id, principal.launcher()))
                     .await
             }
             Request::CreateWorktree {
@@ -1458,7 +1509,7 @@ impl Engine {
                         fetch_base,
                         base_commit,
                     },
-                    &principal.launched_by(),
+                    &principal.launcher(),
                 ))
                 .await
             }
@@ -1528,8 +1579,7 @@ impl Engine {
                 mentions,
             } => {
                 let message = pu_core::conversation::UserMessage {
-                    // From another computer, the computer (P3 ruling 11).
-                    sender: principal.peer_member_id().map(chat::peer_sender),
+                    sender: chat::proven_sender(principal).await,
                     text,
                     attachments,
                     mentions,
@@ -1546,7 +1596,6 @@ impl Engine {
                 text,
                 attachments,
                 mentions,
-                sender_agent_id,
                 ui,
             } => {
                 self.handle_conversation_submit(
@@ -1558,7 +1607,6 @@ impl Engine {
                         mentions,
                         sender: None,
                     },
-                    sender_agent_id,
                     ui,
                     if follow_up || follow_up_turn_id.is_some() {
                         crate::chat::SubmitMode::FollowUp {
@@ -1568,7 +1616,7 @@ impl Engine {
                         crate::chat::SubmitMode::Fifo
                     },
                     expected_session_id.as_deref(),
-                    principal.peer_member_id(),
+                    principal,
                 )
                 .await
             }
@@ -1578,7 +1626,6 @@ impl Engine {
                 text,
                 attachments,
                 mentions,
-                sender_agent_id,
                 ui,
                 expected_turn_id,
                 expected_session_id,
@@ -1592,13 +1639,12 @@ impl Engine {
                         mentions,
                         sender: None,
                     },
-                    sender_agent_id,
                     ui,
                     crate::chat::SubmitMode::Steer {
                         expected_turn: expected_turn_id.as_deref(),
                     },
                     expected_session_id.as_deref(),
-                    principal.peer_member_id(),
+                    principal,
                 )
                 .await
             }
@@ -1648,12 +1694,8 @@ impl Engine {
                     .await
             }
             Request::ConversationAction { agent_id, action } => {
-                Box::pin(self.handle_conversation_action(
-                    &agent_id,
-                    action,
-                    principal.launched_by(),
-                ))
-                .await
+                Box::pin(self.handle_conversation_action(&agent_id, action, principal.launcher()))
+                    .await
             }
             Request::ConversationReviewSources { agent_id } => {
                 self.handle_conversation_review_sources(&agent_id).await
@@ -1695,7 +1737,7 @@ impl Engine {
                 request_id,
                 decision,
             } => {
-                self.handle_conversation_respond(&agent_id, &request_id, &decision)
+                self.handle_conversation_respond(principal, &agent_id, &request_id, &decision)
                     .await
             }
             Request::Read {
@@ -1807,14 +1849,15 @@ impl Engine {
                 project_root,
                 worktree_id,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id, true)
+                self.handle_delete_worktree(&project_root, &worktree_id, true, None)
                     .await
             }
             Request::DeleteWorktreeLocal {
                 project_root,
                 worktree_id,
+                agreed,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id, false)
+                self.handle_delete_worktree(&project_root, &worktree_id, false, agreed.as_ref())
                     .await
             }
             // Template CRUD
@@ -1870,6 +1913,7 @@ impl Engine {
                 available_in_command_dialog,
                 icon,
                 command,
+                role,
             } => {
                 self.handle_save_agent_def(
                     &project_root,
@@ -1882,8 +1926,35 @@ impl Engine {
                     available_in_command_dialog,
                     icon,
                     command,
+                    role,
                 )
                 .await
+            }
+            Request::RoleList { project_root } => self.handle_role_list(&project_root).await,
+            request @ (Request::OwnToolList { .. }
+            | Request::OwnToolSave { .. }
+            | Request::OwnToolSwitch { .. }
+            | Request::OwnToolRemove { .. }
+            | Request::OwnToolTry { .. }
+            | Request::OwnToolsFind
+            | Request::OwnToolsBringIn { .. }
+            | Request::OwnToolSignIn { .. }
+            | Request::OwnToolSignedIn { .. }
+            | Request::OwnToolSignOut { .. }
+            | Request::OwnToolCatalog { .. }) => {
+                Box::pin(self.handle_own_tools(principal, request)).await
+            }
+            // Its progress takes a stream: `ipc_server` answers it.
+            Request::OwnToolCall { .. } => {
+                Response::error("INVALID_REQUEST", "a call takes a connection of its own")
+            }
+            Request::RoleApprove {
+                project_root,
+                name,
+                digest,
+            } => {
+                self.handle_role_approve(principal, &project_root, &name, &digest)
+                    .await
             }
             Request::DeleteAgentDef {
                 project_root,
@@ -1940,7 +2011,7 @@ impl Engine {
                     &swarm_name,
                     vars,
                     base_commit,
-                    principal.launched_by(),
+                    principal.launcher(),
                 )
                 .await
             }
@@ -1985,7 +2056,7 @@ impl Engine {
                 project_root,
                 worktree_path,
             } => {
-                self.handle_evaluate_gate(&event, &project_root, &worktree_path)
+                self.handle_evaluate_gate(principal, &event, &project_root, &worktree_path)
                     .await
             }
             Request::EvaluateHookGate {
@@ -1994,8 +2065,14 @@ impl Engine {
                 git_dir,
                 input,
             } => {
-                self.handle_evaluate_hook_gate(&project_root, &worktree_path, &git_dir, input)
-                    .await
+                self.handle_evaluate_hook_gate(
+                    principal,
+                    &project_root,
+                    &worktree_path,
+                    &git_dir,
+                    input,
+                )
+                .await
             }
             Request::Diff {
                 project_root,
@@ -2008,6 +2085,27 @@ impl Engine {
                         "the diff",
                         "ask for its summary (`--stat`), or for one worktree",
                     )
+                })
+            }
+            Request::WorktreeChanges {
+                project_root,
+                worktree_id,
+                file,
+            } => {
+                let changes = || async {
+                    let answer = self
+                        .handle_worktree_changes(&project_root, &worktree_id, file.as_deref())
+                        .await;
+                    match Self::whole_file(&answer, file.as_deref()) {
+                        Some(reads) => match self.authorize_request(principal, &reads).await {
+                            Ok(()) => answer,
+                            Err(refusal) => *refusal,
+                        },
+                        None => answer,
+                    }
+                };
+                parts.diff(changes).await.unwrap_or_else(|too_large| {
+                    too_large.tell("what changed", "read the files themselves")
                 })
             }
             Request::Pulse { project_root } => self.handle_pulse(&project_root).await,
@@ -2036,7 +2134,7 @@ impl Engine {
         &self,
         request: Request,
         parent_worktree_id: Option<String>,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Response {
         let Request::Spawn {
             project_root,
@@ -2058,6 +2156,7 @@ impl Engine {
             allow_local_base,
             base_commit,
             op_id: _,
+            role,
         } = request
         else {
             unreachable!("spawn variant checked by dispatcher");
@@ -2089,6 +2188,7 @@ impl Engine {
             fetch_base,
             base_commit,
             launched_by,
+            role,
         })
         .await
     }
@@ -2264,6 +2364,7 @@ impl Engine {
                 Ok(settings) => Response::GlobalAgentSettingsReport {
                     codex_yolo: false,
                     agent_status_tracking: settings.agent_status_tracking,
+                    agent_tools: settings.agent_tools,
                     launch_args: settings
                         .launch_args
                         .iter()
@@ -2483,6 +2584,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -2549,6 +2651,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
         let agent_id = match resp {

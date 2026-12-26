@@ -9,7 +9,7 @@ The PurePoint daemon communicates with clients (CLI, macOS app, Windows app) via
 | Socket path | `~/.pu/daemon.sock` (Unix: mode 0600; the daemon keeps `~/.pu` at 0700) |
 | Windows endpoint | `\\.\pipe\purepoint-<hash16>-daemon`, where `<hash16>` is the first 8 bytes of SHA-256 of the normalized socket path. The socket path is not created but still names the `.pid`, `.lock` and `.projects.json` siblings. Protected owner-only DACL, remote clients rejected ([windows-app.md](../product/windows-app.md) WINAPP-003/004) |
 | Access | Only processes running as the daemon's user. Unix: every accepted connection's peer uid must equal the daemon's effective uid, or it is closed. Windows: the client token's user SID must equal the daemon's, and clients refuse a server whose SID differs or whose PID is not the live PID in `daemon.sock.pid` |
-| Protocol version | 18 |
+| Protocol version | 28 |
 | Framing | Newline-delimited JSON (one JSON object per line) |
 | Max message size | 1 MB (1,048,576 bytes); a longer line gets one `FRAME_TOO_LARGE` error and the connection is closed |
 | First request | Must arrive within 30 seconds of connecting, or the connection is closed |
@@ -59,6 +59,7 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `OPENING_ENDED` | Over the mesh: a terminal or chat this device was opening lost its memory to another it opened, because the device had not read it for 2 s (or nothing of it had moved for 15 s) while its other unread replies used up its budget ([MACH-013](../product/machines.md)). The channel closes after it. Open it again. |
 | `AGENT_NOT_FOUND` | Agent ID does not exist |
 | `WORKTREE_NOT_FOUND` | Worktree ID does not exist |
+| `WORKTREE_CHANGED` | More or other work would be lost than the removal was agreed to for |
 | `NOT_FOUND` | Template, agent def, swarm def, trigger preset or trigger not found |
 | `NOT_INITIALIZED` | Project not initialized (run `pu init`) |
 | `ALREADY_INITIALIZED` | Project already initialized |
@@ -73,6 +74,7 @@ An `error` may come in place of the closing reply; the batches before it are the
 | `SPAWN_FAILED` | Agent spawn failed |
 | `KILL_TARGET_REQUIRED` | Kill command requires --agent, --worktree, or --all |
 | `INVALID_ARGUMENT` | Invalid argument provided |
+| `CALLER_REFUSED` | The caller's credential proves nothing, the agent run it comes from has ended, or it can't be told who it is. The connection is closed right after |
 
 ## Core operations
 
@@ -123,6 +125,63 @@ Check daemon liveness and protocol version.
   "agent_count": 3
 }
 ```
+
+### Identify, WhoAmI
+
+The daemon works out who is calling from the process ([DAEMON-021](../architecture/daemon-engine.md)). `identify` helps it, and may only be the first request of a connection. It has no answer unless it is refused (`CALLER_REFUSED`).
+
+**Request**: `{"type": "identify", "credential": "r-….…", "run_id": "r-…", "call": {"tool": "agent_list", "id": "toolu_…"}}`
+
+All three are optional. `credential` is what the daemon gave the chat's own `pu mcp`. `run_id` is the `PU_RUN_ID` the client inherited. `call` is the tool call its requests are for, for the audit.
+
+**Request**: `{"type": "who_am_i"}`
+
+**Response**: `{"type": "caller", "agent": {"agent_id": "ag-…", "run_id": "r-…", "project_root": "/path", "started_by": ["ag-…"], "has_tools": true}}`, with `agent` null for the person. `started_by` has the nearest first.
+
+### Audit
+
+What agents and other machines did here.
+
+**Request**: `{"type": "audit", "about": "ag-…", "since": 1766000000, "limit": 100}` (`about` and `since` optional; at most 5000)
+
+**Response**: `{"type": "audit", "entries": [{"at": 1766000000, "fields": {"by": "ag-…", "op": "kill", "outcome": "ok"}}], "more": false}`, oldest first. `more` says older ones were left out.
+
+### RoleList, RoleApprove
+
+The [roles](../guide/roles.md) an agent can be started in.
+
+**Request**: `{"type": "role_list", "project_root": "/path"}`
+
+**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this.
+
+**Request**: `{"type": "role_approve", "project_root": "/path", "name": "fixer", "digest": "…"}`
+
+`digest` names the contents the person saw; if the file is another by now, the answer is `ROLE_CHANGED`. It is for the person alone, on this machine: not for an agent, a peer, or anything the daemon started.
+
+### Own tools
+
+The person's [own tools](../guide/your-tools.md) on this daemon's machine. A tool is `{"name": "linear", "runs": {…}, "guide": "…", "time_limit": 60, "per_chat": true, "bound": true, "off": true}`, all but the first two optional. `runs` is `{"kind": "web", "url": "…", "headers": ["Authorization"]}`, `{"kind": "server", "command": "npx", "args": […], "env": ["API_KEY"], "folder": "…"}` or `{"kind": "program", "command": "…", "args": […], "env": […]}`. It only names its secrets: no answer holds a value.
+
+| Request | Response |
+|---|---|
+| `{"type": "own_tool_list", "after": "<revision>"}` | `{"type": "own_tools", "revision": "…", "tools": [{"tool": {…}, "added_by": {"agent_id": "ag-…", "name": "…"}, "added_at": 1766000000, "state": "ready", "problem": "…", "missing": ["API_KEY"], "offers": [{"name": "search", "about": "…"}], "sign_in": {"state": "signed_in", "until": 1766000000}}]}`. With `after`, once the list is something else than at that revision, or after 20 seconds |
+| `{"type": "own_tool_save", "tool": {…}, "secrets": {"API_KEY": "…"}, "change": "<name>"}` | `{"type": "own_tool", "tool": {…}}`. `change` names the tool it takes the place of; without it the tool is new. Of `secrets` only new values are sent |
+| `own_tool_switch` (`name`, `on`), `own_tool_try` (`name`) | `own_tool` |
+| `own_tool_remove` (`name`) | `ok` |
+| `own_tools_find` | `{"type": "own_tools_found", "found": [{"tool": {…}, "from": ["Codex"], "already": "linear", "problem": "…"}]}`: servers in the harnesses' own settings |
+| `own_tools_bring_in` (`names`) | `own_tools` |
+| `own_tool_sign_in` (`name`, `return_to`) | `{"type": "own_tool_sign_in_at", "url": "…"}`. `return_to` is where the person's browser goes afterwards |
+| `own_tool_signed_in` (`name`, `address`), `own_tool_sign_out` (`name`) | `own_tool`. `address` is the whole address the browser went to |
+| `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
+| `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
+
+`state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID`, `SIGN_IN_FAILED` and, for an agent that would change where a kept secret goes, `SECRET_KEPT`. An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
+
+### Within
+
+`{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "agent": {"agent_id": "ag-1", "name": "Build"}, "approved": ["<digest>"], "request": {…}}`
+
+How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
 
 ### MachineStats / SubscribeMachineStats
 
@@ -255,7 +314,8 @@ Read or update the machine settings in `~/.pu/agent-settings.yaml`.
 **Request**: `{"type": "update_global_agent_settings", "launch_args": {"claude": "--dangerously-skip-permissions"}}`
 
 All fields are optional and omitted ones keep their stored value:
-`agent_status_tracking` (bool), `launch_args` (agent type →
+`agent_status_tracking` (bool), `agent_tools` (bool: whether chats get PurePoint's
+tools), `launch_args` (agent type →
 launch args string; a blank string removes that agent's entry), `commands`
 (agent type → command; a blank string removes it, and a type that isn't built
 in adds that agent) and `remove_agents` (agent types whose command and launch
@@ -265,7 +325,7 @@ without saving.
 A `codex_yolo` field sent by older clients is ignored; Codex full access is now
 a launch arg (`--dangerously-bypass-approvals-and-sandbox`).
 
-**Response**: `{"type": "global_agent_settings_report", "codex_yolo": false, "agent_status_tracking": true, "launch_args": {"claude": "--dangerously-skip-permissions"}}`
+**Response**: `{"type": "global_agent_settings_report", "codex_yolo": false, "agent_status_tracking": true, "agent_tools": true, "launch_args": {"claude": "--dangerously-skip-permissions"}}`
 
 `codex_yolo` is deprecated and always `false`. It is still sent so protocol-12
 apps that require it can decode the report; clients should ignore it.
@@ -303,11 +363,12 @@ Spawn a new agent, optionally in a new worktree.
   "extra_args": null,
   "plan_mode": false,
   "trigger": null,
-  "placement": {"workspace": "ws-ag-abc", "surface": 2}
+  "placement": {"workspace": "ws-ag-abc", "surface": 2},
+  "role": "reviewer"
 }
 ```
 
-`agent` (optional) is an agent type; left out or blank, the project's `defaultAgent` starts. `no_auto: true` launches the agent's bare command, ignoring project and machine-level launch args; `extra_args` still apply. `trigger` optionally names a trigger preset to add to the new chat. `placement` (optional) names the app tab the agent was spawned for; the daemon only records it on the agent's manifest entry and status report, so every app showing the project puts the agent in that tab rather than giving it a workspace of its own.
+`role` (optional) limits what the agent may do ([roles](../guide/roles.md)); left out, it is `full`, or the starting agent's own. It is refused with `ROLE_REFUSED`, `ROLE_NOT_APPROVED` or `ROLE_INVALID`. `agent` (optional) is an agent type; left out or blank, the project's `defaultAgent` starts. `no_auto: true` launches the agent's bare command, ignoring project and machine-level launch args; `extra_args` still apply. `trigger` optionally names a trigger preset to add to the new chat. `placement` (optional) names the app tab the agent was spawned for; the daemon only records it on the agent's manifest entry and status report, so every app showing the project puts the agent in that tab rather than giving it a workspace of its own.
 
 **Response**:
 ```json
@@ -335,6 +396,8 @@ Get workspace or single-agent status.
   "agents": [...]
 }
 ```
+
+An agent's record here and in the inventory has `role` when it was started in one other than `full`.
 
 ### Kill
 
@@ -398,6 +461,16 @@ Get git diffs across worktrees.
 **Request**: `{"type": "diff", "project_root": "/path", "worktree_id": null, "stat": false}`
 
 **Response**: `{"type": "diff_result", "diffs": [...]}`
+
+### Worktree changes
+
+What one worktree holds that its base branch doesn't, uncommitted and untracked files included. With `file`, that file's patch too.
+
+**Request**: `{"type": "worktree_changes", "project_root": "/path", "worktree_id": "wt-xyz", "file": "src/main.rs"}`
+
+**Response**: `{"type": "worktree_changes", "changes": {"worktree_id": "wt-xyz", "branch": "pu/fix", "base_branch": "main", "files": [{"path": "src/main.rs", "added": 4, "removed": 1, "uncommitted": true}], "ignored": [".env.local"], "submodules": [{"path": "lib", "commits_only_here": 1, "uncommitted_files": 0}], "commits_only_here": 2, "state": "9f2c…", "patch": "…"}}`
+
+`added` and `removed` are absent for a binary file and for untracked ones too large to count. `uncommitted` and `untracked` are absent when false. `commits_only_here` counts the commits no other local or remote branch has. `base_branch` is absent when it no longer resolves, and the changes are then since the last commit. `ignored` leaves out build output and copies of the project's own files. `state` changes whenever anything that would be lost with the worktree does. A mesh member needs `fs_read` as well for the patch of an untracked file.
 
 ### Pulse
 
@@ -636,6 +709,7 @@ The daemon runs one headless Chromium for all its projects (`docs/product/browse
 | `press` | `key` (DOM name or chord: `Enter`, `Shift+Tab`, `Control+a`) | `ok` |
 | `scroll` | `dx`?, `dy` | `ok` |
 | `screenshot` | `path`? (absolute), `full_page`? | `browser_screenshot` `{tab_id, path}` (PNG on the daemon's machine) |
+| `picture` | `full_page`? | `pictures` `{of, pictures: [{mime_type, data, width, height}], goes_on}`: for a model, in the answer itself (base64), scaled to at most 1568 pixels. A long page comes in up to 4 pieces; `goes_on` when there is more below |
 | `console` | `clear`? | `browser_console` `{tab_id, entries: [{level, text, timestamp_ms}]}` |
 | `eval` | `expression` | `browser_eval_result` `{tab_id, value}` (promises awaited) |
 | `wait` | `text`?, `timeout_ms`? | `browser_tab`, or `BROWSER_TIMEOUT` |
@@ -688,6 +762,7 @@ A phone simulator on the daemon's machine (`docs/product/simulator.md`). It belo
 | `push` * | `app`, `payload` (JSON text) | `ok`. iOS only |
 | `pick` | `x`, `y` (0–1, as a pane's input) | `sim_picked` `{element: {kind, label?, value?, identifier?, enabled, x, y, width, height}, path}`: the smallest element there, its rectangle in fractions of the upright screen, and a PNG of it with a margin |
 | `screenshot` | `path`? | `sim_screenshot` `{sim_id, path}` |
+| `picture` | | `pictures` `{of, pictures}`, as a tab's |
 | `record` | `on`, `path`? | `sim` when it starts, `sim_recording` `{sim_id, path}` when it stops |
 | `install` * | `path` | `sim_apps` with the app, or with an empty list when it is installed but cannot be named |
 | `apps` | | `sim_apps` `{sim_id, apps: [{app_id, name}]}` |
@@ -767,7 +842,7 @@ scope on failure and retry.
 ### DeleteWorktree and DeleteWorktreeLocal
 
 - `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}` removes the worktree and attempts to delete its branch from `origin`.
-- `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
+- `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. With `"agreed": {"state": "9f2c…", "agents": ["ag-1"]}`, from `worktree_changes` and the worktree's agents, it is refused with `WORKTREE_CHANGED` when anything else would be lost by now; leave out `state` for one whose folder is gone. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
 
 A registered parent with children cannot be removed with either operation.
 

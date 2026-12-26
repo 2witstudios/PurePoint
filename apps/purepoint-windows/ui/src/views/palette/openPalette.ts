@@ -71,6 +71,7 @@ export function agentDefInfo(def: AgentDefinition): AgentDefInfo {
     available_in_command_dialog: def.availableInCommandDialog,
     icon: def.icon,
     command: def.command,
+    ...(def.role === null ? {} : { role: def.role }),
   };
 }
 
@@ -232,6 +233,7 @@ function showForProject(
     showPalette({
       items: projectItems(app, definitions, includeWorktree, includeSwarms, destination),
       location,
+      roles: (at) => app.rolesAt(project, at),
       onSelect: (result, chosen) => {
         // On the computer the Location chose (MESH-FOUNDATION): here with the selection, else at
         // that computer's checkout's root.
@@ -359,11 +361,12 @@ function fill(
         prompt: result.prompt ?? '',
         workspaceId,
         surfaceId,
+        role: result.role,
       });
       break;
     case 'spawnAgentDef':
       project.withAgentLaunch(result.def, result.prompt, (launch) => {
-        project.spawnAgentForSurface({ ...launch, workspaceId, surfaceId });
+        project.spawnAgentForSurface({ ...launch, workspaceId, surfaceId, role: result.role });
       });
       break;
     case 'runSwarm':
@@ -396,6 +399,7 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
     const location = project === null ? null : app.spawnLocationChoice(project.projectId, true);
     showPalette({
       location,
+      roles: project === null || project.isMachineHome ? null : (at) => app.rolesAt(project, at),
       items: buildItems({
         builtInVariants: allVariants(added(app)),
         agents: definitions.items.agent.map(agentDefInfo),

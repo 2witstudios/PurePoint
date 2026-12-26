@@ -1,0 +1,17 @@
+description: Everything the person can do through PurePoint. What an agent has unless you choose another role.
+permissions:
+  - read
+  - message
+  - start
+  - control
+  - configure
+  - approve
+  - terminal_input
+  - files
+  - delete
+  - workspace
+  - browser
+  - browser_script
+  - simulator
+  - automate
+  - admin

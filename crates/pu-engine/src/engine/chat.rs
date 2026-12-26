@@ -30,6 +30,7 @@ use crate::chat::{
     Update,
 };
 use crate::parts::Parts;
+use crate::principal::Principal;
 
 /// The most of the changes since a revision that one `conversation_poll`
 /// answers with; the next poll brings the rest.
@@ -140,6 +141,21 @@ fn managed_agent_sender(root: &Path, id: &str) -> Option<pu_core::conversation::
         name: Some(agent.name.clone()),
         worktree_id: worktree.map(|w| w.id.clone()),
         machine: None,
+    })
+}
+
+/// A confined chat's mode and settings are part of what holds it: nobody
+/// changes them, not even the person.
+pub(super) fn keeps_its_mode(session: &ChatSession) -> Option<Response> {
+    let access = session.access();
+    access.is_confined().then(|| {
+        Response::error(
+            crate::roles::ROLE_REFUSED,
+            format!(
+                "the role `{}` holds this chat to its lists, so its mode and settings stay as they are",
+                access.role
+            ),
+        )
     })
 }
 
@@ -314,12 +330,31 @@ impl Engine {
         extra_args: &[String],
     ) -> Result<Launch, Response> {
         let agent_type = entry.agent_type.as_str();
+        let access = self
+            .roles
+            .of(&entry.id, entry.role.as_deref())
+            .map_err(|refused| *refused)?;
         let ChatCommand {
             kind,
             command,
             args,
             session,
-        } = Self::prepare_chat_command(agent_cfg, agent_type, entry.bare_launch, extra_args)?;
+        } = if access.is_confined() {
+            confinable(&access, agent_type, agent_cfg)?;
+            // Only the program and the model are taken from how it is set up:
+            // its arguments could lift what the role holds it to.
+            let command = Self::prepare_chat_command(agent_cfg, agent_type, true, &[])?;
+            ChatCommand {
+                args: Vec::new(),
+                session: ConfiguredSession {
+                    model: command.session.model,
+                    ..configured_session(DriverKind::Claude, Vec::new())
+                },
+                ..command
+            }
+        } else {
+            Self::prepare_chat_command(agent_cfg, agent_type, entry.bare_launch, extra_args)?
+        };
 
         // Also reached when a saved chat is only reopened: a program the
         // project chose is not run for it (a spawn has already asked).
@@ -336,10 +371,16 @@ impl Engine {
         crate::build_cache::apply_cargo_target_env(&mut env, worktree_id.map(|_| Path::new(cwd)));
         crate::signals::strip_inherited(&mut env);
         driver_env(kind, &mut env);
+        if access.is_confined() {
+            let hooks = crate::git::own_hooks(Path::new(cwd)).await;
+            crate::roles::git_env(&mut env, &hooks);
+        }
         Ok(Launch {
             // Whoever reopens it, a chat launched for another computer keeps
             // disclaiming: its origin is on its entry.
             disclaim: crate::run_responsibility::disclaims(&entry.launched_by),
+            started_by: entry.started_by.clone(),
+            access,
             version: health.version.clone(),
             version_note: health.tested_version.as_ref().map(|tested| {
                 format!(
@@ -375,6 +416,7 @@ impl Engine {
                 ..Default::default()
             }),
             workspace_context: Some(context),
+            tools: self.chat_tools.clone(),
             idle_stop: chat_idle_stop(Path::new(project_root)),
         })
     }
@@ -959,6 +1001,9 @@ impl Engine {
                 .collect()
         };
         self.checks.stop(agent_ids).await;
+        for id in agent_ids {
+            self.roles.forget(id).await;
+        }
         for session in sessions {
             // Forgotten first, so nothing the stop saves can outlive the kill.
             session.forget();
@@ -1223,11 +1268,10 @@ impl Engine {
         agent_id: &str,
         request_id: &str,
         mut message: UserMessage,
-        sender_agent_id: Option<String>,
         ui: bool,
         mode: crate::chat::SubmitMode<'_>,
         expected_session: Option<&str>,
-        peer: Option<&str>,
+        principal: &Principal,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if request_id.starts_with(crate::chat::TRIGGER_REQUEST) {
@@ -1243,9 +1287,8 @@ impl Engine {
             Ok(session) => session,
             Err(error) => return error,
         };
-        // A peer's claimed agent ID is fingerprinted with its computer, so
-        // the same claim from another computer is another submission.
-        let fingerprinted = sender_fingerprint_key(peer, sender_agent_id.as_deref());
+        // The same request from another sender is another submission.
+        let fingerprinted = sender_fingerprint_key(principal);
         let mut fingerprint = message.submission_fingerprint(fingerprinted.as_deref(), ui);
         if let Some(session) = expected_session {
             fingerprint.push_str(":session:");
@@ -1267,23 +1310,13 @@ impl Engine {
             fingerprint.push_str(":follow-up:");
             fingerprint.push_str(turn);
         }
-        message.sender = Some(match (peer, sender_agent_id) {
-            // From another computer (P3 ruling 11, A).
-            (Some(member), _) => peer_sender(member),
-            (None, Some(id)) => {
-                let root = session.project_root.clone();
-                tokio::task::spawn_blocking(move || managed_agent_sender(Path::new(&root), &id))
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| Sender::from_source(SenderSource::UnresolvedAgent))
-            }
-            (None, None) => Sender::from_source(if ui {
+        message.sender = Some(proven_sender(principal).await.unwrap_or_else(|| {
+            Sender::from_source(if ui {
                 SenderSource::Ui
             } else {
                 SenderSource::Cli
-            }),
-        });
+            })
+        }));
         let _activity = match self.lock_chat(&session).await {
             Ok(activity) => activity,
             Err(error) => return error,
@@ -1379,7 +1412,10 @@ impl Engine {
         mode: &str,
     ) -> Response {
         match self.chat_for_activation(agent_id).await {
-            Ok((_activity, session)) => ok_or_error(session.set_mode(mode).await),
+            Ok((_activity, session)) => match keeps_its_mode(&session) {
+                Some(refusal) => refusal,
+                None => ok_or_error(session.set_mode(mode).await),
+            },
             Err(e) => e,
         }
     }
@@ -1402,7 +1438,10 @@ impl Engine {
         value: &str,
     ) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.set_setting(setting_id, value).await),
+            Ok(session) => match keeps_its_mode(&session) {
+                Some(refusal) => refusal,
+                None => ok_or_error(session.set_setting(setting_id, value).await),
+            },
             Err(e) => e,
         }
     }
@@ -1527,11 +1566,25 @@ impl Engine {
 
     pub(super) async fn handle_conversation_respond(
         &self,
+        principal: &Principal,
         agent_id: &str,
         request_id: &str,
         decision: &Decision,
     ) -> Response {
         match self.chat(agent_id).await {
+            Ok(session)
+                if !session
+                    .may_answer(&principal.access(), request_id, decision)
+                    .await =>
+            {
+                Response::error(
+                    crate::roles::ROLE_REFUSED,
+                    format!(
+                        "the role `{}` may answer this for once, not for good: that needs the permission `configure`",
+                        principal.access().role
+                    ),
+                )
+            }
             Ok(session) => match session.respond(request_id, decision).await {
                 Ok(()) => Response::Ok,
                 Err(e) => chat_error(e),
@@ -1805,6 +1858,38 @@ pub(super) fn cannot_plan(agent_type: &str, agent_cfg: &AgentConfig) -> Option<S
 pub(super) fn is_wrapper(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
     pu_core::types::known_agents().any(|agent| agent.id == agent_type)
         && !starts_known_agent(agent_type, agent_cfg)
+}
+
+/// Whether PurePoint can hold `agent_type` to the lists of `access`, or why
+/// not. Only Claude Code is known to ask before everything it does.
+#[allow(clippy::result_large_err)]
+pub(super) fn confinable(
+    access: &pu_core::roles::Access,
+    agent_type: &str,
+    agent_cfg: &AgentConfig,
+) -> Result<(), Response> {
+    let claude =
+        agent_type == "claude" && Engine::chat_driver(agent_cfg, agent_type)? == DriverKind::Claude;
+    if !claude {
+        return Err(cannot_confine(
+            access,
+            &format!("PurePoint can hold only Claude Code to a list of commands, not {agent_type}"),
+        ));
+    }
+    if command_chosen_by_project(agent_type, agent_cfg) || is_wrapper(agent_type, agent_cfg) {
+        return Err(cannot_confine(
+            access,
+            "`claude` has a command of its own in the config, which may not keep to the list",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn cannot_confine(access: &pu_core::roles::Access, why: &str) -> Response {
+    Response::error(
+        crate::roles::ROLE_REFUSED,
+        format!("can't start an agent as `{}`: {why}", access.role),
+    )
 }
 
 /// The command is a known agent's own program and names no other
@@ -2723,6 +2808,7 @@ mod tests {
             allow_local_base: false,
             base_commit: None,
             op_id: None,
+            role: None,
         }
     }
 
@@ -3588,6 +3674,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = response else {
@@ -4194,6 +4281,7 @@ mod tests {
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -4589,6 +4677,7 @@ done
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -4652,15 +4741,16 @@ done
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await
     }
 
-    /// P3 ruling 12.1: a peer's submission that claims one of this
-    /// computer's agents, or the person at it (`ui`), is queued as sent by
-    /// the peer's computer and nothing else; a local one keeps its sender.
+    /// P3 ruling 12.1: a peer's submission that claims to be the person at
+    /// this computer (`ui`) is queued as sent by the peer's computer and
+    /// nothing else, and an agent's as the agent's.
     #[tokio::test]
-    async fn given_a_peer_claiming_a_local_agent_or_the_ui_should_queue_it_as_the_peer() {
+    async fn given_a_peer_or_an_agent_claiming_the_ui_should_queue_it_as_itself() {
         use pu_core::conversation::SenderSource;
         let (engine, project, _tmp) = project().await;
         let agent_id = spawned(&engine, &project, "list the files").await;
@@ -4679,12 +4769,11 @@ done
             agent_id: agent_id.clone(),
             request_id: request_id.into(),
             text: format!("from {request_id}"),
-            sender_agent_id: Some(agent_id.clone()),
             attachments: vec![],
             mentions: vec![],
             ui,
         };
-        for (request_id, ui) in [("peer-agent", false), ("peer-ui", true)] {
+        for (request_id, ui) in [("peer-cli", false), ("peer-ui", true)] {
             let response = engine
                 .handle_request_as(&peer, submit(request_id, ui))
                 .await;
@@ -4693,11 +4782,19 @@ done
                 "{response:?}"
             );
         }
-        let local = engine.handle_request(submit("local-ui", true)).await;
-        assert!(
-            matches!(local, Response::ConversationReceipt { .. }),
-            "{local:?}"
-        );
+        let agent = crate::test_helpers::agent_caller(&agent_id, &project);
+        for (request_id, caller) in [
+            ("local-ui", &crate::principal::Principal::Local),
+            ("agent-ui", &agent),
+        ] {
+            let response = engine
+                .handle_request_as(caller, submit(request_id, true))
+                .await;
+            assert!(
+                matches!(response, Response::ConversationReceipt { .. }),
+                "{response:?}"
+            );
+        }
 
         let queued = conversation(&engine, &agent_id).await.queued;
         let sender = |id: &str| {
@@ -4707,7 +4804,7 @@ done
                 .and_then(|row| row.sender.clone())
                 .unwrap_or_else(|| panic!("{id} not queued: {queued:?}"))
         };
-        for id in ["peer-agent", "peer-ui"] {
+        for id in ["peer-cli", "peer-ui"] {
             let sender = sender(id);
             assert_eq!(sender.source, SenderSource::MeshPeer, "{id}: {sender:?}");
             assert_eq!(sender.machine.as_deref(), Some(member.as_str()), "{id}");
@@ -4717,10 +4814,11 @@ done
                 "{id}"
             );
         }
-        // Locally the same claim resolves to this computer's agent.
-        let local = sender("local-ui");
-        assert_eq!(local.source, SenderSource::ManagedAgent, "{local:?}");
-        assert_eq!(local.id.as_deref(), Some(agent_id.as_str()));
+        assert_eq!(sender("local-ui").source, SenderSource::Ui);
+        // One of this computer's agents is itself, whatever it claims.
+        let agent = sender("agent-ui");
+        assert_eq!(agent.source, SenderSource::ManagedAgent, "{agent:?}");
+        assert_eq!(agent.id.as_deref(), Some(agent_id.as_str()));
     }
 
     #[tokio::test]
@@ -4741,7 +4839,6 @@ done
                 agent_id: agent_id.clone(),
                 request_id: "tracked".into(),
                 text: tracked_text.clone(),
-                sender_agent_id: None,
                 attachments: vec![],
                 mentions: vec![],
                 ui: true,
@@ -6279,6 +6376,7 @@ esac
                 allow_local_base: false,
                 base_commit: None,
                 op_id: None,
+                role: None,
             })
             .await;
 
@@ -6708,13 +6806,31 @@ mod windows_probe_tests {
     }
 }
 
-/// What a submission's fingerprint names as its sender: for a peer, its
-/// computer (its claims are dropped at dispatch, ruling 12.1), so the same
-/// request from two computers is two submissions.
-fn sender_fingerprint_key(peer: Option<&str>, claimed: Option<&str>) -> Option<String> {
-    match peer {
-        Some(member) => Some(format!("{member}/-")),
-        None => claimed.map(str::to_string),
+/// What a submission's fingerprint names as its sender: the agent, or for a
+/// peer its computer, so the same request from two of them is two submissions.
+fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
+    match principal {
+        Principal::Local => None,
+        Principal::Agent(agent) => Some(agent.agent_id.clone()),
+        Principal::Peer(peer) => Some(format!("{}/-", peer.member_id())),
+    }
+}
+
+/// The agent or the computer (P3 ruling 11) a message is from; `None` for the
+/// person here, who may be at the app or a terminal.
+pub(super) async fn proven_sender(principal: &Principal) -> Option<pu_core::conversation::Sender> {
+    use pu_core::conversation::{Sender, SenderSource};
+    match principal {
+        Principal::Local => None,
+        Principal::Peer(peer) => Some(peer_sender(peer.member_id())),
+        Principal::Agent(agent) => {
+            // Its own project, which need not be the chat's.
+            let (root, id) = (agent.project_root.clone(), agent.agent_id.clone());
+            let found =
+                tokio::task::spawn_blocking(move || managed_agent_sender(Path::new(&root), &id));
+            let sender = found.await.ok().flatten();
+            Some(sender.unwrap_or_else(|| Sender::from_source(SenderSource::UnresolvedAgent)))
+        }
     }
 }
 
@@ -6741,19 +6857,17 @@ mod peer_sender_tests {
     }
 
     #[test]
-    fn given_the_same_request_from_two_computers_should_fingerprint_apart() {
-        assert_eq!(
-            sender_fingerprint_key(None, Some("ag-1")).as_deref(),
-            Some("ag-1")
-        );
-        assert_eq!(sender_fingerprint_key(None, None), None);
-        assert_ne!(
-            sender_fingerprint_key(Some("m-a"), None),
-            sender_fingerprint_key(Some("m-b"), None)
-        );
-        assert_ne!(
-            sender_fingerprint_key(Some("m-a"), None),
-            sender_fingerprint_key(None, None)
-        );
+    fn given_the_same_request_from_two_senders_should_fingerprint_apart() {
+        use crate::test_helpers::{agent_caller, unchecked_peer};
+        let senders = [
+            Principal::Local,
+            unchecked_peer("m-a"),
+            unchecked_peer("m-b"),
+            agent_caller("ag-1", "/p"),
+            agent_caller("ag-2", "/p"),
+        ];
+        let keys: std::collections::HashSet<_> =
+            senders.iter().map(sender_fingerprint_key).collect();
+        assert_eq!(keys.len(), senders.len());
     }
 }

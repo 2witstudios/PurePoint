@@ -971,13 +971,14 @@ async fn given_cancellable_submit_disconnect_should_stop_future_chunks_and_enter
     })
     .unwrap();
     let task = tokio::spawn(async move {
-        IpcServer::dispatch_request(
+        IpcServer::dispatch_request_as(
             &request,
             &mut BufReader::new(read),
             &mut Vec::new(),
             &mut write,
             &engine,
             &Notify::new(),
+            &Principal::Local,
         )
         .await
     });
@@ -1069,13 +1070,14 @@ async fn given_cancellable_request_and_eof_already_buffered_should_never_start_t
     let mut reader = BufReader::new(read);
     let before = buffer.current_offset();
     assert!(
-        !IpcServer::dispatch_request(
+        !IpcServer::dispatch_request_as(
             &request,
             &mut reader,
             &mut Vec::new(),
             &mut write,
             &engine,
             &Notify::new(),
+            &Principal::Local,
         )
         .await
     );
@@ -1124,13 +1126,14 @@ async fn given_cancellable_request_and_eof_already_buffered_should_never_start_t
     let mut reader = BufReader::new(read);
     let before = buffer.current_offset();
     assert!(
-        !IpcServer::dispatch_request(
+        !IpcServer::dispatch_request_as(
             &request,
             &mut reader,
             &mut Vec::new(),
             &mut write,
             &engine,
             &Notify::new(),
+            &Principal::Local,
         )
         .await
     );

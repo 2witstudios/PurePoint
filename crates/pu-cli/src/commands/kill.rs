@@ -3,7 +3,8 @@ use crate::commands::elsewhere::{self, What};
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::{KillTarget, Request};
+use pu_core::protocol::KillTarget;
+use pu_tools::ops::agent;
 use std::path::Path;
 
 pub async fn run(
@@ -27,12 +28,6 @@ pub async fn run(
             KillTarget::AllWorktrees
         }
     } else if let Some(a) = agent {
-        // Self-protection: refuse to kill own agent
-        if let Some(ref self_id) = self_agent_id
-            && &a == self_id
-        {
-            return Err(CliError::Other("cannot kill self".into()));
-        }
         KillTarget::Agent(a)
     } else if let Some(wt) = worktree {
         KillTarget::Worktree(wt)
@@ -42,28 +37,21 @@ pub async fn run(
         ));
     };
 
-    // Auto-exclude self from bulk kills
-    let exclude = match self_agent_id {
-        Some(id) if !matches!(target, KillTarget::Agent(_)) => vec![id],
-        _ => vec![],
-    };
-
+    agent::refuse_self(&target, self_agent_id.as_deref())?;
     daemon_ctrl::ensure_daemon(socket).await?;
 
     let project_root = match &target {
         KillTarget::Agent(_) => crate::commands::agent_project_root(),
         _ => crate::commands::project_root_string()?,
     };
-    let resp = client::send_request(
-        socket,
-        &Request::Kill {
-            project_root: project_root.clone(),
-            target,
-            exclude,
-        },
+    let resp = agent::end(
+        &client::selected(socket),
+        &project_root,
+        target,
+        self_agent_id.as_deref(),
     )
-    .await?;
-    let resp = output::check_response(resp, json)?;
+    .await
+    .map_err(|error| output::refused(error, json))?;
     if all {
         let left = What::Agents { include_root };
         return elsewhere::print_with(socket, &resp, &project_root, left, json).await;

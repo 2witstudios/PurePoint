@@ -1106,6 +1106,7 @@ mod detail {
 
     fn side(op: &str, admin: bool) -> Detail {
         Detail {
+            needs_roles: false,
             op: op.into(),
             member_id: "m-target".into(),
             admin_me: admin.then(|| "m-admin".into()),
@@ -1230,4 +1231,28 @@ mod detail {
         );
         assert_eq!(detail.complete_line(sent.clone(), None), sent);
     }
+}
+
+/// A daemon from before roles can't read `Within`. That is no reason to send
+/// the request without it, and the person is told what to do.
+#[test]
+fn given_a_member_too_old_for_roles_should_say_to_update_it() {
+    let answer = |needs_roles, code: &str| {
+        let detail = relay::Detail {
+            op: "spawn".into(),
+            member_id: "m-old".into(),
+            admin_me: None,
+            needs_roles,
+        };
+        detail.fill(Response::error(code, "unknown variant `within`"))
+    };
+    let old = answer(true, "PARSE_ERROR");
+    assert_eq!(code(&old), Some(crate::roles::ROLE_REFUSED));
+    assert!(
+        matches!(&old, Response::Error { message, .. }
+            if message.contains("m-old") && message.contains("update it")),
+        "{old:?}"
+    );
+    assert_eq!(code(&answer(false, "PARSE_ERROR")), Some("PARSE_ERROR"));
+    assert_eq!(code(&answer(true, "NOT_FOUND")), Some("NOT_FOUND"));
 }

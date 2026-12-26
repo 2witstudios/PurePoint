@@ -11,6 +11,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pu_core::canon::CanonicalPath;
 use tempfile::TempDir;
@@ -56,7 +57,17 @@ pub fn home() -> &'static Path {
     path
 }
 
+static RUNS_PROGRAMS: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process ever started a program of its own: a test's, and
+/// never a real daemon's.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn runs_programs() -> bool {
+    RUNS_PROGRAMS.load(Ordering::Relaxed)
+}
+
 fn isolate(command: &mut Command, home: &Path) {
+    RUNS_PROGRAMS.store(true, Ordering::Relaxed);
     if let Ok(users) = pu_core::paths::home_dir() {
         let same = home.canonical().unwrap() == users.canonical().unwrap_or(users);
         assert!(!same, "a test may not run a program in the user's own home");

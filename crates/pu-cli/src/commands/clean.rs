@@ -152,6 +152,7 @@ async fn remove(
         Request::DeleteWorktreeLocal {
             project_root: project_root.into(),
             worktree_id: worktree_id.into(),
+            agreed: None,
         }
     } else {
         Request::DeleteWorktree {

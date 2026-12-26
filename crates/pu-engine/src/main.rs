@@ -177,7 +177,15 @@ async fn daemon_run() {
             std::process::exit(1);
         })
         .with_browser_profile_for(&socket)
-        .with_simulators_for(&socket);
+        .with_simulators_for(&socket)
+        .with_own_tools_for(&socket);
+    let engine = match pu_engine::chat_tools::own_cli() {
+        Ok(cli) => engine.with_chat_tools(pu_engine::chat_tools::ChatTools::new(&socket, cli)),
+        Err(error) => {
+            tracing::warn!(%error, "chats go without PurePoint's tools");
+            engine
+        }
+    };
     // The default daemon owns this install's machine identity and enrols one if
     // it has none; a daemon on its own socket (tests, development) only uses an
     // existing one, unless PU_MACHINE_KEY asks for it.
@@ -188,6 +196,7 @@ async fn daemon_run() {
             Ok(choice) => engine.init_machine_identity(state_dir, enrol.then_some(choice)),
             Err(error) => engine.machine_identity_failed(&error),
         }
+        engine.init_agents_audit(state_dir);
         // This computer's mesh membership and the revocations in force.
         engine.init_mesh(state_dir);
         // The person's agent skills belong to the daemon that owns this home.

@@ -35,6 +35,18 @@ export type AgentEntry = {
    */
   launchedBy?: LaunchedBy;
   /**
+   * Who is between this agent and the person: the agent that started it,
+   * the one that started that, and so on, ending with the machine or phone
+   * that asked, if one did. Empty when the person started it here.
+   * Written once, whole, so it outlives any of them.
+   */
+  startedBy?: Array<string>;
+  /**
+   * The name of its role, when that keeps anything from it. What the role
+   * lets it do is not here: the daemon settled that when it made the agent.
+   */
+  role?: string;
+  /**
    * In status reports only, for a chat; never saved.
    */
   triggerSummary?: TriggerSummary;

@@ -41,6 +41,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use super::{IpcReader, IpcWriter, write_response};
 use crate::engine::Engine;
 use crate::mesh::peer::{PeerError, send_request_line};
+use crate::principal::Principal;
 
 /// How long a relay whose channel ended unexpectedly (or with its session)
 /// waits for the session to end and record its closing code.
@@ -83,6 +84,7 @@ pub(super) async fn relay(
     pending: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Arc<Engine>,
+    caller: &Principal,
     member: &str,
     request: &Request,
     carry: Carry,
@@ -95,6 +97,28 @@ pub(super) async fn relay(
             .await
             .is_ok();
     }
+    // Whatever socket it came by.
+    if let Some(agent) = caller.agent()
+        && let Err(refusal) = crate::roles::check(agent, request)
+    {
+        return write_response(writer, &refusal).await.is_ok();
+    }
+    let sent = match device {
+        Some(device) => Request::AsDevice {
+            device: device.to_string(),
+            request: Box::new(request.clone()),
+        },
+        None => request.clone(),
+    };
+    let sent = match engine.roles().sent(caller, sent).await {
+        Ok(sent) => sent,
+        Err(error) => return write_response(writer, &error).await.is_ok(),
+    };
+    let needs_roles = matches!(sent, Request::Within { .. });
+    let detail = || Detail {
+        needs_roles,
+        ..detail()
+    };
     let route = match engine.mesh_route(member).await {
         Ok(route) => route,
         Err(error) => {
@@ -126,7 +150,7 @@ pub(super) async fn relay(
         super::StreamMode::None
     ) || matches!(
         request,
-        Request::CloneProject { .. } | Request::SubscribeMachineStats
+        Request::CloneProject { .. } | Request::OwnToolCall { .. } | Request::SubscribeMachineStats
     );
     // One that only follows something ends without a line of ours when it is
     // lost before its first: a client opens it again, while an error would
@@ -134,28 +158,28 @@ pub(super) async fn relay(
     let follows = streamed
         && !matches!(
             request,
-            Request::CloneProject { .. } | Request::AttachFile { .. }
+            Request::CloneProject { .. } | Request::OwnToolCall { .. } | Request::AttachFile { .. }
         );
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.
     let upload_after = carry == Carry::Call || streamed;
-    let sent = match device {
-        Some(device) => Request::AsDevice {
-            device: device.to_string(),
-            request: Box::new(request.clone()),
-        },
-        None => request.clone(),
-    };
     let Ok(mut line) = serde_json::to_vec(&sent) else {
         return false;
     };
     line.push(b'\n');
+    let mut overheard = Overheard::new(engine, caller, member);
     if upload_after {
         // The call line, then whatever the client already sent after it.
+        let call = line.len();
         line.append(pending);
         line.extend_from_slice(reader.buffer());
         let buffered = reader.buffer().len();
         reader.consume(buffered);
+        let after = overheard.pass(&line[call..]).await;
+        if let Some(after) = after {
+            line.truncate(call);
+            line.extend_from_slice(&after);
+        }
     }
     // Sent or not, the read below ends when the session is gone.
     let sent = send_request_line(&mut remote_write, &line, member).await;
@@ -238,7 +262,19 @@ pub(super) async fn relay(
         return answered;
     }
     let upload = async {
-        let _ = tokio::io::copy(reader, &mut remote_write).await;
+        while let Ok(bytes) = reader.fill_buf().await
+            && !bytes.is_empty()
+        {
+            let sent = match overheard.pass(bytes).await {
+                None => remote_write.write_all(bytes).await,
+                Some(allowed) => remote_write.write_all(&allowed).await,
+            };
+            let passed = bytes.len();
+            reader.consume(passed);
+            if sent.is_err() || remote_write.flush().await.is_err() {
+                break;
+            }
+        }
         let _ = remote_write.shutdown().await;
         // The client is done sending; the answer may still be coming.
         std::future::pending::<()>().await;
@@ -248,6 +284,72 @@ pub(super) async fn relay(
         () = upload => {}
     }
     false
+}
+
+/// What an agent sends another machine after its call, such as typing into a
+/// terminal there: that machine doesn't know the agent, so the audit here says
+/// so, once for each kind. And its role is checked here: of one that has less
+/// than everything only whole requests go on that its role allows.
+pub(super) struct Overheard<'a> {
+    engine: &'a Engine,
+    /// Set for an agent alone.
+    agent: Option<&'a Principal>,
+    member: &'a str,
+    line: Vec<u8>,
+    recorded: std::collections::HashSet<String>,
+}
+
+impl<'a> Overheard<'a> {
+    pub(super) fn new(engine: &'a Engine, caller: &'a Principal, member: &'a str) -> Self {
+        Self {
+            engine,
+            agent: Some(caller).filter(|caller| caller.agent().is_some()),
+            member,
+            line: Vec::new(),
+            recorded: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Look at `bytes`. `Some` is what goes on in their place.
+    pub(super) async fn pass(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let agent = self.agent?;
+        let held = !agent.access().is_full();
+        let mut allowed = Vec::new();
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            // No longer than the daemon there reads.
+            if self.line.len() < super::MAX_MESSAGE_SIZE as usize {
+                self.line.extend_from_slice(part);
+            }
+            if !part.ends_with(b"\n") {
+                break;
+            }
+            let line = std::mem::take(&mut self.line);
+            let Ok(request) = serde_json::from_slice::<Request>(&line) else {
+                continue;
+            };
+            let checked = match agent.agent() {
+                Some(agent) if held => crate::roles::check(agent, &request),
+                _ => Ok(()),
+            };
+            if checked.is_ok() {
+                allowed.extend_from_slice(&line);
+            }
+            if self.recorded.insert(crate::audit::kind_of(&request))
+                && let Some(entry) = self
+                    .engine
+                    .asked(agent, Some(&request), Some(self.member))
+                    .await
+            {
+                entry.answered_with(
+                    checked
+                        .as_ref()
+                        .err()
+                        .map_or(&Response::Ok, |refused| &**refused),
+                );
+            }
+        }
+        held.then_some(allowed)
+    }
 }
 
 /// What [`relay_lines`] passed on.
@@ -452,6 +554,7 @@ pub(super) async fn handle_peer_call(
     pending: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Arc<Engine>,
+    caller: &Principal,
     member: &str,
     request: &Request,
 ) -> bool {
@@ -460,6 +563,7 @@ pub(super) async fn handle_peer_call(
         pending,
         writer,
         engine,
+        caller,
         member,
         request,
         Carry::Call,
@@ -642,6 +746,8 @@ pub(super) struct Detail {
     /// This computer's member ID, when it holds the root key (an admin):
     /// only then is a grant hint filled (ruling 7).
     pub(super) admin_me: Option<String>,
+    /// The request went out as `Within`, which an older daemon can't read.
+    pub(super) needs_roles: bool,
 }
 
 impl Detail {
@@ -653,6 +759,7 @@ impl Detail {
             op: crate::principal::operation_name(request),
             member_id,
             admin_me: engine.mesh_admin_member_id(),
+            needs_roles: false,
         }
     }
 
@@ -670,6 +777,15 @@ impl Detail {
         else {
             return response;
         };
+        if self.needs_roles && code == "PARSE_ERROR" {
+            return Response::error(
+                crate::roles::ROLE_REFUSED,
+                format!(
+                    "the PurePoint on {} is too old to keep an agent to its role: update it there",
+                    self.member_id
+                ),
+            );
+        }
         let detailed = DETAILED.contains(&code.as_str());
         let Some(mut detail) = detail
             .map(|detail| *detail)

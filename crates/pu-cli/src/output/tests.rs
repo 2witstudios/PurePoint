@@ -21,6 +21,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         suspended: false,
         placement: None,
         triggers: None,
+        role: None,
         run: Default::default(),
     }
 }

@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use super::output::Output;
 use super::{CheckRun, GateShell, gate_shell};
+use crate::callers::{Callers, Registered};
 use crate::engine_state::{EngineState, ProcessIdentity};
+use crate::principal::Principal;
 
 #[derive(Clone, Default)]
 pub struct RunningChecks(Arc<Shared>);
@@ -23,6 +25,7 @@ struct Shared {
     /// Where each check is recorded, so that the guardian kills it when the
     /// daemon dies without stopping it.
     owner: OnceLock<EngineState>,
+    callers: Arc<Callers>,
 }
 
 #[derive(Default)]
@@ -34,9 +37,27 @@ struct Trees {
     running: HashMap<u64, Tree>,
 }
 
+/// Whom a check is run for.
+#[derive(Clone, Copy)]
+pub(crate) struct Whose<'a> {
+    /// Whose word it acts on.
+    pub caller: &'a Principal,
+    /// The chat it stops with, for one that a trigger runs.
+    pub chat: Option<&'a str>,
+}
+
+#[cfg(test)]
+impl<'a> Whose<'a> {
+    pub fn persons(chat: Option<&'a str>) -> Self {
+        let caller = &Principal::Local;
+        Self { caller, chat }
+    }
+}
+
 struct Tree {
     chat: Option<String>,
     pid: u32,
+    _registered: Registered,
     /// Tells its children from those of a process that has its ID later.
     #[cfg(windows)]
     created: Option<u64>,
@@ -57,35 +78,45 @@ impl RunningChecks {
         let _ = self.0.owner.set(state);
     }
 
+    /// These checks' own processes are registered in `callers`.
+    pub(crate) fn known_to(callers: Arc<Callers>) -> Self {
+        Self(Arc::new(Shared {
+            callers,
+            ..Shared::default()
+        }))
+    }
+
     /// Start `command` in the machine's check shell with exactly `env`, plus
     /// what a Git hook passes on.
     pub(crate) fn start(
         &self,
-        chat: Option<&str>,
+        whose: Whose<'_>,
         command: &str,
         cwd: &Path,
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
-        self.start_in(gate_shell(), chat, command, cwd, env, hook_env)
+        self.start_in(gate_shell(), whose, command, cwd, env, hook_env)
     }
 
     /// [`Self::start`], in `shell`.
     pub(super) fn start_in(
         &self,
         shell: &GateShell,
-        chat: Option<&str>,
+        whose: Whose<'_>,
         command: &str,
         cwd: &Path,
         env: &[(String, String)],
         hook_env: &[(&str, &OsStr)],
     ) -> io::Result<RunningCheck> {
+        let Whose { caller, chat } = whose;
         let (output, writer) = Output::capture()?;
         let mut child = shell.command(command);
         child
             .current_dir(cwd)
             .env_clear()
             .envs(env.iter().map(|(name, value)| (name, value)))
+            .envs(self.0.callers.environment(caller))
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer)
@@ -128,6 +159,7 @@ impl RunningChecks {
             Tree {
                 chat: chat.map(str::to_owned),
                 pid,
+                _registered: self.0.callers.register(pid, caller),
                 #[cfg(windows)]
                 created: child
                     .raw_handle()

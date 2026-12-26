@@ -65,6 +65,8 @@ struct AgentDefinition: Identifiable, Equatable {
     var availableInCommandDialog: Bool
     var icon: String?
     var command: String?
+    /// The role its agents start in; nil for Full.
+    var role: String?
     /// The project whose folder holds it; nil for one of every project.
     var projectRoot: String?
     var projectName: String?
@@ -82,12 +84,13 @@ struct AgentDefinition: Identifiable, Equatable {
         self.availableInCommandDialog = info.availableInCommandDialog
         self.icon = info.icon
         self.command = info.command
+        self.role = info.role
     }
 
     init(
         name: String, agentType: String = "claude", template: String? = nil, inlinePrompt: String? = nil,
         tags: [String] = [], scope: String = "local", availableInCommandDialog: Bool = true, icon: String? = nil,
-        command: String? = nil
+        command: String? = nil, role: String? = nil
     ) {
         self.name = name
         self.agentType = agentType
@@ -98,7 +101,17 @@ struct AgentDefinition: Identifiable, Equatable {
         self.availableInCommandDialog = availableInCommandDialog
         self.icon = icon
         self.command = command
+        self.role = role
     }
+}
+
+extension AgentDefinition {
+    /// Whether a role can be chosen for its agents: not for a terminal or a command of its own.
+    var takesRole: Bool { agentType != "terminal" && (command ?? "").isEmpty }
+
+    /// The role its agents start in. One it names is never left out, even where none can be chosen:
+    /// the daemon then says why it can't be held to it.
+    var startsInRole: String? { role ?? (takesRole ? Roles.full : nil) }
 }
 
 struct SwarmDefinition: Identifiable, Equatable {

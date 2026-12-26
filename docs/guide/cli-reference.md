@@ -31,6 +31,7 @@ With `--json`, every row has `machine` (`{member_id, name, local}`) and machines
 | [`pu chat`, `wait`, `stop`, `approve`, `deny`, `answer`](chat-agents.md) | Work with chat agents |
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
+| [`pu mcp`](mcp.md) | Serve PurePoint's tools to a coding agent over MCP |
 | [`pu health`](#health) | Check daemon health |
 | [`pu recover`](#recover) | Release an agent's runs a dead daemon left `unknown` |
 | [`pu mesh`](#mesh) | Make or join a mesh, grant operations, revoke members |
@@ -334,6 +335,21 @@ Check daemon health.
 pu health [--json]
 ```
 
+## audit
+
+See what your agents did with PurePoint, and what other machines and devices did here.
+
+```sh
+pu audit                          # the newest 100 entries, oldest first
+pu audit --about ag-1a2b3c4d      # what this agent did, and what was done to it
+pu audit --since 12h --limit 500  # also 30m, 7d
+pu audit --json
+```
+
+Each entry has the time, the agent, what it did and to what, and how it went. `--json` adds who started the agent, its run, the tool it called and how long it took. Your own commands aren't recorded, and neither is any message, path or output. An agent that looks at the same thing again and again is recorded once a minute.
+
+PurePoint tells who is calling from the process, not from what it says. If a command is refused with `CALLER_REFUSED`, the agent it comes from has ended: open a new terminal.
+
 ## recover
 
 Release an agent's runs that a daemon left `unknown` when it died: their processes could not be confirmed gone, so they still hold capacity. Each run is swept again; one the sweep confirms gone is marked `interrupted` and frees its capacity. `--mark-interrupted` releases every one of them whatever the sweep finds. Local only; a daemon too old to know the request says so.
@@ -473,6 +489,39 @@ pu prompt delete <name> [--scope local|global] [--json]
 project's locals under its name. `--scope global` on `create`/`delete` needs
 no project; `show` resolves global definitions from any directory.
 
+## role
+
+Limit what an agent may do. See [Roles](roles.md).
+
+```sh
+pu role list                # built in, the project's and this machine's
+pu role show reviewer       # what it allows
+pu role approve fixer       # allow it as its file is now; shows what changed
+pu spawn "review PR 42" --role reviewer
+```
+
+Each change to a role's file has to be approved again. Only you can do that: `approve` is refused from an agent, another machine, and a terminal inside PurePoint.
+
+## tool
+
+MCP servers and programs of your own that every agent gets. See [Your own tools](your-tools.md).
+
+```sh
+pu tool list                                        # on every machine
+pu tool show <name>                                 # with its guide and what it offers
+pu tool add <name> --url <address> [--header NAME]  # a server on the web
+pu tool add <name> [--env NAME] -- <command...>     # a server started here
+pu tool add <name> --program -- <command...>        # any program
+pu tool change <name> [--rename <name>] [...]       # what you don't give stays
+pu tool on|off|remove|try <name>
+pu tool import [<name>...]                          # from Claude Code, Codex and OpenCode
+pu tool sign-in <name> [--no-browser]
+pu tool sign-out <name>
+pu tool call <name>__<tool> '<json>'                # or: <program> -- <args...>
+```
+
+`add` and `change` also take `--guide <file>`, `--time-limit <seconds>`, `--per-chat` and `--bound`. Values of the named variables and headers are taken from your environment or asked for, never from the command line. `list`, `show`, `import` and `call` take `--json`. `--machine <name>` before `tool` picks the machine; without it, a new server on the web goes to the mesh's hub and anything else stays here.
+
 ## agent
 
 Manage saved agent definitions.
@@ -480,7 +529,7 @@ Manage saved agent definitions.
 ```sh
 pu agent list [--project <root>] [--json]
 pu agent show <name> [--project <root>] [--json]
-pu agent create <name> [--agent-type <type>] [--template <name>] [--inline-prompt <text>] [--command <cmd>] [--tags <csv>] [--scope local|global] [--json]
+pu agent create <name> [--agent-type <type>] [--template <name>] [--inline-prompt <text>] [--command <cmd>] [--role <name>] [--tags <csv>] [--scope local|global] [--json]
 pu agent delete <name> [--scope local|global] [--json]
 ```
 

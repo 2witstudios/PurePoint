@@ -55,6 +55,7 @@ struct AgentChatPane: View {
         }
         .environment(\.agentChatMeshMemberNames, appState.meshMemberNames)
         .environment(\.agentChatIsCovered, appState.isWorkspaceCovered)
+        .environment(\.agentChatRole, agent.role)
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .onAppear(perform: claimNavigation)
         .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }

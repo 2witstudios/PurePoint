@@ -18,6 +18,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | AgentStatus.swift | 3-state enum (Streaming, Waiting, Broken) — normalizes legacy values, derives nsColor/isAlive from `normalized` |
 | AgentVariant.swift | Struct with Kind enum (.agent, .terminal, .worktree) — static properties for built-in variants (Claude, Codex, etc.) with icon/subtitle |
 | Definitions.swift | SavedPrompt, AgentDefinition, SwarmDefinition — what the Agents & skills page holds besides skills and presets |
+| OwnTools.swift | The person's own tools: the daemon's words, what a row and a page say, and the draft of a changed one (pure) |
 | LibraryList.swift | The Agents & skills page's list: sections, groups, rows and Find (pure) |
 | ChatMessage.swift | ChatMessage, ContentBlock, ToolUseStatus, PulseEvent, PulseSummary |
 | CommandPaletteItem.swift | Enum: .builtIn(AgentVariant), .agentDef(AgentDefinition), .swarm(SwarmDefinition), .files, .file(PaletteFileEntry) — palette items with displayName/icon |
@@ -39,6 +40,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 |---|---|
 | AgentConfigState.swift | Per-agent configuration loading, launch args management via daemon |
 | DefinitionsState.swift | Saved prompts, agents and swarms: load, save, delete, start |
+| ToolsState.swift | The person's own tools on every machine: lists that follow, changes and sign-ins |
 | LibraryState.swift | The Agents & skills page: its lists, selected item and unsaved edits |
 | DefinitionSession.swift | One edited prompt, agent, swarm or preset, and its text |
 | AppState.swift | @Observable @MainActor — multi-project container with projects array, pendingSelectAgentId/pendingSelectWorkspaceId/pendingSelectWorktreeId, activeProjectRoot, sidebar selection, daemon error |
@@ -59,6 +61,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
+| SignInReturn.swift | Where the browser comes back to after a sign-in to one of the person's own tools: 127.0.0.1, for one answer |
 | TextHost.swift | Lets the file editor open and save a text that is not a file (a prompt's) |
 | CheckForUpdatesViewModel.swift | Sparkle auto-update integration, check-for-updates UI |
 | CLIInstaller.swift | Copy pu + pu-engine (temp file, then rename) and plugin from app bundle to ~/.pu/bin and ~/.claude/plugins/purepoint on launch (mod-date freshness check) |
@@ -168,6 +171,8 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | LibraryColumn.swift | The list, New menu and Find |
 | LibraryDetail.swift | The selected item: header, notices, fields and text |
 | LibraryFields.swift | The fields of each kind of item |
+| LibraryToolDetail.swift | One of the person's own tools: what it waits for, its fields, its tools and guide |
+| LibraryToolSheets.swift | A new tool, and bringing in the ones harnesses have |
 | LibrarySheet.swift | New, Duplicate and Delete |
 | SkillConflictsSheet.swift | Skills found in more than one place: which copy to keep |
 

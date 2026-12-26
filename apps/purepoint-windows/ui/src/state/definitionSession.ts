@@ -34,7 +34,10 @@ export interface DefinitionSessionFields {
 }
 
 /** A host of one text that is not a file: nothing beside it, and nothing to watch. */
-function textHost(identity: string, text: Pick<FileHost, 'read' | 'stat' | 'write'>): FileHost {
+export function textHost(
+  identity: string,
+  text: Pick<FileHost, 'read' | 'stat' | 'write'>,
+): FileHost {
   return {
     ...text,
     isLocal: true,
@@ -56,13 +59,26 @@ const versionOf = (item: Definition): string => JSON.stringify(saveRequest(item)
 const sameValue = (a: unknown, b: unknown): boolean =>
   a === b || JSON.stringify(a) === JSON.stringify(b);
 
+/** Stands in for a file's modification time: it moves when what was read differs. */
+export class VersionStamp {
+  private version = '';
+  private at = 0;
+
+  of(version: string): number {
+    if (version !== this.version) {
+      this.version = version;
+      this.at += 1;
+    }
+    return this.at;
+  }
+}
+
 export class DefinitionSession {
   readonly store: StoreApi<DefinitionSessionFields>;
   readonly editor = new EditorState();
   private readonly definitions: DefinitionsState;
   private readonly onSaved: () => void;
-  /** Stands in for a file's modification time: it moves when the item read differs. */
-  private stamp = { version: '', at: 0 };
+  private readonly stamp = new VersionStamp();
 
   constructor(definitions: DefinitionsState, item: Definition, onSaved: () => void) {
     this.definitions = definitions;
@@ -133,9 +149,7 @@ export class DefinitionSession {
   }
 
   private stampOf(item: Definition): number {
-    const version = versionOf(item);
-    if (version !== this.stamp.version) this.stamp = { version, at: this.stamp.at + 1 };
-    return this.stamp.at;
+    return this.stamp.of(versionOf(item));
   }
 
   private async write(path: string, text: string, expected: number | null): Promise<number> {

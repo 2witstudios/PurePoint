@@ -41,7 +41,7 @@ struct CommandPaletteNamingTests {
             _ = vc.textView(prompt, doCommandBy: #selector(NSResponder.insertNewline(_:)))
             #expect(results.count == 1)
             switch try #require(results.first) {
-            case .spawnBuiltIn(_, let submitted), .spawnAgentDef(_, let submitted):
+            case .spawnBuiltIn(_, let submitted, _), .spawnAgentDef(_, let submitted, _):
                 #expect(submitted == "Investigate login")
             default: Issue.record("Expected individual launch")
             }
@@ -69,18 +69,72 @@ struct CommandPaletteNamingTests {
         #expect(results.count == 1)
     }
 
+    /// ROLE-13: Full unless another is chosen, and nothing starts in a role nobody has approved.
+    @Test func anAgentStartsInTheChosenRoleOnceItIsApproved() async throws {
+        var approved = false
+        let vc = CommandPaletteViewController()
+        vc.roles = { _ in
+            RoleSource(
+                list: {
+                    [
+                        RoleInfo(name: "full", role: .init(), approved: true, digest: "f", content: ""),
+                        RoleInfo(
+                            name: "reviewer", role: .init(namesCommands: true), approved: approved, digest: "r",
+                            content: "permissions: [read]"),
+                    ]
+                },
+                approve: { _ in
+                    approved = true
+                    return nil
+                })
+        }
+        let (_, prompt) = try controls(vc)
+        var started: [String?] = []
+        vc.onSelect = { if case .spawnBuiltIn(_, _, let role) = $0 { started.append(role) } }
+        let submit = { _ = vc.textView(prompt, doCommandBy: #selector(NSResponder.insertNewline(_:))) }
+        let role = {
+            let role = try #require(vc.role)
+            while role.roles == nil { await Task.yield() }
+            return role
+        }
+
+        vc.selectItem(.builtIn(.claude))
+        prompt.string = "Look at it"
+        try await role().name = "reviewer"
+        #expect(vc.awaitsApproval)
+        #expect(prompt.enclosingScrollView?.isHidden == true)
+        submit()
+        #expect(started.isEmpty)
+
+        try await role().approve()
+        #expect(prompt.enclosingScrollView?.isHidden == false)
+        #expect(prompt.string == "Look at it")
+        submit()
+        // The choice is kept with the draft, and goes with the item it was made for.
+        vc.handleEscape()
+        vc.selectItem(.builtIn(.claude))
+        submit()
+        vc.handleEscape()
+        vc.selectItem(.builtIn(.codex))
+        submit()
+        vc.selectItem(.builtIn(.terminal))
+        #expect(vc.role == nil)
+        #expect(started == ["reviewer", "reviewer", nil])
+    }
+
     @Test func inlinePromptLaunchesAtOnce() throws {
         let vc = CommandPaletteViewController()
         _ = try controls(vc)
         var results: [CommandPaletteResult] = []
         vc.onSelect = { results.append($0) }
-        vc.selectItem(.agentDef(AgentDefinition(name: "review", inlinePrompt: "Review changes")))
+        vc.selectItem(.agentDef(AgentDefinition(name: "review", inlinePrompt: "Review changes", role: "reviewer")))
         #expect(results.count == 1)
-        guard case .spawnAgentDef(let def, let submitted) = try #require(results.first) else {
+        guard case .spawnAgentDef(let def, let submitted, let role) = try #require(results.first) else {
             Issue.record("Expected custom agent launch")
             return
         }
         #expect(def.inlinePrompt == "Review changes")
+        #expect(role == "reviewer")
         #expect(submitted == nil)
     }
 
@@ -129,7 +183,7 @@ struct CommandPaletteNamingTests {
         vc.selectItem(.builtIn(.codex))
         #expect(name.isHidden)
         _ = vc.textView(prompt, doCommandBy: #selector(NSResponder.insertNewline(_:)))
-        guard case .spawnBuiltIn(_, let submitted) = try #require(results.first) else {
+        guard case .spawnBuiltIn(_, let submitted, _) = try #require(results.first) else {
             Issue.record("Expected built-in launch")
             return
         }

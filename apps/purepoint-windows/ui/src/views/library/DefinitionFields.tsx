@@ -1,6 +1,6 @@
 // The fields of a saved prompt, an agent, a swarm and a trigger preset on the Agents & skills page.
 // They change the item's session; its text is the editor's.
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useStore } from 'zustand';
 import {
   eventGroups,
@@ -23,6 +23,7 @@ import {
   type SwarmDefinition,
   type SwarmRosterItem,
 } from '../../model/library.ts';
+import { FULL_ROLE } from '../../model/roles.ts';
 import type { TriggerEvent } from '../../protocol';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import type { AppState } from '../../state/appState.ts';
@@ -30,6 +31,7 @@ import type { DefinitionSession } from '../../state/definitionSession.ts';
 import type { LibraryState } from '../../state/libraryState.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { useRoles } from '../palette/PaletteRole.tsx';
 import { TriggerFields } from '../triggers/TriggerFields.tsx';
 import { Checkbox, NumberInput, Select, TextInput } from './libraryControls.tsx';
 
@@ -139,6 +141,14 @@ export function AgentFields({
   const prompts = useStore(library.definitions.store, (s) => s.items.prompt);
   const { template, projectRoot } = agent;
   const isMissing = template !== null && promptNamed(prompts, template, projectRoot) === null;
+  const project = app.projects.find((candidate) => candidate.projectRoot === agent.root) ?? null;
+  const source = useMemo(
+    () => (project === null ? null : app.rolesAt(project, null)),
+    [app, project],
+  );
+  const { roles } = useRoles(source);
+  const role = agent.role ?? FULL_ROLE;
+  const roleNames = [...new Set([FULL_ROLE, ...(roles ?? []).map(({ name }) => name), role])];
   return (
     <>
       <Select
@@ -168,6 +178,20 @@ export function AgentFields({
           ]}
           onChange={(name) => {
             session.edit({ template: name === ITS_OWN ? null : name });
+          }}
+        />
+      )}
+      {((agent.agentType !== 'terminal' && (agent.command ?? '') === '') ||
+        agent.role !== null) && (
+        <Select
+          label="Role"
+          value={role}
+          options={roleNames.map((name) => ({
+            value: name,
+            title: name === FULL_ROLE ? 'Full' : name,
+          }))}
+          onChange={(name) => {
+            session.edit({ role: name === FULL_ROLE ? null : name });
           }}
         />
       )}

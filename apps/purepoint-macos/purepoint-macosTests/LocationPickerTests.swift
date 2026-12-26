@@ -278,6 +278,36 @@ struct LocationPickerTests {
         #expect(app.spawnLocationChoice(for: second)?.selected?.checkoutId == second.projectId)
     }
 
+    // MARK: - Roles (ROLE-13)
+
+    /// The person approves on this computer, whose approvals go along with what it starts elsewhere.
+    @Test func givenAnAgentOnAnotherComputerShouldOfferItsRolesAndApproveThemHere() async throws {
+        let listed = { (digest: String, approved: Bool) in
+            #"{"type":"role_list","roles":[{"name":"reviewer","place":"project","approved":\#(approved),"digest":"\#(digest)","content":"x","role":{"description":"","permissions":[]}}]}"#
+        }
+        let here = PickerRecordingTransport(reply: listed("same", true))
+        let there = PickerRecordingTransport(reply: listed("same", false))
+        let local = checkout("/Users/me/notes", identity: notes, transport: here)
+        let remote = checkout("/srv/notes", machine: UUID(), identity: notes, transport: there)
+        let studio = machine("studio", projects: [remote])
+
+        let source = app([local], machines: [studio]).roles(from: remote, at: nil)
+        let role = try #require(await source.list()?.first)
+        #expect(role.approved)
+        let approve = try #require(source.approve)
+        #expect(await approve(role) == nil)
+        #expect(here.requests.last == "role_approve")
+
+        // Not what this computer has, which can't speak for it.
+        let changed = RoleInfo(name: "reviewer", approved: false, digest: "other", content: "y")
+        #expect(await approve(changed)?.contains("pu role approve reviewer") == true)
+        #expect(here.requests.count { $0 == "role_approve" } == 1)
+        #expect(there.requests == ["role_list"])
+
+        // With no checkout here there is nothing to approve it by.
+        #expect(app([], machines: [studio]).roles(from: remote, at: nil).approve == nil)
+    }
+
     // MARK: - Default
 
     @Test func givenThePaletteFromACheckoutShouldStartOnItsComputerThenTheStoredThenTheFirst() throws {

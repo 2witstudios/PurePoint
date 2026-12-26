@@ -201,7 +201,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         /// Start the agent in plan mode, which needs a prompt.
         planMode: Bool = false,
         /// Run the command as given: no launch args added (a sign-in terminal).
-        bare: Bool = false)
+        bare: Bool = false,
+        /// The role it starts in; nil for Full.
+        role: String? = nil)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// What Review… can target in the agent's folder (protocol 20).
@@ -287,8 +289,27 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case skillResolveConflict(id: String, keep: String)
     case saveAgentDef(
         projectRoot: String, name: String, agentType: String, template: String?, inlinePrompt: String?, tags: [String],
-        scope: String, availableInCommandDialog: Bool, icon: String?, command: String? = nil)
+        scope: String, availableInCommandDialog: Bool, icon: String?, command: String? = nil, role: String? = nil)
     case deleteAgentDef(projectRoot: String, name: String, scope: String)
+    /// The roles that count in a project, each as its file is now.
+    case roleList(projectRoot: String)
+    /// The person read the role with this digest and approves it.
+    case roleApprove(projectRoot: String, name: String, digest: String)
+    /// The person's own tools on this daemon's computer; with `after`, once they are something else than
+    /// at that revision, or after a while.
+    case ownToolList(after: String?)
+    /// Keeps `tool`: a new one, or in the place of `change`. Of `secrets` only new values are sent.
+    case ownToolSave(tool: OwnTool, secrets: [String: String], change: String?)
+    case ownToolSwitch(name: String, on: Bool)
+    case ownToolRemove(name: String)
+    case ownToolTry(name: String)
+    /// The servers that harnesses there already have.
+    case ownToolsFind
+    case ownToolsBringIn(names: [String])
+    /// Begins a sign-in whose browser comes back to `returnTo`; `address` is where it went.
+    case ownToolSignIn(name: String, returnTo: String)
+    case ownToolSignedIn(name: String, address: String)
+    case ownToolSignOut(name: String)
     case listSwarmDefs(projectRoot: String)
     case saveSwarmDef(
         projectRoot: String, name: String, worktreeCount: Int, worktreeTemplate: String,
@@ -305,7 +326,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// string; a blank string removes it. A type that is not built in adds that agent.
     /// `removeAgents` drops both values for each type.
     case updateGlobalAgentSettings(
-        agentStatusTracking: Bool? = nil, launchArgs: [String: String]? = nil,
+        agentStatusTracking: Bool? = nil, agentTools: Bool? = nil, launchArgs: [String: String]? = nil,
         commands: [String: String]? = nil, removeAgents: [String]? = nil)
     /// `launchArgs` is the free-form launch args string; `nil` clears the project value.
     /// `command` nil keeps the project command, blank clears it. `remove` drops the agent.
@@ -534,7 +555,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
             let placement, let mode, let preferChat, let fetchBase, let allowLocalBase, let baseCommit,
-            let planMode, let bare
+            let planMode, let bare, let role
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -553,6 +574,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encodeIfPresent(baseCommit, forKey: .key("base_commit"))
             if planMode { try container.encode(true, forKey: .key("plan_mode")) }
             if bare { try container.encode(true, forKey: .key("no_auto")) }
+            try container.encodeIfPresent(role, forKey: .key("role"))
         case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -765,7 +787,7 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(keep, forKey: .key("keep"))
         case .saveAgentDef(
             let projectRoot, let name, let agentType, let template, let inlinePrompt, let tags, let scope,
-            let availableInCommandDialog, let icon, let command):
+            let availableInCommandDialog, let icon, let command, let role):
             try container.encode("save_agent_def", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(name, forKey: .key("name"))
@@ -777,6 +799,49 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(availableInCommandDialog, forKey: .key("available_in_command_dialog"))
             if let icon { try container.encode(icon, forKey: .key("icon")) }
             if let command { try container.encode(command, forKey: .key("command")) }
+            try container.encodeIfPresent(role, forKey: .key("role"))
+        case .roleList(let projectRoot):
+            try container.encode("role_list", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+        case .roleApprove(let projectRoot, let name, let digest):
+            try container.encode("role_approve", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(digest, forKey: .key("digest"))
+        case .ownToolList(let after):
+            try container.encode("own_tool_list", forKey: .key("type"))
+            try container.encodeIfPresent(after, forKey: .key("after"))
+        case .ownToolSave(let tool, let secrets, let change):
+            try container.encode("own_tool_save", forKey: .key("type"))
+            try container.encode(tool, forKey: .key("tool"))
+            try container.encode(secrets, forKey: .key("secrets"))
+            try container.encodeIfPresent(change, forKey: .key("change"))
+        case .ownToolSwitch(let name, let on):
+            try container.encode("own_tool_switch", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(on, forKey: .key("on"))
+        case .ownToolRemove(let name):
+            try container.encode("own_tool_remove", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+        case .ownToolTry(let name):
+            try container.encode("own_tool_try", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+        case .ownToolsFind:
+            try container.encode("own_tools_find", forKey: .key("type"))
+        case .ownToolsBringIn(let names):
+            try container.encode("own_tools_bring_in", forKey: .key("type"))
+            try container.encode(names, forKey: .key("names"))
+        case .ownToolSignIn(let name, let returnTo):
+            try container.encode("own_tool_sign_in", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(returnTo, forKey: .key("return_to"))
+        case .ownToolSignedIn(let name, let address):
+            try container.encode("own_tool_signed_in", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(address, forKey: .key("address"))
+        case .ownToolSignOut(let name):
+            try container.encode("own_tool_sign_out", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
         case .deleteAgentDef(let projectRoot, let name, let scope):
             try container.encode("delete_agent_def", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -822,9 +887,11 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(projectRoot, forKey: .key("project_root"))
         case .getGlobalAgentSettings:
             try container.encode("get_global_agent_settings", forKey: .key("type"))
-        case .updateGlobalAgentSettings(let agentStatusTracking, let launchArgs, let commands, let removeAgents):
+        case .updateGlobalAgentSettings(
+            let agentStatusTracking, let agentTools, let launchArgs, let commands, let removeAgents):
             try container.encode("update_global_agent_settings", forKey: .key("type"))
             try container.encodeIfPresent(agentStatusTracking, forKey: .key("agent_status_tracking"))
+            try container.encodeIfPresent(agentTools, forKey: .key("agent_tools"))
             try container.encodeIfPresent(launchArgs, forKey: .key("launch_args"))
             try container.encodeIfPresent(commands, forKey: .key("commands"))
             try container.encodeIfPresent(removeAgents, forKey: .key("remove_agents"))
@@ -1082,6 +1149,11 @@ nonisolated enum DaemonResponse: Decodable {
         name: String, description: String, agent: String, body: String, source: String, variables: [String],
         command: String?)
     case agentDefList(agentDefs: [AgentDefInfo])
+    case roleList(roles: [RoleInfo])
+    case ownTools(revision: String, tools: [OwnToolInfo])
+    case ownTool(OwnToolInfo)
+    case ownToolsFound([FoundTool])
+    case ownToolSignInAt(url: String)
     case skillList(skills: [SkillInfo], conflicts: [SkillConflict])
     case skillDetail(skill: SkillInfo)
     case skillImportResult(imported: [String], skipped: [String], failed: [String])
@@ -1094,7 +1166,8 @@ nonisolated enum DaemonResponse: Decodable {
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
     case globalAgentSettingsReport(
-        agentStatusTracking: Bool, launchArgs: [String: String]? = nil, commands: [String: String]? = nil)
+        agentStatusTracking: Bool, agentTools: Bool = true, launchArgs: [String: String]? = nil,
+        commands: [String: String]? = nil)
     case inventory(InventoryReportPayload)
     /// The registered projects in their saved order.
     case projectOrder(projectRoots: [String])
@@ -1273,6 +1346,17 @@ nonisolated enum DaemonResponse: Decodable {
         case "agent_def_list":
             let p = try AgentDefListPayload(from: decoder)
             self = .agentDefList(agentDefs: p.agentDefs)
+        case "role_list":
+            self = .roleList(roles: try RoleListPayload(from: decoder).roles)
+        case "own_tools":
+            let p = try OwnToolsPayload(from: decoder)
+            self = .ownTools(revision: p.revision, tools: p.tools)
+        case "own_tool":
+            self = .ownTool(try OwnToolPayload(from: decoder).tool)
+        case "own_tools_found":
+            self = .ownToolsFound(try OwnToolsFoundPayload(from: decoder).found)
+        case "own_tool_sign_in_at":
+            self = .ownToolSignInAt(url: try OwnToolSignInAtPayload(from: decoder).url)
         case "skill_list":
             let p = try SkillListPayload(from: decoder)
             self = .skillList(skills: p.skills, conflicts: p.conflicts)
@@ -1305,8 +1389,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "global_agent_settings_report":
             let p = try GlobalAgentSettingsPayload(from: decoder)
             self = .globalAgentSettingsReport(
-                agentStatusTracking: p.agentStatusTracking ?? true, launchArgs: p.launchArgs,
-                commands: p.commands)
+                agentStatusTracking: p.agentStatusTracking ?? true, agentTools: p.agentTools ?? true,
+                launchArgs: p.launchArgs, commands: p.commands)
         case "inventory":
             self = .inventory(try InventoryReportPayload(from: decoder))
         case "project_order":
@@ -1516,9 +1600,10 @@ nonisolated struct AgentDefInfo: Decodable {
     let availableInCommandDialog: Bool
     let icon: String?
     let command: String?
+    let role: String?
 
     enum CodingKeys: String, CodingKey {
-        case name, template, tags, scope, icon, command
+        case name, template, tags, scope, icon, command, role
         case agentType = "agent_type"
         case inlinePrompt = "inline_prompt"
         case availableInCommandDialog = "available_in_command_dialog"
@@ -1614,12 +1699,15 @@ nonisolated struct SwarmDefInfo: Decodable {
 private nonisolated struct GlobalAgentSettingsPayload: Decodable {
     /// Absent from daemons that predate the setting, where tracking is always on.
     let agentStatusTracking: Bool?
+    /// Absent from daemons that give chats no tools.
+    let agentTools: Bool?
     /// Absent from daemons that predate machine-level launch args.
     let launchArgs: [String: String]?
     /// Absent from daemons that predate machine-level commands.
     let commands: [String: String]?
     enum CodingKeys: String, CodingKey {
         case agentStatusTracking = "agent_status_tracking"
+        case agentTools = "agent_tools"
         case launchArgs = "launch_args"
         case commands
     }
@@ -1669,6 +1757,21 @@ private nonisolated struct SkillImportResultPayload: Decodable {
     let skipped: [String]
     let failed: [String]
 }
+
+private nonisolated struct RoleListPayload: Decodable {
+    let roles: [RoleInfo]
+}
+
+private nonisolated struct OwnToolsPayload: Decodable {
+    let revision: String
+    let tools: [OwnToolInfo]
+}
+
+private nonisolated struct OwnToolPayload: Decodable { let tool: OwnToolInfo }
+
+private nonisolated struct OwnToolsFoundPayload: Decodable { let found: [FoundTool] }
+
+private nonisolated struct OwnToolSignInAtPayload: Decodable { let url: String }
 
 private nonisolated struct AgentDefListPayload: Decodable {
     let agentDefs: [AgentDefInfo]
@@ -1993,7 +2096,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 27
+    static let version = 28
 
     // v18 only adds explicit reopen, v20 the chat controls (effort,
     // settings, actions), which a chat offers only when its daemon's
@@ -2005,7 +2108,7 @@ nonisolated enum DaemonProtocol {
     // placement (PublishProject, SuggestCloneDir, CloneProject, CancelClone,
     // fetch-first worktrees), sent only to a daemon that reports v24, and
     // v26 chat triggers, which a chat offers only when its daemon's status
-    // counts them. Remote v17 daemons can
+    // counts them, and v28 who is calling, which the app never says. Remote v17 daemons can
     // still open projects via Init and serve the rest of the desktop protocol.
     static func supportsRemote(_ version: Int) -> Bool {
         (17...Self.version).contains(version)
@@ -2075,9 +2178,11 @@ nonisolated struct InventoryAgentPayload: Decodable, Sendable {
     /// How its process ended, once it has (`state` is then `broken`).
     let exitCode: Int?
     let triggers: TriggerSummary?
+    /// Its role, when that keeps anything from it.
+    let role: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, state, cwd, phase, mode, signal, triggers
+        case id, name, state, cwd, phase, mode, signal, triggers, role
         case exitCode = "exit_code"
         case agentType = "agent_type"
         case projectRoot = "project_root"

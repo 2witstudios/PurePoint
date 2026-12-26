@@ -59,11 +59,15 @@ pub(crate) fn print_agent_def_detail(
     available_in_command_dialog: bool,
     icon: &Option<String>,
     command: &Option<String>,
+    role: &Option<String>,
 ) {
     println!("{} ({})", name.bold(), scope.dimmed());
     println!("  Type: {agent_type}");
     if let Some(cmd) = command {
         println!("  Command: {cmd}");
+    }
+    if let Some(role) = role {
+        println!("  Role: {role}");
     }
     if let Some(tpl) = template {
         println!("  Template: {tpl}");

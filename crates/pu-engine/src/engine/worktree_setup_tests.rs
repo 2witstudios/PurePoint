@@ -6,6 +6,12 @@ use pu_core::protocol::{Request, Response};
 use tempfile::TempDir;
 
 use super::*;
+use crate::principal::Principal;
+
+/// For a command whose caller doesn't matter.
+fn unknown(pid: u32) -> crate::callers::Registered {
+    std::sync::Arc::<crate::callers::Callers>::default().register(pid, &Principal::Local)
+}
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = crate::test_isolation::git()
@@ -144,6 +150,7 @@ async fn given_a_setup_past_its_limit_should_stop_everything_it_started() {
         tmp.path(),
         env,
         Duration::from_millis(700),
+        unknown,
     )
     .await
     .unwrap_err();
@@ -164,6 +171,7 @@ async fn given_a_setup_that_fails_should_stop_what_it_left_running() {
         tmp.path(),
         env,
         Duration::from_secs(20),
+        unknown,
     )
     .await
     .unwrap_err();

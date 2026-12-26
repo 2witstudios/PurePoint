@@ -38,6 +38,35 @@ pub struct AgentDefInfo {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The role its agents start in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
+}
+
+/// A role as its file is now, for choosing and approving it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RoleInfo {
+    pub name: String,
+    pub place: crate::roles::RolePlace,
+    /// What the file says, unless `problem` says why it can't be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<crate::roles::Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub problem: Option<String>,
+    /// The person approved exactly this, or it is built in.
+    pub approved: bool,
+    /// What the person approved of this name before, when it is not this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_before: Option<String>,
+    /// Names these contents, for `RoleApprove`.
+    pub digest: String,
+    /// The file.
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +117,10 @@ pub struct AgentStatusReport {
     pub placement: Option<crate::types::SpawnPlacement>,
     #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
     pub mode: crate::types::AgentMode,
+    /// The name of its role, when that keeps anything from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
     /// Durable run and control state (C11); every field absent when unknown.
     #[serde(flatten, default)]
     pub run: AgentRunState,
@@ -189,6 +222,91 @@ pub struct WorktreeDiffEntry {
     pub deletions: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// What a worktree holds that its base branch does not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeChanges {
+    pub worktree_id: String,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub base_branch: Option<String>,
+    pub files: Vec<ChangedFile>,
+    /// Files Git ignores, lost with the worktree: without build output and
+    /// copies of the project's own. A folder ends with `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
+    /// Submodules with work of their own: it is only in this worktree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<SubmoduleWork>,
+    /// Commits that no other branch has, here or as last fetched from a
+    /// remote: lost with the branch.
+    pub commits_only_here: u32,
+    /// Stands for all that would be lost with the worktree, as it is now:
+    /// another word once any of it changed.
+    pub state: String,
+    /// The patch of the file asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub patch: Option<String>,
+}
+
+/// What a submodule holds that is nowhere else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SubmoduleWork {
+    pub path: String,
+    pub commits_only_here: u32,
+    pub uncommitted_files: usize,
+}
+
+/// What a removal of a worktree was agreed to for. It goes ahead only while
+/// that is still so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgreedLoss {
+    /// [`WorktreeChanges::state`], or `None` when its folder is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub state: Option<String>,
+    /// The agents in it, which end with it.
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ChangedFile {
+    pub path: String,
+    /// Lines. `None` for a binary file, and for untracked ones too large to
+    /// count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub removed: Option<u64>,
+    /// All or part of it is in no commit: lost with the worktree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub uncommitted: bool,
+    /// Git doesn't track it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub untracked: bool,
+}
+
+/// A picture for a model to look at, no larger than models see in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Picture {
+    /// `image/png`, or `image/jpeg` where that is much smaller.
+    pub mime_type: String,
+    /// Base64.
+    pub data: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

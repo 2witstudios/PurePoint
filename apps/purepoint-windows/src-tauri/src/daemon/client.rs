@@ -34,6 +34,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// own error reaches the user instead of a bare timeout.
 pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// The same as `pu`'s for what starts or signs in to a tool of the person's own.
+pub const OWN_TOOL_TIMEOUT: Duration = Duration::from_secs(240);
+
 /// Longest a connect may take before the request counts as failed.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -65,6 +68,10 @@ pub fn timeout_for(request: &Request) -> Duration {
                 prompt, plan_mode, ..
             } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
             Request::NestedWorktree { request, .. } => return timeout_for(request),
+            // A server may download itself first; a sign-in asks several others.
+            Request::OwnToolTry { .. }
+            | Request::OwnToolSignIn { .. }
+            | Request::OwnToolSignedIn { .. } => OWN_TOOL_TIMEOUT,
             _ => REQUEST_TIMEOUT,
         }
 }

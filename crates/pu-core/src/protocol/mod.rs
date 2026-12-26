@@ -1,7 +1,10 @@
 mod batches;
 mod browser;
+mod caller;
 mod encoding;
 mod inventory;
+pub mod operations;
+pub mod own_tools;
 mod payloads;
 mod placement;
 mod project_settings;
@@ -18,7 +21,13 @@ mod tests;
 
 pub use batches::*;
 pub use browser::*;
+pub use caller::*;
 pub use inventory::*;
+pub use operations::{Operation, Permission, Reach};
+pub use own_tools::{
+    AddedBy, FoundTool, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Runs,
+    Secret, Secrets, SignIn, SignInState,
+};
 pub use payloads::*;
 pub use placement::*;
 pub use project_settings::*;
@@ -35,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, CommitCheckPhase, CommitChecks, TriggerDraft, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -43,6 +52,38 @@ pub const PROTOCOL_VERSION: u32 = 27;
 // Every `Option` field may be left out of a request (serde reads it as `None`).
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
 pub enum Request {
+    /// The first line of a connection, from a caller with something to say
+    /// of who it is. The daemon knows it by its process as well, and takes
+    /// neither field as a way to be more than that. Nothing answers it; one
+    /// that is refused gets an `Error` and the connection closes.
+    Identify {
+        /// A chat's `pu mcp` proves its agent with this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        credential: Option<Credential>,
+        /// The run the caller's environment names (`PU_RUN_ID`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        run_id: Option<String>,
+        /// What the connection's requests are for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        call: Option<ToolCall>,
+    },
+    /// Which agent the daemon takes this caller for.
+    WhoAmI,
+    /// What agents and other machines did through this daemon, newest last.
+    Audit {
+        /// Only what this agent or machine did, or what was done to it.
+        #[serde(default)]
+        about: Option<String>,
+        /// Unix seconds.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(type = "number | null", optional))]
+        since: Option<i64>,
+        /// The most entries: the newest are kept.
+        limit: u32,
+    },
     Read {
         project_root: String,
         agent_id: String,
@@ -291,6 +332,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         op_id: Option<String>,
+        /// The role to start it in (ROLE-6). Unset: that of the agent that
+        /// asks, or for the person one that may do everything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        role: Option<String>,
     },
     /// The current state of a chat agent's conversation.
     ConversationGet {
@@ -367,9 +413,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         follow_up_turn_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        sender_agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         attachments: Vec<crate::conversation::Attachment>,
@@ -392,9 +435,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         expected_turn_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        sender_agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         attachments: Vec<crate::conversation::Attachment>,
@@ -724,6 +764,10 @@ pub enum Request {
     DeleteWorktreeLocal {
         project_root: String,
         worktree_id: String,
+        /// Refused with `WORKTREE_CHANGED` when more, or other work, would be
+        /// lost than this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agreed: Option<AgreedLoss>,
     },
     // Template/Prompt CRUD
     ListTemplates {
@@ -775,6 +819,90 @@ pub enum Request {
         icon: Option<String>,
         #[serde(default)]
         command: Option<String>,
+        /// The role its agents start in (ROLE-6). Left out, a saved one keeps
+        /// the role it has: `full` takes its limits away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        role: Option<String>,
+    },
+    /// The roles an agent can be started in here. → `RoleList`
+    RoleList {
+        project_root: String,
+    },
+    /// The person allows role `name` as its file is now, whose `digest` says
+    /// what they saw. No agent may, nor anything run in one of PurePoint's
+    /// terminals. → `Ok`
+    RoleApprove {
+        project_root: String,
+        name: String,
+        digest: String,
+    },
+    /// The person's own tools on this computer, by name: at once, or once
+    /// that is something else than at revision `after`, or after a while.
+    /// → `OwnTools`
+    OwnToolList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after: Option<String>,
+    },
+    /// Keep `tool`: a new one, or `change`, the name of the one it takes the
+    /// place of. Of `secrets` only new values are sent; the others stay as
+    /// they were, and those it no longer uses are forgotten. → `OwnTool`
+    OwnToolSave {
+        tool: OwnTool,
+        #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+        secrets: Secrets,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        change: Option<String>,
+    },
+    /// Turn an entry on or off. → `OwnTool`
+    OwnToolSwitch {
+        name: String,
+        on: bool,
+    },
+    /// Forget an entry, its secrets and its sign-in. → `Ok`
+    OwnToolRemove {
+        name: String,
+    },
+    /// Start it again, and ask what tools it has. → `OwnTool`
+    OwnToolTry {
+        name: String,
+    },
+    /// The servers that harnesses on this computer already have.
+    /// → `OwnToolsFound`
+    OwnToolsFind,
+    /// Copy those of these names, as `OwnToolsFound` gave them, with their
+    /// secrets. → `OwnTools`, all there are now
+    OwnToolsBringIn {
+        names: Vec<String>,
+    },
+    /// Begin a sign-in to a web server: `return_to` is where the person's
+    /// browser goes after it. → `OwnToolSignInAt`
+    OwnToolSignIn {
+        name: String,
+        return_to: String,
+    },
+    /// End it with `address`, where their browser went. → `OwnTool`
+    OwnToolSignedIn {
+        name: String,
+        address: Secret,
+    },
+    OwnToolSignOut {
+        name: String,
+    },
+    /// Every tool agents get from the entries here, once that is something
+    /// else than at revision `after`, or after half a minute.
+    /// → `OwnToolCatalog`
+    OwnToolCatalog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after: Option<String>,
+    },
+    /// Call one. Streams `OwnToolProgress`, then ends with `OwnToolResult` or
+    /// `Error`. Hanging up cancels it.
+    OwnToolCall {
+        call: OwnToolCall,
     },
     DeleteAgentDef {
         project_root: String,
@@ -893,6 +1021,10 @@ pub enum Request {
     UpdateGlobalAgentSettings {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_status_tracking: Option<bool>,
+        /// Whether chats get PurePoint's own tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        agent_tools: Option<bool>,
         /// Machine-level launch args string per agent type; a blank string
         /// removes that agent's entry. Agents left out keep their stored value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1344,6 +1476,23 @@ pub enum Request {
         device: String,
         request: Box<Request>,
     },
+    /// Between computers only (ROLE-6): run `request` for an agent of the
+    /// sending computer that has only `access`, or start an agent in a role
+    /// that was approved there. `approved` are the digests of the role files
+    /// the person approved there, which count here too: the roles themselves
+    /// are read here, from this computer's checkout. `agent` is who asks,
+    /// where that matters: a change to the person's own tools. An `AsDevice`
+    /// can be inside. A local client and a device are refused.
+    Within {
+        access: crate::roles::Access,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        agent: Option<AddedBy>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        approved: Vec<String>,
+        request: Box<Request>,
+    },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
     /// ruling 8): a `MeshFrame::Snapshot`, then a `MeshFrame::Event` each
     /// time one computer's entry changes. While a subscriber is open the
@@ -1366,6 +1515,17 @@ pub enum Request {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         stat: bool,
+    },
+    /// What a worktree holds that its base branch does not: each file with its
+    /// counts, and with `file` that one's patch. Unlike `Diff` it includes files
+    /// Git doesn't track yet, and says what would be lost with the worktree.
+    /// → `WorktreeChanges`
+    WorktreeChanges {
+        project_root: String,
+        worktree_id: String,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        file: Option<String>,
     },
     Pulse {
         project_root: String,
@@ -1878,6 +2038,15 @@ pub struct PresenceEntry {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    /// `None` for the person.
+    Caller {
+        agent: Option<CallingAgent>,
+    },
+    Audit {
+        entries: Vec<AuditEntry>,
+        /// Older ones matched too.
+        more: bool,
+    },
     Inventory(InventoryReport),
     /// The answer to `Request::MachineStats`, and each frame of
     /// `Request::SubscribeMachineStats`.
@@ -2063,6 +2232,17 @@ pub enum Response {
         tab_id: String,
         /// A PNG on the daemon's machine.
         path: String,
+    },
+    /// What a page or a simulator looks like (`Picture`).
+    Pictures {
+        /// The tab's or simulator's ID.
+        of: String,
+        /// One, or a long page from top to bottom in several.
+        pictures: Vec<Picture>,
+        /// The page goes on below the last one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        goes_on: bool,
     },
     BrowserConsole {
         tab_id: String,
@@ -2334,6 +2514,51 @@ pub enum Response {
         icon: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The role its agents start in (ROLE-6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        role: Option<String>,
+    },
+    RoleList {
+        roles: Vec<RoleInfo>,
+    },
+    OwnTools {
+        /// Names these contents, for `after`.
+        revision: String,
+        tools: Vec<OwnToolInfo>,
+    },
+    OwnTool {
+        tool: Box<OwnToolInfo>,
+    },
+    OwnToolsFound {
+        found: Vec<FoundTool>,
+    },
+    /// Where the person signs in.
+    OwnToolSignInAt {
+        url: String,
+    },
+    OwnToolCatalog {
+        /// Names these contents, for `after`.
+        revision: String,
+        sets: Vec<OwnToolset>,
+        /// What the caller's harness gives it itself, by
+        /// [`OwnTool::sameness`]: it needs those only once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        has: Vec<String>,
+    },
+    OwnToolProgress {
+        progress: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        total: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        message: Option<String>,
+    },
+    /// MCP's own result, or its question for the person.
+    OwnToolResult {
+        #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
+        result: serde_json::Value,
     },
     SwarmDefList {
         swarm_defs: Vec<SwarmDefInfo>,
@@ -2362,6 +2587,8 @@ pub enum Response {
         codex_yolo: bool,
         #[serde(default = "crate::serde_defaults::default_true")]
         agent_status_tracking: bool,
+        #[serde(default = "crate::serde_defaults::default_true")]
+        agent_tools: bool,
         /// Machine-level launch args string per agent type.
         #[serde(default)]
         launch_args: IndexMap<String, String>,
@@ -2389,6 +2616,9 @@ pub enum Response {
     },
     DiffResult {
         diffs: Vec<WorktreeDiffEntry>,
+    },
+    WorktreeChanges {
+        changes: WorktreeChanges,
     },
     PulseReport {
         worktrees: Vec<WorktreePulseEntry>,
@@ -2858,6 +3088,10 @@ macro_rules! with_project_root {
                 project_root: $root,
                 ..
             }
+            | Self::WorktreeChanges {
+                project_root: $root,
+                ..
+            }
             | Self::ListTemplates {
                 project_root: $root,
                 ..
@@ -2883,6 +3117,14 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::SaveAgentDef {
+                project_root: $root,
+                ..
+            }
+            | Self::RoleList {
+                project_root: $root,
+                ..
+            }
+            | Self::RoleApprove {
                 project_root: $root,
                 ..
             }

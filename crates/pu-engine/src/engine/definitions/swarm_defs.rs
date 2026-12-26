@@ -1,4 +1,4 @@
-use pu_core::types::LaunchedBy;
+use crate::principal::Launcher;
 use std::path::Path;
 
 use pu_core::paths;
@@ -190,7 +190,7 @@ impl Engine {
         swarm_name: &str,
         vars: std::collections::HashMap<String, String>,
         base_commit: Option<String>,
-        launched_by: LaunchedBy,
+        launched_by: Launcher,
     ) -> Response {
         // Read the swarm definition
         let pr = project_root.to_string();
@@ -356,18 +356,20 @@ impl Engine {
                         .command
                         .clone()
                         .or_else(|| template_command.clone());
+                    let mut params = swarm_spawn_params(
+                        project_root,
+                        worktree_id,
+                        name,
+                        prompt.clone(),
+                        agent_def.agent_type.clone(),
+                        command,
+                        launched_by.clone(),
+                    );
+                    params.role = agent_def.role.clone();
                     jobs.push(SwarmSpawn {
                         worktree_id: worktree_id.clone(),
                         terminal: false,
-                        params: swarm_spawn_params(
-                            project_root,
-                            worktree_id,
-                            name,
-                            prompt.clone(),
-                            agent_def.agent_type.clone(),
-                            command,
-                            launched_by.clone(),
-                        ),
+                        params,
                     });
                 }
             }
@@ -448,7 +450,7 @@ impl Engine {
                     .iter()
                     .any(|(wt, terminal, _)| wt == worktree_id && !terminal);
             if !started {
-                self.handle_delete_worktree(project_root, worktree_id, false)
+                self.handle_delete_worktree(project_root, worktree_id, false, None)
                     .await;
                 spawned.retain(|(wt, ..)| wt != worktree_id);
             }
@@ -483,7 +485,7 @@ pub(in crate::engine) fn swarm_spawn_params(
     prompt: String,
     agent_type: String,
     terminal_command: Option<String>,
-    launched_by: LaunchedBy,
+    launched_by: Launcher,
 ) -> SpawnParams {
     SpawnParams {
         mode: None,
@@ -504,6 +506,7 @@ pub(in crate::engine) fn swarm_spawn_params(
         fetch_base: false,
         base_commit: None,
         launched_by,
+        role: None,
     }
 }
 

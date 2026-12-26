@@ -17,6 +17,8 @@ purepoint-macos/purepoint-macos/Models/Conversation.swift
 purepoint-macos/purepoint-macos/Models/ManifestModel.swift
 purepoint-macos/purepoint-macos/Models/ProjectIdentity.swift
 purepoint-macos/purepoint-macos/Models/ProjectSettings.swift
+purepoint-macos/purepoint-macos/Models/Roles.swift
+purepoint-macos/purepoint-macos/Models/OwnTools.swift
 purepoint-macos/purepoint-macos/Models/MeshGrants.swift
 purepoint-macos/purepoint-macos/Models/WorktreePlacement.swift
 purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift

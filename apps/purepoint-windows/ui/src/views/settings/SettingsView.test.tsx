@@ -214,6 +214,7 @@ describe('Agents', () => {
     render(<SettingsAgentsView app={app} config={fakeDaemon().config} />);
     expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.getByRole('switch', { name: 'Agent status tracking' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'PurePoint tools in chats' })).toBeInTheDocument();
     expect(screen.getByText('Skills, prompts, agents, swarms and triggers')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
     expect(app.store.getState()).toMatchObject({ showSettings: false, showLibrary: true });

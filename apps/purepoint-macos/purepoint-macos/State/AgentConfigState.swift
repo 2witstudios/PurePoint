@@ -9,6 +9,8 @@ final class AgentConfigState {
     var isLoading = false
     var error: String?
     var agentStatusTracking = true
+    /// Chats get PurePoint's own tools.
+    var agentTools = true
     /// Machine-level ("all projects") launch args string per agent type.
     var machineLaunchArgs: [String: String] = [:]
     /// Machine-level ("all projects") command per agent type.
@@ -88,23 +90,31 @@ final class AgentConfigState {
         isSavingGlobalSettings = false
     }
 
+    func updateAgentTools(_ enabled: Bool) async {
+        guard !isSavingGlobalSettings else { return }
+        isSavingGlobalSettings = true
+        await sendGlobalSettings(.updateGlobalAgentSettings(agentTools: enabled))
+        isSavingGlobalSettings = false
+    }
+
     private func sendGlobalSettings(_ request: DaemonRequest) async {
         globalError = nil
         do {
             try await ensureDaemon()
             switch try await sendRequest(request) {
-            case .globalAgentSettingsReport(let tracking, let launchArgs, let commands):
+            case .globalAgentSettingsReport(let tracking, let tools, let launchArgs, let commands):
                 agentStatusTracking = tracking
+                agentTools = tools
                 globalSettingsLoaded = true
                 if let launchArgs {
                     machineLaunchArgs = launchArgs
-                } else if case .updateGlobalAgentSettings(_, .some, _, _) = request {
+                } else if case .updateGlobalAgentSettings(_, _, .some, _, _) = request {
                     globalError = Self.oldDaemonMessage("save launch args for all projects")
                 }
                 if let commands {
                     machineCommands = commands
                     publishAddedAgents()
-                } else if case .updateGlobalAgentSettings(_, _, let changed, let removed) = request,
+                } else if case .updateGlobalAgentSettings(_, _, _, let changed, let removed) = request,
                     changed != nil || removed != nil
                 {
                     globalError = Self.oldDaemonMessage("edit agent commands for all projects")

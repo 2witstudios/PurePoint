@@ -153,7 +153,9 @@ pub async fn run_run(
     let var_map = commands::parse_vars(&vars)?;
     // Worktrees made for another machine start at an exact commit (R2).
     let base_commit = if crate::address::is_remote() {
-        let (_, commit) = commands::spawn::remote_start(socket, &project_root, None).await?;
+        let (_, commit) =
+            pu_tools::ops::spawn::remote_start(&crate::address::route(socket), &project_root, None)
+                .await?;
         Some(commit)
     } else {
         None

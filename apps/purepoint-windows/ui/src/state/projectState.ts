@@ -23,6 +23,7 @@
 import { sendProjectRegistration } from './machineStateOpenProject';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type {
+  RoleInfo,
   AgentDefInfo,
   AgentStatusReport,
   Request,
@@ -773,6 +774,8 @@ export class ProjectState {
     isWorktree?: boolean;
     selection: SidebarSelection | null;
     command?: string | null;
+    /** Absent for Full. */
+    role?: string | undefined;
     /** Runs once the daemon has started the agent, and not when it fails. */
     onStarted?: (() => void) | undefined;
   }): void {
@@ -794,6 +797,7 @@ export class ProjectState {
       worktree: target.worktree,
       command: options.command ?? null,
       mode: spawnMode(),
+      ...(options.role === undefined ? {} : { role: options.role }),
     } as const;
     const parent = options.isWorktree ? this.worktreeParentForSelection(options.selection) : null;
     if (options.isWorktree === true && parent === null && !this.isMachineHome) {
@@ -877,6 +881,8 @@ export class ProjectState {
     workspaceId: string;
     surfaceId: number;
     command?: string | null;
+    /** Absent for Full. */
+    role?: string | undefined;
   }): void {
     const registry = this.registry;
     const workspace = registry?.workspace(options.workspaceId) ?? null;
@@ -897,6 +903,7 @@ export class ProjectState {
       command: options.command ?? null,
       placement: { workspace: registry.storedWorkspaceId(root, workspaceId), surface: surfaceId },
       mode: spawnMode(),
+      ...(options.role === undefined ? {} : { role: options.role }),
     });
 
     // Another app showing this project must see the new tab before the agent appears, or it has
@@ -1089,12 +1096,18 @@ export class ProjectState {
           prompt: result.prompt ?? '',
           isWorktree: createsWorktree(result.variant),
           selection,
+          role: result.role,
           onStarted: onAgentStarted,
         });
         return;
       case 'spawnAgentDef':
         this.withAgentLaunch(result.def, result.prompt, (launch) => {
-          this.createAgent({ ...launch, selection, onStarted: onAgentStarted });
+          this.createAgent({
+            ...launch,
+            selection,
+            role: result.role,
+            onStarted: onAgentStarted,
+          });
         });
         return;
       case 'runSwarm':
@@ -1158,6 +1171,29 @@ export class ProjectState {
         this.owner?.showError(`Could not start ${def.name}: ${describeRequestError(error)}`);
       },
     );
+  }
+
+  /** The roles that count in this project, or null when its daemon tells of none. */
+  async roles(): Promise<readonly RoleInfo[] | null> {
+    const response = await this.send({ type: 'role_list', project_root: this.projectRoot }).catch(
+      () => null,
+    );
+    return response?.type === 'role_list' ? response.roles : null;
+  }
+
+  /** Approves `role` as it was shown; what went wrong, or null. */
+  async approveRole({ name, digest }: RoleInfo): Promise<string | null> {
+    try {
+      const response = await this.send({
+        type: 'role_approve',
+        project_root: this.projectRoot,
+        name,
+        digest,
+      });
+      return response.type === 'error' ? response.message : null;
+    } catch (error) {
+      return errorMessage(error);
+    }
   }
 
   /** Eagerly remove an agent from the local model, then kill it. Prevents a sidebar flash. */

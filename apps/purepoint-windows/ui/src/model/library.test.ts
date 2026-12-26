@@ -42,6 +42,7 @@ const agent: AgentDefInfo = {
   scope: 'local',
   available_in_command_dialog: true,
   icon: 'shield',
+  role: 'reviewer',
   command: 'claude --model x',
 };
 const swarm: SwarmDefInfo = {

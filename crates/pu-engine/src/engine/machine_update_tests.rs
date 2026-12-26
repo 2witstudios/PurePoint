@@ -22,12 +22,12 @@ impl AppHost for FakeApp {
         there.then_some(()).ok_or("not the PurePoint app".into())
     }
 
-    fn open(&self, _path: &Path, id: &str) -> Result<(), String> {
+    fn open(&self, _path: &Path, id: &str) -> Result<Option<u32>, String> {
         if self.signed_out.load(Ordering::SeqCst) {
             return Err("no screen".into());
         }
         self.opened.lock().unwrap().push(id.into());
-        Ok(())
+        Ok(None)
     }
 
     fn signed_in(&self) -> bool {

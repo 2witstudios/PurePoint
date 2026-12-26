@@ -15,6 +15,7 @@ pub mod installer;
 pub mod navigation;
 mod point_guard_cleanup;
 pub mod remote_update;
+pub mod sign_in;
 pub mod sim;
 pub mod subscriptions;
 pub mod taskbar;
@@ -79,6 +80,9 @@ fn reset_for_page_load<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(sims) = app.try_state::<sim::SimState>() {
         sims.clear();
     }
+    if let Some(sign_ins) = app.try_state::<sign_in::SignInState>() {
+        sign_ins.clear();
+    }
     if let Some(watchers) = app.try_state::<watchers::commands::WatcherState>() {
         watchers.reset();
     }
@@ -135,6 +139,7 @@ pub fn run() {
         .manage(attach::AttachState::default())
         .manage(browser::BrowserState::default())
         .manage(sim::SimState::default())
+        .manage(sign_in::SignInState::default())
         // Each machine's daemon client (WIN-8.14).
         .manage(daemon::machine::MachineClients::default())
         .invoke_handler(tauri::generate_handler![
@@ -197,6 +202,9 @@ pub fn run() {
             browser::browser_open,
             browser::browser_send,
             browser::browser_close,
+            sign_in::sign_in_open,
+            sign_in::sign_in_wait,
+            sign_in::sign_in_cancel,
             sim::sim_open,
             sim::sim_send,
             sim::sim_close,

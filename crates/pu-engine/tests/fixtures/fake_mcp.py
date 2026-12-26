@@ -1,0 +1,338 @@
+"""An MCP server for tests, good and bad: over stdio, or `--http PORT_FILE`.
+
+--log FILE     a line for each start, message and cancellation
+--speaks new|old|dies|gone|silent
+               2026-07-28 too; only versions before it; ends at a message from a
+               newer one; ends at once; never answers
+--auth         takes only messages with a token its sign-in gave
+--header N=V   takes only messages with this header
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--log")
+parser.add_argument("--speaks", default="new")
+parser.add_argument("--http")
+parser.add_argument("--auth", action="store_true")
+parser.add_argument("--header")
+parser.add_argument("--key")
+options = parser.parse_args()
+
+NEW = "2026-07-28"
+INFO = {"name": "fake", "version": "1"}
+CAPABILITIES = {"tools": {"listChanged": True}}
+log_lock = threading.Lock()
+
+
+def log(line):
+    if options.log:
+        with log_lock, open(options.log, "a") as file:
+            file.write(line + "\n")
+
+
+def tool(name, about=""):
+    return {"name": name, "description": about, "inputSchema": {"type": "object"}}
+
+
+tools = [
+    tool("echo", "Says \x1b[31mwhat\x1b[0m it was told"),
+    tool("ask"),
+    tool("slow"),
+    tool("crash"),
+    tool("huge"),
+    tool("refuse"),
+    tool("grow"),
+    tool("hang_up"),
+    tool("not a name"),
+]
+# Wakes who listens for changes: of the tools, and of how often it hung up.
+told, hung_up = threading.Condition(), [0]
+
+
+def text(said):
+    return {"content": [{"type": "text", "text": said}]}
+
+
+class Chat:
+    """One client: `send` takes a message to it."""
+
+    def __init__(self, send):
+        self.send = send
+        self.answers = {}
+        self.cancelled = set()
+
+    def notify(self, method, params):
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def ask(self, params):
+        """As servers did before 2026-07-28."""
+        answer = self.answers["ask-1"] = queue.Queue()
+        self.send({"jsonrpc": "2.0", "id": "ask-1", "method": "elicitation/create", "params": params})
+        return answer.get()
+
+    def call(self, id, params, new):
+        name, arguments = params["name"], params.get("arguments") or {}
+        if name == "echo":
+            said = {
+                "arguments": arguments,
+                "pid": os.getpid(),
+                "folder": os.getcwd(),
+                "token": os.environ.get("TOKEN"),
+                "pu": sorted(key for key in os.environ if key.startswith("PU_")),
+                "key": options.key,
+            }
+            return text(json.dumps(said))
+        if name == "ask":
+            question = {
+                "mode": "form",
+                "message": "Which one?",
+                "requestedSchema": {"type": "object", "properties": {"one": {"type": "string"}}},
+            }
+            if new:
+                answers = params.get("inputResponses")
+                if not answers:
+                    asks = {"method": "elicitation/create", "params": question}
+                    return {
+                        "resultType": "input_required",
+                        "inputRequests": {"which": asks},
+                        "requestState": "remember",
+                    }
+                return text(f"{params['requestState']} {json.dumps(answers['which'])}")
+            return text(json.dumps(self.ask(question)))
+        if name == "ask_plainly":
+            # Keeps nothing, so it was never given a state to get back.
+            if "requestState" in params:
+                raise ValueError("a state that it never gave")
+            answers = params.get("inputResponses")
+            if not answers:
+                asks = {"method": "elicitation/create", "params": {
+                    "mode": "form",
+                    "message": "Sure?",
+                    "requestedSchema": {"type": "object", "properties": {}},
+                }}
+                return {"resultType": "input_required", "inputRequests": {"sure": asks}}
+            return text(json.dumps(answers["sure"]))
+        if name == "come_back":
+            if "inputResponses" in params:
+                raise ValueError("answers to nothing")
+            if params.get("requestState") != "":
+                return {"resultType": "input_required", "requestState": ""}
+            return text("came back")
+        if name == "slow":
+            token = params.get("_meta", {}).get("progressToken")
+            for step in range(1, 200):
+                if id in self.cancelled:
+                    log("stopped")
+                    return None
+                self.notify("notifications/progress", {"progressToken": token, "progress": step, "message": f"step {step}"})
+                time.sleep(0.05)
+            return text("done")
+        if name == "crash":
+            print("Traceback:\nit broke with", os.environ.get("TOKEN"), file=sys.stderr, flush=True)
+            os._exit(3)
+        if name == "huge":
+            return text("x" * 5_000_000)
+        if name == "hang_up":
+            # And something changes before anybody listens again.
+            with told:
+                hung_up[0] += 1
+                told.notify_all()
+                time.sleep(0.05)
+                tools.append(tool("unheard"))
+            return text("bye")
+        if name == "grow":
+            with told:
+                tools.append(tool(f"grown{len(tools)}"))
+                told.notify_all()
+            self.notify("notifications/tools/list_changed", {})
+            return text("grown")
+        raise ValueError(f"no such \x1b[1mtool: {name}")
+
+    def answer(self, message):
+        method, id, params = message.get("method"), message.get("id"), message.get("params") or {}
+        if method is None:
+            self.answers[id].put(message.get("result"))
+            return
+        log(f"{method} {params.get('name', '')}".strip())
+        if method == "notifications/cancelled":
+            self.cancelled.add(params["requestId"])
+        if id is None:
+            return
+        new = params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion") == NEW
+        reply = {"jsonrpc": "2.0", "id": id}
+        try:
+            if method == "server/discover" and options.speaks == "new":
+                result = {
+                    "supportedVersions": [NEW],
+                    "capabilities": CAPABILITIES,
+                    "serverInfo": INFO,
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                }
+            elif method == "initialize":
+                result = {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": CAPABILITIES,
+                    "serverInfo": INFO,
+                }
+            elif method == "tools/list":
+                result = {"tools": list(tools), "ttlMs": 0, "cacheScope": "private"}
+            elif method == "tools/call":
+                result = self.call(id, params, new)
+                if result is None:
+                    return
+            elif method == "subscriptions/listen":
+                meta = {"io.modelcontextprotocol/subscriptionId": id}
+                self.notify("notifications/subscriptions/acknowledged", {"_meta": meta, "notifications": params["notifications"]})
+                with told:
+                    seen, streams = len(tools), hung_up[0]
+                    while told.wait() and hung_up[0] == streams:
+                        if len(tools) != seen:
+                            seen = len(tools)
+                            self.notify("notifications/tools/list_changed", {"_meta": meta})
+                result = {"_meta": meta}
+            else:
+                raise LookupError(f"no method {method}")
+            if new or method == "server/discover":
+                result.setdefault("resultType", "complete")
+            self.send(reply | {"result": result})
+        except LookupError as error:
+            self.send(reply | {"error": {"code": -32601, "message": str(error)}})
+        except ValueError as error:
+            self.send(reply | {"error": {"code": -32602, "message": str(error)}})
+
+
+def stdio():
+    log(f"start {os.getpid()}")
+    if options.speaks == "gone":
+        print("no settings", os.environ.get("TOKEN"), file=sys.stderr, flush=True)
+        sys.exit(1)
+    lock = threading.Lock()
+
+    def send(message):
+        with lock:
+            sys.stdout.write(json.dumps(message) + "\n")
+            sys.stdout.flush()
+
+    print("this is no message", flush=True)
+    chat = Chat(send)
+    for line in sys.stdin:
+        message = json.loads(line)
+        if options.speaks == "silent":
+            continue
+        if options.speaks == "dies" and message.get("method") == "server/discover":
+            sys.exit(2)
+        threading.Thread(target=chat.answer, args=[message], daemon=True).start()
+
+
+codes, tokens, renewals = {}, set(), set()
+
+
+class Http(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body=None, headers=()):
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        here = f"http://127.0.0.1:{self.server.server_port}"
+        path, _, query = self.path.partition("?")
+        if path.startswith("/.well-known/oauth-protected-resource") and options.auth:
+            return self.reply(200, {"resource": f"{here}/mcp", "authorization_servers": [here]})
+        if path.startswith("/.well-known/oauth-authorization-server") and options.auth:
+            return self.reply(200, {
+                "issuer": here,
+                "authorization_endpoint": f"{here}/authorize",
+                "token_endpoint": f"{here}/token",
+                "registration_endpoint": f"{here}/register",
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+            })
+        if path == "/authorize":
+            asked = dict(urllib.parse.parse_qsl(query))
+            code = f"code-{len(codes)}"
+            codes[code] = asked["code_challenge"]
+            back = urllib.parse.urlencode({"code": code, "state": asked["state"], "iss": here})
+            return self.reply(302, headers=[("Location", f"{asked['redirect_uri']}?{back}")])
+        self.reply(405 if path == "/mcp" else 404)
+
+    def do_POST(self):
+        here = f"http://127.0.0.1:{self.server.server_port}"
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if self.path == "/register":
+            asked = json.loads(body)
+            log(f"register {asked['client_name']}")
+            return self.reply(201, asked | {"client_id": "client-1"})
+        if self.path == "/token":
+            asked = dict(urllib.parse.parse_qsl(body))
+            log(f"token {asked['grant_type']}")
+            if asked["grant_type"] == "refresh_token":
+                # Each works once.
+                if asked["refresh_token"] not in renewals:
+                    return self.reply(400, {"error": "invalid_grant"})
+                renewals.remove(asked["refresh_token"])
+            else:
+                proof = hashlib.sha256(asked["code_verifier"].encode()).digest()
+                proof = base64.urlsafe_b64encode(proof).decode().rstrip("=")
+                if codes.pop(asked["code"], None) != proof:
+                    return self.reply(400, {"error": "invalid_grant"})
+            number = len(tokens)
+            tokens.add(f"access-{number}")
+            renewals.add(f"renew-{number}")
+            return self.reply(200, {
+                "access_token": f"access-{number}",
+                "token_type": "Bearer",
+                # It is renewed halfway.
+                "expires_in": 4,
+                "refresh_token": f"renew-{number}",
+            })
+        if self.path == "/moved":
+            return self.reply(307, headers=[("Location", f"{here}/mcp")])
+        if self.path == "/away":
+            return self.reply(307, headers=[("Location", here.replace("127.0.0.1", "localhost") + "/mcp")])
+        if options.header:
+            name, value = options.header.split("=")
+            if self.headers.get(name) != value:
+                return self.reply(403, {"error": "no header"})
+        if options.auth:
+            token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+            if token not in tokens:
+                where = f'Bearer resource_metadata="{here}/.well-known/oauth-protected-resource"'
+                return self.reply(401, headers=[("WWW-Authenticate", where)])
+        message = json.loads(body)
+        sent = []
+        Chat(sent.append).answer(message)
+        answer = [it for it in sent if it.get("id") == message.get("id") and "method" not in it]
+        if message.get("id") is None or not answer:
+            return self.reply(202)
+        self.reply(200, answer[0])
+
+
+if options.http:
+    CAPABILITIES["tools"] = {}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Http)
+    with open(options.http + ".new", "w") as file:
+        file.write(str(server.server_port))
+    os.rename(options.http + ".new", options.http)
+    server.serve_forever()
+else:
+    stdio()

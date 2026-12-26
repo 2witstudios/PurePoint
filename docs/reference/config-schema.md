@@ -20,6 +20,7 @@ agents:
 
 ```yaml
 agentStatusTracking: true
+agentTools: true
 commands:
   aider: "npx aider"
 launchArgs:
@@ -29,6 +30,7 @@ launchArgs:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `agentStatusTracking` | bool | `true` | Report working/idle/question status through native adapters |
+| `agentTools` | bool | `true` | Give every chat PurePoint's tools over [MCP](../guide/mcp.md) |
 | `commands` | map of agent type → string | `{}` | Command for every project that leaves `command` unset; a type that isn't built in adds that agent |
 | `launchArgs` | map of agent type → string (or string[]) | `{}` | Launch args for every project that leaves `launchArgs` unset |
 

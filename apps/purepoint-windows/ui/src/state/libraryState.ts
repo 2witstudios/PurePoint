@@ -9,6 +9,7 @@ import type { SkillConflict, SkillInfo } from '../protocol';
 import { relativePath, type FileNode } from '../model/fileNode.ts';
 import {
   isNameTaken,
+  LIBRARY_KINDS,
   newDefinition,
   placement,
   type Definition,
@@ -17,12 +18,15 @@ import {
   type LibraryKind,
   type PresetDefinition,
 } from '../model/library.ts';
+import { type ListedTool } from '../model/ownTools.ts';
 import { describeRequestError } from '../services/daemonConnection.ts';
 import { localFileHost, type FileHost } from '../services/fileHost.ts';
 import { DefinitionSession } from './definitionSession.ts';
 import { DefinitionsState } from './definitionsState.ts';
 import { SkillFiles } from './skillFiles.ts';
 import { SkillsState } from './skillsState.ts';
+import { ToolSession } from './toolSession.ts';
+import { ToolsState } from './toolsState.ts';
 
 /** An item by kind and id; a skill's id is its folder. */
 export interface LibrarySelection {
@@ -54,17 +58,25 @@ export class LibraryState {
   readonly store: StoreApi<LibraryFields>;
   readonly definitions: DefinitionsState;
   readonly skills: SkillsState;
+  readonly tools: ToolsState;
   /** Where the skills' files are: this PC, as the daemon keeps them there. */
   readonly host: FileHost;
   private readonly sessions = new Map<string, DefinitionSession>();
+  private readonly toolSessions = new Map<string, ToolSession>();
   private readonly skillFiles = new Map<string, SkillFiles>();
   private roots: readonly string[] = [];
 
   constructor(
-    options: { definitions?: DefinitionsState; skills?: SkillsState; host?: FileHost } = {},
+    options: {
+      definitions?: DefinitionsState;
+      skills?: SkillsState;
+      tools?: ToolsState;
+      host?: FileHost;
+    } = {},
   ) {
     this.definitions = options.definitions ?? new DefinitionsState();
     this.skills = options.skills ?? new SkillsState();
+    this.tools = options.tools ?? new ToolsState();
     this.host = options.host ?? localFileHost;
     this.store = createStore<LibraryFields>()(() => ({
       selection: null,
@@ -97,6 +109,15 @@ export class LibraryState {
     return kept.length === 0 ? skills : [...skills, ...kept.map(({ skill }) => skill)];
   }
 
+  /** Every computer's tools, with any that went while it had unsaved edits. */
+  listedTools(): readonly ListedTool[] {
+    const { tools } = this.tools;
+    const kept = [...this.toolSessions.values()].filter(
+      ({ saved, isUnsaved }) => isUnsaved && !tools.some(({ id }) => id === saved.id),
+    );
+    return kept.length === 0 ? tools : [...tools, ...kept.map(({ saved }) => saved)];
+  }
+
   async load(roots: readonly string[]): Promise<void> {
     this.roots = roots;
     await Promise.all([
@@ -108,7 +129,7 @@ export class LibraryState {
     this.prune();
   }
 
-  private async reload(kind: LibraryKind): Promise<void> {
+  private async reload(kind: 'skill' | DefinitionKind): Promise<void> {
     if (kind === 'skill') await this.skills.load(this.roots);
     else await this.definitions.load(kind, this.roots);
     this.prune();
@@ -132,6 +153,7 @@ export class LibraryState {
   private noteUnsaved(): void {
     const unsaved = new Set([
       ...[...this.sessions].filter(([, session]) => session.isUnsaved).map(([id]) => id),
+      ...[...this.toolSessions].filter(([, session]) => session.isUnsaved).map(([id]) => id),
       ...[...this.skillFiles.values()].flatMap((files) => files.unsavedPaths),
     ]);
     const before = this.store.getState().unsaved;
@@ -149,8 +171,13 @@ export class LibraryState {
   selectSection(kind: LibraryKind): void {
     this.setQuery('');
     if (this.selected()?.kind === kind) return;
-    const id = kind === 'skill' ? this.listedSkills()[0]?.dir : this.listed(kind)[0]?.id;
+    const [id] = this.idsOf(kind);
     if (id !== undefined) this.select({ kind, id });
+  }
+
+  private idsOf(kind: LibraryKind): readonly string[] {
+    if (kind === 'skill') return this.listedSkills().map(({ dir }) => dir);
+    return (kind === 'tool' ? this.listedTools() : this.listed(kind)).map(({ id }) => id);
   }
 
   /** The item shown: the one chosen while it is listed, else the person's first skill, else any. */
@@ -159,19 +186,14 @@ export class LibraryState {
     const { hasLoaded } = this.skills.store.getState();
     const skills = this.listedSkills();
     if (selection !== null) {
-      const { kind, id } = selection;
-      const listed =
-        kind === 'skill'
-          ? skills.some(({ dir }) => dir === id)
-          : this.listed(kind).some((item) => item.id === id);
-      if (listed) return selection;
+      if (this.idsOf(selection.kind).includes(selection.id)) return selection;
     }
     if (!hasLoaded) return null;
     const own = skills.find((skill) => !skill.read_only) ?? skills[0];
     if (own !== undefined) return { kind: 'skill', id: own.dir };
-    for (const kind of ['prompt', 'agent', 'swarm', 'preset'] as const) {
-      const [first] = this.listed(kind);
-      if (first !== undefined) return { kind, id: first.id };
+    for (const kind of LIBRARY_KINDS) {
+      const [id] = this.idsOf(kind);
+      if (id !== undefined) return { kind, id };
     }
     return null;
   }
@@ -225,6 +247,19 @@ export class LibraryState {
     return session;
   }
 
+  toolSession(tool: ListedTool): ToolSession {
+    const existing = this.toolSessions.get(tool.id);
+    if (existing !== undefined) return existing;
+    const session = new ToolSession(this.tools, tool);
+    const note = () => {
+      this.noteUnsaved();
+    };
+    session.store.subscribe(note);
+    session.editor.store.subscribe(note);
+    this.toolSessions.set(tool.id, session);
+    return session;
+  }
+
   files(skill: SkillInfo): SkillFiles {
     const existing = this.skillFiles.get(skill.dir);
     if (existing !== undefined) return existing;
@@ -256,7 +291,7 @@ export class LibraryState {
    * when it was.
    */
   async create(
-    kind: LibraryKind,
+    kind: 'skill' | DefinitionKind,
     fields: {
       name: string;
       /** For a skill. */
@@ -323,11 +358,7 @@ export class LibraryState {
   async delete(item: Definition | SkillInfo): Promise<void> {
     const isSkill = 'dir' in item;
     const kind = isSkill ? 'skill' : item.kind;
-    const ids = () =>
-      isSkill
-        ? this.listedSkills().map(({ dir }) => dir)
-        : this.listed(item.kind).map(({ id }) => id);
-    const index = ids().indexOf(isSkill ? item.dir : item.id);
+    const index = this.idsOf(kind).indexOf(isSkill ? item.dir : item.id);
     try {
       if (isSkill) {
         await this.skills.delete(item, this.roots);
@@ -341,11 +372,37 @@ export class LibraryState {
         await this.definitions.load(item.kind, this.roots);
       }
       this.prune();
-      const left = ids();
-      const next = left[Math.min(index, left.length - 1)];
-      if (next !== undefined) this.select({ kind, id: next });
+      this.selectNear(kind, index);
     } catch (error) {
       this.say(`Could not delete ${item.name}: ${describeRequestError(error)}`, true);
+    }
+  }
+
+  /** Show what took the place of an item that went. */
+  private selectNear(kind: LibraryKind, index: number): void {
+    const left = this.idsOf(kind);
+    const next = left[Math.min(index, left.length - 1)];
+    if (next !== undefined) this.select({ kind, id: next });
+  }
+
+  async removeTool(tool: ListedTool): Promise<void> {
+    const index = this.idsOf('tool').indexOf(tool.id);
+    await this.toolAction(`Could not remove ${tool.info.tool.name}`, async () => {
+      // Kept here only for its unsaved edits, it is gone there already.
+      if (this.tools.tools.some(({ id }) => id === tool.id)) await this.tools.remove(tool);
+      this.toolSessions.delete(tool.id);
+      this.noteUnsaved();
+      this.selectNear('tool', index);
+    });
+  }
+
+  /** Do `work` with a tool, and say why it failed. */
+  async toolAction(failed: string, work: () => Promise<void>): Promise<void> {
+    this.dismissNotice();
+    try {
+      await work();
+    } catch (error) {
+      this.say(`${failed}: ${describeRequestError(error)}`, true);
     }
   }
 

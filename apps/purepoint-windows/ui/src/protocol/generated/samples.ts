@@ -287,6 +287,7 @@ export const requestInputs: Request[] = [
   {
     type: 'update_global_agent_settings',
     agent_status_tracking: false,
+    agent_tools: false,
     launch_args: { claude: '--verbose' },
   },
   { type: 'fs_list', path: '/p' },
@@ -796,6 +797,7 @@ export const requestOutputs: Request[] = [
   {
     type: 'update_global_agent_settings',
     agent_status_tracking: false,
+    agent_tools: false,
     launch_args: { claude: '--verbose' },
   },
   {
@@ -1547,6 +1549,7 @@ export const responseOutputs: Response[] = [
     type: 'global_agent_settings_report',
     codex_yolo: false,
     agent_status_tracking: true,
+    agent_tools: true,
     launch_args: {},
   },
   {

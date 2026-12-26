@@ -170,7 +170,8 @@ final class DefinitionsState {
             .saveAgentDef(
                 projectRoot: def.root ?? "", name: def.name, agentType: def.agentType, template: def.template,
                 inlinePrompt: def.inlinePrompt, tags: def.tags, scope: def.scope,
-                availableInCommandDialog: def.availableInCommandDialog, icon: def.icon, command: def.command))
+                availableInCommandDialog: def.availableInCommandDialog, icon: def.icon, command: def.command,
+                role: def.role))
     }
 
     func save(_ def: SwarmDefinition) async throws {
@@ -208,6 +209,8 @@ final class DefinitionsState {
         var agent: String
         var prompt: String
         var command: String?
+        /// Nil for Full.
+        var role: String? = nil
     }
 
     /// Starts `def` with what the person typed, else its saved prompt, else its own text: the order the
@@ -219,13 +222,14 @@ final class DefinitionsState {
         start: @escaping (Launch) -> Void
     ) {
         guard let template = def.template, !template.isEmpty else {
-            return start(Launch(agent: def.agentType, prompt: typed ?? def.inlinePrompt ?? "", command: def.command))
+            return start(Launch(agent: def.agentType, prompt: typed ?? def.inlinePrompt ?? "", command: def.command, role: def.role))
         }
         Task {
             guard let saved = await self.template(root: def.root ?? root, name: template) else {
                 return failed("Could not start \(def.name): its saved prompt \(template) was not found.")
             }
-            start(Launch(agent: def.agentType, prompt: typed ?? saved.body, command: def.command ?? saved.command))
+            start(Launch(agent: def.agentType, prompt: typed ?? saved.body, command: def.command ?? saved.command,
+                    role: def.role))
         }
     }
 

@@ -26,6 +26,17 @@ struct SettingsAgentsView: View {
                     Text("Show whether Claude Code, Codex, OpenCode and Pi agents are working, idle or waiting on you. Works with any version of those tools. Applies to new and resumed sessions.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                    Toggle("PurePoint tools in chats", isOn: Binding(
+                        get: { state.agentTools },
+                        set: { enabled in
+                            Task { await state.updateAgentTools(enabled) }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .disabled(!state.globalSettingsLoaded || state.isSavingGlobalSettings)
+                    Text("Give agents tools to start, message, wait for and read other agents. Your own MCP servers stay as they are. Applies the next time a chat's agent starts.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                     if let error = state.globalError {
                         Text(error).font(.system(size: 12)).foregroundStyle(.red)
                         Button("Retry") { Task { await state.loadGlobalSettings() } }
