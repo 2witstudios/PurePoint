@@ -139,6 +139,8 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "device_hello", "protocol_version": 24}),
         json!({"type": "device_grants", "subscribe": true}),
         json!({"type": "as_device", "device": "d-x", "request": {"type": "health"}}),
+        json!({"type": "within", "access": pu_core::roles::Access::full(), "request": {"type": "health"}}),
+        json!({"type": "role_approve", "project_root": "/p", "name": "builder", "digest": "d"}),
         // MESH-PROJ.6: a client's change to the hub-side project settings.
         json!({"type": "project_settings_update", "change": {"kind": "order", "order": []}}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
