@@ -172,13 +172,22 @@ class World:
         self.before = {agent.id: len(agent.events) for agent in self.agents()}
 
     def close(self):
+        """End the daemon first: one that is still ending writes to its home."""
         try:
             daemon = self.pu("health")["pid"]
             os.kill(daemon, signal.SIGTERM)
-        except (RuntimeError, ProcessLookupError, KeyError, subprocess.TimeoutExpired):
+            self.until(lambda: not running(daemon), 15)
+        except (RuntimeError, ProcessLookupError, TimeoutError, subprocess.TimeoutExpired):
             pass
-        time.sleep(0.3)
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 class Run:
