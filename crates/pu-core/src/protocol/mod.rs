@@ -4,6 +4,7 @@ mod caller;
 mod encoding;
 mod inventory;
 pub mod operations;
+pub mod own_tools;
 mod payloads;
 mod placement;
 mod project_settings;
@@ -23,6 +24,10 @@ pub use browser::*;
 pub use caller::*;
 pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
+pub use own_tools::{
+    AddedBy, FoundTool, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Runs,
+    Secret, Secrets, SignIn, SignInState,
+};
 pub use payloads::*;
 pub use placement::*;
 pub use project_settings::*;
@@ -831,6 +836,73 @@ pub enum Request {
         project_root: String,
         name: String,
         digest: String,
+    },
+    /// The person's own tools on this computer, by name: at once, or once
+    /// that is something else than at revision `after`, or after a while.
+    /// → `OwnTools`
+    OwnToolList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after: Option<String>,
+    },
+    /// Keep `tool`: a new one, or `change`, the name of the one it takes the
+    /// place of. Of `secrets` only new values are sent; the others stay as
+    /// they were, and those it no longer uses are forgotten. → `OwnTool`
+    OwnToolSave {
+        tool: OwnTool,
+        #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+        secrets: Secrets,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        change: Option<String>,
+    },
+    /// Turn an entry on or off. → `OwnTool`
+    OwnToolSwitch {
+        name: String,
+        on: bool,
+    },
+    /// Forget an entry, its secrets and its sign-in. → `Ok`
+    OwnToolRemove {
+        name: String,
+    },
+    /// Start it again, and ask what tools it has. → `OwnTool`
+    OwnToolTry {
+        name: String,
+    },
+    /// The servers that harnesses on this computer already have.
+    /// → `OwnToolsFound`
+    OwnToolsFind,
+    /// Copy those of these names, as `OwnToolsFound` gave them, with their
+    /// secrets. → `OwnTools`, all there are now
+    OwnToolsBringIn {
+        names: Vec<String>,
+    },
+    /// Begin a sign-in to a web server: `return_to` is where the person's
+    /// browser goes after it. → `OwnToolSignInAt`
+    OwnToolSignIn {
+        name: String,
+        return_to: String,
+    },
+    /// End it with `address`, where their browser went. → `OwnTool`
+    OwnToolSignedIn {
+        name: String,
+        address: Secret,
+    },
+    OwnToolSignOut {
+        name: String,
+    },
+    /// Every tool agents get from the entries here, once that is something
+    /// else than at revision `after`, or after half a minute.
+    /// → `OwnToolCatalog`
+    OwnToolCatalog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after: Option<String>,
+    },
+    /// Call one. Streams `OwnToolProgress`, then ends with `OwnToolResult` or
+    /// `Error`. Hanging up cancels it.
+    OwnToolCall {
+        call: OwnToolCall,
     },
     DeleteAgentDef {
         project_root: String,
@@ -2445,6 +2517,44 @@ pub enum Response {
     },
     RoleList {
         roles: Vec<RoleInfo>,
+    },
+    OwnTools {
+        /// Names these contents, for `after`.
+        revision: String,
+        tools: Vec<OwnToolInfo>,
+    },
+    OwnTool {
+        tool: Box<OwnToolInfo>,
+    },
+    OwnToolsFound {
+        found: Vec<FoundTool>,
+    },
+    /// Where the person signs in.
+    OwnToolSignInAt {
+        url: String,
+    },
+    OwnToolCatalog {
+        /// Names these contents, for `after`.
+        revision: String,
+        sets: Vec<OwnToolset>,
+        /// What the caller's harness gives it itself, by
+        /// [`OwnTool::sameness`]: it needs those only once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        has: Vec<String>,
+    },
+    OwnToolProgress {
+        progress: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        total: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        message: Option<String>,
+    },
+    /// MCP's own result, or its question for the person.
+    OwnToolResult {
+        #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
+        result: serde_json::Value,
     },
     SwarmDefList {
         swarm_defs: Vec<SwarmDefInfo>,

@@ -496,3 +496,79 @@ async fn given_two_computers_should_meet_c32() {
     assert!(mesh.took <= Duration::from_secs(3), "{mesh:?}");
     let _ = root;
 }
+
+/// TOOL-6: a tool on one computer works for the others that may start agents
+/// there, runs where it is kept, and is never copied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_tool_on_another_computer_should_run_there_for_who_may() {
+    let mut a = Daemon::start("alpha").await;
+    let b = Daemon::start("bravo").await;
+    let a_id = member_id(&a.send(json!({"type": "mesh_create", "name": "home"})).await);
+    let b_id = mesh_join::join(&a.socket, &b.socket).await;
+    let a_address = a.listening().await;
+    b.listening().await;
+    b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
+        .await;
+
+    // It prints where it runs: the home folder there, which no folder of the
+    // caller's stands for.
+    for (daemon, name, more) in [
+        (&a, "where", ""),
+        (&a, "phone", "--bound"),
+        (&b, "phone", "--bound"),
+    ] {
+        let mut args = vec!["tool", "add", name, "--program"];
+        args.extend(Some(more).filter(|more| !more.is_empty()));
+        args.extend(["--", "pwd"]);
+        let added = daemon.pu(&args).await;
+        assert!(added.ok, "{added:?}");
+    }
+    let list = b.pu(&["tool", "list"]).await;
+    assert!(
+        list.ok && list.stdout.contains("where on alpha"),
+        "{list:?}"
+    );
+    let called = b.pu(&["tool", "call", "where"]).await;
+    assert!(called.ok, "{called:?}");
+    let home = |daemon: &Daemon| {
+        daemon
+            .home
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(called.stdout.contains(&home(&a)), "{called:?}");
+    // Each computer's own, by its own name.
+    let there = b.pu(&["tool", "call", "phone-on-alpha__run"]).await;
+    assert!(there.ok && there.stdout.contains(&home(&a)), "{there:?}");
+    let here = b.pu(&["tool", "call", "phone"]).await;
+    assert!(here.ok && !here.stdout.contains(&home(&a)), "{here:?}");
+    let which = b.pu(&["tool", "off", "phone"]).await;
+    assert!(!which.ok && which.stderr.contains("--machine"), "{which:?}");
+    // Using them copied nothing.
+    let list = a.pu(&["tool", "list", "--json"]).await.json();
+    assert_eq!(list["tools"].as_array().unwrap().len(), 2, "{list}");
+
+    // Without the grant it is not there, and a call that knows it is refused.
+    a.send(json!({"type": "mesh_ungrant", "from": "*computers", "to": "*computers"}))
+        .await;
+    let gone = b.pu(&["tool", "call", "where"]).await;
+    assert!(!gone.ok && gone.stderr.contains("no tool"), "{gone:?}");
+    let call = json!({"type": "mesh_peer_call", "member": a_id, "request": {
+        "type": "own_tool_call", "call": {"entry": "where", "tool": "run", "chat": "x"}}});
+    let refused = b.send(call).await;
+    assert_eq!(refused["code"], "not_granted", "{refused}");
+    a.send(json!({"type": "mesh_grant", "grant": {"from": b_id, "to": a_id, "ops": ["spawn"]}}))
+        .await;
+    let again = b.pu(&["tool", "call", "where"]).await;
+    assert!(again.ok, "{again:?}");
+
+    // A computer that is away takes nothing from what is here, and is named.
+    a.stop().await;
+    let here = b.pu(&["tool", "call", "phone"]).await;
+    assert!(here.ok && here.took < Duration::from_secs(10), "{here:?}");
+    let list = b.pu(&["tool", "list"]).await;
+    assert!(list.ok && list.stdout.contains("alpha"), "{list:?}");
+}

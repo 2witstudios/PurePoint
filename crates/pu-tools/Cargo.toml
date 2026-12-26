@@ -19,7 +19,7 @@ tokio = { workspace = true }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 # MCP's own types are the tool system's: there is no PurePoint format beside
 # them. `server` also brings the JSON Schema generator.
-rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "elicitation"] }
 
 [dev-dependencies]
 # test-support: tests that embed an Engine keep worktrees out of ~/.pu (#594).

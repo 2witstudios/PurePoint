@@ -1804,5 +1804,148 @@
       "readOnlyHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "tool_list",
+    "title": "List the person's tools",
+    "description": "List the tools the person has added to PurePoint for every agent, on all their machines: what each is, whether it works, and what its tools are called here (`<name>__<tool>`). With `name`, one in full with its guide.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the page before.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Only this one, in full.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "tool_change",
+    "title": "Change the person's tools",
+    "description": "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "enum": [
+                "add",
+                "on",
+                "off"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "change",
+              "description": "Only what you give changes.",
+              "type": "string"
+            },
+            {
+              "const": "try",
+              "description": "Start it again and see whether it works.",
+              "type": "string"
+            },
+            {
+              "const": "remove",
+              "description": "Its secrets and sign-in go too.",
+              "type": "string"
+            }
+          ]
+        },
+        "args": {
+          "description": "Its arguments. `${NAME}` stands for a secret, here and in `url`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bound": {
+          "description": "It works with its machine's own apps or devices.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "The program to start, for `server` and `program`.",
+          "type": "string"
+        },
+        "guide": {
+          "description": "Markdown that tells agents how to use it well. Empty for none.",
+          "type": "string"
+        },
+        "is": {
+          "description": "For add: what it is.",
+          "oneOf": [
+            {
+              "const": "server",
+              "description": "An MCP server that is started with `command`.",
+              "type": "string"
+            },
+            {
+              "const": "web",
+              "description": "An MCP server at `url`.",
+              "type": "string"
+            },
+            {
+              "const": "program",
+              "description": "Any program: agents get one tool that runs it with their arguments.",
+              "type": "string"
+            }
+          ]
+        },
+        "machine": {
+          "description": "Name of the machine it runs on. Default: the one that has it, or for a new one the best.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The tool's name, such as `linear`.",
+          "type": "string"
+        },
+        "new_name": {
+          "description": "For change: a new name.",
+          "type": "string"
+        },
+        "per_chat": {
+          "description": "One for each chat, for a server that remembers what a chat did.",
+          "type": "boolean"
+        },
+        "secrets": {
+          "description": "Names of its environment variables, or for `web` its headers. The person gives their values.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "time_limit": {
+          "description": "Seconds one call may take. Default: 300.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "description": "Address of a `web` server.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "name"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
   }
 ]

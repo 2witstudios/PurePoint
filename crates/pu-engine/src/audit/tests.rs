@@ -225,6 +225,11 @@ async fn given_requests_that_carry_text_should_record_none_of_it() {
         serde_json::json!({"type": "input", "agent_id": "ag-3", "data": hex}),
         serde_json::json!({"type": "browser", "project_root": SECRET, "op": {"action": "navigate", "url": SECRET}}),
         serde_json::json!({"type": "spawn", "project_root": SECRET, "prompt": SECRET, "agent": SECRET, "name": SECRET}),
+        serde_json::json!({"type": "own_tool_save", "secrets": {"KEY": SECRET},
+            "tool": {"name": "db", "runs": {"kind": "web", "url": format!("https://{SECRET}.com")}}}),
+        serde_json::json!({"type": "own_tool_signed_in", "name": "db", "address": SECRET}),
+        serde_json::json!({"type": "own_tool_call", "call": {"entry": "db", "tool": "query",
+            "arguments": {"sql": SECRET}, "state": SECRET, "chat": SECRET}}),
         serde_json::json!({"type": "fs_read", "path": SECRET}),
         serde_json::json!({"type": "fs_write", "path": SECRET, "data_base64": SECRET}),
     ]
@@ -240,6 +245,24 @@ async fn given_requests_that_carry_text_should_record_none_of_it() {
     let log = std::fs::read_to_string(dir.path().join("audit/agents.log")).unwrap();
     assert_eq!(log.lines().count(), requests.len(), "{log}");
     assert!(!log.contains(SECRET) && !log.contains(&hex), "{log}");
+    assert!(log.contains("on=db__query"), "{log}");
+}
+
+/// Every chat's server asks for the catalog twice a minute.
+#[tokio::test]
+async fn given_catalogs_should_write_only_the_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    let request = Request::OwnToolCatalog { after: None };
+    for answer in [Response::Ok, Response::error("REVOKED", "")] {
+        audit
+            .asked(Some(&caller()), Asked::new(&request, None, None))
+            .answered_with(&answer);
+    }
+    drop(audit.asked(Some(&caller()), Asked::new(&request, None, None)));
+    let lines = written(&audit, &dir).await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(get(&lines[0], "outcome"), "REVOKED");
 }
 
 /// MESH-ISSUE.46: the writer appends every queued line in order, in batches,

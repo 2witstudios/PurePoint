@@ -493,3 +493,49 @@ async fn given_a_sandboxed_chat_should_look_and_not_act() {
         assert_ne!(list["error"]["code"], "SANDBOXED", "{about}");
     }
 }
+
+/// What `machine` answers about the tool `request` keeps.
+fn kept(request: &Value) -> Value {
+    json!({"type": "own_tool", "tool": {"tool": request["tool"], "added_at": 0, "state": "ready"}})
+}
+
+/// C16: a server on the web is as good for every machine, so it goes to the
+/// hub, unless that doesn't take it. All else stays here.
+#[tokio::test]
+async fn given_a_new_tool_should_put_it_where_it_does_most_good() {
+    for (takes, is, expected) in [
+        (true, "web", "studio"),
+        (false, "web", "local"),
+        (true, "server", "local"),
+    ] {
+        let (dir, tools) = daemon(move |request| {
+            let there = request["type"] == "mesh_peer_call";
+            let asked = if there { &request["request"] } else { request };
+            match asked["type"].as_str().unwrap() {
+                "mesh_status" => {
+                    let mut status = mesh(request, &["here", "studio"]).unwrap();
+                    status["policy"]["hub"] = json!("m-studio");
+                    Some(status)
+                }
+                "own_tool_catalog" => {
+                    Some(json!({"type": "own_tool_catalog", "revision": "1", "sets": []}))
+                }
+                "own_tool_save" if there && !takes => {
+                    Some(json!({"type": "error", "code": "not_granted", "message": "no"}))
+                }
+                "own_tool_save" => Some(kept(asked)),
+                other => panic!("{other}"),
+            }
+        });
+        join_mesh(&dir);
+        let mut new = json!({"action": "add", "name": "linear", "is": is});
+        match is {
+            "web" => new["url"] = json!("https://mcp.linear.app/mcp"),
+            _ => new["command"] = json!("npx"),
+        }
+        let added = call(&tools, "tool_change", new).await;
+        let machine = added["machine"].as_str().unwrap_or("local");
+        assert_eq!(machine, expected, "{added:#}");
+        assert_eq!(added["notes"].is_array(), !takes, "{added:#}");
+    }
+}

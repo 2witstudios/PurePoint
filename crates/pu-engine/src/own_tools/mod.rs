@@ -1,0 +1,1183 @@
+//! The person's own tools (TOOL-2, TOOL-3, TOOL-5): this daemon keeps them,
+//! runs them for every chat, and passes on what they ask and answer.
+//!
+//! - An entry's server starts when a tool of it is first called, and is
+//!   shared by all chats unless the entry says otherwise. It ends when it
+//!   has had nothing to do for a while.
+//! - What it offers is remembered, so opening a chat starts nothing.
+//! - A call that was cut off is never made again: it may have been done.
+
+mod clean;
+mod import;
+mod program;
+mod server;
+mod sign_in;
+mod store;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Duration;
+
+use pu_core::protocol::own_tools::{RUN, Secrets, TIME_LIMIT, digest, fill, key};
+use pu_core::protocol::{
+    AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Response,
+    Runs, SignIn, SignInState,
+};
+use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, ServerResult};
+use serde_json::{Value, json};
+use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
+
+use crate::callers::{Callers, Refusal, Registered};
+use crate::chat::{AgentChild, AgentStream, Containment, agent_command, spawn_contained};
+use crate::engine::{Engine, LoginEnvironment};
+use crate::principal::Principal;
+pub(crate) use import::Harness;
+use server::{Call, Failure, Next, Question, Server, Start};
+use store::{Kept, Offer, Store};
+
+/// How far a call is, on its way to whoever made it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    pub progress: f64,
+    pub total: Option<f64>,
+    pub message: Option<String>,
+}
+
+pub type Report<'a> = &'a mut (dyn FnMut(Update) + Send);
+
+/// The code of an entry that isn't there.
+pub const NOT_FOUND: &str = "TOOL_NOT_FOUND";
+/// The code of an entry that can't be kept as it is.
+pub const INVALID: &str = "TOOL_INVALID";
+
+/// A shared server with nothing to do ends after this long.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+/// One of a single chat keeps something for it, and stays longer.
+const IDLE_OF_CHAT: Duration = Duration::from_secs(2 * 60 * 60);
+const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// One that failed isn't started again for this long, however often it is
+/// asked for.
+const REST: Duration = Duration::from_secs(3);
+/// One nobody calls, because its tools aren't known, is tried again after.
+const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// The most calls of one entry at a time.
+const MOST_CALLS: usize = 32;
+/// How long the person has to answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60 * 60);
+/// How long a catalog that hasn't changed is waited for.
+const CATALOG_WAIT: Duration = Duration::from_secs(30);
+/// The same for the list, which the apps wait for: they give up after 30 s.
+const LIST_WAIT: Duration = Duration::from_secs(20);
+const LIST_LOOK: Duration = Duration::from_secs(1);
+
+pub struct OwnTools {
+    store: Mutex<Result<Store, String>>,
+    /// Running, or about to.
+    copies: Mutex<HashMap<Whose, Arc<Copy>>>,
+    /// What last went wrong with an entry, by [`key`].
+    trouble: Mutex<HashMap<String, Trouble>>,
+    /// Calls that wait for the person's answer.
+    waiting: Mutex<HashMap<String, Waiting>>,
+    signing_in: sign_in::Begun,
+    /// Held while the sign-in of an entry is renewed, by [`key`].
+    refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Something in the catalog may be another.
+    changed: watch::Sender<u64>,
+    callers: Arc<Callers>,
+    login_env: Arc<LoginEnvironment>,
+    home: PathBuf,
+    looks: OnceLock<()>,
+    me: Weak<Self>,
+}
+
+/// An entry's [`key`], and the chat when each has its own.
+type Whose = (String, Option<String>);
+
+/// One copy of a server: held while it starts, so that it starts once.
+struct Copy {
+    server: Arc<tokio::sync::Mutex<Option<Arc<Server>>>>,
+    /// The chat it is for, which it stands for too.
+    of: Option<Principal>,
+}
+
+struct Trouble {
+    failure: Failure,
+    at: Instant,
+}
+
+/// A call that the person has to answer something for, while its server (from
+/// before 2026-07-28) waits.
+struct Waiting {
+    call: Call,
+    answer: oneshot::Sender<ElicitResult>,
+    entry: String,
+    chat: String,
+    since: Instant,
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn refused(code: &str, why: impl Into<String>) -> Response {
+    Response::error(code, why.into())
+}
+
+fn no_such(name: &str) -> Response {
+    refused(NOT_FOUND, format!("there is no tool called `{name}` here"))
+}
+
+fn failed(error: std::io::Error) -> Response {
+    refused("IO_ERROR", error.to_string())
+}
+
+impl OwnTools {
+    pub(crate) fn new(
+        dir: Option<PathBuf>,
+        callers: Arc<Callers>,
+        login_env: Arc<LoginEnvironment>,
+        home: PathBuf,
+    ) -> Arc<Self> {
+        let store = match dir {
+            Some(dir) => Store::open(dir).map_err(|error| {
+                tracing::error!(%error, "the person's tools can't be read");
+                error.to_string()
+            }),
+            None => Ok(Store::in_memory()),
+        };
+        Arc::new_cyclic(|me| Self {
+            store: Mutex::new(store),
+            copies: Mutex::default(),
+            trouble: Mutex::default(),
+            waiting: Mutex::default(),
+            signing_in: sign_in::Begun::default(),
+            refreshing: Mutex::default(),
+            changed: watch::channel(0).0,
+            callers,
+            login_env,
+            home,
+            looks: OnceLock::new(),
+            me: me.clone(),
+        })
+    }
+
+    /// Work on what is kept. Files that can't be read are never written over.
+    fn store<T>(&self, work: impl FnOnce(&mut Store) -> T) -> Result<T, Refusal> {
+        match &mut *lock(&self.store) {
+            Ok(store) => Ok(work(store)),
+            Err(error) => Err(Box::new(refused("IO_ERROR", error.clone()))),
+        }
+    }
+
+    fn get(&self, name: &str) -> Result<Kept, Refusal> {
+        self.store(|store| store.get(name).cloned())?
+            .ok_or_else(|| Box::new(no_such(name)))
+    }
+
+    fn tell(&self) {
+        self.changed.send_modify(|revision| *revision += 1);
+    }
+
+    // What the person and agents see and change.
+
+    pub fn list(&self) -> Response {
+        let all = self.store(|store| store.all().cloned().collect::<Vec<_>>());
+        match all {
+            Ok(all) => {
+                let tools: Vec<_> = all.iter().map(|kept| self.info(kept)).collect();
+                Response::OwnTools {
+                    revision: digest(&json!(tools).to_string()),
+                    tools,
+                }
+            }
+            Err(refusal) => *refusal,
+        }
+    }
+
+    /// The same, once it is something else than `after`.
+    pub async fn list_after(&self, after: &str) -> Response {
+        let until = Instant::now() + LIST_WAIT;
+        let mut changed = self.changed.subscribe();
+        loop {
+            changed.borrow_and_update();
+            let list = self.list();
+            let is_same = matches!(&list, Response::OwnTools { revision, .. } if revision == after);
+            if !is_same || Instant::now() >= until {
+                return list;
+            }
+            // A server that starts or ends changes no tools, and tells nobody.
+            let next = (Instant::now() + LIST_LOOK).min(until);
+            let _ = tokio::time::timeout_at(next, changed.changed()).await;
+        }
+    }
+
+    fn info(&self, kept: &Kept) -> OwnToolInfo {
+        let tool = &kept.tool;
+        let of = key(&tool.name);
+        let (missing, offers, signed_in) = self
+            .store(|store| {
+                (
+                    store.missing(tool),
+                    store.offer(tool).map(|offer| clean::offered(&offer.tools)),
+                    store.sign_in(&tool.name).map(sign_in::state),
+                )
+            })
+            .unwrap_or_default();
+        let offers = match tool.runs {
+            Runs::Program { .. } => Some(clean::offered(&[program::tool(tool)])),
+            _ => offers,
+        };
+        let trouble = lock(&self.trouble).get(&of).map(|it| it.failure.clone());
+        let (mut runs, mut starts) = (false, false);
+        for ((entry, _), copy) in lock(&self.copies).iter() {
+            if *entry == of {
+                match copy.server.try_lock() {
+                    Ok(server) => runs |= server.as_ref().is_some_and(|it| !it.has_ended()),
+                    Err(_) => starts = true,
+                }
+            }
+        }
+        let needs_sign_in = matches!(trouble, Some(Failure::SignIn(_)));
+        let state = match () {
+            () if tool.off => OwnToolState::Off,
+            () if starts => OwnToolState::Starting,
+            () if needs_sign_in => OwnToolState::NeedsSignIn,
+            () if trouble.is_some() || !missing.is_empty() => OwnToolState::Failed,
+            () if runs => OwnToolState::Running,
+            () => OwnToolState::Ready,
+        };
+        let sign_in = match (signed_in, needs_sign_in) {
+            (Some(sign_in), true) => Some(SignIn {
+                state: SignInState::Expired,
+                ..sign_in
+            }),
+            (None, true) => Some(SignIn {
+                state: SignInState::Needed,
+                until: None,
+            }),
+            (sign_in, false) => sign_in,
+        };
+        OwnToolInfo {
+            tool: tool.clone(),
+            added_by: kept.added_by.clone(),
+            added_at: kept.added_at,
+            state,
+            problem: match trouble {
+                Some(Failure::Other(why)) => Some(why),
+                _ => None,
+            },
+            missing,
+            offers,
+            sign_in,
+        }
+    }
+
+    fn answer(&self, name: &str) -> Response {
+        match self.get(name) {
+            Ok(kept) => Response::OwnTool {
+                tool: Box::new(self.info(&kept)),
+            },
+            Err(refusal) => *refusal,
+        }
+    }
+
+    /// Keep `tool`, for the person or the agent `by`.
+    pub fn save(
+        &self,
+        tool: OwnTool,
+        secrets: Secrets,
+        change: Option<&str>,
+        by: Option<AddedBy>,
+    ) -> Response {
+        if let Err(why) = tool.check() {
+            return refused(INVALID, why);
+        }
+        let uses = tool.uses();
+        if let Some(other) = secrets.keys().find(|name| !uses.contains(*name)) {
+            return refused(
+                INVALID,
+                format!("`{}` doesn't use a secret called `{other}`", tool.name),
+            );
+        }
+        let name = tool.name.clone();
+        let saved = self.store(|store| {
+            let before = match change {
+                None => None,
+                Some(change) => match store.get(change) {
+                    Some(kept) => Some(kept.clone()),
+                    None => return Err(Box::new(no_such(change))),
+                },
+            };
+            let same = change.is_some_and(|change| key(change) == key(&name));
+            if store.get(&name).is_some() && !same {
+                return Err(Box::new(refused(
+                    "TOOL_EXISTS",
+                    format!("there is a tool called `{name}` already"),
+                )));
+            }
+            if by.is_some()
+                && let Some(before) = &before
+                && !before.tool.is_same_as(&tool)
+            {
+                // Otherwise it could be sent anywhere, by one who can't see it.
+                let had = store.secrets(&before.tool.name);
+                let kept = uses.iter().find(|name| had.contains_key(*name) && !secrets.contains_key(*name));
+                if let Some(secret) = kept {
+                    return Err(Box::new(refused(
+                        "SECRET_KEPT",
+                        format!(
+                            "`{secret}` was given for what `{}` runs now. To run something else with it, only the person can keep it: give it again, or ask them to make this change",
+                            before.tool.name
+                        ),
+                    )));
+                }
+            }
+            let kept = match before {
+                Some(before) => Kept::new(tool, before.added_by, before.added_at),
+                None => Kept::new(tool, by, chrono::Utc::now().timestamp()),
+            };
+            store.save(kept, secrets, change).map_err(|error| Box::new(failed(error)))
+        });
+        if let Err(refusal) | Ok(Err(refusal)) = saved {
+            return *refusal;
+        }
+        self.end(change.unwrap_or(&name));
+        self.tell();
+        self.look_in_background(&name);
+        self.answer(&name)
+    }
+
+    pub fn switch(&self, name: &str, on: bool) -> Response {
+        let kept = match self.get(name) {
+            Ok(kept) => kept,
+            Err(refusal) => return *refusal,
+        };
+        let mut now = kept.clone();
+        now.tool.off = !on;
+        if now != kept {
+            let saved = self.store(|store| store.save(now, Secrets::new(), Some(name)));
+            match saved {
+                Err(refusal) => return *refusal,
+                Ok(Err(error)) => return failed(error),
+                Ok(Ok(())) => {}
+            }
+            self.end(name);
+            self.tell();
+            if on {
+                self.look_in_background(name);
+            }
+        }
+        self.answer(name)
+    }
+
+    pub fn remove(&self, name: &str) -> Response {
+        if let Err(refusal) = self.get(name) {
+            return *refusal;
+        }
+        match self.store(|store| store.remove(name)) {
+            Err(refusal) => return *refusal,
+            Ok(Err(error)) => return failed(error),
+            Ok(Ok(())) => {}
+        }
+        self.end(name);
+        self.tell();
+        Response::Ok
+    }
+
+    // What harnesses have already.
+
+    /// What `harness` gives its chats in `project` itself.
+    pub(crate) async fn of_harness(&self, harness: Harness, project: &str) -> Vec<OwnTool> {
+        let env = Engine::agent_env_from(&self.login_env).await;
+        let (home, project) = (self.home.clone(), PathBuf::from(project));
+        let read = move || import::of(harness, &home, &project, &env);
+        tokio::task::spawn_blocking(read).await.unwrap_or_default()
+    }
+
+    async fn found(&self, projects: Vec<PathBuf>) -> Vec<import::Found> {
+        let env = Engine::agent_env_from(&self.login_env).await;
+        let home = self.home.clone();
+        let read = move || import::find(&home, &projects, &env);
+        tokio::task::spawn_blocking(read).await.unwrap_or_default()
+    }
+
+    pub async fn find(&self, projects: Vec<PathBuf>) -> Response {
+        let found = self.found(projects).await;
+        let all = self.store(|store| store.all().map(|it| it.tool.clone()).collect::<Vec<_>>());
+        let all = match all {
+            Ok(all) => all,
+            Err(refusal) => return *refusal,
+        };
+        let told = |one: import::Found| FoundTool {
+            already: all
+                .iter()
+                .find(|kept| kept.is_same_as(&one.tool))
+                .map(|kept| kept.name.clone()),
+            tool: one.tool,
+            from: one.from,
+            problem: one.problem,
+        };
+        Response::OwnToolsFound {
+            found: found.into_iter().map(told).collect(),
+        }
+    }
+
+    /// Copy those called `names` of what [`Self::find`] finds. All of them,
+    /// or none and why.
+    pub async fn bring_in(
+        &self,
+        projects: Vec<PathBuf>,
+        names: &[String],
+        by: Option<AddedBy>,
+    ) -> Response {
+        let mut found = self.found(projects).await;
+        let mut wanted = Vec::new();
+        for name in names {
+            let at = found.iter().position(|it| it.tool.name == *name);
+            let Some(at) = at else {
+                return refused(NOT_FOUND, format!("no harness here has `{name}`"));
+            };
+            let one = found.swap_remove(at);
+            if let Some(why) = one.problem {
+                return refused(INVALID, format!("`{name}` can't be brought in: {why}"));
+            }
+            if self.get(name).is_ok() {
+                return refused(
+                    "TOOL_EXISTS",
+                    format!("there is a tool called `{name}` already"),
+                );
+            }
+            wanted.push((one.tool, one.secrets));
+        }
+        for (tool, secrets) in wanted {
+            // It may hold values for what it doesn't use, such as a default.
+            let uses = tool.uses();
+            let secrets = secrets.into_iter().filter(|(name, _)| uses.contains(name));
+            let saved = self.save(tool, secrets.collect(), None, by.clone());
+            if let Response::Error { .. } = saved {
+                return saved;
+            }
+        }
+        self.list()
+    }
+
+    /// Start it afresh, and say how that went.
+    pub async fn try_out(&self, name: &str) -> Response {
+        let kept = match self.get(name) {
+            Ok(kept) => kept,
+            Err(refusal) => return *refusal,
+        };
+        if !kept.tool.off && !matches!(kept.tool.runs, Runs::Program { .. }) {
+            self.end(name);
+            let _ = self.server(&kept.tool, None).await;
+        }
+        self.answer(name)
+    }
+
+    /// End every server of `name`, and forget what went wrong.
+    fn end(&self, name: &str) {
+        let of = key(name);
+        lock(&self.trouble).remove(&of);
+        let mut ended = Vec::new();
+        lock(&self.copies).retain(|(entry, _), copy| {
+            let other = *entry != of;
+            if !other {
+                ended.push(Arc::clone(copy));
+            }
+            other
+        });
+        for copy in ended {
+            // One that still starts ends when nobody holds it.
+            if let Ok(server) = copy.server.try_lock()
+                && let Some(server) = server.as_ref()
+            {
+                server.stop();
+            }
+        }
+        lock(&self.waiting).retain(|_, waiting| key(&waiting.entry) != of);
+    }
+
+    /// Learn what it offers, unless that is known.
+    fn look_in_background(&self, name: &str) {
+        let Some(me) = self.me.upgrade() else { return };
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            let Ok(kept) = me.get(&name) else { return };
+            let known = me.store(|store| store.offer(&kept.tool).is_some());
+            let runs = !matches!(kept.tool.runs, Runs::Program { .. });
+            if runs && !kept.tool.off && !known.unwrap_or(true) {
+                let _ = me.server(&kept.tool, None).await;
+            }
+        });
+    }
+
+    // Running them.
+
+    /// The environment of what runs for `tool`, and `of` whom.
+    async fn env(
+        &self,
+        tool: &OwnTool,
+        secrets: &Secrets,
+        of: Option<&Principal>,
+    ) -> Vec<(String, String)> {
+        let mut env = Engine::agent_env_from(&self.login_env).await;
+        let same = |a: &str, b: &str| match cfg!(windows) {
+            true => a.eq_ignore_ascii_case(b),
+            false => a == b,
+        };
+        // Of whoever started this daemon.
+        env.retain(|(name, _)| !name.to_ascii_uppercase().starts_with("PU_"));
+        if let Runs::Server { env: names, .. } | Runs::Program { env: names, .. } = &tool.runs {
+            for name in names {
+                env.retain(|(other, _)| !same(other, name));
+                if let Some(value) = secrets.get(name) {
+                    env.push((name.clone(), value.expose().to_owned()));
+                }
+            }
+        }
+        env.extend(of.and_then(|of| self.callers.environment(of)));
+        env
+    }
+
+    /// A server of `tool` that answers: the one there is, or a new one.
+    async fn server(
+        &self,
+        tool: &OwnTool,
+        chat: Option<(&str, &Principal)>,
+    ) -> Result<Arc<Server>, Failure> {
+        let of = key(&tool.name);
+        let chat = chat.filter(|_| tool.per_chat);
+        let whose = (of.clone(), chat.map(|(chat, _)| chat.to_owned()));
+        let copy = Arc::clone(lock(&self.copies).entry(whose).or_insert_with(|| {
+            Arc::new(Copy {
+                server: Arc::default(),
+                of: chat.map(|(_, principal)| principal.clone()),
+            })
+        }));
+        let held = Arc::clone(&copy.server).lock_owned().await;
+        if let Some(server) = held.as_ref().filter(|server| !server.has_ended()) {
+            return Ok(Arc::clone(server));
+        }
+        let gone = || Failure::Other("PurePoint is closing".into());
+        let me = self.me.upgrade().ok_or_else(gone)?;
+        let tool = tool.clone();
+        // In a task of its own: it goes on when who asked first gives up, for
+        // all others who wait.
+        tokio::spawn(async move { me.start_again(held, &copy, &tool).await })
+            .await
+            .unwrap_or_else(|_| Err(gone()))
+    }
+
+    async fn start_again(
+        &self,
+        mut held: tokio::sync::OwnedMutexGuard<Option<Arc<Server>>>,
+        copy: &Copy,
+        tool: &OwnTool,
+    ) -> Result<Arc<Server>, Failure> {
+        let of = key(&tool.name);
+        *held = None;
+        if let Some(trouble) = lock(&self.trouble).get(&of)
+            && trouble.at.elapsed() < REST
+        {
+            return Err(trouble.failure.clone());
+        }
+        let started = self.start(tool, copy.of.as_ref()).await;
+        let before = match &started {
+            Ok(server) => {
+                *held = Some(Arc::clone(server));
+                lock(&self.trouble).remove(&of).map(|it| it.failure)
+            }
+            Err(failure) => {
+                tracing::warn!(
+                    tool = tool.name,
+                    ?failure,
+                    "a tool of the person's didn't start"
+                );
+                let trouble = Trouble {
+                    failure: failure.clone(),
+                    at: Instant::now(),
+                };
+                // Removed or changed meanwhile, this is about nothing.
+                let still = self
+                    .get(&tool.name)
+                    .is_ok_and(|kept| kept.tool.runs == tool.runs);
+                still
+                    .then(|| lock(&self.trouble).insert(of, trouble))
+                    .flatten()
+                    .map(|it| it.failure)
+            }
+        };
+        if started.as_ref().err() != before.as_ref() {
+            self.tell();
+        }
+        self.look_after();
+        started
+    }
+
+    async fn start(&self, tool: &OwnTool, of: Option<&Principal>) -> Result<Arc<Server>, Failure> {
+        let unreadable = |_| Failure::Other("its settings can't be read".into());
+        let (secrets, missing, old) = self
+            .store(|store| {
+                let old = store.offer(tool).is_some_and(|offer| offer.old);
+                (store.secrets(&tool.name), store.missing(tool), old)
+            })
+            .map_err(unreadable)?;
+        if !missing.is_empty() {
+            return Err(Failure::Other(format!(
+                "`{}` has no value yet",
+                missing.join("`, `")
+            )));
+        }
+        let auth = self.auth(tool).await?;
+        let register = |pid| self.register(pid, of);
+        let start = |old| Start {
+            tool,
+            secrets: &secrets,
+            env: Vec::new(),
+            home: &self.home,
+            old,
+            auth: auth.clone(),
+            register: &register,
+        };
+        let env = self.env(tool, &secrets, of).await;
+        let mut started = Server::start(Start {
+            env: env.clone(),
+            ..start(old)
+        })
+        .await;
+        if old && matches!(started, Err(Failure::Other(_))) {
+            // It may have been brought up to date.
+            started = Server::start(Start {
+                env,
+                ..start(false)
+            })
+            .await;
+        }
+        let server = Arc::new(started?);
+        self.learn(tool, &server)
+            .await
+            .map_err(|failure| match failure {
+                Failure::Other(why) => Failure::Other(store::without(&secrets, &why)),
+                failure => failure,
+            })?;
+        self.follow(tool.clone(), &server);
+        Ok(server)
+    }
+
+    /// Who a process with this ID stands for: the chat it is for, and
+    /// otherwise nobody, so it can't use PurePoint.
+    fn register(&self, pid: u32, of: Option<&Principal>) -> Option<Registered> {
+        of.map(|of| self.callers.register(pid, of))
+    }
+
+    /// Ask what it offers, and remember that.
+    async fn learn(&self, tool: &OwnTool, server: &Server) -> Result<(), Failure> {
+        let (tools, left_out) = server.tools().await?;
+        if left_out > 0 {
+            tracing::warn!(
+                tool = tool.name,
+                left_out,
+                "some of its tools can't be used"
+            );
+        }
+        let offer = Offer {
+            of: tool.runs.clone(),
+            old: server.old,
+            tools,
+        };
+        if self
+            .store(|store| store.set_offer(&tool.name, offer))
+            .unwrap_or_default()
+        {
+            self.tell();
+        }
+        Ok(())
+    }
+
+    /// Ask again each time it says that they changed.
+    fn follow(&self, tool: OwnTool, server: &Arc<Server>) {
+        let (me, server) = (self.me.clone(), Arc::downgrade(server));
+        tokio::spawn(async move {
+            loop {
+                {
+                    let Some(server) = server.upgrade() else {
+                        return;
+                    };
+                    let changes = server.changes();
+                    drop(server);
+                    if !changes.next().await {
+                        return;
+                    }
+                }
+                // One that says so all the time is asked now and then.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let (Some(me), Some(server)) = (me.upgrade(), server.upgrade()) else {
+                    return;
+                };
+                let _ = me.learn(&tool, &server).await;
+            }
+        });
+    }
+
+    /// End what nobody uses, from now on.
+    fn look_after(&self) {
+        self.looks.get_or_init(|| {
+            let me = self.me.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(LOOK_EVERY).await;
+                    let Some(me) = me.upgrade() else { return };
+                    me.tidy();
+                }
+            });
+        });
+    }
+
+    fn tidy(&self) {
+        lock(&self.waiting).retain(|_, waiting| waiting.since.elapsed() < ANSWER_WITHIN);
+        lock(&self.copies).retain(|_, copy| {
+            // One that starts is in use.
+            let Ok(server) = copy.server.try_lock() else {
+                return true;
+            };
+            let Some(server) = server.as_ref().filter(|it| !it.has_ended()) else {
+                return false;
+            };
+            let limit = if copy.of.is_some() {
+                IDLE_OF_CHAT
+            } else {
+                IDLE
+            };
+            let over = copy
+                .of
+                .as_ref()
+                .is_some_and(|of| self.callers.still(of).is_err());
+            let keep = !over && server.idle() < limit;
+            if !keep {
+                server.stop();
+            }
+            keep
+        });
+    }
+
+    /// End everything, within `limit`.
+    pub async fn shutdown(&self, limit: Duration) {
+        lock(&self.waiting).clear();
+        let copies: Vec<_> = lock(&self.copies).drain().map(|(_, copy)| copy).collect();
+        let ends = copies.into_iter().map(|copy| async move {
+            if let Some(server) = copy.server.lock().await.take() {
+                server.stop();
+                server.ended().await;
+            }
+        });
+        let _ = tokio::time::timeout(limit, futures_util::future::join_all(ends)).await;
+    }
+
+    // For agents.
+
+    /// What `caller` has of them, once it is something else than `after`.
+    /// Its harness `has` those itself.
+    pub(crate) async fn catalog(
+        &self,
+        caller: &Principal,
+        after: Option<&str>,
+        has: &[OwnTool],
+    ) -> Response {
+        let until = Instant::now() + CATALOG_WAIT;
+        let mut changed = self.changed.subscribe();
+        let has: Vec<_> = has.iter().map(OwnTool::sameness).collect();
+        loop {
+            changed.borrow_and_update();
+            let sets = match self.sets(caller) {
+                Ok(sets) => sets,
+                Err(refusal) => return *refusal,
+            };
+            let revision = digest(&json!([sets, has]).to_string());
+            if after != Some(revision.as_str())
+                || !matches!(
+                    tokio::time::timeout_at(until, changed.changed()).await,
+                    Ok(Ok(()))
+                )
+            {
+                return Response::OwnToolCatalog {
+                    revision,
+                    sets,
+                    has,
+                };
+            }
+        }
+    }
+
+    fn sets(&self, caller: &Principal) -> Result<Vec<OwnToolset>, Refusal> {
+        let all = self.store(|store| {
+            let on = store.all().filter(|kept| !kept.tool.off);
+            on.map(|kept| {
+                let offer = store.offer(&kept.tool).map(|offer| offer.tools.clone());
+                (kept.tool.clone(), offer)
+            })
+            .collect::<Vec<_>>()
+        })?;
+        let mut sets = Vec::new();
+        for (tool, offer) in all {
+            let tools = match (&tool.runs, offer) {
+                (Runs::Program { .. }, _) => vec![program::tool(&tool)],
+                (_, Some(tools)) => tools,
+                (_, None) => {
+                    let rests = lock(&self.trouble)
+                        .get(&key(&tool.name))
+                        .is_some_and(|trouble| {
+                            trouble.at.elapsed() < TRY_AGAIN
+                                || matches!(trouble.failure, Failure::SignIn(_))
+                        });
+                    if !rests {
+                        self.look_in_background(&tool.name);
+                    }
+                    continue;
+                }
+            };
+            let has = |it: &Value| may_use(caller, &tool.name, it["name"].as_str().unwrap_or(""));
+            let tools: Vec<_> = tools.into_iter().filter(has).collect();
+            if !tools.is_empty() {
+                sets.push(OwnToolset {
+                    same: tool.sameness(),
+                    entry: tool.name,
+                    bound: tool.bound,
+                    has_guide: tool.guide.is_some(),
+                    tools,
+                });
+            }
+        }
+        Ok(sets)
+    }
+
+    /// Call one for `caller`, telling `report` how far it is.
+    pub async fn call(
+        &self,
+        caller: &Principal,
+        call: OwnToolCall,
+        report: Report<'_>,
+    ) -> Response {
+        let kept = match self.get(&call.entry) {
+            Ok(kept) if may_use(caller, &kept.tool.name, &call.tool) => kept,
+            // What its role leaves out isn't there for it.
+            Ok(_) => return no_such(&call.entry),
+            Err(refusal) => return *refusal,
+        };
+        if kept.tool.off {
+            return refused("TOOL_OFF", format!("`{}` is turned off", kept.tool.name));
+        }
+        let result = match &kept.tool.runs {
+            Runs::Program { .. } => self.run(caller, &kept.tool, &call).await,
+            _ => self.ask(caller, &kept.tool, call, report).await,
+        };
+        match result {
+            Ok(result) => Response::OwnToolResult { result },
+            Err(refusal) => *refusal,
+        }
+    }
+
+    async fn run(
+        &self,
+        caller: &Principal,
+        tool: &OwnTool,
+        call: &OwnToolCall,
+    ) -> Result<Value, Refusal> {
+        let Runs::Program { command, args, .. } = &tool.runs else {
+            return Err(Box::new(no_such(&tool.name)));
+        };
+        if call.tool != RUN {
+            return Err(Box::new(no_such(&format!("{}__{}", tool.name, call.tool))));
+        }
+        let (more, stdin) = match program::asked(&call.arguments) {
+            Ok(asked) => asked,
+            Err(why) => return Ok(clean::failed(&why)),
+        };
+        let secrets = self.store(|store| store.secrets(&tool.name))?;
+        let filled = std::iter::once(command)
+            .chain(args)
+            .map(|text| fill(text, &secrets))
+            .collect::<Result<Vec<_>, _>>();
+        let missing = self.store(|store| store.missing(tool))?;
+        let (Ok(mut words), []) = (filled, missing.as_slice()) else {
+            return Ok(clean::failed(&needs_values(tool, &missing)));
+        };
+        let command = words.remove(0);
+        words.extend(more);
+        let run = program::Run {
+            command,
+            args: words,
+            stdin,
+            env: self.env(tool, &secrets, Some(caller)).await,
+            folder: program::folder(call.folder.as_deref(), &self.home),
+        };
+        // It works for whoever calls it, and may do no more than they may.
+        let register = |pid| self.register(pid, Some(caller));
+        Ok(program::run(run, limit(tool), register).await)
+    }
+
+    /// `text` without the secrets of `tool`, which it was given.
+    fn public(&self, tool: &OwnTool, text: &str) -> String {
+        let secrets = self.store(|store| store.secrets(&tool.name));
+        store::without(&secrets.unwrap_or_default(), text)
+    }
+
+    async fn ask(
+        &self,
+        caller: &Principal,
+        tool: &OwnTool,
+        mut call: OwnToolCall,
+        report: Report<'_>,
+    ) -> Result<Value, Refusal> {
+        let chat = chat_of(caller, &call.chat);
+        let state = call.state.take();
+        let (id, state) = match state.as_deref().map(|it| it.split_at_checked(2)) {
+            Some(Some(("w:", id))) => (Some(id.to_owned()), None),
+            Some(Some(("s:", state))) => (None, Some(state.to_owned())),
+            _ => (None, None),
+        };
+        let mut running = match id {
+            Some(id) => {
+                let waiting = {
+                    let mut all = lock(&self.waiting);
+                    let theirs = all
+                        .get(&id)
+                        .is_some_and(|it| it.chat == chat && key(&it.entry) == key(&tool.name));
+                    theirs.then(|| all.remove(&id)).flatten()
+                };
+                let Some(waiting) = waiting else {
+                    return Ok(clean::failed(
+                        "The call that asked this has ended. Call it again if it is still needed.",
+                    ));
+                };
+                let answer = call.answers.as_mut().and_then(|all| all.remove(QUESTION));
+                let answer = answer.and_then(|it| serde_json::from_value(it).ok());
+                let answer = answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel));
+                let _ = waiting.answer.send(answer);
+                waiting.call
+            }
+            None => {
+                let server = match self.server(tool, Some((&chat, caller))).await {
+                    Ok(server) => server,
+                    Err(failure) => return Ok(clean::failed(&why(tool, &failure))),
+                };
+                if server.calls() >= MOST_CALLS {
+                    return Ok(clean::failed(&format!(
+                        "`{}` has {MOST_CALLS} calls to finish first. Try again in a moment.",
+                        tool.name
+                    )));
+                }
+                let mut params = CallToolRequestParams::new(call.tool.clone())
+                    .with_arguments(std::mem::take(&mut call.arguments));
+                params.input_responses = call.answers.take().filter(|all| !all.is_empty());
+                params.request_state = state;
+                match server.call(params, limit(tool)).await {
+                    Ok(running) => running,
+                    Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
+                }
+            }
+        };
+        loop {
+            let result = match running.next(report).await {
+                Next::Answered(result) => result,
+                Next::Refused(error) => {
+                    let said = self.public(tool, &clean::text(&error.message, 4000));
+                    return Ok(clean::failed(&format!(
+                        "`{}` refused the call: {said}",
+                        tool.name
+                    )));
+                }
+                Next::Asks(Question { asks, answer }) => {
+                    let asks = json!({"method": "elicitation/create", "params": asks});
+                    if !call.can_ask {
+                        let _ = answer.send(ElicitResult::new(ElicitationAction::Decline));
+                        continue;
+                    }
+                    let id = crate::engine_state::new_id("q");
+                    let waiting = Waiting {
+                        call: running,
+                        answer,
+                        entry: tool.name.clone(),
+                        chat,
+                        since: Instant::now(),
+                    };
+                    lock(&self.waiting).insert(id.clone(), waiting);
+                    let asks = BTreeMap::from([(QUESTION, asks)]);
+                    return Ok(question(tool, json!(asks), Some(format!("w:{id}"))));
+                }
+                Next::SignIn => {
+                    let failure = Failure::SignIn(None);
+                    running.server().stop();
+                    let told = clean::failed(&why(tool, &failure));
+                    let at = Instant::now();
+                    lock(&self.trouble).insert(key(&tool.name), Trouble { failure, at });
+                    self.tell();
+                    return Ok(told);
+                }
+                Next::TooSlow => {
+                    return Ok(clean::failed(&format!(
+                        "PurePoint stopped waiting for `{}` after {} s. What you asked for may have been done all the same: check before you ask again.",
+                        tool.name,
+                        limit(tool).as_secs()
+                    )));
+                }
+                Next::Lost => {
+                    let told = self.public(tool, &lost(tool, running.server()));
+                    return Ok(clean::failed(&told));
+                }
+            };
+            return Ok(match result {
+                ServerResult::CallToolResult(result) => clean::result(json!(result)),
+                ServerResult::InputRequiredResult(asked) => {
+                    let state = asked.request_state.as_ref().map(|it| format!("s:{it}"));
+                    // Without questions, it only wants to be called again.
+                    let asks = json!(asked.input_requests.unwrap_or_default());
+                    let known = |asks: &Value| asks["method"] == "elicitation/create";
+                    let all = asks.as_object().filter(|all| all.values().all(known));
+                    match all {
+                        Some(all) if call.can_ask || all.is_empty() => question(tool, asks, state),
+                        Some(_) => clean::failed(&format!(
+                            "`{}` has to ask the person something first, which this chat has no way to do.",
+                            tool.name
+                        )),
+                        None => clean::failed(&format!(
+                            "`{}` asks for something that PurePoint doesn't give to tools.",
+                            tool.name
+                        )),
+                    }
+                }
+                // Without content, it says that it is done.
+                ServerResult::EmptyResult(_) | ServerResult::TaskAckResult(_) => {
+                    json!({"content": []})
+                }
+                _ => clean::failed(&format!(
+                    "`{}` answered with something that isn't a tool's result.",
+                    tool.name
+                )),
+            });
+        }
+    }
+}
+
+/// What a question of an older server is called, beside those of newer ones.
+const QUESTION: &str = "question";
+
+/// What the person is asked, each saying who asks. A server that gave no state
+/// may refuse one, even an empty one.
+fn question(tool: &OwnTool, mut asks: Value, state: Option<String>) -> Value {
+    for asked in asks
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|all| all.values_mut())
+    {
+        let said = asked["params"]["message"].as_str().unwrap_or_default();
+        let said = clean::text(said, 4000);
+        asked["params"]["message"] = format!("{} asks: {said}", tool.name).into();
+    }
+    let mut question = json!({"resultType": "input_required", "inputRequests": asks});
+    if let Some(state) = state {
+        question["requestState"] = state.into();
+    }
+    question
+}
+
+fn limit(tool: &OwnTool) -> Duration {
+    Duration::from_secs(tool.time_limit.unwrap_or(TIME_LIMIT).into())
+}
+
+fn needs_values(tool: &OwnTool, missing: &[String]) -> String {
+    format!(
+        "`{}` can't run: `{}` has no value yet. Ask the person to give it one in PurePoint, under Agents & skills › Tools.",
+        tool.name,
+        missing.join("`, `")
+    )
+}
+
+/// What an agent is told of a server that can't be used, and what helps.
+fn why(tool: &OwnTool, failure: &Failure) -> String {
+    match failure {
+        Failure::SignIn(_) => format!(
+            "The person has to sign in to `{0}` first. Ask them to: in PurePoint under Agents & skills › Tools, or with `pu tool sign-in {0}`.",
+            tool.name
+        ),
+        Failure::Other(why) => format!("`{}` can't be used now: {why}", tool.name),
+    }
+}
+
+fn lost(tool: &OwnTool, server: &Server) -> String {
+    let last = match server.last_words().as_str() {
+        "" => String::new(),
+        last => format!(" The last it said: {last}"),
+    };
+    format!(
+        "`{}` ended before it answered. What you asked for may have been done all the same: check before you ask again.{last}",
+        tool.name
+    )
+}
+
+/// Whether the role of `caller` leaves it this tool.
+fn may_use(caller: &Principal, entry: &str, tool: &str) -> bool {
+    caller.access().has_tool(entry, tool)
+}
+
+/// The chat a call belongs to: an agent's own, whatever it says. What another
+/// computer names is kept apart from the chats here and on others.
+fn chat_of(caller: &Principal, named: &str) -> String {
+    match caller {
+        Principal::Agent(agent) => agent.agent_id.clone(),
+        Principal::Peer(peer) => format!("{}/{named}", peer.member_id()),
+        Principal::Local => named.to_owned(),
+    }
+}
+
+/// `path` with `~` for the home folder.
+fn expand(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with(['/', std::path::MAIN_SEPARATOR]) => home.join(&rest[1..]),
+        _ => home.join(path),
+    }
+}
+
+/// Start `command` with exactly this environment.
+fn spawn(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    folder: &Path,
+    input: AgentStream,
+) -> Result<(AgentChild, Containment), String> {
+    if !folder.is_dir() {
+        return Err(format!("the folder {} doesn't exist", folder.display()));
+    }
+    let home = env
+        .iter()
+        .find(|(name, _)| name == "HOME" || name.eq_ignore_ascii_case("USERPROFILE"))
+        .map(|(_, home)| PathBuf::from(home));
+    let named = match &home {
+        Some(home) if command.starts_with('~') => expand(command, home).display().to_string(),
+        _ => command.to_owned(),
+    };
+    let disclaim = crate::run_responsibility::local_runs_disclaim();
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("`{command}` isn't installed on this computer, or isn't on its path")
+        }
+        _ => format!("`{command}` couldn't be started: {error}"),
+    };
+    let mut process = agent_command(&named, args, env, folder, disclaim).map_err(failed)?;
+    process
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .current_dir(folder)
+        .kill_on_drop(true);
+    spawn_contained(
+        &mut process,
+        [input, AgentStream::Piped, AgentStream::Piped],
+    )
+    .map_err(failed)
+}
+
+#[cfg(test)]
+mod tests;

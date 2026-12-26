@@ -455,6 +455,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::role::Action,
     },
+    /// Your own tools for every agent: MCP servers and programs
+    Tool {
+        #[command(subcommand)]
+        action: commands::tool::Action,
+    },
     /// Manage saved prompt templates
     Prompt {
         #[command(subcommand)]
@@ -1151,9 +1156,9 @@ async fn resolve_machine(
     } else {
         None
     };
-    let mesh = mesh.as_ref().map(|(mesh, roster)| address::MeshView {
+    let mesh = mesh.as_ref().map(|(mesh, policy)| address::MeshView {
         me: &mesh.member_id,
-        roster,
+        roster: &policy.members,
     });
     address::resolve(machine, mesh).map_err(|e| CliError::DaemonError {
         code: e.code.into(),
@@ -1597,6 +1602,7 @@ async fn async_main() {
         } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
         Commands::Role { action } => commands::role::run(&socket, action).await,
+        Commands::Tool { action } => commands::tool::run(&socket, action).await,
         Commands::Audit(command) => commands::audit::run(&socket, command).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
         Commands::Daemon { action } => commands::daemon::run(&socket, custom_socket, action).await,

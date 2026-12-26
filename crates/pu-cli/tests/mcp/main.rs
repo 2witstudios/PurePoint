@@ -4,6 +4,7 @@ mod client;
 #[cfg(unix)]
 mod faults;
 mod given;
+mod own;
 mod protocol;
 mod schema;
 mod tools;

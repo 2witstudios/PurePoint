@@ -36,6 +36,7 @@ pub mod skills;
 pub mod spawn;
 pub mod status;
 pub mod swarm;
+pub mod tool;
 pub mod trigger;
 pub mod wait;
 pub mod watch;

@@ -745,6 +745,14 @@ impl IpcServer {
                 .await,
             );
         }
+        if let Request::OwnToolCall { call } = request {
+            return Answered::Done(
+                Box::pin(streams::handle_tool_call(
+                    reader, pending, writer, engine, principal, call,
+                ))
+                .await,
+            );
+        }
         let is_shutdown = matches!(request, Request::Shutdown);
         let stream_mode = StreamMode::from_request(&request);
         // A browser `open` whose reply cannot be delivered made a tab nobody knows the

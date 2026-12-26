@@ -224,6 +224,20 @@ operations! {
             ConversationSetModel, ConversationSetMode, ConversationSetEffort,
             ConversationSetSetting,
         ];
+        // Using one takes no permission, only a role that doesn't limit an
+        // agent's tools or names this one (C17).
+        Anyone, Tool("tool_list"): [OwnToolCatalog];
+        Anyone, Cli("each is a tool of its own"): [OwnToolCall];
+        Read, Tool("tool_list"): [OwnToolList];
+        Configure, Tool("tool_change"): [
+            OwnToolSave, OwnToolSwitch, OwnToolRemove, OwnToolTry,
+        ];
+        Configure, Cli("bringing tools in from a harness is the person's to choose"): [
+            OwnToolsFind, OwnToolsBringIn,
+        ];
+        Configure, Cli("the person signs in, in their own browser"): [
+            OwnToolSignIn, OwnToolSignedIn, OwnToolSignOut,
+        ];
         Approve, Tool("agent_respond"): [ConversationRespond];
         TerminalInput, App("the apps' terminals"): [SpawnShell, ClaimSize, Resize];
         Delete, Tool("worktree_remove"): [DeleteWorktreeLocal];
@@ -462,6 +476,9 @@ mod tests {
             "Health",
             "EvaluateGate",
             "EvaluateHookGate",
+            // Each answers by the caller's role, tool by tool.
+            "OwnToolCatalog",
+            "OwnToolCall",
         ];
         assert_eq!(names, expected);
     }

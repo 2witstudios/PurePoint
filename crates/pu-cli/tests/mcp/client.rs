@@ -60,6 +60,7 @@ impl Project {
             let tools = ChatTools::new(&socket, env!("CARGO_BIN_EXE_pu").into());
             engine = engine.with_chat_tools(tools);
         }
+        engine = engine.with_own_tools_for(&socket);
         // Receipts, so that a repeated start is one start.
         engine.init_engine_state(&base.join("home")).await.unwrap();
         let server = IpcServer::bind(&socket, engine).unwrap();
@@ -175,19 +176,27 @@ pub struct Mcp {
     received: Arc<Mutex<Received>>,
     next: std::sync::atomic::AtomicU64,
     version: &'static str,
+    /// What the client says it can do.
+    abilities: Value,
     reader: tokio::task::JoinHandle<()>,
 }
 
 impl Mcp {
     /// Start `command` and open the connection as `version` has it.
     pub async fn open(command: Command, version: &'static str) -> Self {
-        let mcp = Self::connect(command, version);
+        Self::able(command, version, json!({})).await
+    }
+
+    /// The same, for a client that can do `abilities`.
+    pub async fn able(command: Command, version: &'static str, abilities: Value) -> Self {
+        let mut mcp = Self::connect(command, version);
+        mcp.abilities = abilities;
         if version != NEWEST {
             let opened = mcp
                 .ask(
                     "initialize",
                     json!({
-                        "protocolVersion": version, "capabilities": {},
+                        "protocolVersion": version, "capabilities": mcp.abilities,
                         "clientInfo": {"name": "test", "version": "1"},
                     }),
                 )
@@ -216,6 +225,8 @@ impl Mcp {
                 assert_eq!(message["jsonrpc"], "2.0", "{line}");
                 let mut into = into.lock().unwrap();
                 match message.get("id") {
+                    // It asks something itself.
+                    Some(_) if message.get("method").is_some() => into.notes.push(message),
                     Some(id) => {
                         let waiting = into.waiting.remove(&id.to_string());
                         let _ = waiting.expect("an answer nobody asked for").send(message);
@@ -232,6 +243,7 @@ impl Mcp {
             received,
             next: 1.into(),
             version,
+            abilities: json!({}),
             reader,
         }
     }
@@ -271,7 +283,7 @@ impl Mcp {
             params["_meta"] = json!({
                 "io.modelcontextprotocol/protocolVersion": NEWEST,
                 "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientCapabilities": self.abilities,
             });
             for (key, value) in meta.as_object().into_iter().flatten() {
                 params["_meta"][key] = value.clone();
@@ -313,7 +325,25 @@ impl Mcp {
         error
     }
 
-    /// The notifications so far.
+    /// Wait for the server to say `method`, `times` in all, and give the last.
+    pub async fn told(&self, method: &str, times: usize) -> Value {
+        let began = std::time::Instant::now();
+        loop {
+            let mut notes = self.notes();
+            notes.retain(|note| note["method"] == method);
+            if notes.len() >= times {
+                return notes.swap_remove(times - 1);
+            }
+            assert!(
+                began.elapsed() < BUDGET,
+                "{method} came {} times",
+                notes.len()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The notifications so far, and what it asked.
     pub fn notes(&self) -> Vec<Value> {
         self.received.lock().unwrap().notes.clone()
     }

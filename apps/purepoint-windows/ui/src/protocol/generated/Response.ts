@@ -24,6 +24,7 @@ import type { EffectiveOp } from './EffectiveOp';
 import type { Envelope } from './Envelope';
 import type { ErrorDetail } from './ErrorDetail';
 import type { Event } from './Event';
+import type { FoundTool } from './FoundTool';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
@@ -36,6 +37,8 @@ import type { MeshJoining } from './MeshJoining';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
+import type { OwnToolInfo } from './OwnToolInfo';
+import type { OwnToolset } from './OwnToolset';
 import type { PeerHint } from './PeerHint';
 import type { PendingMember } from './PendingMember';
 import type { Picture } from './Picture';
@@ -509,6 +512,32 @@ export type Response =
       role?: string;
     }
   | { type: 'role_list'; roles: Array<RoleInfo> }
+  | {
+      type: 'own_tools';
+      /**
+       * Names these contents, for `after`.
+       */
+      revision: string;
+      tools: Array<OwnToolInfo>;
+    }
+  | { type: 'own_tool'; tool: OwnToolInfo }
+  | { type: 'own_tools_found'; found: Array<FoundTool> }
+  | { type: 'own_tool_sign_in_at'; url: string }
+  | {
+      type: 'own_tool_catalog';
+      /**
+       * Names these contents, for `after`.
+       */
+      revision: string;
+      sets: Array<OwnToolset>;
+      /**
+       * What the caller's harness gives it itself, by
+       * [`OwnTool::sameness`]: it needs those only once.
+       */
+      has?: Array<string>;
+    }
+  | { type: 'own_tool_progress'; progress: number; total?: number; message?: string }
+  | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {
       type: 'swarm_def_detail';

@@ -12,8 +12,8 @@ use pu_tools::purepoint::PurePoint;
 use pu_tools::tools::{Caller, Tool};
 
 /// Every chat pays for the list in every turn, except where the agent keeps
-/// tools behind a search, as Claude does. It is about 9,000 tokens.
-const MOST_BYTES: usize = 36 * 1024;
+/// tools behind a search, as Claude does. It is about 10,000 tokens.
+const MOST_BYTES: usize = 39 * 1024;
 
 async fn tools() -> Vec<Tool> {
     let here = Here {
@@ -71,7 +71,11 @@ async fn given_an_operation_with_a_tool_should_have_that_tool() {
         let looks = LOOK.split_whitespace().any(|name| name == tool.name);
         let only_reads = operations::all()
             .filter(|operation| matches!(operation.reach, Reach::Tool(name) if name == tool.name))
-            .all(|operation| operation.needs == Some(Permission::Read));
+            .all(|operation| {
+                operation
+                    .needs
+                    .is_none_or(|needs| needs == Permission::Read)
+            });
         assert_eq!(reads, only_reads || looks, "{}", tool.name);
     }
 }

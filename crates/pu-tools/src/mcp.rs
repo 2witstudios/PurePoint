@@ -12,11 +12,12 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rmcp::model::{
-    CacheScope, CallToolRequestParams, DiscoverResult, Implementation, ListToolsResult, MetaObject,
+    CacheScope, CallToolRequestParams, DiscoverResult, ElicitRequestParams, ElicitResult,
+    ElicitationAction, Implementation, InputRequest, InputRequests, ListToolsResult, MetaObject,
     PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ServerCapabilities,
-    ServerConfig,
+    ServerConfig, SubscriptionFilter,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{NotificationContext, RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt as _};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -24,7 +25,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::Error;
-use crate::tools::{Call, CallToolResponse, CallToolResult, Caller, Progress, Toolbox, Update};
+use crate::tools::{
+    Call, CallToolResponse, CallToolResult, Caller, InputResponses, Progress, Toolbox, Update,
+};
 
 /// The versions served, oldest first. Older ones have no structured results.
 const VERSIONS: &[ProtocolVersion] = &[
@@ -33,7 +36,8 @@ const VERSIONS: &[ProtocolVersion] = &[
     ProtocolVersion::V_2026_07_28,
 ];
 
-/// How long a client may reuse the list of tools: roles will change it.
+/// How long a client may reuse the list of tools without asking to be told of
+/// changes.
 const FRESH_FOR: Duration = Duration::from_secs(60);
 
 /// The most calls in [`LIMIT_WITHIN`]. Ordinary work stays far under it; a
@@ -43,6 +47,8 @@ const LIMIT_WITHIN: Duration = Duration::from_secs(60);
 
 /// How long calls have to finish once the client is gone.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+/// The most times one call may ask the person something.
+const ROUNDS: usize = 20;
 
 fn me() -> Implementation {
     Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint")
@@ -51,11 +57,15 @@ fn me() -> Implementation {
 /// Name this server in a result's metadata. A client on the newest version
 /// may never have asked who it is; older ones learned it when they connected.
 fn sign(meta: &mut Option<MetaObject>, context: &RequestContext<RoleServer>) {
-    let version = context.protocol_version();
-    if version.is_some_and(|version| version >= ProtocolVersion::V_2026_07_28) {
+    if is_newest(context) {
         let key = "io.modelcontextprotocol/serverInfo".to_owned();
         meta.get_or_insert_default().insert(key, json!(me()));
     }
+}
+
+fn is_newest(context: &RequestContext<RoleServer>) -> bool {
+    let version = context.protocol_version();
+    version.is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
 }
 
 /// Serve `tools` to the chat at the other end of `input` and `output`, until
@@ -74,6 +84,7 @@ pub async fn serve(
         instructions,
         client_gone,
         calls: Mutex::default(),
+        listed: watch::channel(None).0,
     };
     let input = Input { input, gone };
     let running = match server.serve((input, output)).await {
@@ -100,6 +111,8 @@ struct Server {
     client_gone: watch::Receiver<bool>,
     /// When the latest calls came.
     calls: Mutex<VecDeque<Instant>>,
+    /// Which count of changes the client's last list is of.
+    listed: watch::Sender<Option<u64>>,
 }
 
 impl Server {
@@ -120,6 +133,39 @@ impl Server {
         admitted
     }
 
+    /// Run `tell` each time the tools are others than the client has listed,
+    /// until it can't be told.
+    fn follow<Tell, Told>(&self, tell: Tell) -> impl Future<Output = ()> + Send + use<Tell, Told>
+    where
+        Tell: Fn() -> Told + Send + Sync + 'static,
+        Told: Future<Output = bool> + Send,
+    {
+        let (changes, mut listed) = (self.tools.changes(), self.listed.subscribe());
+        async move {
+            let Some(mut changes) = changes else {
+                return std::future::pending().await;
+            };
+            let mut told = None;
+            loop {
+                let now = Some(*changes.borrow_and_update());
+                let listed_now = *listed.borrow_and_update();
+                if listed_now.is_some() && now != listed_now && now != told {
+                    if !tell().await {
+                        return;
+                    }
+                    told = now;
+                }
+                let more = tokio::select! {
+                    more = changes.changed() => more,
+                    more = listed.changed() => more,
+                };
+                if more.is_err() {
+                    return std::future::pending().await;
+                }
+            }
+        }
+    }
+
     /// Resolves when the client has been gone for a moment.
     async fn abandoned(&self) {
         let mut gone = self.client_gone.clone();
@@ -136,8 +182,11 @@ impl ServerHandler for Server {
 
     fn get_info(&self) -> ServerConfig {
         let me = me();
-        let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(me);
+        let can = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .build();
+        let config = ServerConfig::new(can).with_server_info(me);
         match self.instructions {
             "" => config,
             text => config.with_instructions(text),
@@ -162,7 +211,16 @@ impl ServerHandler for Server {
         if request.is_some_and(|request| request.cursor.is_some()) {
             return Err(ErrorData::invalid_params("Unknown cursor", None));
         }
-        let mut list = ListToolsResult::with_all_items(self.tools.tools(&self.caller).await);
+        let count = || self.tools.changes().map(|changes| *changes.borrow());
+        let mut before = count();
+        let mut tools = self.tools.tools(&self.caller).await;
+        // The first list is what makes it look, and so changes it.
+        if count() != before {
+            before = count();
+            tools = self.tools.tools(&self.caller).await;
+        }
+        self.listed.send_replace(before);
+        let mut list = ListToolsResult::with_all_items(tools);
         list.ttl_ms = Some(FRESH_FOR.as_millis() as u64);
         list.cache_scope = Some(CacheScope::Private);
         sign(&mut list.meta, &context);
@@ -191,15 +249,21 @@ impl ServerHandler for Server {
             Some(_) => Progress::to(move |update| drop(report.send(update))),
             None => Progress::default(),
         };
-        let call = self.tools.call(Call {
-            name: request.name.into_owned(),
-            arguments: request.arguments.unwrap_or_default(),
-            id: call_id(&context),
-            caller: self.caller.clone(),
-            progress,
-            answers: request.input_responses,
-            state: request.request_state,
-        });
+        let call = self.answer(
+            Call {
+                name: request.name.into_owned(),
+                arguments: request.arguments.unwrap_or_default(),
+                id: call_id(&context),
+                caller: self.caller.clone(),
+                progress,
+                answers: request.input_responses,
+                state: request.request_state,
+                can_ask: context
+                    .client_capabilities()
+                    .is_some_and(|client| client.elicitation.is_some()),
+            },
+            &context,
+        );
         // Once for the whole call: progress must not put the end off.
         let abandoned = self.abandoned();
         tokio::pin!(call, abandoned);
@@ -226,6 +290,103 @@ impl ServerHandler for Server {
                 }
             }
         }
+    }
+
+    /// For clients from before 2026-07-28, which are told unasked.
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        let peer = context.peer;
+        let follow = self.follow(move || {
+            let peer = peer.clone();
+            async move { peer.notify_tool_list_changed().await.is_ok() }
+        });
+        let mut gone = self.client_gone.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = follow => {}
+                _ = gone.wait_for(|gone| *gone) => {}
+            }
+        });
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        let ours = SubscriptionFilter::builder().tools_list_changed().build();
+        Some(requested.intersection(&ours))
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let sink = context.sink().clone();
+        let follow = self.follow(move || {
+            let sink = sink.clone();
+            async move { sink.notify_tool_list_changed().await.is_ok() }
+        });
+        let wanted = context.accepted().tools_list_changed == Some(true);
+        tokio::select! {
+            () = follow, if wanted => {}
+            () = context.cancelled() => {}
+            () = self.abandoned() => {}
+        }
+        Ok(())
+    }
+}
+
+impl Server {
+    /// Run `call`. A client on the newest version asks the person what the
+    /// tool wants to know and calls again; for others that is done here.
+    async fn answer(
+        &self,
+        mut call: Call,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        for _ in 0..ROUNDS {
+            let answer = self.tools.call(call.clone()).await?;
+            let CallToolResponse::InputRequired(asked) = answer else {
+                return Ok(answer);
+            };
+            let asks = asked.input_requests.clone().unwrap_or_default();
+            let can = context.client_capabilities().unwrap_or_default();
+            let can = can.elicitation.as_ref();
+            let can_ask = asks.values().all(|ask| match ask {
+                InputRequest::Elicitation(ask) => match ask.params {
+                    ElicitRequestParams::UrlElicitationParams { .. } => {
+                        can.is_some_and(|can| can.supports_url())
+                    }
+                    _ => can.is_some_and(|can| can.supports_form()),
+                },
+                _ => false,
+            });
+            if can_ask && is_newest(context) {
+                return Ok(asked.into());
+            }
+            call.answers = Some(self.ask(asks, can_ask, context).await);
+            call.state = asked.request_state;
+        }
+        let failed = "it asked the person too many questions for one call";
+        Ok(CallToolResult::error(vec![crate::tools::ContentBlock::text(failed)]).into())
+    }
+
+    /// Put `asks` to the person, one after another. What this client has no
+    /// way to ask is declined.
+    async fn ask(
+        &self,
+        asks: InputRequests,
+        can_ask: bool,
+        context: &RequestContext<RoleServer>,
+    ) -> InputResponses {
+        let mut answers = InputResponses::new();
+        for (name, ask) in asks {
+            let answer = match ask {
+                InputRequest::Elicitation(ask) if can_ask => {
+                    let answer = context.peer.create_elicitation(ask.params).await;
+                    answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel))
+                }
+                _ => ElicitResult::new(ElicitationAction::Decline),
+            };
+            answers.insert(name, json!(answer));
+        }
+        answers
     }
 }
 
@@ -268,7 +429,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for Input<R> {
     }
 }
 
-/// A toolbox of PurePoint's own tools alone.
+/// PurePoint's tools and the person's own.
 pub fn purepoint(source: crate::purepoint::PurePoint) -> Toolbox {
-    Toolbox::new(Arc::new(source), Vec::new()).expect("no other source to clash with")
+    let own = source.own_tools();
+    Toolbox::new(Arc::new(source), Arc::new(own))
 }

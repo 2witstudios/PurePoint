@@ -28,6 +28,7 @@ mod mesh;
 mod mesh_admin;
 mod mesh_devices;
 mod mesh_role;
+mod own_tools;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;
@@ -355,6 +356,8 @@ pub struct Engine {
     /// The machine browser every project's tabs are in (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
     sims: crate::sim::SimManager,
+    /// The person's own tools, and what runs of them.
+    own_tools: Arc<crate::own_tools::OwnTools>,
     /// What gives chats PurePoint's own tools; unset, they get none.
     chat_tools: Option<crate::chat_tools::ChatTools>,
     /// Records what the simulator engines run as this daemon's.
@@ -492,6 +495,8 @@ fn is_long_read(request: &Request) -> bool {
             | Request::MeshProjectSettingsGet
             | Request::SkillsList { .. }
             | Request::SkillRead { .. }
+            | Request::OwnToolList { .. }
+            | Request::OwnToolCatalog { .. }
     )
 }
 
@@ -632,6 +637,14 @@ impl Engine {
         crate::test_isolation::isolate_worktrees();
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         let callers: Arc<crate::callers::Callers> = Arc::default();
+        let login_env = Arc::new(OnceCell::new());
+        let home = pu_core::paths::home_dir().ok();
+        let own_tools = crate::own_tools::OwnTools::new(
+            None,
+            Arc::clone(&callers),
+            Arc::clone(&login_env),
+            home.clone().unwrap_or_default(),
+        );
         Self {
             machine_identity: Default::default(),
             machine_identity_home: Default::default(),
@@ -686,7 +699,7 @@ impl Engine {
             native_sources: Arc::default(),
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
-            home: pu_core::paths::home_dir().ok(),
+            home,
             machine_home_state: None,
             machine_home: OnceCell::new(),
             home_launch_admission: Mutex::new(()),
@@ -697,7 +710,7 @@ impl Engine {
             worktree_activity: Default::default(),
             delivery_locks: Arc::new(Mutex::new(HashMap::new())),
             other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            login_env: Arc::new(OnceCell::new()),
+            login_env,
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             canonical_roots: Default::default(),
             workspace_channels: Arc::new(Mutex::new(HashMap::new())),
@@ -737,6 +750,7 @@ impl Engine {
             action_routes: Arc::default(),
             browsers: Arc::default(),
             sims: Default::default(),
+            own_tools,
             chat_tools: None,
             sim_owner: Default::default(),
             trash_lock: Arc::default(),
@@ -889,6 +903,7 @@ impl Engine {
                 self.kill_all_sessions(pty_grace),
                 // Beside the sessions: a recording may take long to save.
                 self.sims.shutdown(budget),
+                self.own_tools.shutdown(budget),
                 self.shutdown_routes()
             )
         })
@@ -1916,6 +1931,23 @@ impl Engine {
                 .await
             }
             Request::RoleList { project_root } => self.handle_role_list(&project_root).await,
+            request @ (Request::OwnToolList { .. }
+            | Request::OwnToolSave { .. }
+            | Request::OwnToolSwitch { .. }
+            | Request::OwnToolRemove { .. }
+            | Request::OwnToolTry { .. }
+            | Request::OwnToolsFind
+            | Request::OwnToolsBringIn { .. }
+            | Request::OwnToolSignIn { .. }
+            | Request::OwnToolSignedIn { .. }
+            | Request::OwnToolSignOut { .. }
+            | Request::OwnToolCatalog { .. }) => {
+                Box::pin(self.handle_own_tools(principal, request)).await
+            }
+            // Its progress takes a stream: `ipc_server` answers it.
+            Request::OwnToolCall { .. } => {
+                Response::error("INVALID_REQUEST", "a call takes a connection of its own")
+            }
             Request::RoleApprove {
                 project_root,
                 name,

@@ -82,7 +82,7 @@ pub fn refuse_self(target: &KillTarget, caller: Option<&str>) -> Result<(), Erro
 }
 
 /// A reply of the wrong kind, named by its wire type.
-pub(crate) fn unexpected(to: &str, response: &Response) -> Error {
+pub fn unexpected(to: &str, response: &Response) -> Error {
     Error::Other(format!(
         "unexpected reply to {to}: {}",
         reply_type(response)

@@ -65,6 +65,15 @@ impl Ingress {
             .as_ref()
             .map(operation_name)
             .unwrap_or_else(|| "-".into());
+        let outcome = outcome(exchange.response.as_deref());
+        if outcome == "ok"
+            && exchange
+                .request
+                .as_ref()
+                .is_some_and(crate::audit::is_followed)
+        {
+            return;
+        }
         // Resolved as authorization resolves it (canonical root, an agent's
         // project for an empty root), before the request ran: code review #2.
         let project = exchange.project.clone().unwrap_or_else(|| "-".into());
@@ -79,7 +88,7 @@ impl Ingress {
                 .filter(|id| valid_agent_id(id))
                 .unwrap_or("-"),
             policy: self.engine.mesh_policy().map(|policy| policy.rank()),
-            outcome: &outcome(exchange.response.as_deref()),
+            outcome: &outcome,
             ms,
             // A shell outside any project names where it starts (Rev 2.8
             // ruling 2).

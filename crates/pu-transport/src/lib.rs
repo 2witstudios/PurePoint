@@ -25,6 +25,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub mod budget;
 pub mod mux;
+pub mod sign_in;
 
 #[cfg(unix)]
 mod unix;

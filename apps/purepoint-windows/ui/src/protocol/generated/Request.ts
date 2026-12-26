@@ -17,10 +17,13 @@ import type { KillTarget } from './KillTarget';
 import type { MemberKind } from './MemberKind';
 import type { Mention } from './Mention';
 import type { MessageDraft } from './MessageDraft';
+import type { OwnTool } from './OwnTool';
+import type { OwnToolCall } from './OwnToolCall';
 import type { ProjectSettings } from './ProjectSettings';
 import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
+import type { Secret } from './Secret';
 import type { SimOp } from './SimOp';
 import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
@@ -501,6 +504,18 @@ export type Request =
     }
   | { type: 'role_list'; project_root: string }
   | { type: 'role_approve'; project_root: string; name: string; digest: string }
+  | { type: 'own_tool_list'; after?: string }
+  | { type: 'own_tool_save'; tool: OwnTool; secrets: { [key in string]: Secret }; change?: string }
+  | { type: 'own_tool_switch'; name: string; on: boolean }
+  | { type: 'own_tool_remove'; name: string }
+  | { type: 'own_tool_try'; name: string }
+  | { type: 'own_tools_find' }
+  | { type: 'own_tools_bring_in'; names: Array<string> }
+  | { type: 'own_tool_sign_in'; name: string; return_to: string }
+  | { type: 'own_tool_signed_in'; name: string; address: Secret }
+  | { type: 'own_tool_sign_out'; name: string }
+  | { type: 'own_tool_catalog'; after?: string }
+  | { type: 'own_tool_call'; call: OwnToolCall }
   | { type: 'delete_agent_def'; project_root: string; name: string; scope: string }
   | { type: 'list_swarm_defs'; project_root: string }
   | { type: 'get_swarm_def'; project_root: string; name: string }

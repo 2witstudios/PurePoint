@@ -266,13 +266,14 @@ async fn given_a_tool_that_asks_git_should_answer_without_another_message() {
     assert!(began.elapsed() < Duration::from_secs(30));
 }
 
-/// P10: it offers no questions or tasks, and P13: no notices.
+/// P10: it offers no tasks, and P13: of notices only that its tools changed.
 #[tokio::test]
 async fn p10_p13_given_its_abilities_should_name_tools_alone() {
     let project = Project::new().await;
     let mcp = project.mcp(NEWEST).await;
     let found = mcp.ask("server/discover", json!({})).await;
-    assert_eq!(found["result"]["capabilities"], json!({"tools": {}}));
+    let expected = json!({"tools": {"listChanged": true}});
+    assert_eq!(found["result"]["capabilities"], expected);
 }
 
 /// P11: an unknown tool or method, a missing version and a made-up page are

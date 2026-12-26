@@ -1,0 +1,335 @@
+//! A program of the person's as a tool (TOOL-3): run once for each call, in
+//! the folder the agent works in, for as long as somebody waits for it.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine as _;
+use pu_core::protocol::OwnTool;
+use pu_core::protocol::own_tools::RUN;
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+
+use super::clean;
+use crate::callers::Registered;
+use crate::chat::{AgentStream, terminate};
+
+/// The most bytes a program may print that are passed on: one picture.
+const MOST: usize = 4 * 1024 * 1024;
+const MOST_ARGS: usize = 1000;
+
+/// The one tool of the program `tool`.
+pub(super) fn tool(tool: &OwnTool) -> Value {
+    let guide = tool.guide.as_deref().and_then(about);
+    let about = guide.unwrap_or_else(|| format!("Run the program `{}`.", tool.name));
+    json!({
+        "name": RUN,
+        "description": format!(
+            "{about}\n\nGives what it prints, and its exit code when it fails. A picture it prints is shown."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "args": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Its arguments, one in each string. No shell reads them, so nothing needs quoting and `*` or `|` mean nothing.",
+                },
+                "stdin": {"type": "string", "description": "What it reads from its standard input."},
+            },
+            "additionalProperties": false,
+        },
+    })
+}
+
+/// What a guide says it is about: its `description` field, or else its first
+/// paragraph.
+pub(super) fn about(guide: &str) -> Option<String> {
+    let guide = guide.trim_start();
+    let (fields, body) = match guide.strip_prefix("---\n").map(|it| it.split_once("\n---")) {
+        Some(Some((fields, body))) => (Some(fields), body),
+        _ => (None, guide),
+    };
+    let field = fields
+        .and_then(|fields| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(fields).ok())
+        .and_then(|fields| fields.get("description")?.as_str().map(str::to_owned));
+    let paragraph = || {
+        let mut lines = body
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| line.is_empty() || line.starts_with(['#', '-']));
+        let first: Vec<_> = lines.by_ref().take_while(|line| !line.is_empty()).collect();
+        first.join(" ")
+    };
+    let about = clean::line(&field.unwrap_or_else(paragraph), 1000);
+    (!about.is_empty()).then_some(about)
+}
+
+/// One run.
+pub(super) struct Run {
+    pub command: String,
+    pub args: Vec<String>,
+    pub stdin: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub folder: PathBuf,
+}
+
+/// What a call asks for, or what is wrong with it.
+pub(super) fn asked(
+    arguments: &Map<String, Value>,
+) -> Result<(Vec<String>, Option<String>), String> {
+    if let Some(other) = arguments
+        .keys()
+        .find(|key| !matches!(key.as_str(), "args" | "stdin"))
+    {
+        return Err(format!(
+            "there is no `{other}`: it takes `args` and `stdin`"
+        ));
+    }
+    let args = match arguments.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(args) => serde_json::from_value::<Vec<String>>(args.clone())
+            .map_err(|_| "`args` is a list of strings".to_owned())?,
+    };
+    if args.len() > MOST_ARGS || args.iter().any(|arg| arg.contains('\0')) {
+        return Err(format!(
+            "`args` has more than {MOST_ARGS} of them, or one that no program can be given"
+        ));
+    }
+    let stdin = match arguments.get("stdin") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(stdin)) => Some(stdin.clone()),
+        Some(_) => return Err("`stdin` is a string".into()),
+    };
+    Ok((args, stdin))
+}
+
+/// Run it, and give what it printed as a tool's result. It ends when this is
+/// dropped.
+pub(super) async fn run(
+    run: Run,
+    limit: Duration,
+    register: impl FnOnce(u32) -> Option<Registered>,
+) -> Value {
+    let input = match run.stdin {
+        Some(_) => AgentStream::Piped,
+        None => AgentStream::Null,
+    };
+    let started = super::spawn(&run.command, &run.args, &run.env, &run.folder, input);
+    let (mut child, containment) = match started {
+        Ok(started) => started,
+        Err(why) => return clean::failed(&why),
+    };
+    let pid = child.id().unwrap_or(0);
+    let registered = register(pid);
+    let (stdin, output, errors) = (
+        child.stdin.take(),
+        child.stdout.take().expect("piped"),
+        child.stderr.take().expect("piped"),
+    );
+    let (ask_to_end, end) = tokio::sync::oneshot::channel::<()>();
+    let (ended, exit) = tokio::sync::oneshot::channel();
+    // Its own task, so that it is ended and waited for however this stops.
+    tokio::spawn(async move {
+        tokio::select! {
+            status = child.wait() => {
+                let _ = ended.send(status);
+            }
+            _ = end => {}
+        }
+        terminate(&mut child, pid).await;
+        crate::chat::kill_group(pid);
+        drop((containment, registered));
+    });
+    let text = run.stdin.unwrap_or_default();
+    let feed = async {
+        if let Some(mut stdin) = stdin {
+            // One that doesn't read it all is no failure.
+            let _ = stdin.write_all(text.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    };
+    let work = async {
+        let printed = async { tokio::join!(all(output), all(errors), feed) };
+        tokio::pin!(printed);
+        let mut exit = std::pin::pin!(exit);
+        tokio::select! {
+            (output, errors, ()) = &mut printed => (output, errors, exit.await),
+            status = &mut exit => {
+                // Something it left running may hold its output open.
+                let rest = tokio::time::timeout(Duration::from_millis(500), printed).await;
+                let (output, errors, ()) = rest.unwrap_or_default();
+                (output, errors, status)
+            }
+        }
+    };
+    let done = tokio::time::timeout(limit, work).await;
+    drop(ask_to_end);
+    match done {
+        Err(_) => clean::failed(&format!(
+            "It was stopped: it took longer than {} s.",
+            limit.as_secs()
+        )),
+        Ok((output, errors, status)) => match status {
+            Ok(Ok(status)) => said(&output, &errors, status.code()),
+            _ => said(&output, &errors, None),
+        },
+    }
+}
+
+/// What came out of a stream, and how much more there was.
+#[derive(Debug, Default)]
+struct Printed {
+    bytes: Vec<u8>,
+    more: usize,
+}
+
+async fn all(mut from: impl AsyncRead + Unpin) -> Printed {
+    let mut printed = Printed::default();
+    let mut some = vec![0; 64 * 1024];
+    while let Ok(read @ 1..) = from.read(&mut some).await {
+        let room = (MOST - printed.bytes.len()).min(read);
+        printed.bytes.extend_from_slice(&some[..room]);
+        printed.more += read - room;
+    }
+    printed
+}
+
+fn said(output: &Printed, errors: &Printed, code: Option<i32>) -> Value {
+    let mut content = Vec::new();
+    match picture(&output.bytes) {
+        Some(_) if output.more > 0 => {
+            content.push(text(
+                "It printed a picture that is too large to show.".into(),
+            ));
+        }
+        Some(kind) => content.push(json!({
+            "type": "image",
+            "mimeType": kind,
+            "data": base64::engine::general_purpose::STANDARD.encode(&output.bytes),
+        })),
+        None => content.extend(readable(output, "")),
+    }
+    content.extend(readable(errors, "It printed as errors:\n"));
+    let failed = code != Some(0);
+    match code {
+        Some(0) if content.is_empty() => content.push(text("It printed nothing.".into())),
+        Some(0) => {}
+        Some(code) => content.push(text(format!("It failed with exit code {code}."))),
+        None => content.push(text("It was ended by a signal.".into())),
+    }
+    json!({"content": content, "isError": failed})
+}
+
+fn text(said: String) -> Value {
+    json!({"type": "text", "text": said})
+}
+
+fn readable(printed: &Printed, before: &str) -> Option<Value> {
+    if printed.bytes.is_empty() {
+        return None;
+    }
+    if printed.bytes.contains(&0) {
+        let size = printed.bytes.len() + printed.more;
+        return Some(text(format!("{before}[{size} bytes that are not text]")));
+    }
+    let mut said = clean::text(
+        &String::from_utf8_lossy(&printed.bytes),
+        clean::LONGEST_TEXT,
+    );
+    if printed.more > 0 {
+        said.push_str(&format!("\n[and {} bytes after that]", printed.more));
+    }
+    (!said.trim().is_empty()).then(|| text(format!("{before}{said}")))
+}
+
+/// The type of the picture that `bytes` are, by how they begin.
+fn picture(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The folder a program runs in: the caller's, if it is one here.
+pub(super) fn folder(named: Option<&str>, home: &Path) -> PathBuf {
+    let named = named
+        .map(Path::new)
+        .filter(|it| it.is_absolute() && it.is_dir());
+    named.unwrap_or(home).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_guide_should_say_what_it_is_about() {
+        let skill = "---\nname: x\ndescription: \"Sends mail: fast\"\n---\n# X\n\nMore.";
+        assert_eq!(about(skill).unwrap(), "Sends mail: fast");
+        assert_eq!(
+            about("# Title\n\nFirst line\nof it.\n\nMore").unwrap(),
+            "First line of it."
+        );
+        assert_eq!(about("# Title\n"), None);
+    }
+
+    #[test]
+    fn given_arguments_should_say_what_is_wrong() {
+        let asked = |it: Value| asked(it.as_object().unwrap());
+        assert_eq!(
+            asked(json!({"args": ["a b"], "stdin": "x"})),
+            Ok((vec!["a b".into()], Some("x".into())))
+        );
+        assert_eq!(asked(json!({})), Ok((vec![], None)));
+        for bad in [
+            json!({"args": "a"}),
+            json!({"args": [1]}),
+            json!({"arg": []}),
+            json!({"stdin": 1}),
+            json!({"args": ["\0"]}),
+        ] {
+            assert!(asked(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn given_what_was_printed_should_show_it_as_it_is() {
+        let printed = |bytes: &[u8]| Printed {
+            bytes: bytes.to_vec(),
+            more: 0,
+        };
+        let none = Printed::default();
+        let shown = said(&printed(b"\x89PNG\r\n\x1a\nxx"), &none, Some(0));
+        assert_eq!(shown["content"][0]["mimeType"], "image/png");
+        assert_eq!(shown["isError"], false);
+        let failed = said(&printed(b"out"), &printed(b"bad"), Some(3));
+        assert_eq!(failed["isError"], true);
+        assert_eq!(failed["content"][0]["text"], "out");
+        assert_eq!(failed["content"][1]["text"], "It printed as errors:\nbad");
+        assert_eq!(failed["content"][2]["text"], "It failed with exit code 3.");
+        let binary = said(&printed(b"a\0b"), &none, Some(0));
+        assert_eq!(binary["content"][0]["text"], "[3 bytes that are not text]");
+        assert_eq!(
+            said(&none, &none, Some(0))["content"][0]["text"],
+            "It printed nothing."
+        );
+    }
+}

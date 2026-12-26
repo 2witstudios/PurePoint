@@ -168,7 +168,15 @@ impl AgentsAudit {
         let Some(writer) = self.writer.get() else {
             return;
         };
-        let Asked { op, reads, target } = &entry.asked;
+        let Asked {
+            op,
+            reads,
+            quiet,
+            target,
+        } = &entry.asked;
+        if *quiet && matches!(outcome, "ok" | "unanswered") {
+            return;
+        }
         let mut runs = self.runs();
         let window = match runs.get_mut(&entry.run) {
             Some(window) if window.opened.elapsed() < WINDOW => window,
@@ -320,6 +328,8 @@ pub(crate) struct Asked {
     op: String,
     /// It changes nothing, so the same one is written once a minute.
     reads: bool,
+    /// See [`is_followed`]: only a refusal is written.
+    quiet: bool,
     /// ` project=… agent=…`, and what else it names.
     target: String,
 }
@@ -343,6 +353,7 @@ impl Asked {
         Self {
             op: crate::principal::operation_name(request),
             reads: crate::principal::only_reads(request),
+            quiet: is_followed(request),
             target,
         }
     }
@@ -352,9 +363,19 @@ impl Asked {
         Self {
             op: "-".into(),
             reads: false,
+            quiet: false,
             target: String::new(),
         }
     }
+}
+
+/// Whether `request` waits for what is new: chats and apps ask it again and
+/// again, and nobody told them to.
+pub(crate) fn is_followed(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::OwnToolCatalog { .. } | Request::OwnToolList { after: Some(_) }
+    )
 }
 
 /// Which kind of frame `request` is, inside a stream.
@@ -365,6 +386,7 @@ pub(crate) fn kind_of(request: &Request) -> String {
 
 /// What a request works on that is no agent, or what it does there.
 fn named(request: &Request) -> Option<String> {
+    use pu_core::protocol::own_tools::SEPARATOR;
     use pu_core::protocol::{KillTarget, SuspendTarget};
     fn action(op: &impl serde::Serialize) -> Option<String> {
         let op = serde_json::to_value(op).ok()?;
@@ -387,6 +409,16 @@ fn named(request: &Request) -> Option<String> {
         },
         Request::DeleteWorktree { worktree_id, .. }
         | Request::DeleteWorktreeLocal { worktree_id, .. } => Some(worktree_id.as_str()),
+        Request::OwnToolCall { call } => {
+            return Some(format!("{}{SEPARATOR}{}", call.entry, call.tool));
+        }
+        Request::OwnToolSave { tool, .. } => Some(tool.name.as_str()),
+        Request::OwnToolSwitch { name, .. }
+        | Request::OwnToolRemove { name }
+        | Request::OwnToolTry { name }
+        | Request::OwnToolSignIn { name, .. }
+        | Request::OwnToolSignedIn { name, .. }
+        | Request::OwnToolSignOut { name } => Some(name.as_str()),
         _ => None,
     };
     name.map(str::to_owned)

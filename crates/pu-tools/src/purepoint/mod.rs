@@ -9,6 +9,7 @@ mod automate;
 mod browser;
 mod chat;
 mod list;
+mod own;
 mod place;
 mod places;
 mod read;
@@ -19,7 +20,7 @@ mod wait;
 mod workspace;
 mod worktree;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -36,6 +37,7 @@ use tokio::time::Instant;
 use crate::locate::{Search, Wanted, locate};
 use crate::machines::{Reach, registered_projects};
 use crate::ops::agent;
+use crate::own::OwnTools;
 use crate::tools::{
     Answer, Call, CallToolResponse, CallToolResult, Caller, ContentBlock, JsonObject, Progress,
     Source, Tool, unknown_tool,
@@ -70,11 +72,13 @@ struct Shared {
     cursors: read::Cursors,
     outlines: place::Outlines,
     checkouts: place::Checkouts,
+    own: OwnTools,
 }
 
 impl PurePoint {
     pub fn new(socket: PathBuf, here: Here, start_daemon: StartDaemon) -> Self {
         Self(Arc::new(Shared {
+            own: OwnTools::new(socket.clone(), &here.cwd),
             socket,
             here,
             start_daemon,
@@ -84,13 +88,14 @@ impl PurePoint {
             checkouts: Default::default(),
         }))
     }
+
+    /// The person's own tools, which `tool_list` tells of.
+    pub fn own_tools(&self) -> OwnTools {
+        self.0.own.clone()
+    }
 }
 
 impl Source for PurePoint {
-    fn name(&self) -> &str {
-        "purepoint"
-    }
-
     fn tools<'a>(&'a self, caller: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
         let its = TOOLS.iter().filter(|(needs, _)| caller.may(*needs));
         let its = its.map(|(_, tool)| tool.clone()).collect();
@@ -170,6 +175,8 @@ impl Source for PurePoint {
                 "sim_set" => session.run(call.arguments, sim::set).await,
                 "sim_logs" => session.run(call.arguments, sim::logs).await,
                 "sim_wait" => session.run(call.arguments, sim::wait).await,
+                "tool_list" => session.run(call.arguments, own::list).await,
+                "tool_change" => session.run(call.arguments, own::change).await,
                 unknown => return Err(unknown_tool(unknown)),
             };
             Ok(answer.into())
@@ -185,6 +192,7 @@ pub const INSTRUCTIONS: &str = "PurePoint runs coding agents side by side, each 
 - agent_wait returns what the agent said last. Use agent_read for the rest.
 - worktree_diff shows what an agent changed. machine_list and definition_list show where and from what you can start agents.
 - browser_* and sim_* are a real browser and phone for checking your work. page_show puts a page in front of the person.
+- A tool named `<name>__<tool>` is the person's own, added for every agent. tool_list says what each is.
 - An ID like `studio:ag-1a2b3c4d` is on another of the person's machines. Pass IDs exactly as you got them.";
 
 /// Each with the permission it takes. Only those that take `Read` work in a
@@ -522,6 +530,20 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "Wait until some text is on the simulator's screen or gone from it, or until a simulator that is starting is on.",
             reads(),
         ),
+        tool::<own::List>(
+            Permission::Read,
+            "tool_list",
+            "List the person's tools",
+            "List the tools the person has added to PurePoint for every agent, on all their machines: what each is, whether it works, and what its tools are called here (`<name>__<tool>`). With `name`, one in full with its guide.",
+            reads(),
+        ),
+        tool::<own::Change>(
+            Permission::Configure,
+            "tool_change",
+            "Change the person's tools",
+            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint.",
+            acts().destructive(true).idempotent(false).open_world(true),
+        ),
     ]
 });
 
@@ -602,11 +624,11 @@ fn schema<T: JsonSchema + 'static>() -> JsonObject {
 
 /// Why a call failed, for the caller to correct.
 #[derive(Debug, Clone)]
-struct Failure {
+pub(crate) struct Failure {
     code: String,
-    message: String,
+    pub(crate) message: String,
     /// What to do about it.
-    next: String,
+    pub(crate) next: String,
     more: Map<String, Value>,
 }
 
@@ -625,7 +647,7 @@ impl Failure {
         self
     }
 
-    fn result(&self) -> CallToolResult {
+    pub(crate) fn result(&self) -> CallToolResult {
         let mut value = json!({"error": self.json()});
         clean(&mut value);
         CallToolResult::structured_error(value)
@@ -764,6 +786,13 @@ fn next(code: &str) -> &'static str {
         "NO_APP" => {
             "The person's PurePoint app isn't open here, so nothing can be shown. Tell them instead."
         }
+        "TOOL_NOT_FOUND" | "TOOL_EXISTS" => "tool_list shows the tools there are.",
+        "SEVERAL_MACHINES" => "Call again with `machine` set to one of these.",
+        "TOOL_OFF" => "The person turned it off. Ask them before you turn it on with tool_change.",
+        "TOOL_INVALID" => "Correct what the message says and call again.",
+        "SECRET_KEPT" => {
+            "Ask the person to make this change, in PurePoint under Agents & skills › Tools."
+        }
         "FILE_NOT_CHANGED" => "worktree_diff without `file` lists the changed files.",
         "WORKTREE_MISSING" => {
             "The worktree's folder is gone. worktree_remove takes it off the list."
@@ -868,19 +897,8 @@ impl Session {
         let Some(agent) = self.agent() else {
             return Ok(());
         };
-        let daemon = Route::here(&self.shared.socket).daemon();
-        let chat = match read::snapshot(&daemon, agent, 1).await {
-            Ok(chat) => chat,
-            // Another daemon's agent, as when PurePoint's own tests run in one.
-            Err(Error::DaemonError { code, .. }) if code == "AGENT_NOT_FOUND" => None,
-            Err(error) => return Err(error.into()),
-        };
-        match chat.is_some_and(|chat| is_sandboxed(&chat.session)) {
-            true => Err(Failure::new(
-                "SANDBOXED",
-                "this chat's sandbox keeps it from everything but listing and reading with these tools",
-                "Run the same thing with the `pu` command in your shell and ask for it to be approved, or ask the person to set this chat's sandbox to full access.",
-            )),
+        match is_sandboxed_chat(&self.shared.socket, agent).await? {
+            true => Err(sandboxed()),
             false => Ok(()),
         }
     }
@@ -1039,8 +1057,27 @@ impl Session {
     }
 }
 
-fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the chat of `agent` is kept from everything but looking.
+pub(crate) async fn is_sandboxed_chat(socket: &Path, agent: &str) -> Result<bool, Error> {
+    let daemon = Route::here(socket).daemon();
+    match read::snapshot(&daemon, agent, 1).await {
+        Ok(chat) => Ok(chat.is_some_and(|chat| is_sandboxed(&chat.session))),
+        // Another daemon's agent, as when PurePoint's own tests run in one.
+        Err(Error::DaemonError { code, .. }) if code == "AGENT_NOT_FOUND" => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn sandboxed() -> Failure {
+    Failure::new(
+        "SANDBOXED",
+        "this chat's sandbox keeps it from everything but listing and reading with these tools",
+        "Run the same thing with the `pu` command in your shell and ask for it to be approved, or ask the person to set this chat's sandbox to full access.",
+    )
 }
 
 /// Only Codex has a sandbox to report. One it doesn't name counts as one.

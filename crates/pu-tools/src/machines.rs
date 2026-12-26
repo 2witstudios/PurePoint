@@ -117,6 +117,8 @@ pub struct Covered {
     pub machines: Vec<Machine>,
     /// This machine's mesh, unless the command is for another machine alone.
     pub mesh: Option<MeshSummary>,
+    /// The member ID of the mesh's hub, when `mesh` is known.
+    pub hub: Option<String>,
 }
 
 impl Covered {
@@ -147,6 +149,7 @@ pub async fn covered(socket: &Path, reach: &Reach) -> Result<Covered, Error> {
                 daemon: route.daemon(),
             }],
             mesh: None,
+            hub: None,
         });
     }
     let mut all = everywhere(socket).await?;
@@ -163,7 +166,7 @@ pub async fn everywhere(socket: &Path) -> Result<Covered, Error> {
     } else {
         None
     };
-    let Some((mesh, roster)) = mesh else {
+    let Some((mesh, policy)) = mesh else {
         return Ok(Covered {
             machines: vec![Machine {
                 member_id: None,
@@ -172,10 +175,12 @@ pub async fn everywhere(socket: &Path) -> Result<Covered, Error> {
                 daemon: Daemon::new(socket, None),
             }],
             mesh: None,
+            hub: None,
         });
     };
     let me = Machine {
-        name: roster
+        name: policy
+            .members
             .iter()
             .find(|entry| entry.id == mesh.member_id)
             .map_or(LOCAL.into(), |entry| entry.name.clone()),
@@ -183,7 +188,8 @@ pub async fn everywhere(socket: &Path) -> Result<Covered, Error> {
         local: true,
         daemon: Daemon::new(socket, None),
     };
-    let others = roster
+    let others = policy
+        .members
         .into_iter()
         .filter(|entry| entry.kind == MemberKind::Computer && entry.id != mesh.member_id)
         .map(|entry| Machine {
@@ -195,6 +201,7 @@ pub async fn everywhere(socket: &Path) -> Result<Covered, Error> {
     Ok(Covered {
         machines: std::iter::once(me).chain(others).collect(),
         mesh: Some(mesh),
+        hub: policy.hub,
     })
 }
 

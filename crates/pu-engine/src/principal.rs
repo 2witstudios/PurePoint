@@ -450,7 +450,7 @@ pub(crate) fn only_reads(request: &Request) -> bool {
     match request {
         Request::Browser { op, .. } => matches!(op, BrowserOp::List | BrowserOp::Snapshot { .. }),
         Request::Sim { op, .. } => matches!(op, SimOp::List | SimOp::Snapshot { .. }),
-        Request::Health | Request::WhoAmI => true,
+        Request::Health | Request::WhoAmI | Request::OwnToolCatalog { .. } => true,
         _ => operations::operation(request).needs == Some(Permission::Read),
     }
 }
@@ -699,6 +699,20 @@ request_classes! {
         ListTriggerPresets,
         GetTriggerPreset,
         CommitChecksGet,
+        // The person's own tools (TOOL-2). Each comes with `spawn`, which
+        // runs whatever an agent is told to.
+        OwnToolList,
+        OwnToolSave,
+        OwnToolSwitch,
+        OwnToolRemove,
+        OwnToolTry,
+        OwnToolsFind,
+        OwnToolsBringIn,
+        OwnToolSignIn,
+        OwnToolSignedIn,
+        OwnToolSignOut,
+        OwnToolCatalog,
+        OwnToolCall,
         // Agent skills: listing and reading come with `spawn`; a change is
         // judged by where the skills are ([`Need`]), never by its own name.
         SkillsList,

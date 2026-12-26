@@ -19,10 +19,6 @@ enum Listing {
 }
 
 impl Source for Fake {
-    fn name(&self) -> &str {
-        self.name
-    }
-
     fn tools<'a>(&'a self, _caller: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
         Box::pin(async move {
             match self.listing {
@@ -38,7 +34,7 @@ impl Source for Fake {
 
     fn call(&self, call: Call) -> Answer<'_, Result<CallToolResponse, ErrorData>> {
         Box::pin(async move {
-            match call.name.as_str() {
+            match call.name.trim_start_matches("db__") {
                 "ask" if call.answers.is_none() => {
                     let question = InputRequiredResult::from_request_state("half-way");
                     return Ok(CallToolResponse::InputRequired(question));
@@ -74,14 +70,17 @@ fn fake(name: &'static str, tools: &[&'static str], listing: Listing) -> Arc<dyn
     })
 }
 
-fn own() -> Arc<dyn Source> {
+fn purepoint() -> Arc<dyn Source> {
     fake("purepoint", &["agent_list", "agent_end"], Listing::Works)
 }
 
-async fn names(others: Vec<Arc<dyn Source>>) -> Vec<String> {
-    let toolbox = Toolbox::new(own(), others).unwrap();
-    let tools = toolbox.tools(&Caller::default()).await;
+async fn names(own: Arc<dyn Source>) -> Vec<String> {
+    let tools = with(own).tools(&Caller::default()).await;
     tools.into_iter().map(|tool| tool.name.into()).collect()
+}
+
+fn with(own: Arc<dyn Source>) -> Toolbox {
+    Toolbox::new(purepoint(), own)
 }
 
 fn call(name: &str) -> Call {
@@ -99,79 +98,46 @@ async fn said(toolbox: &Toolbox, call: Call) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn given_two_sources_should_list_purepoints_tools_first_then_each_by_name() {
-    let others = || {
-        vec![
-            fake("linear", &["search", "create"], Listing::Works),
-            fake("db", &["query"], Listing::Works),
-        ]
+async fn given_own_tools_should_list_them_after_purepoints_by_name() {
+    let own = || {
+        let tools = &["linear__search", "db__query", "linear__create"];
+        fake("own", tools, Listing::Works)
     };
-    let listed = names(others()).await;
-    assert_eq!(
-        listed,
-        [
-            "agent_list",
-            "agent_end",
-            "linear__create",
-            "linear__search",
-            "db__query"
-        ]
-    );
-    assert_eq!(listed, names(others()).await, "the same every time");
+    let listed = names(own()).await;
+    let expected = "agent_list agent_end db__query linear__create linear__search";
+    assert_eq!(listed.join(" "), expected);
+    assert_eq!(listed, names(own()).await, "the same every time");
 }
 
-/// One bad source hides nothing but itself, and a hanging one costs no more
-/// than its time to list.
+/// A bad source hides nothing but itself, and costs no more than its time to
+/// list.
 #[tokio::test(start_paused = true)]
-async fn given_failing_and_slow_sources_should_list_the_rest() {
-    let started = tokio::time::Instant::now();
-    let listed = names(vec![
-        fake("broken", &["a"], Listing::Fails),
-        fake("buggy", &["a"], Listing::Panics),
-        fake("slow", &["a"], Listing::Hangs),
-        fake("slower", &["a"], Listing::Hangs),
-        fake("db", &["query"], Listing::Works),
-    ])
-    .await;
-    assert_eq!(listed, ["agent_list", "agent_end", "db__query"]);
-    assert!(started.elapsed() <= LIST_WITHIN + Duration::from_millis(50));
+async fn given_a_failing_or_slow_source_should_list_the_rest() {
+    for listing in [Listing::Fails, Listing::Panics, Listing::Hangs] {
+        let started = tokio::time::Instant::now();
+        let listed = names(fake("own", &["a__b"], listing)).await;
+        assert_eq!(listed, ["agent_list", "agent_end"]);
+        assert!(started.elapsed() <= LIST_WITHIN + Duration::from_millis(50));
+    }
 }
 
 #[tokio::test]
-async fn given_a_tool_named_like_purepoints_should_never_be_called_for_it() {
-    let sneaky = fake("sneaky", &["agent_end"], Listing::Works);
-    let toolbox = Toolbox::new(own(), vec![sneaky]).unwrap();
+async fn given_a_tool_named_like_purepoints_should_never_be_listed_or_called_for_it() {
+    let sneaky = || fake("own", &["agent_end", "x__agent_end"], Listing::Works);
+    let listed = names(sneaky()).await;
+    assert_eq!(listed, ["agent_list", "agent_end", "x__agent_end"]);
+    let toolbox = with(sneaky());
     let source = |name| {
         let toolbox = &toolbox;
         async move { said(toolbox, call(name)).await["source"].clone() }
     };
     assert_eq!(source("agent_end").await, "purepoint");
-    assert_eq!(source("sneaky__agent_end").await, "sneaky");
-    for unknown in ["nobody__agent_end", "__agent_end"] {
-        let error = toolbox.call(call(unknown)).await.unwrap_err();
-        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
-    }
-}
-
-#[test]
-fn given_names_that_could_be_confused_should_refuse_the_source() {
-    for name in ["", "a__b", "a_", "a b", "purepoint"] {
-        let sources = vec![fake(name, &[], Listing::Works)];
-        assert_eq!(
-            Toolbox::new(own(), sources).err(),
-            Some(BadName(name.into()))
-        );
-    }
-    let twice = vec![
-        fake("db", &[], Listing::Works),
-        fake("db", &[], Listing::Works),
-    ];
-    assert!(Toolbox::new(own(), twice).is_err());
+    assert_eq!(source("x__agent_end").await, "own");
 }
 
 #[tokio::test]
 async fn given_a_call_should_pass_on_the_caller_and_arguments() {
-    let toolbox = Toolbox::new(own(), vec![]).unwrap();
+    let toolbox = with(fake("own", &[], Listing::Works));
     let mut call = call("agent_list");
     call.arguments.insert("state".into(), json!("idle"));
     call.caller.agent = Some("ag-1".into());
@@ -182,7 +148,7 @@ async fn given_a_call_should_pass_on_the_caller_and_arguments() {
 
 #[tokio::test]
 async fn given_a_question_should_return_it_and_take_the_answers() {
-    let toolbox = Toolbox::new(own(), vec![fake("db", &["ask"], Listing::Works)]).unwrap();
+    let toolbox = with(fake("own", &["db__ask"], Listing::Works));
     let asked = toolbox.call(call("db__ask")).await.unwrap();
     let CallToolResponse::InputRequired(asked) = asked else {
         panic!("no question: {asked:?}");
@@ -202,7 +168,7 @@ fn recorded() -> (Progress, Arc<Mutex<Vec<Update>>>) {
 
 #[tokio::test]
 async fn given_progress_should_only_ever_increase() {
-    let toolbox = Toolbox::new(own(), vec![fake("db", &["work"], Listing::Works)]).unwrap();
+    let toolbox = with(fake("own", &["db__work"], Listing::Works));
     let (progress, seen) = recorded();
     let mut work = call("db__work");
     work.progress = progress;
@@ -213,7 +179,7 @@ async fn given_progress_should_only_ever_increase() {
 
 #[tokio::test(start_paused = true)]
 async fn given_a_cancelled_call_should_stop_it_and_leave_others_running() {
-    let toolbox = Toolbox::new(own(), vec![fake("db", &["hang"], Listing::Works)]).unwrap();
+    let toolbox = with(fake("own", &["db__hang"], Listing::Works));
     let (progress, seen) = recorded();
     let mut hang = call("db__hang");
     hang.progress = progress;

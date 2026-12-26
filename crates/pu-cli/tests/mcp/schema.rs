@@ -47,6 +47,8 @@ pub fn check(version: &str, method: &str, answer: &Value) {
         "initialize" => "InitializeResult",
         "server/discover" => "DiscoverResult",
         "tools/list" => "ListToolsResult",
+        // Older clients never see one, and their schema has none.
+        "tools/call" if answer["result"]["resultType"] == "input_required" => "InputRequiredResult",
         "tools/call" => "CallToolResult",
         other => panic!("no definition for the result of {other}"),
     };

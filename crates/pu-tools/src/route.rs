@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use pu_core::mesh::machine_address::{self, MeshView, Target};
-use pu_core::mesh::policy::RosterEntry;
+use pu_core::mesh::policy::Policy;
 use pu_core::mesh::store::MeshSummary;
 use pu_core::protocol::{Request, Response};
 
@@ -81,17 +81,17 @@ pub fn has_membership(socket: &Path) -> bool {
 }
 
 /// The mesh as the local daemon reports it (`MeshStatus`): its summary, with
-/// this machine's member ID, and the roster, or `None` when it is in no mesh.
+/// this machine's member ID, and its policy, which has the roster, or `None` when it is in no mesh.
 /// Only that answer means "no mesh" (ruling 12.4): any other failure is an
 /// error, so a hiccup never reads as "no machine is called that".
-pub async fn local_mesh(socket: &Path) -> Result<Option<(MeshSummary, Vec<RosterEntry>)>, Error> {
+pub async fn local_mesh(socket: &Path) -> Result<Option<(MeshSummary, Policy)>, Error> {
     match client::accepted(client::send_local_request(socket, &Request::MeshStatus).await?)? {
         Response::MeshResult { mesh: None, .. } => Ok(None),
         Response::MeshResult {
             mesh: Some(mesh),
             policy: Some(policy),
             ..
-        } => Ok(Some((mesh, policy.members))),
+        } => Ok(Some((mesh, *policy))),
         other => Err(Error::Other(format!(
             "this machine's daemon did not say which mesh it is in: {other:?}"
         ))),
@@ -109,9 +109,9 @@ pub async fn resolve(socket: &Path, name: &str) -> Result<Target, Error> {
     } else {
         None
     };
-    let mesh = mesh.as_ref().map(|(mesh, roster)| MeshView {
+    let mesh = mesh.as_ref().map(|(mesh, policy)| MeshView {
         me: &mesh.member_id,
-        roster,
+        roster: &policy.members,
     });
     machine_address::resolve(name, mesh).map_err(|e| Error::DaemonError {
         code: e.code.into(),

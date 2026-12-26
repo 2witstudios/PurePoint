@@ -150,7 +150,7 @@ pub(super) async fn relay(
         super::StreamMode::None
     ) || matches!(
         request,
-        Request::CloneProject { .. } | Request::SubscribeMachineStats
+        Request::CloneProject { .. } | Request::OwnToolCall { .. } | Request::SubscribeMachineStats
     );
     // One that only follows something ends without a line of ours when it is
     // lost before its first: a client opens it again, while an error would
@@ -158,7 +158,7 @@ pub(super) async fn relay(
     let follows = streamed
         && !matches!(
             request,
-            Request::CloneProject { .. } | Request::AttachFile { .. }
+            Request::CloneProject { .. } | Request::OwnToolCall { .. } | Request::AttachFile { .. }
         );
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.

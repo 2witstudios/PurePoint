@@ -112,6 +112,13 @@ const SWARM_SETUPS: u32 = 12;
 const SIM_OPEN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const SIM_TIMEOUT: Duration = Duration::from_secs(6 * 60);
 
+/// A catalog that hasn't changed is held back for as long as other answers
+/// may take, and then sent.
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
+/// A server may be downloaded before it starts, and a sign-in asks several
+/// addresses. The daemon has limits for each step.
+const OWN_TOOL_TIMEOUT: Duration = Duration::from_secs(4 * 60);
+
 /// How many new worktrees `request` may make, each with a setup command to
 /// finish before the daemon answers.
 fn setups(request: &Request) -> u32 {
@@ -167,6 +174,10 @@ fn timeout_for(request: &Request) -> Duration {
             } => REQUEST_TIMEOUT + Duration::from_millis(timeout_ms.unwrap_or_default()),
             // Reading a screen starts a test runner the first time, and an app may be large.
             Request::Sim { .. } => SIM_TIMEOUT,
+            Request::OwnToolCatalog { .. } => CATALOG_TIMEOUT,
+            Request::OwnToolTry { .. }
+            | Request::OwnToolSignIn { .. }
+            | Request::OwnToolSignedIn { .. } => OWN_TOOL_TIMEOUT,
             _ => REQUEST_TIMEOUT,
         }
 }

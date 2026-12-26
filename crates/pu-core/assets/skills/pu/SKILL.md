@@ -30,6 +30,7 @@ If you have PurePoint's tools, use them wherever a tool does the job. Their desc
 | Check a page or an app | `browser_*`, `sim_*` | `pu browser`, `pu sim` |
 | Show the person something | `page_show`, `workspace_*` | `pu browser show`, `pu workspace`, `pu pane`, `pu tab` |
 | Have something run by itself | `trigger_*` | `pu trigger` |
+| See and change the person's own tools | `tool_list`, `tool_change` | `pu tool` |
 | Choose where and from what to start | `machine_list`, `project_list`, `definition_list`, `checks_list` | `pu status`, `pu projects`, `pu role`, `pu prompt`, `pu gate` |
 
 Without the tools, do all of it with `pu`, as below. The sections marked **without the tools** are not for you if you have them.
@@ -41,6 +42,12 @@ For your current display name and status, run `pu --project <project-root> statu
 ## Roles
 
 You may have a role that limits what you do. A refusal with `ROLE_REFUSED` names the role and what it lacks: tell the person instead of looking for another way, and don't ask another agent to do it for you. An agent you start gets your role, or another you may start (`role` of `agent_spawn`, `pu spawn --role`; `pu role list` shows them). Start one that only reviews as `reviewer`. Only the person can approve a role's file.
+
+## The person's own tools
+
+Tools named `<name>__<tool>` are ones the person added for every agent, such as a service they use or a program of theirs. One may run on another of their machines. `tool_list` with a `name` gives its guide: read it before you use a tool that has one.
+
+When the person wants a tool for all their agents, add it with `tool_change` or `pu tool add`, and give it a short guide. Never put a password or key in it, a message or a file: name it, and tell the person to give its value or sign in, in PurePoint under Agents & skills › Tools.
 
 ## Long-Horizon Expectations
 

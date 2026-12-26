@@ -1221,6 +1221,54 @@ pub(super) async fn handle_clone_stream(
     connected && write_response(writer, &result).await.is_ok() && !sent_request
 }
 
+/// `OwnToolCall`: every `OwnToolProgress` as it happens, then the final reply.
+/// A client that hangs up cancels the call. The connection is the call's
+/// alone.
+pub(super) async fn handle_tool_call(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    principal: &crate::principal::Principal,
+    call: pu_core::protocol::OwnToolCall,
+) -> bool {
+    let (send, mut updates) = tokio::sync::mpsc::channel(16);
+    let mut report = move |update: crate::own_tools::Update| {
+        // What comes faster than it is read is left out.
+        let _ = send.try_send(Response::OwnToolProgress {
+            progress: update.progress,
+            total: update.total,
+            message: update.message,
+        });
+    };
+    let result = {
+        let call = engine.own_tools().call(principal, call, &mut report);
+        tokio::pin!(call);
+        loop {
+            tokio::select! {
+                biased;
+                Some(update) = updates.recv() => {
+                    if write_response(writer, &update).await.is_err() {
+                        return false;
+                    }
+                }
+                result = &mut call => break result,
+                // A request sent meanwhile is not served.
+                frame = read_frame(reader, partial) => match frame {
+                    Ok(Frame::Line(_)) => {}
+                    Ok(Frame::Eof) | Err(_) => return false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        return false;
+                    }
+                }
+            }
+        }
+    };
+    let _ = write_response(writer, &result).await;
+    false
+}
+
 /// `SubscribeMesh` (C44, Rev 2.8.1 ruling 8): a snapshot of every other
 /// roster computer, then each change as an event carrying the whole entry.
 /// A subscriber that falls behind gets a fresh snapshot. Any request (or a

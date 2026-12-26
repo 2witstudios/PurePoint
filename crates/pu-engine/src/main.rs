@@ -177,7 +177,8 @@ async fn daemon_run() {
             std::process::exit(1);
         })
         .with_browser_profile_for(&socket)
-        .with_simulators_for(&socket);
+        .with_simulators_for(&socket)
+        .with_own_tools_for(&socket);
     let engine = match pu_engine::chat_tools::own_cli() {
         Ok(cli) => engine.with_chat_tools(pu_engine::chat_tools::ChatTools::new(&socket, cli)),
         Err(error) => {

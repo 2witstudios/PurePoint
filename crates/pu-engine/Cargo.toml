@@ -54,6 +54,18 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 # An Android emulator's control port (gRPC on 127.0.0.1), its pictures and its outline.
 h2 = "0.4"
 http = "1"
+# The person's own tools (TOOL-3): the MCP client, on the same reqwest and rustls.
+rmcp = { version = "3.17", default-features = false, features = [
+    "auth",
+    "client",
+    "elicitation",
+    "reqwest-tls-no-provider",
+    "transport-async-rw",
+    "transport-streamable-http-client-reqwest",
+] }
+async-trait = "0.1"
+# Codex's settings, for the MCP servers in them.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 bytes = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }

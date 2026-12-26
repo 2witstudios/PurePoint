@@ -544,6 +544,13 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 role,
             );
         }
+        Response::OwnTools { .. }
+        | Response::OwnTool { .. }
+        | Response::OwnToolsFound { .. }
+        | Response::OwnToolSignInAt { .. }
+        | Response::OwnToolCatalog { .. }
+        | Response::OwnToolProgress { .. }
+        | Response::OwnToolResult { .. } => crate::commands::tool::print(response),
         Response::RoleList { roles } => crate::commands::role::print(roles),
         Response::SkillList { skills, conflicts } => {
             print!("{}", skills::skill_list_lines(skills, conflicts));
