@@ -501,6 +501,7 @@ export type Response =
        */
       codex_yolo: boolean;
       agent_status_tracking: boolean;
+      agent_tools: boolean;
       /**
        * Machine-level launch args string per agent type.
        */

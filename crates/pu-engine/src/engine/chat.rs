@@ -375,6 +375,7 @@ impl Engine {
                 ..Default::default()
             }),
             workspace_context: Some(context),
+            tools: self.chat_tools.clone(),
             idle_stop: chat_idle_stop(Path::new(project_root)),
         })
     }

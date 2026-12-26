@@ -20,7 +20,7 @@ struct GlobalAgentSettingsTests {
                 case .getGlobalAgentSettings:
                     calls.append("load")
                     return .globalAgentSettingsReport(agentStatusTracking: true)
-                case .updateGlobalAgentSettings(let tracking, _, _, _):
+                case .updateGlobalAgentSettings(let tracking, _, _, _, _):
                     calls.append("save")
                     return .globalAgentSettingsReport(agentStatusTracking: tracking ?? true)
                 default:
@@ -77,7 +77,7 @@ struct GlobalAgentSettingsTests {
         let state = AgentConfigState(
             ensureDaemon: {},
             sendRequest: { request in
-                guard case .updateGlobalAgentSettings(_, let launchArgs, let commands, _) = request else {
+                guard case .updateGlobalAgentSettings(_, _, let launchArgs, let commands, _) = request else {
                     return .error(code: "TEST", message: "Unexpected request")
                 }
                 return .globalAgentSettingsReport(
@@ -141,7 +141,7 @@ struct GlobalAgentSettingsTests {
         #expect(json["launch_args"] == nil)
         // Daemons from before Codex YOLO was removed still send `codex_yolo`; it is ignored.
         let response = try JSONDecoder().decode(DaemonResponse.self, from: Data(#"{"type":"global_agent_settings_report","codex_yolo":true}"#.utf8))
-        guard case .globalAgentSettingsReport(let tracking, let launchArgs, let commands) = response else {
+        guard case .globalAgentSettingsReport(let tracking, _, let launchArgs, let commands) = response else {
             Issue.record("Expected global settings response")
             return
         }
@@ -188,7 +188,7 @@ struct GlobalAgentSettingsTests {
             ensureDaemon: {},
             sendRequest: { request in
                 sent = request
-                guard case .updateGlobalAgentSettings(_, let launchArgs, let commands, _) = request else {
+                guard case .updateGlobalAgentSettings(_, _, let launchArgs, let commands, _) = request else {
                     return .error(code: "TEST", message: "Unexpected request")
                 }
                 return .globalAgentSettingsReport(
@@ -196,7 +196,7 @@ struct GlobalAgentSettingsTests {
             }
         )
         await state.addMachineAgent(command: "npx aider", launchArgs: "--yes", projectRoot: nil)
-        guard case .updateGlobalAgentSettings(_, let launchArgs, let commands, _) = sent else {
+        guard case .updateGlobalAgentSettings(_, _, let launchArgs, let commands, _) = sent else {
             Issue.record("Expected a machine settings save")
             return
         }
@@ -227,6 +227,20 @@ struct GlobalAgentSettingsTests {
         #expect(aider.projectCommand == "aider")
         #expect(aider.inheritedCommand == "aider")
         #expect(aider.origin == "project")
+    }
+
+    @Test func agentToolsUpdateSendsOnlyItsOwnField() async throws {
+        let data = try JSONEncoder().encode(DaemonRequest.updateGlobalAgentSettings(agentTools: false))
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["agent_tools"] as? Bool == false)
+        #expect(json["agent_status_tracking"] == nil)
+        let state = AgentConfigState(
+            ensureDaemon: {},
+            sendRequest: { _ in .globalAgentSettingsReport(agentStatusTracking: true, agentTools: false) }
+        )
+        await state.updateAgentTools(false)
+        #expect(!state.agentTools)
+        #expect(state.agentStatusTracking)
     }
 
     @Test func statusTrackingUpdateSendsOnlyItsOwnField() async throws {

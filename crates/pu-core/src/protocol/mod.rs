@@ -893,6 +893,10 @@ pub enum Request {
     UpdateGlobalAgentSettings {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_status_tracking: Option<bool>,
+        /// Whether chats get PurePoint's own tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        agent_tools: Option<bool>,
         /// Machine-level launch args string per agent type; a blank string
         /// removes that agent's entry. Agents left out keep their stored value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2362,6 +2366,8 @@ pub enum Response {
         codex_yolo: bool,
         #[serde(default = "crate::serde_defaults::default_true")]
         agent_status_tracking: bool,
+        #[serde(default = "crate::serde_defaults::default_true")]
+        agent_tools: bool,
         /// Machine-level launch args string per agent type.
         #[serde(default)]
         launch_args: IndexMap<String, String>,

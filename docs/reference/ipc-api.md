@@ -255,7 +255,8 @@ Read or update the machine settings in `~/.pu/agent-settings.yaml`.
 **Request**: `{"type": "update_global_agent_settings", "launch_args": {"claude": "--dangerously-skip-permissions"}}`
 
 All fields are optional and omitted ones keep their stored value:
-`agent_status_tracking` (bool), `launch_args` (agent type →
+`agent_status_tracking` (bool), `agent_tools` (bool: whether chats get PurePoint's
+tools), `launch_args` (agent type →
 launch args string; a blank string removes that agent's entry), `commands`
 (agent type → command; a blank string removes it, and a type that isn't built
 in adds that agent) and `remove_agents` (agent types whose command and launch
@@ -265,7 +266,7 @@ without saving.
 A `codex_yolo` field sent by older clients is ignored; Codex full access is now
 a launch arg (`--dangerously-bypass-approvals-and-sandbox`).
 
-**Response**: `{"type": "global_agent_settings_report", "codex_yolo": false, "agent_status_tracking": true, "launch_args": {"claude": "--dangerously-skip-permissions"}}`
+**Response**: `{"type": "global_agent_settings_report", "codex_yolo": false, "agent_status_tracking": true, "agent_tools": true, "launch_args": {"claude": "--dangerously-skip-permissions"}}`
 
 `codex_yolo` is deprecated and always `false`. It is still sent so protocol-12
 apps that require it can decode the report; clients should ignore it.

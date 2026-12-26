@@ -127,6 +127,7 @@ AgentConfig:
 
 GlobalAgentSettings (~/.pu/agent-settings.yaml):
   agent_status_tracking: bool (default: true)
+  agent_tools: bool (default: true)
   launch_args: IndexMap<String, LaunchArgs> (default: empty; agent type -> string)
 ```
 

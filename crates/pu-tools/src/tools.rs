@@ -114,6 +114,23 @@ pub trait Source: Send + Sync {
 #[error("a source of tools can't be called {0:?}")]
 pub struct BadName(String);
 
+/// A source without tools.
+struct Nothing;
+
+impl Source for Nothing {
+    fn name(&self) -> &str {
+        "nothing"
+    }
+
+    fn tools<'a>(&'a self, _caller: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn call(&self, call: Call) -> Answer<'_, Result<CallToolResponse, ErrorData>> {
+        Box::pin(async move { Err(unknown_tool(&call.name)) })
+    }
+}
+
 /// Every tool there is, from every source.
 pub struct Toolbox {
     /// PurePoint's own tools, which have plain names.
@@ -124,6 +141,14 @@ pub struct Toolbox {
 }
 
 impl Toolbox {
+    /// No tools at all, for a chat that has them from elsewhere.
+    pub fn empty() -> Self {
+        Self {
+            own: Arc::new(Nothing),
+            others: Vec::new(),
+        }
+    }
+
     pub fn new(own: Arc<dyn Source>, others: Vec<Arc<dyn Source>>) -> Result<Self, BadName> {
         let mut names = HashSet::from([own.name()]);
         for source in &others {

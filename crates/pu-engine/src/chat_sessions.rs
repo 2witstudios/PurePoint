@@ -1427,6 +1427,7 @@ done
                 known_agent: None,
                 launch_notes: Vec::new(),
                 workspace_context: None,
+                tools: None,
                 origin: None,
                 host_capabilities: Default::default(),
                 idle_stop: Some(super::IDLE_STOP),

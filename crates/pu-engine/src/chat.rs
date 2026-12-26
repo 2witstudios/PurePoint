@@ -112,6 +112,8 @@ pub struct Launch {
     /// the one this chat mode was tested with.
     pub version_note: Option<String>,
     pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
+    /// PurePoint's own tools, given to each process the chat starts.
+    pub tools: Option<crate::chat_tools::ChatTools>,
     /// Stop the process after this long with nothing to do. `None` keeps it
     /// running between turns for as long as the agent is in play, so what
     /// the agent left running (background shell commands, watches, session
@@ -345,8 +347,27 @@ struct Process {
     wanted_mode: Option<String>,
     /// It was started to ask first, or not to open at all.
     must_ask: bool,
+    /// Why it has no PurePoint tools, until the person has been told.
+    tools_note: Option<String>,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
+}
+
+/// Something the person should know about this chat, once per `id`.
+fn notice(id: String, text: String) -> pu_core::conversation::Item {
+    pu_core::conversation::Item {
+        id,
+        turn_id: None,
+        status: ItemStatus::Completed,
+        body: ItemBody::Notice {
+            level: NoticeLevel::Warning,
+            text,
+        },
+        sender: None,
+        parent_item_id: None,
+        started_at_ms: None,
+        ended_at_ms: None,
+    }
 }
 
 /// How to stop the running process, kept outside the session lock so a stop
@@ -358,6 +379,8 @@ struct Done {
     done: watch::Sender<bool>,
     exit: watch::Sender<Option<i32>>,
     shutdown_killed: Option<Arc<StdMutex<std::collections::HashSet<u32>>>>,
+    /// The file that names this process's MCP servers, for as long as it runs.
+    _servers: Option<crate::chat_tools::ServersFile>,
 }
 
 impl Done {
@@ -3437,6 +3460,7 @@ impl ChatSession {
             if start == Start::Explicit {
                 let was_background = std::mem::take(&mut process.background);
                 let mut effects = process.driver.activate();
+                let tools_note = process.tools_note.take();
                 if was_background {
                     let mode = inner
                         .conversation
@@ -3444,7 +3468,7 @@ impl ChatSession {
                         .session
                         .current_mode
                         .as_deref();
-                    effects.extend(self.start_notes(mode));
+                    effects.extend(self.start_notes(mode, tools_note));
                 }
                 if !effects.is_empty() {
                     self.run(inner, effects);
@@ -3623,8 +3647,32 @@ impl ChatSession {
         let must_ask =
             self.launch.permission == PermissionMode::AgentDefault && self.asks_in(mode.as_deref());
         let scope = process_scope();
+        // A chat never fails to open over its tools: it says it has none.
+        let mut tools_note = None;
+        let given = match &self.launch.tools {
+            Some(tools) => {
+                let version = self.launch.version.as_deref();
+                let context = self.launch.workspace_context.as_ref();
+                let project = context.map_or(self.project_root.as_str(), |c| c.tools_project());
+                let given = tools.give(self.launch.kind, version, &self.agent_id, project);
+                given.await.unwrap_or_else(|reason| {
+                    tracing::warn!(agent = %self.agent_id, %reason, "a chat has no PurePoint tools");
+                    tools_note = Some(format!("This chat has no PurePoint tools: {reason}"));
+                    None
+                })
+            }
+            None => None,
+        };
+        let has_tools = given.is_some();
+        let crate::chat_tools::Given {
+            servers: mcp_servers,
+            file: servers_file,
+        } = given.unwrap_or_default();
         let workspace_note = match &self.launch.workspace_context {
-            Some(context) => context.refresh().await,
+            Some(context) => {
+                context.set_tools(has_tools);
+                context.refresh().await
+            }
             None => None,
         };
         let claude_flags = if self.launch.kind == DriverKind::Claude {
@@ -3695,6 +3743,7 @@ impl ChatSession {
                 auth_method: None,
                 approval_extension,
                 ephemeral: false,
+                mcp_servers,
             },
         );
         let mut args = self.launch.args.clone();
@@ -3717,6 +3766,9 @@ impl ChatSession {
             .kill_on_drop(true);
         for key in &self.launch.env_remove {
             command.env_remove(key);
+        }
+        if has_tools {
+            command.env(pu_core::config::CHAT_TOOLS_ENV, "1");
         }
         // Each host process is a run: capacity, the guardian, `PU_RUN_ID` and,
         // on Linux with a delegated cgroup, the run's leaf (C12, C14).
@@ -3788,6 +3840,7 @@ impl ChatSession {
             done: done_tx,
             exit: exit_tx,
             shutdown_killed,
+            _servers: servers_file,
         };
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
         let writer = tokio::spawn(write_stdin(stdin, stdin_rx, self.agent_id.clone(), pid));
@@ -3839,7 +3892,7 @@ impl ChatSession {
             effects.extend(more);
         }
         if start == Start::Explicit {
-            effects.extend(self.start_notes(mode.as_deref()));
+            effects.extend(self.start_notes(mode.as_deref(), tools_note.take()));
         }
         inner.process = Some(Process {
             driver,
@@ -3860,6 +3913,7 @@ impl ChatSession {
                     .is_some_and(|record| record.prompted),
             wanted_mode: mode,
             must_ask,
+            tools_note,
             _containment: containment,
         });
         if start == Start::List {
@@ -3961,7 +4015,7 @@ impl ChatSession {
 
     /// What a start shows once: the version note and the launch flags chat
     /// mode cannot honour. Fixed IDs, so restarts do not repeat them.
-    fn start_notes(&self, mode: Option<&str>) -> Vec<Effect> {
+    fn start_notes(&self, mode: Option<&str>, tools: Option<String>) -> Vec<Effect> {
         let asks = matches!(mode, Some("ask" | "accept_edits"));
         let flags = self
             .launch
@@ -3971,44 +4025,27 @@ impl ChatSession {
             .filter(|(_, note)| !(asks && *note == PI_DOES_NOT_ASK))
             .map(|(at, note)| {
                 Effect::event(Event::Item {
-                    item: pu_core::conversation::Item {
-                        id: format!("launch-note-{at}"),
-                        turn_id: None,
-                        status: ItemStatus::Completed,
-                        body: ItemBody::Notice {
-                            level: NoticeLevel::Warning,
-                            text: note.clone(),
-                        },
-                        sender: None,
-                        parent_item_id: None,
-                        started_at_ms: None,
-                        ended_at_ms: None,
-                    },
+                    item: notice(format!("launch-note-{at}"), note.clone()),
                 })
             });
-        self.version_note().into_iter().chain(flags).collect()
+        let tools = tools.map(|text| {
+            Effect::event(Event::Item {
+                item: notice("tools-note".into(), text),
+            })
+        });
+        self.version_note()
+            .into_iter()
+            .chain(flags)
+            .chain(tools)
+            .collect()
     }
 
     fn version_note(&self) -> Option<Effect> {
-        if let Some(note) = &self.launch.version_note {
-            // One fixed ID: shown once, however often the process restarts.
-            return Some(Effect::event(Event::Item {
-                item: pu_core::conversation::Item {
-                    id: "version-note".into(),
-                    turn_id: None,
-                    status: ItemStatus::Completed,
-                    body: ItemBody::Notice {
-                        level: NoticeLevel::Warning,
-                        text: note.clone(),
-                    },
-                    sender: None,
-                    parent_item_id: None,
-                    started_at_ms: None,
-                    ended_at_ms: None,
-                },
-            }));
-        }
-        None
+        let text = self.launch.version_note.clone()?;
+        // One fixed ID: shown once, however often the process restarts.
+        Some(Effect::event(Event::Item {
+            item: notice("version-note".into(), text),
+        }))
     }
 
     /// Queue frames for the agent, apply events, publish what changed.
@@ -5518,6 +5555,7 @@ pub(crate) fn fake_launch(dir: &std::path::Path, script: &str) -> Launch {
         env: std::env::vars().collect(),
         env_remove: vec![],
         workspace_context: None,
+        tools: None,
         permission: PermissionMode::AgentDefault,
         codex_sandbox: None,
         model: None,
@@ -10514,6 +10552,7 @@ rl.on('line', (line) => {
             launch_notes: Vec::new(),
             disclaim: false,
             workspace_context: None,
+            tools: None,
             idle_stop: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));

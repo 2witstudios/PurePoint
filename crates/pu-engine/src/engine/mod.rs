@@ -348,6 +348,8 @@ pub struct Engine {
     /// The machine browser every project's tabs are in (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
     sims: crate::sim::SimManager,
+    /// What gives chats PurePoint's own tools; unset, they get none.
+    chat_tools: Option<crate::chat_tools::ChatTools>,
     /// Records what the simulator engines run as this daemon's.
     sim_owner: crate::sim::Owner,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
@@ -518,6 +520,12 @@ impl Engine {
     pub fn start_browser_profile_adoption(&self) {
         let browsers = self.browsers.clone();
         tokio::spawn(async move { browsers.adopt_old_profiles().await });
+    }
+
+    /// Give every chat PurePoint's own tools.
+    pub fn with_chat_tools(mut self, tools: crate::chat_tools::ChatTools) -> Self {
+        self.chat_tools = Some(tools);
+        self
     }
 
     /// Show and drive this machine's simulators. What a daemon starts and notes about them
@@ -717,6 +725,7 @@ impl Engine {
             action_routes: Arc::default(),
             browsers: Arc::default(),
             sims: Default::default(),
+            chat_tools: None,
             sim_owner: Default::default(),
             trash_lock: Arc::default(),
             #[cfg(test)]
@@ -1281,11 +1290,13 @@ impl Engine {
             Request::UpdateGlobalAgentSettings {
                 launch_args,
                 agent_status_tracking,
+                agent_tools,
                 commands,
                 remove_agents,
             } => {
                 self.handle_global_agent_settings(Some(config::GlobalAgentSettingsUpdate {
                     agent_status_tracking,
+                    agent_tools,
                     commands: commands.unwrap_or_default(),
                     launch_args: launch_args.unwrap_or_default(),
                     remove_agents: remove_agents.unwrap_or_default(),
@@ -2264,6 +2275,7 @@ impl Engine {
                 Ok(settings) => Response::GlobalAgentSettingsReport {
                     codex_yolo: false,
                     agent_status_tracking: settings.agent_status_tracking,
+                    agent_tools: settings.agent_tools,
                     launch_args: settings
                         .launch_args
                         .iter()

@@ -24,6 +24,7 @@ while IFS= read -r line; do
     *'"initialize"'*)
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}" ;;
     *'"session/new"'*)
+      printf '%s\n%s\n' "$PU_CHAT_TOOLS" "$line" >> "$(dirname "$0")/opened.log"
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s\"}}" ;;
     *'"session/cancel"'*) end "$pending" cancelled ;;
     *'"session/prompt"'*'do-ask'*)
