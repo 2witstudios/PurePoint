@@ -59,6 +59,10 @@ pub struct RoleInfo {
     pub problem: Option<String>,
     /// The person approved exactly this, or it is built in.
     pub approved: bool,
+    /// What the person approved of this name before, when it is not this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_before: Option<String>,
     /// Names these contents, for `RoleApprove`.
     pub digest: String,
     /// The file.

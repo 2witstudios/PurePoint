@@ -86,7 +86,7 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE approved_roles (
          root        TEXT NOT NULL,
          name        TEXT NOT NULL,
-         digest      TEXT NOT NULL,
+         content     TEXT NOT NULL,
          approved_at INTEGER NOT NULL,
          PRIMARY KEY (root, name)
      );",

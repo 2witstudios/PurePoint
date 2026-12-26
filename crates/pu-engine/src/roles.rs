@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use pu_core::conversation::ConversationAction;
 use pu_core::protocol::{BrowserOp, Permission, Request, Response, RoleInfo, operations};
 use pu_core::roles::{self, Access, Found, Role, RolePlace};
+use rusqlite::OptionalExtension as _;
 use sha2::{Digest as _, Sha256};
 
 use crate::callers::Refusal;
@@ -133,21 +134,27 @@ impl Roles {
         }
     }
 
-    /// Whether the person approved `role` with exactly these contents.
-    pub(crate) async fn approved(&self, root: &str, role: &Found) -> Result<bool, Response> {
+    /// What the person approved of the name of `role`: its file as it was.
+    pub(crate) async fn approved(
+        &self,
+        root: &str,
+        role: &Found,
+    ) -> Result<Option<String>, Response> {
         if role.place == RolePlace::BuiltIn {
-            return Ok(true);
+            return Ok(Some(role.content.clone()));
         }
         let Some(state) = self.state.get() else {
-            return Ok(false);
+            return Ok(None);
         };
-        let (root, name, digest) = (place(root, role), role.name.clone(), digest(role));
+        let (root, name) = (place(root, role), role.name.clone());
         state
             .call(move |conn| {
-                let mut statement = conn.prepare(
-                    "SELECT 1 FROM approved_roles WHERE root = ?1 AND name = ?2 AND digest = ?3",
-                )?;
-                Ok(statement.exists([root, name, digest])?)
+                let content = conn.query_row(
+                    "SELECT content FROM approved_roles WHERE root = ?1 AND name = ?2",
+                    [root, name],
+                    |row| row.get(0),
+                );
+                Ok(content.optional()?)
             })
             .await
             .map_err(|error| unsaved(&error))
@@ -171,8 +178,9 @@ impl Roles {
         let approved = match self.state.get() {
             Some(state) if names_roles || starts_many => state
                 .call(|conn| {
-                    let mut all = conn.prepare("SELECT DISTINCT digest FROM approved_roles")?;
-                    let all = all.query_map([], |row| row.get(0))?;
+                    let mut all = conn.prepare("SELECT DISTINCT content FROM approved_roles")?;
+                    let all = all.query_map([], |row| row.get::<_, String>(0))?;
+                    let all = all.map(|content| content.map(|content| digest(&content)));
                     Ok(all.collect::<Result<Vec<String>, _>>()?)
                 })
                 .await
@@ -198,13 +206,13 @@ impl Roles {
                 "this daemon keeps nothing, so no approval either",
             )
         })?;
-        let (root, name, digest) = (place(root, role), role.name.clone(), digest(role));
+        let (root, name, content) = (place(root, role), role.name.clone(), role.content.clone());
         state
             .call(move |conn| {
                 conn.execute(
-                    "INSERT OR REPLACE INTO approved_roles (root, name, digest, approved_at)
+                    "INSERT OR REPLACE INTO approved_roles (root, name, content, approved_at)
                      VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![root, name, digest, now_ms()],
+                    rusqlite::params![root, name, content, now_ms()],
                 )?;
                 Ok(())
             })
@@ -222,8 +230,8 @@ fn place(root: &str, role: &Found) -> String {
 }
 
 /// What an approval names: these very contents.
-pub(crate) fn digest(role: &Found) -> String {
-    let digest = Sha256::digest(role.content.as_bytes());
+pub(crate) fn digest(content: &str) -> String {
+    let digest = Sha256::digest(content.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -254,8 +262,8 @@ pub(crate) async fn settle(
         return Ok(Arc::clone(above));
     };
     let role = find(project_root, name).await?;
-    let there = by.approved.contains(&digest(&role));
-    if !there && !kept.approved(project_root, &role).await? {
+    let there = by.approved.contains(&digest(&role.content));
+    if !there && kept.approved(project_root, &role).await?.as_ref() != Some(&role.content) {
         return Err(Response::error(
             ROLE_NOT_APPROVED,
             format!(
@@ -285,12 +293,13 @@ impl Engine {
             };
             let parsed = Role::parse(&role.content);
             listed.push(RoleInfo {
-                digest: digest(&role),
+                digest: digest(&role.content),
                 name: role.name,
                 place: role.place,
                 problem: parsed.as_ref().err().cloned(),
                 role: parsed.ok(),
-                approved,
+                approved: approved.as_ref() == Some(&role.content),
+                approved_before: approved.filter(|before| *before != role.content),
                 content: role.content,
             });
         }
@@ -311,7 +320,7 @@ impl Engine {
             Ok(role) => role,
             Err(error) => return error,
         };
-        if digest(&role) != seen {
+        if digest(&role.content) != seen {
             return Response::error(
                 "ROLE_CHANGED",
                 format!("the role `{name}` changed since you looked at it: look again"),

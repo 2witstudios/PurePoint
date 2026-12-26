@@ -266,12 +266,21 @@ async fn given_a_project_role_should_start_agents_only_as_it_was_approved() {
     // One word more, and it is another role.
     write("permissions: [read, start]");
     assert_eq!(code(&start().await.unwrap_err()), ROLE_NOT_APPROVED);
+    let Response::RoleList { roles } = engine.handle_role_list(root).await else {
+        panic!("no roles");
+    };
+    let changed = roles.iter().find(|role| role.name == "builder").unwrap();
+    let before = changed.approved_before.as_deref();
+    assert_eq!(
+        (changed.approved, before),
+        (false, Some("permissions: [read]"))
+    );
     // Unless it was approved where the start comes from.
     let role = roles::find(Some(project.path()), "builder")
         .unwrap()
         .unwrap();
     let there = Launcher {
-        approved: vec![digest(&role)].into(),
+        approved: vec![digest(&role.content)].into(),
         ..full.clone()
     };
     let access = settle(engine.roles(), root, Some("builder"), &there, false).await;

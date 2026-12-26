@@ -78,6 +78,12 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
             ));
         }
         show(role);
+        if let Some(before) = &role.approved_before {
+            println!("\n{}", "Changed since you approved it:".bold());
+            for line in changes(before, &role.content) {
+                println!("{}", plain(&line));
+            }
+        }
         print!("\nLet agents be started in this role? [y/N] ");
         std::io::stdout().flush()?;
         let mut line = String::new();
@@ -128,13 +134,44 @@ fn state(role: &RoleInfo) -> &'static str {
 fn show(role: &RoleInfo) {
     println!("{} ({}, {})", role.name.bold(), place(role), state(role));
     if let Some(problem) = &role.problem {
-        println!("  {problem}");
+        println!("  {}", plain(problem));
     }
     println!("---");
-    print!("{}", role.content);
-    if !role.content.ends_with('\n') {
-        println!();
+    for line in role.content.split('\n') {
+        println!("{}", plain(line));
     }
+}
+
+/// `text` with what a terminal would act on written out: a role's file must
+/// not look like another one to who approves it.
+fn plain(text: &str) -> String {
+    let acts = |c: &char| {
+        (c.is_control() && *c != '\t')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        match acts(&c) {
+            true => plain.extend(c.escape_unicode()),
+            false => plain.push(c),
+        }
+    }
+    plain
+}
+
+/// The lines between the first and the last that differ, as `-` and `+`.
+fn changes(before: &str, now: &str) -> Vec<String> {
+    let (before, now): (Vec<_>, Vec<_>) = (before.lines().collect(), now.lines().collect());
+    let same = |(a, b): &(&&str, &&str)| a == b;
+    let first = before.iter().zip(&now).take_while(same).count();
+    let (before, now) = (&before[first..], &now[first..]);
+    let last = before.iter().rev().zip(now.iter().rev());
+    let last = last.take_while(same).count();
+    let gone = before[..before.len() - last]
+        .iter()
+        .map(|l| format!("- {l}"));
+    let new = now[..now.len() - last].iter().map(|l| format!("+ {l}"));
+    gone.chain(new).collect()
 }
 
 pub fn print(roles: &[RoleInfo]) {
@@ -153,7 +190,31 @@ pub fn print(roles: &[RoleInfo]) {
             role.name,
             place(role),
             state(role),
-            says.lines().next().unwrap_or_default()
+            plain(says.lines().next().unwrap_or_default())
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_changed_role_should_show_what_changed() {
+        let before = "a: 1\nb: 2\nc: 3\n";
+        assert_eq!(
+            changes(before, "a: 1\nb: 9\nd: 4\nc: 3\n"),
+            ["- b: 2", "+ b: 9", "+ d: 4"]
+        );
+        assert_eq!(changes(before, "a: 1\nb: 2\nb: 2\nc: 3\n"), ["+ b: 2"]);
+        assert_eq!(changes("", "a: 1"), ["+ a: 1"]);
+    }
+
+    #[test]
+    fn given_a_role_that_would_steer_the_terminal_should_show_it_written_out() {
+        assert_eq!(
+            plain("a\tb é\u{1b}[2K\r\u{202e}"),
+            "a\tb é\\u{1b}[2K\\u{d}\\u{202e}"
         );
     }
 }
