@@ -13,8 +13,9 @@ import tempfile
 
 root = Path(__file__).resolve().parent
 markdown = root.parent / 'ChatMarkdown'
-# The conversation model the item views draw; the iPhone compiles it from the Mac app in place.
+# What the views draw of a conversation and a role; the iPhone compiles both from the Mac app in place.
 conversation = root.parent.parent / 'purepoint-macos/purepoint-macos/Models/Conversation.swift'
+roles = root.parent.parent / 'purepoint-macos/purepoint-macos/Models/Roles.swift'
 SOURCES = [
     markdown / 'ChatMarkdown.swift',
     markdown / 'ChatMarkdownView.swift',
@@ -33,7 +34,7 @@ SOURCES = [
     root / 'AgentChatTranscriptModel.swift',
     root / 'KnownAgent.swift',
     root / 'AgentChatReviewModel.swift',
-    conversation,
+    conversation, roles,
 ]
 VIEWS = [
     root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
