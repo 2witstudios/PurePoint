@@ -40,6 +40,7 @@ pub mod os;
 pub mod output_buffer;
 mod parts;
 pub mod perf;
+pub(crate) mod picture;
 pub mod principal;
 pub mod pty_manager;
 pub mod read_source;

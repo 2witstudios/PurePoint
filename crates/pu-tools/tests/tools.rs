@@ -11,8 +11,9 @@ use pu_tools::Here;
 use pu_tools::purepoint::PurePoint;
 use pu_tools::tools::{Caller, Tool};
 
-/// Every chat pays for the list in every turn.
-const MOST_BYTES: usize = 16 * 1024;
+/// Every chat pays for the list in every turn, except where the agent keeps
+/// tools behind a search, as Claude does. It is about 9,000 tokens.
+const MOST_BYTES: usize = 36 * 1024;
 
 async fn tools() -> Vec<Tool> {
     let here = Here {
@@ -45,13 +46,9 @@ async fn given_the_tools_should_be_the_reviewed_list_and_small() {
     );
 }
 
-/// The tools that are still to be built (MCP-7, MCP-9).
-const TO_COME: &str = "agent_configure agent_fork agent_keys agent_respond agent_resume \
-    agent_rewind agent_suspend browser_act browser_close browser_console browser_eval \
-    browser_open browser_screenshot browser_snapshot browser_tabs browser_wait checks_list \
-    definition_list machine_list page_show project_list sim_act sim_app sim_capture sim_list \
-    sim_logs sim_power sim_set sim_snapshot sim_wait swarm_run trigger_change trigger_list \
-    trigger_report workspace_arrange workspace_view worktree_diff worktree_remove";
+/// They only look, though what they look at takes a permission of its own.
+const LOOK: &str = "browser_tabs browser_snapshot browser_screenshot browser_wait \
+    sim_list sim_snapshot sim_logs sim_wait";
 
 /// An operation says which tool reaches it: that has to be true (MCP-10).
 #[tokio::test]
@@ -66,17 +63,16 @@ async fn given_an_operation_with_a_tool_should_have_that_tool() {
         .collect();
     // It shows a part of what `Status` answers.
     named.insert("worktree_list");
-    let to_come: BTreeSet<_> = named.difference(&built).copied().collect();
-    assert_eq!(to_come, TO_COME.split_whitespace().collect());
-    assert_eq!(built.difference(&named).next(), None);
+    assert_eq!(built, named);
 
     for tool in &tools {
         let hints = tool.annotations.as_ref();
         let reads = hints.and_then(|hints| hints.read_only_hint) == Some(true);
+        let looks = LOOK.split_whitespace().any(|name| name == tool.name);
         let only_reads = operations::all()
             .filter(|operation| matches!(operation.reach, Reach::Tool(name) if name == tool.name))
             .all(|operation| operation.needs == Some(Permission::Read));
-        assert_eq!(reads, only_reads, "{}", tool.name);
+        assert_eq!(reads, only_reads || looks, "{}", tool.name);
     }
 }
 

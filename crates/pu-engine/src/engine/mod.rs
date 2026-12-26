@@ -2054,6 +2054,17 @@ impl Engine {
                     )
                 })
             }
+            Request::WorktreeChanges {
+                project_root,
+                worktree_id,
+                file,
+            } => {
+                let changes =
+                    || self.handle_worktree_changes(&project_root, &worktree_id, file.as_deref());
+                parts.diff(changes).await.unwrap_or_else(|too_large| {
+                    too_large.tell("what changed", "read the files themselves")
+                })
+            }
             Request::Pulse { project_root } => self.handle_pulse(&project_root).await,
             request @ (Request::FsList { .. }
             | Request::FsStat { .. }

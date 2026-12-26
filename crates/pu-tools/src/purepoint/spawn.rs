@@ -1,7 +1,7 @@
 //! `agent_spawn`, and the starts it remembers for `agent_wait` and repeats.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use pu_core::mesh::machine_address::IdKind;
 use pu_core::protocol::{Request, Response};
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::{Failure, Outcome, PATIENCE, Session};
+use super::{Failure, Outcome, PATIENCE, Session, lock};
 use crate::client::accepted;
 use crate::ops::agent::unexpected;
 use crate::ops::spawn::{self, Agent, Place, Placed};
@@ -138,10 +138,6 @@ impl Start {
         }
         args == self.args
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn invalid(message: impl Into<String>, next: &str) -> Failure {

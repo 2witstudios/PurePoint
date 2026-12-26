@@ -442,6 +442,16 @@ Get git diffs across worktrees.
 
 **Response**: `{"type": "diff_result", "diffs": [...]}`
 
+### Worktree changes
+
+What one worktree holds that its base branch doesn't, uncommitted and untracked files included. With `file`, that file's patch too.
+
+**Request**: `{"type": "worktree_changes", "project_root": "/path", "worktree_id": "wt-xyz", "file": "src/main.rs"}`
+
+**Response**: `{"type": "worktree_changes", "changes": {"worktree_id": "wt-xyz", "branch": "pu/fix", "base_branch": "main", "files": [{"path": "src/main.rs", "added": 4, "removed": 1, "uncommitted": true}], "commits_only_here": 2, "patch": "…"}}`
+
+`added` and `removed` are absent for a binary file and for untracked ones too large to count. `uncommitted` and `untracked` are absent when false. `commits_only_here` counts the commits no other local or remote branch has.
+
 ### Pulse
 
 Get a real-time workspace overview.
@@ -679,6 +689,7 @@ The daemon runs one headless Chromium for all its projects (`docs/product/browse
 | `press` | `key` (DOM name or chord: `Enter`, `Shift+Tab`, `Control+a`) | `ok` |
 | `scroll` | `dx`?, `dy` | `ok` |
 | `screenshot` | `path`? (absolute), `full_page`? | `browser_screenshot` `{tab_id, path}` (PNG on the daemon's machine) |
+| `picture` | `full_page`? | `pictures` `{of, pictures: [{mime_type, data, width, height}], goes_on}`: for a model, in the answer itself (base64), scaled to at most 1568 pixels. A long page comes in up to 4 pieces; `goes_on` when there is more below |
 | `console` | `clear`? | `browser_console` `{tab_id, entries: [{level, text, timestamp_ms}]}` |
 | `eval` | `expression` | `browser_eval_result` `{tab_id, value}` (promises awaited) |
 | `wait` | `text`?, `timeout_ms`? | `browser_tab`, or `BROWSER_TIMEOUT` |
@@ -731,6 +742,7 @@ A phone simulator on the daemon's machine (`docs/product/simulator.md`). It belo
 | `push` * | `app`, `payload` (JSON text) | `ok`. iOS only |
 | `pick` | `x`, `y` (0–1, as a pane's input) | `sim_picked` `{element: {kind, label?, value?, identifier?, enabled, x, y, width, height}, path}`: the smallest element there, its rectangle in fractions of the upright screen, and a PNG of it with a margin |
 | `screenshot` | `path`? | `sim_screenshot` `{sim_id, path}` |
+| `picture` | | `pictures` `{of, pictures}`, as a tab's |
 | `record` | `on`, `path`? | `sim` when it starts, `sim_recording` `{sim_id, path}` when it stops |
 | `install` * | `path` | `sim_apps` with the app, or with an empty list when it is installed but cannot be named |
 | `apps` | | `sim_apps` `{sim_id, apps: [{app_id, name}]}` |

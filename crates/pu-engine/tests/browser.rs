@@ -411,6 +411,22 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
         other => panic!("screenshot: {other:?}"),
     }
 
+    // For a model: in the answer, and no file.
+    for full_page in [false, true] {
+        let picture = BrowserOp::Picture {
+            tab_id: Some(tab.tab_id.clone()),
+            full_page,
+        };
+        match agent.call(&browser(&root, picture)).await {
+            Response::Pictures { of, pictures, .. } => {
+                assert_eq!(of, tab.tab_id);
+                assert!(!pictures.is_empty());
+                assert!(pictures.iter().all(|one| one.width.max(one.height) <= 1568));
+            }
+            other => panic!("picture: {other:?}"),
+        }
+    }
+
     // A viewer attaches and gets the tab, then live frames.
     let mut viewer = Client::connect(&sock).await;
     match viewer

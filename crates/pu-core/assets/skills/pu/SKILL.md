@@ -21,7 +21,16 @@ A managed agent gets its own ID in `PU_AGENT_ID`, its project in `PU_PROJECT_ROO
 
 ## Tools or commands
 
-If you have PurePoint's tools (`agent_list`, `agent_read`, `agent_send`, `agent_spawn`, `agent_wait`, `agent_interrupt`, `agent_end`, `worktree_list`), use them to work with agents and worktrees. Their descriptions say how. Your harness may show them only when you search for `purepoint`. Use the `pu` commands for everything else: the browser, the simulator, your workspace, triggers and what each machine can take.
+If you have PurePoint's tools, use them wherever a tool does the job. Their descriptions say how. Your harness may show them only when you search for `purepoint`. Use the `pu` commands for what the tools don't do, such as setting PurePoint up.
+
+| To | Tools | Commands |
+|---|---|---|
+| Work with agents | `agent_*`, `swarm_run` | `pu spawn`, `send`, `read`, `wait`, `chat`, `kill`, `swarm` |
+| See and remove worktrees | `worktree_*` | `pu worktrees`, `pu diff`, `pu clean` |
+| Check a page or an app | `browser_*`, `sim_*` | `pu browser`, `pu sim` |
+| Show the person something | `page_show`, `workspace_*` | `pu browser show`, `pu workspace`, `pu pane`, `pu tab` |
+| Have something run by itself | `trigger_*` | `pu trigger` |
+| Choose where and from what to start | `machine_list`, `project_list`, `definition_list`, `checks_list` | `pu status`, `pu projects`, `pu role`, `pu prompt`, `pu gate` |
 
 Without the tools, do all of it with `pu`, as below. The sections marked **without the tools** are not for you if you have them.
 
@@ -61,7 +70,7 @@ PurePoint tasks are expected to be **completed fully**. This means:
 
 The full CLI reference is in [reference.md](reference.md), beside this skill. Run these CLI commands in your shell.
 
-Agents and worktrees, **without the tools**:
+**Without the tools**, for agents and worktrees:
 
 - `pu status` — every project's agents and worktrees, on every machine. `--project <root>` for one project
 - `pu agents list --json` — agent instances with their machine, project and worktree
@@ -72,7 +81,7 @@ Agents and worktrees, **without the tools**:
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
 
-Everything else, for every agent:
+And for the rest:
 
 - `pu --machine <name> <command>` — only that machine (project commands need `--project <root there>`). Agent and worktree IDs don't need it: `pu read ag-xxx` finds the machine. If an ID is on two machines, `<machine>:<id>` names one
 - `pu browser open <url>` — open a page in this machine's browser for your own checks. Your project sees only its own tabs, shared with the person's browser panes
@@ -90,7 +99,7 @@ Work on another machine is an ordinary agent or terminal, started with `--at <ma
 
 A machine the person names always wins. If it can't be reached, say so instead of picking another.
 
-`pu status --json`, run in the project, shows what each machine has, in `machines`:
+`machine_list` shows what each machine has. So does `pu status --json`, run in the project, in `machines`:
 
 - `state`: only `ok` and `self` can take work
 - `stats.os`: `macos`, `linux` or `windows`. Xcode needs `macos`

@@ -164,7 +164,18 @@
   ],
   "implied": {
     "projects": ["mesh_project_settings_get", "mesh_project_settings_update"],
-    "spawn": ["get_config", "list_agent_defs", "role_list", "skills_list", "skill_read"],
+    "spawn": [
+      "get_config",
+      "list_agent_defs",
+      "get_agent_def",
+      "list_swarm_defs",
+      "get_swarm_def",
+      "run_swarm",
+      "role_list",
+      "skills_list",
+      "skill_read"
+    ],
+    "diff": ["worktree_changes"],
     "conversation_get": ["agent_triggers_get"],
     "conversation_submit": [
       "list_templates",
@@ -286,7 +297,8 @@
     "suggest_clone_dir",
     "suspend",
     "wake",
-    "workspace"
+    "workspace",
+    "worktree_changes"
   ],
   "actions": [
     {

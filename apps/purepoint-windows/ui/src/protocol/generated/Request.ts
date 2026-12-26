@@ -687,6 +687,7 @@ export type Request =
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
+  | { type: 'worktree_changes'; project_root: string; worktree_id: string; file?: string | null }
   | { type: 'pulse'; project_root: string }
   | {
       type: 'fs_list';

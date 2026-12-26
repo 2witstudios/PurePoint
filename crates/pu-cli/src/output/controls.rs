@@ -78,18 +78,12 @@ pub fn mode_id(session: &SessionInfo, asked: &str) -> Result<String, String> {
     if session.modes.is_empty() {
         return Ok(asked.to_owned());
     }
-    session
-        .modes
-        .iter()
-        .find(|mode| mode.id == asked)
-        .or_else(|| {
-            session.modes.iter().find(|mode| {
-                mode.id.eq_ignore_ascii_case(asked) || mode.label.eq_ignore_ascii_case(asked)
-            })
-        })
-        .map(|mode| mode.id.clone())
+    let modes = session.modes.iter().map(|mode| (&*mode.id, &*mode.label));
+    let modes: Vec<_> = modes.collect();
+    pu_tools::ops::agent::named(asked, &modes)
+        .map(str::to_owned)
         .ok_or_else(|| {
-            let offered: Vec<&str> = session.modes.iter().map(|m| m.id.as_str()).collect();
+            let offered: Vec<&str> = modes.iter().map(|(id, _)| *id).collect();
             clean_text(&format!(
                 "{asked} is not one of this agent's modes ({})",
                 offered.join(", ")

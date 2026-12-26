@@ -203,7 +203,7 @@ fn address(machine: &Machine, id: &str) -> String {
 
 /// The rows after `cursor`, in the order of their keys, as many as fit. A key
 /// stays with its row, so a page is right even when rows came or went.
-fn page(name: &str, mut rows: Vec<(String, Value)>, cursor: Option<String>) -> Value {
+pub(super) fn page(name: &str, mut rows: Vec<(String, Value)>, cursor: Option<String>) -> Value {
     rows.sort_by(|(a, _), (b, _)| a.cmp(b));
     let total = rows.len();
     if let Some(after) = &cursor {

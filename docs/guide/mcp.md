@@ -1,13 +1,13 @@
 # PurePoint's tools over MCP
 
-`pu mcp` gives a coding agent PurePoint as tools: list agents, start them, message them, wait for them and read them. It is a local [MCP](https://modelcontextprotocol.io) server, so it works in any harness that takes one. The `pu` commands stay as they are.
+`pu mcp` gives a coding agent PurePoint as tools: it can start other agents and work with them, check its work in a browser or a simulator, and show you things. It is a local [MCP](https://modelcontextprotocol.io) server, so it works in any harness that takes one. The `pu` commands stay as they are.
 
 ## In PurePoint's chats
 
 Every chat with Claude Code, Codex, pi or an ACP agent such as OpenCode has the tools already, beside the MCP servers you set up yourself. PurePoint starts `pu mcp` for each chat and puts nothing in the agent's own configuration.
 
 - **Turn them off** in Settings › Agents, under **PurePoint tools in chats**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time a chat's agent starts.
-- **A sandboxed Codex chat can look but not act.** Codex's sandbox keeps its commands away from PurePoint, and the tools run outside it. So unless the chat's sandbox is Full access, starting, messaging, interrupting and ending agents is refused with `SANDBOXED`. The agent can still ask you to approve the `pu` command. This doesn't cover a `pu mcp` you added to Codex yourself without the `env_vars` below: PurePoint can't tell which chat that one is in.
+- **A sandboxed Codex chat can look but not act.** Codex's sandbox keeps its commands away from PurePoint, and the tools run outside it. So unless the chat's sandbox is Full access, it can list and read agents, worktrees and what is saved, and everything else is refused with `SANDBOXED`. The agent can still ask you to approve the `pu` command. This doesn't cover a `pu mcp` you added to Codex yourself without the `env_vars` below: PurePoint can't tell which chat that one is in.
 - **If you added `pu mcp` yourself**, keep it for use outside PurePoint. In a chat that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.
 - Agents in a terminal don't get the tools. Add them as below.
@@ -41,6 +41,8 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 
 ## The tools
 
+**Agents**
+
 | Tool | What it does |
 |---|---|
 | `agent_list` | Agents, with their state, in this project on every machine |
@@ -48,9 +50,40 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 | `agent_spawn` | Start an agent, in a new worktree unless told otherwise |
 | `agent_send` | Message an agent, now, into its turn or after it |
 | `agent_wait` | Wait until one of several agents, messages or starts is done |
+| `agent_respond` | Answer another agent's approval or questions |
 | `agent_interrupt` | Stop an agent's turn |
+| `agent_suspend`, `agent_resume` | Stop an agent's process, and start it again |
 | `agent_end` | End an agent. Its worktree and branch stay |
+| `agent_configure` | See or change a chat's model, mode, effort and settings |
+| `agent_fork` | Copy a chat into a new agent |
+| `agent_rewind` | Take a chat back to before a message, or undo that |
+| `agent_keys` | Type in an agent's terminal |
+| `swarm_run` | Start a saved swarm |
+
+**Worktrees and places**
+
+| Tool | What it does |
+|---|---|
 | `worktree_list` | The project's worktrees and the agents in them |
+| `worktree_diff` | The files changed in one, uncommitted ones too, or one file's patch |
+| `worktree_remove` | Delete one, once the agent has confirmed what would be lost |
+| `project_list`, `machine_list` | Your projects and machines, and how busy each machine is |
+| `definition_list` | Saved roles, prompt templates, agents and swarms |
+| `checks_list` | The project's commit checks |
+| `trigger_list`, `trigger_change`, `trigger_report` | [Triggers](concepts.md#trigger) |
+
+**Checking work and showing it**
+
+| Tool | What it does |
+|---|---|
+| `browser_open`, `browser_tabs`, `browser_close` | Pages in PurePoint's browser |
+| `browser_snapshot`, `browser_act`, `browser_wait` | Read a page as an outline, and click, type and scroll in it |
+| `browser_screenshot`, `browser_console`, `browser_eval` | See it, read its console, run a script in it |
+| `sim_list`, `sim_power` | iOS simulators and Android emulators |
+| `sim_snapshot`, `sim_act`, `sim_wait` | Read a screen as an outline, and tap, type and swipe on it |
+| `sim_capture`, `sim_logs` | See or film it, and read an app's log |
+| `sim_app`, `sim_set` | Install and run apps, and set up what they should cope with |
+| `page_show`, `workspace_view`, `workspace_arrange` | Put a page in front of you, and see and arrange your panes and tabs |
 
 A few things differ from the commands of the same name:
 
@@ -58,7 +91,11 @@ A few things differ from the commands of the same name:
 - **A slow start** isn't waited for. After 45 seconds `agent_spawn` returns `starting` with a `start_id`, which `agent_wait` takes. Repeating a start with the same `start_id` and arguments never starts a second agent, so it is safe after a lost connection.
 - **A message is never sent twice.** If its fate is unknown, the answer says so and gives a `message_id`, and `agent_wait` on that says whether it arrived. Agents in a terminal give no receipt: `agent_read` shows what came of it.
 - **A [role](roles.md) decides which tools an agent has.** One it doesn't allow isn't listed, and is refused if called.
-- **An agent can't end, interrupt, message or wait for itself.**
+- **An agent can't end, interrupt, message or wait for itself**, or answer its own requests.
+- **Acting on a page or a screen returns what it looks like then**, as an outline, so no second call is needed to see what happened. A long one comes in parts.
+- **A picture comes in the answer**, scaled to what models take. A long page comes in up to four.
+- **Removing a worktree takes two calls.** The first deletes nothing and lists the commits, files and agents that would go. If any of that changes before the second, it is listed again. A branch on the git host stays, which `pu clean` deletes too.
+- **What takes longer than 45 seconds goes on without the call**: a simulator that boots, an app that installs, a swarm. The answer says how to check on it.
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
 
 If the daemon isn't running, the first call starts it, and the server outlives a daemon restart.

@@ -9,7 +9,7 @@ You are the point guard. You don't write code — you read the court, call the p
 
 You see everything via `pu status`, `pu read`, `pu watch`. Use it.
 
-If you have PurePoint's tools, use them wherever this manual names a command that does the same: `agent_list` for `pu status`, `agent_read` for `pu read`, `agent_send` for `pu send`, `agent_spawn` for `pu spawn`, `agent_wait` for `pu wait` and `pu watch`. Use the command where it takes an option the tool doesn't have, and to read what each machine can take.
+If you have PurePoint's tools, use them wherever this manual names a command that does the same: `agent_list` for `pu status`, `agent_read` for `pu read`, `agent_send` for `pu send`, `agent_spawn` for `pu spawn`, `agent_wait` for `pu wait` and `pu watch`, `worktree_diff` for `pu diff`, `machine_list` for what each machine can take. Use the command where it takes an option the tool doesn't have.
 
 ## Long-Horizon Thinking
 

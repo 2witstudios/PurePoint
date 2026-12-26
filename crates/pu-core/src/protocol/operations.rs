@@ -182,7 +182,8 @@ operations! {
             Read, ConversationGet, ConversationPoll, ConversationAttachmentRead,
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
-        Read, Tool("worktree_diff"): [Diff];
+        Read, Tool("worktree_diff"): [WorktreeChanges];
+        Read, Cli("worktree_diff says more, a file at a time"): [Diff];
         Read, Tool("trigger_list"): [AgentTriggersGet, ListTriggerPresets, GetTriggerPreset];
         Read, Tool("definition_list"): [
             RoleList, ListTemplates, GetTemplate, ListAgentDefs, GetAgentDef, ListSwarmDefs, GetSwarmDef,
@@ -225,7 +226,8 @@ operations! {
         ];
         Approve, Tool("agent_respond"): [ConversationRespond];
         TerminalInput, App("the apps' terminals"): [SpawnShell, ClaimSize, Resize];
-        Delete, Tool("worktree_remove"): [DeleteWorktree, DeleteWorktreeLocal];
+        Delete, Tool("worktree_remove"): [DeleteWorktreeLocal];
+        Delete, Cli("also deletes the branch at the git host"): [DeleteWorktree];
         Automate, Tool("trigger_change"): [
             AgentTriggerAdd, AgentTriggerAddPreset, AgentTriggerUpdate, AgentTriggerSet,
             AgentTriggerRemove, AgentPrOfferDismiss, AgentPrSubscribe,
@@ -302,7 +304,8 @@ operations! {
         Browser, Tool("browser_close"): [Close];
         Browser, Tool("browser_snapshot"): [Snapshot];
         Browser, Tool("browser_act"): [Click, Type, Press, Scroll];
-        Browser, Tool("browser_screenshot"): [Screenshot];
+        Browser, Tool("browser_screenshot"): [Picture];
+        Browser, Cli("saves the picture in a file"): [Screenshot];
         Browser, Tool("browser_console"): [Console];
         Browser, Tool("browser_wait"): [Wait];
         BrowserScript, Tool("browser_eval"): [Eval];
@@ -318,7 +321,8 @@ operations! {
         Simulator, Tool("sim_power"): [Open, Close, Shutdown];
         Simulator, Tool("sim_snapshot"): [Snapshot];
         Simulator, Tool("sim_act"): [Tap, Type, Swipe, Scroll, Press, Button];
-        Simulator, Tool("sim_capture"): [Screenshot, Record];
+        Simulator, Tool("sim_capture"): [Picture, Record];
+        Simulator, Cli("saves the picture in a file"): [Screenshot];
         Simulator, Tool("sim_app"): [Install, Launch, Terminate, OpenUrl];
         Simulator, Tool("sim_set"): [Rotate, Appearance, TextSize, Location, Permission, Push];
         Simulator, Tool("sim_logs"): [Logs];

@@ -224,6 +224,59 @@ pub struct WorktreeDiffEntry {
     pub error: Option<String>,
 }
 
+/// What a worktree holds that its base branch does not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeChanges {
+    pub worktree_id: String,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub base_branch: Option<String>,
+    pub files: Vec<ChangedFile>,
+    /// Commits that no other branch has, here or as last fetched from a
+    /// remote: lost with the branch.
+    pub commits_only_here: u32,
+    /// The patch of the file asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub patch: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ChangedFile {
+    pub path: String,
+    /// Lines. `None` for a binary file, and for untracked ones too large to
+    /// count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub removed: Option<u64>,
+    /// All or part of it is in no commit: lost with the worktree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub uncommitted: bool,
+    /// Git doesn't track it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub untracked: bool,
+}
+
+/// A picture for a model to look at, no larger than models see in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Picture {
+    /// `image/png`, or `image/jpeg` where that is much smaller.
+    pub mime_type: String,
+    /// Base64.
+    pub data: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AgentConfigInfo {

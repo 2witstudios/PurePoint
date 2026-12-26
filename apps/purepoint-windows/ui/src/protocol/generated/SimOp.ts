@@ -63,6 +63,7 @@ export type SimOp =
     }
   | { action: 'appearance'; sim_id?: string | null; appearance: SimAppearance }
   | { action: 'screenshot'; sim_id?: string | null; path?: string | null }
+  | { action: 'picture'; sim_id?: string | null }
   | { action: 'pick'; sim_id?: string | null; x: number; y: number }
   | { action: 'record'; sim_id?: string | null; on: boolean; path?: string | null }
   | { action: 'install'; sim_id?: string | null; path: string }

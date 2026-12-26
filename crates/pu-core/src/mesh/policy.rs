@@ -152,7 +152,7 @@ pub const GROUP_OPS: &[&str] = &[
 ];
 
 /// What an action reads first, which its grant allows too, in the same
-/// projects: the agents, saved prompts and skills a launch picks from, the prompt
+/// projects: the agents, swarms, saved prompts and skills a launch picks from, the prompt
 /// templates a message is filled in from, and the branches and commits a
 /// review action lists. Whoever may act learns nothing more from these (a
 /// `spawn` runs any command). Decided here and not signed into a preset, so
@@ -177,11 +177,18 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
         &[
             "get_config",
             "list_agent_defs",
+            "get_agent_def",
+            "list_swarm_defs",
+            "get_swarm_def",
+            // Nothing but several spawns.
+            "run_swarm",
             "role_list",
             "skills_list",
             "skill_read",
         ],
     ),
+    // The same changes, with the files that aren't committed.
+    ("diff", &["worktree_changes"]),
     ("conversation_get", &["agent_triggers_get"]),
     (
         "conversation_submit",

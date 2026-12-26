@@ -703,6 +703,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   browser_tabs: passthrough(),
   browser_snapshot: passthrough(),
   browser_screenshot: passthrough(),
+  pictures: passthrough(),
   browser_console: passthrough(),
   browser_eval_result: passthrough(),
   browser_attached: passthrough(),
@@ -775,6 +776,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   commit_checks: passthrough(),
   gate_result: passthrough(),
   diff_result: passthrough(),
+  worktree_changes: passthrough(),
   pulse_report: passthrough(),
   fs_list_result: passthrough(),
   fs_stat_result: (o) => ({

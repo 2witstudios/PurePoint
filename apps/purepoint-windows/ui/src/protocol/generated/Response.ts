@@ -38,6 +38,7 @@ import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
 import type { PeerHint } from './PeerHint';
 import type { PendingMember } from './PendingMember';
+import type { Picture } from './Picture';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
@@ -70,6 +71,7 @@ import type { UnboundMachineSocket } from './UnboundMachineSocket';
 import type { UpdateState } from './UpdateState';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
+import type { WorktreeChanges } from './WorktreeChanges';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
 import type { WorktreeEntry } from './WorktreeEntry';
 import type { WorktreeInventoryEntry } from './WorktreeInventoryEntry';
@@ -248,6 +250,21 @@ export type Response =
        * A PNG on the daemon's machine.
        */
       path: string;
+    }
+  | {
+      type: 'pictures';
+      /**
+       * The tab's or simulator's ID.
+       */
+      of: string;
+      /**
+       * One, or a long page from top to bottom in several.
+       */
+      pictures: Array<Picture>;
+      /**
+       * The page goes on below the last one.
+       */
+      goes_on?: boolean;
     }
   | { type: 'browser_console'; tab_id: string; entries: Array<BrowserConsoleEntry> }
   | { type: 'browser_eval_result'; tab_id: string; value: JsonValue }
@@ -540,6 +557,7 @@ export type Response =
   | ({ type: 'commit_checks' } & CommitChecks)
   | { type: 'gate_result'; passed: boolean; output: string }
   | { type: 'diff_result'; diffs: Array<WorktreeDiffEntry> }
+  | { type: 'worktree_changes'; changes: WorktreeChanges }
   | {
       type: 'pulse_report';
       worktrees: Array<WorktreePulseEntry>;
