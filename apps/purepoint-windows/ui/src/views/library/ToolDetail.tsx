@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { OwnToolInfo } from '../../protocol';
 import {
+  hasSecret,
   isToolComplete,
   referencedSecrets,
   signedInText,
@@ -14,7 +15,9 @@ import {
   toolOrigin,
   toolReach,
   toolTrouble,
+  toolVersion,
   type ListedTool,
+  type NamedRow,
   type ToolDraft,
 } from '../../model/ownTools.ts';
 import { nextRowKey } from '../../model/library.ts';
@@ -42,9 +45,11 @@ export function ToolDetail({
   const isUnsaved = isTextUnsaved || fields.changed !== null;
   const { place, info } = tool;
   const { name } = info.tool;
+  // A change made elsewhere shows at once, unless something here is unsaved.
+  const version = toolVersion(info.tool);
   useEffect(() => {
-    void session.refresh();
-  }, [session]);
+    if (place.isReachable) void session.refresh();
+  }, [session, version, place.isReachable]);
 
   return (
     <>
@@ -352,15 +357,12 @@ function SecretFields({
   onEdit: (changes: Partial<ToolDraft>) => void;
 }) {
   const what = draft.kind === 'web' ? 'header' : 'variable';
-  const saved = info.tool.runs;
-  const savedNames = saved.kind === 'web' ? saved.headers : saved.env;
-  const missing = info.missing ?? [];
-  const hint = (name: string, isPart: boolean) => {
-    const isKept = (isPart || savedNames.includes(name)) && !missing.includes(name);
-    return isKept ? 'Saved. Type to replace it' : 'Needs a value';
-  };
-  const setValue = (name: string, value: string) => {
-    onEdit({ values: { ...draft.values, [name]: value } });
+  const hint = (name: string) =>
+    hasSecret(info, name.trim()) ? 'Saved. Type to replace it' : 'Needs a value';
+  const editRow = (key: number, changes: Partial<NamedRow>) => {
+    onEdit({
+      named: draft.named.map((row) => (row.key === key ? { ...row, ...changes } : row)),
+    });
   };
   const parts = referencedSecrets(draft);
   return (
@@ -378,21 +380,16 @@ function SecretFields({
             spellCheck={false}
             value={row.name}
             onChange={(event) => {
-              const name = event.target.value;
-              const { [row.name]: typed, ...values } = draft.values;
-              onEdit({
-                named: draft.named.map((other) =>
-                  other.key === row.key ? { ...row, name } : other,
-                ),
-                values: typed === undefined ? values : { ...values, [name]: typed },
-              });
+              editRow(row.key, { name: event.target.value });
             }}
           />
           <SecretInput
             name={row.name}
-            hint={hint(row.name, false)}
-            value={draft.values[row.name] ?? ''}
-            onChange={setValue}
+            hint={hint(row.name)}
+            value={row.value}
+            onChange={(value) => {
+              editRow(row.key, { value });
+            }}
           />
           <button
             type="button"
@@ -411,9 +408,11 @@ function SecretFields({
           <span title={name}>{name}</span>
           <SecretInput
             name={name}
-            hint={hint(name, true)}
+            hint={hint(name)}
             value={draft.values[name] ?? ''}
-            onChange={setValue}
+            onChange={(value) => {
+              onEdit({ values: { ...draft.values, [name]: value } });
+            }}
           />
         </div>
       ))}
@@ -421,7 +420,7 @@ function SecretFields({
         type="button"
         className="library-link"
         onClick={() => {
-          onEdit({ named: [...draft.named, { key: nextRowKey() + 1000, name: '' }] });
+          onEdit({ named: [...draft.named, { key: nextRowKey() + 1000, name: '', value: '' }] });
         }}
       >
         {`Add a ${what}`}
@@ -439,7 +438,7 @@ function SecretInput({
   name: string;
   hint: string;
   value: string;
-  onChange: (name: string, value: string) => void;
+  onChange: (value: string) => void;
 }) {
   return (
     <input
@@ -451,7 +450,7 @@ function SecretInput({
       disabled={name.trim() === ''}
       value={value}
       onChange={(event) => {
-        onChange(name, event.target.value);
+        onChange(event.target.value);
       }}
     />
   );

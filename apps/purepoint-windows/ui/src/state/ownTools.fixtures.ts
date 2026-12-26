@@ -19,7 +19,7 @@ export interface OwnToolsDaemon {
   tools: OwnToolInfo[];
   found: FoundTool[];
   readonly sent: Request[];
-  intercept: ((request: Request) => Response | undefined) | null;
+  intercept: ((request: Request) => Response | Promise<Response> | undefined) | null;
   /** Change the tools as somebody else would, and answer whoever waits for that. */
   change(tools: OwnToolInfo[]): void;
   send(request: Request): Promise<Response>;

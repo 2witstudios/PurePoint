@@ -315,31 +315,67 @@ impl Reader<'_> {
         names
     }
 
-    /// Arguments, with the value of each that says it is a secret kept as
-    /// one.
+    /// Arguments, with each value that is a secret, or may be one, kept as
+    /// one: they are shown to people and agents.
     fn args(&mut self, args: &Value) -> Vec<String> {
         let mut kept = Vec::new();
-        let mut before: Option<String> = None;
+        let mut before = "";
         for arg in args
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
-            let flag = arg.starts_with('-');
-            kept.push(match (arg.split_once('='), before.take()) {
-                _ if arg.contains("${") => self.kept(arg),
-                (Some((name, value)), _) if flag && is_secret(name) => {
-                    format!("{name}={}", self.hidden(&variable_for(name), value))
-                }
-                (_, Some(name)) if !flag => self.hidden(&variable_for(&name), arg),
-                _ => arg.to_owned(),
-            });
-            if flag && !arg.contains('=') && is_secret(arg) {
-                before = Some(arg.to_owned());
-            }
+            kept.push(self.arg(before, arg));
+            before = arg;
         }
         kept
+    }
+
+    /// `arg`, which comes after `before`.
+    fn arg(&mut self, before: &str, arg: &str) -> String {
+        let after = |flags: &[&str]| flags.contains(&before);
+        if arg.contains("${") {
+            return self.kept(arg);
+        }
+        // `--header=Name: value` and `--env=NAME=value` are both at once.
+        if let Some((flag @ ("--header" | "--env"), value)) = arg.split_once('=') {
+            return format!("{flag}={}", self.arg(flag, value));
+        }
+        if after(&["-H", "--header"])
+            && let Some((name, value)) = arg.split_once(':')
+        {
+            let space = &value[..value.len() - value.trim_start().len()];
+            let value = self.hidden(&variable_for(name), value.trim_start());
+            return format!("{name}:{space}{value}");
+        }
+        if let Some((name, value)) = arg.split_once('=') {
+            let is_variable = after(&["-e", "--env"]) && is_variable(name);
+            let is_named = (arg.starts_with('-') || is_variable_like(name)) && is_secret(name);
+            if is_variable || is_named || looks_secret(value) {
+                return format!("{name}={}", self.hidden(&variable_for(name), value));
+            }
+        }
+        if arg.contains("://") {
+            return self.address(arg);
+        }
+        let is_flag = arg.starts_with('-');
+        let is_value = before.starts_with('-') && !before.contains('=') && is_secret(before);
+        match (is_flag, is_value || looks_secret(arg)) {
+            (false, true) if is_value => self.hidden(&variable_for(before), arg),
+            (false, true) => self.hidden("TOKEN", arg),
+            _ => arg.to_owned(),
+        }
+    }
+
+    /// An address in an argument: one with a password is a secret as a whole.
+    fn address(&mut self, arg: &str) -> String {
+        let place = arg.split_once("://").map_or("", |(_, rest)| rest);
+        let host = place.split(['/', '?', '#']).next().unwrap_or_default();
+        match host.contains('@') {
+            true => self.hidden("ADDRESS", arg),
+            false => self.url(arg),
+        }
     }
 
     /// An address, with what its query says is a secret kept as one.
@@ -378,12 +414,59 @@ fn is_secret(name: &str) -> bool {
         && !name.contains("path")
 }
 
+fn is_variable(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    !name.is_empty() && name.chars().all(plain)
+}
+
+/// The same with `-` and `.`, as in `api-key=x`.
+fn is_variable_like(name: &str) -> bool {
+    is_variable(&name.replace(['-', '.'], "_"))
+}
+
+/// Whether `value` begins as well-known kinds of secret do.
+fn looks_secret(value: &str) -> bool {
+    [
+        "Bearer ",
+        "Basic ",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "sk-",
+        "sk_",
+        "rk_",
+        "pk_live_",
+        "xoxb-",
+        "xoxp-",
+        "xapp-",
+        "AKIA",
+        "AIza",
+        "eyJ",
+        "npm_",
+        "hf_",
+        "lin_api_",
+        "ntn_",
+        "secret_",
+        "dop_v1_",
+        "SG.",
+    ]
+    .iter()
+    .any(|start| value.starts_with(start) && value.len() >= start.len() + 8)
+}
+
 fn variable_for(name: &str) -> String {
     let upper = |c: char| match c {
         c if c.is_ascii_alphanumeric() => c.to_ascii_uppercase(),
         _ => '_',
     };
-    name.trim_start_matches('-').chars().map(upper).collect()
+    name.trim()
+        .trim_start_matches('-')
+        .chars()
+        .map(upper)
+        .collect()
 }
 
 fn read(name: &str, entry: &Value, env: &[(String, String)]) -> Option<Found> {
@@ -464,6 +547,95 @@ mod tests {
         let path = home.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn given_arguments_should_show_none_that_may_be_secret() {
+        for (args, shown, hidden) in [
+            (
+                &[
+                    "mcp-remote",
+                    "https://x.com/mcp?token=t1",
+                    "--header",
+                    "Authorization: Bearer abc",
+                ][..],
+                &[
+                    "mcp-remote",
+                    "https://x.com/mcp?token=${TOKEN}",
+                    "--header",
+                    "Authorization: ${AUTHORIZATION}",
+                ][..],
+                &["t1", "Bearer abc"][..],
+            ),
+            (
+                &[
+                    "run",
+                    "-i",
+                    "-e",
+                    "GITHUB_TOKEN=ghp_1",
+                    "-e",
+                    "MODE=x",
+                    "-e",
+                    "HOME",
+                    "--env=B=y",
+                    "img",
+                ],
+                &[
+                    "run",
+                    "-i",
+                    "-e",
+                    "GITHUB_TOKEN=${GITHUB_TOKEN}",
+                    "-e",
+                    "MODE=${MODE}",
+                    "-e",
+                    "HOME",
+                    "--env=B=${B}",
+                    "img",
+                ],
+                &["ghp_1", "x", "y"],
+            ),
+            (
+                &[
+                    "postgres://me:pw@db/x",
+                    "--db=postgres://me:pw2@db/x",
+                    "http://localhost:3000",
+                ],
+                &["${ADDRESS}", "${ADDRESS_2}", "http://localhost:3000"],
+                &["postgres://me:pw@db/x", "--db=postgres://me:pw2@db/x"],
+            ),
+            (
+                &[
+                    "ghp_0123456789",
+                    "api-key=k",
+                    "--x=sk-0123456789",
+                    "--verbose",
+                    "a=b",
+                    "--key",
+                    "--next",
+                ],
+                &[
+                    "${TOKEN}",
+                    "api-key=${API_KEY}",
+                    "--x=${X}",
+                    "--verbose",
+                    "a=b",
+                    "--key",
+                    "--next",
+                ],
+                &["ghp_0123456789", "k", "sk-0123456789"],
+            ),
+        ] {
+            let mut reader = Reader {
+                env: &[],
+                secrets: BTreeMap::new(),
+            };
+            assert_eq!(reader.args(&serde_json::json!(args)), shown);
+            let mut kept: Vec<_> = reader.secrets.values().map(Secret::expose).collect();
+            let mut hidden = hidden.to_vec();
+            kept.sort_unstable();
+            hidden.sort_unstable();
+            assert_eq!(kept, hidden);
+        }
     }
 
     #[test]

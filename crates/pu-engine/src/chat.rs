@@ -5155,6 +5155,26 @@ pub(crate) async fn terminate(child: &mut AgentChild, pid: u32) {
     let _ = child.start_kill();
 }
 
+/// End a process started with [`spawn_contained`] and all it started, also
+/// what outlives it and ignores being asked.
+pub(crate) async fn end_with_descendants(child: &mut AgentChild, pid: u32) {
+    terminate(child, pid).await;
+    kill_group(pid);
+    #[cfg(unix)]
+    if let Some(group) = group_id(pid) {
+        use nix::sys::signal::{Signal, killpg};
+        // While any of them lives, no other group can have this ID.
+        let until = tokio::time::Instant::now() + STOP_GRACE;
+        while killpg(group, None).is_ok() {
+            if tokio::time::Instant::now() >= until {
+                let _ = killpg(group, Signal::SIGKILL);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
 /// On Unix the agent leads its own process group, which is signalled as a
 /// whole. Windows does not end a process's children with it, so there the
 /// agent runs in a kill-on-close job: closing the handle, when the process is

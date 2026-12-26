@@ -145,6 +145,8 @@ export function foundNote({ tool, from, already, problem }: FoundTool): string {
 export interface NamedRow {
   readonly key: number;
   readonly name: string;
+  /** What was typed for it. Empty leaves it as it is. */
+  readonly value: string;
 }
 
 /** A tool as its fields show it. */
@@ -156,7 +158,7 @@ export interface ToolDraft {
   readonly args: string;
   readonly folder: string;
   readonly named: readonly NamedRow[];
-  /** What was typed for a secret, by its name; the others stay as they are. */
+  /** The same for each secret that is part of a longer text, by its name. */
   readonly values: Readonly<Record<string, string>>;
   readonly timeLimit: number | null;
   readonly perChat: boolean;
@@ -183,7 +185,7 @@ export function toolDraft(tool: OwnTool): ToolDraft {
     command: runs.kind === 'web' ? '' : runs.command,
     args: runs.kind === 'web' ? '' : runs.args.join('\n'),
     folder: runs.kind === 'server' ? (runs.folder ?? '') : '',
-    named: names.map((name, key) => ({ key, name })),
+    named: names.map((name, key) => ({ key, name, value: '' })),
     values: {},
     timeLimit: tool.time_limit ?? null,
     perChat: tool.per_chat ?? false,
@@ -232,13 +234,19 @@ export function referencedSecrets(draft: ToolDraft): string[] {
 
 /** The typed values that the tool uses. */
 export function draftSecrets(draft: ToolDraft): Record<string, string> {
-  const used = new Set([
-    ...draft.named.map(({ name }) => name.trim()),
-    ...referencedSecrets(draft),
-  ]);
+  const parts = referencedSecrets(draft).map((name) => [name, draft.values[name] ?? ''] as const);
+  const named = draft.named.map(({ name, value }) => [name.trim(), value] as const);
   return Object.fromEntries(
-    Object.entries(draft.values).filter(([name, value]) => used.has(name) && value !== ''),
+    [...parts, ...named].filter(([name, value]) => name !== '' && value !== ''),
   );
+}
+
+/** Whether the daemon has a value for the secret `name`, as far as `info` says. */
+export function hasSecret({ tool, missing = [] }: OwnToolInfo, name: string): boolean {
+  const saved = toolDraft(tool);
+  const isUsed =
+    saved.named.some((row) => row.name === name) || referencedSecrets(saved).includes(name);
+  return isUsed && !missing.includes(name);
 }
 
 export const isToolComplete = (draft: ToolDraft): boolean =>

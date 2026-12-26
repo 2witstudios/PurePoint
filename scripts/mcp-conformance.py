@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import pathlib
+import queue
 import re
 import subprocess
 import sys
@@ -28,6 +29,8 @@ SCENARIOS = {
     "2026-07-28": ["server-stateless", "tools-list", "caching"],
 }
 
+
+SUBSCRIPTION = "io.modelcontextprotocol/subscriptionId"
 
 # Checks that need something `pu mcp` does not have, so they can't pass.
 NOT_FOR_US = {
@@ -53,12 +56,18 @@ class Program:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=HOME, env=ENV,
         )
         self.lock, self.waiting, self.next = threading.Lock(), {}, 0
+        self.streams = {}
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
         for line in self.process.stdout:
             message = json.loads(line)
-            if waiting := self.waiting.pop(message.get("id"), None):
+            meta = message.get("params", {}).get("_meta", {})
+            if stream := self.streams.get(meta.get(SUBSCRIPTION)):
+                stream.put(message)
+            elif stream := self.streams.pop(message.get("id"), None):
+                stream.put(message)
+            elif waiting := self.waiting.pop(message.get("id"), None):
                 waiting["answer"] = message
                 waiting["done"].set()
 
@@ -78,6 +87,31 @@ class Program:
         return {**waiting["answer"], "id": request["id"]}
 
 
+    def listen(self, request):
+        """What comes for a subscription, ending with its answer."""
+        with self.lock:
+            self.next += 1
+            own, stream = self.next, queue.Queue()
+            self.streams[own] = stream
+            self.write({**request, "id": own})
+        try:
+            while True:
+                try:
+                    message = stream.get(timeout=1)
+                except queue.Empty:
+                    yield None
+                    continue
+                if message.get("id") == own:
+                    yield {**message, "id": request["id"]}
+                    return
+                message["params"]["_meta"][SUBSCRIPTION] = request["id"]
+                yield message
+        finally:
+            self.streams.pop(own, None)
+            self.write({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                        "params": {"requestId": own}})
+
+
 class Bridge(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     sessions = {}
@@ -95,6 +129,21 @@ class Bridge(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def stream(self, messages):
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for message in messages:
+                # A comment, which finds out whether anybody still listens.
+                sent = f"data: {json.dumps(message)}\n\n" if message else ":\n\n"
+                self.wfile.write(sent.encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            messages.close()
+
     def do_GET(self):
         self.reply(405)
 
@@ -111,6 +160,8 @@ class Bridge(http.server.BaseHTTPRequestHandler):
         if "id" not in message:
             program.write(message)
             return self.reply(202)
+        if message.get("method") == "subscriptions/listen":
+            return self.stream(program.listen(message))
         answer = program.ask(message)
         code = answer.get("error", {}).get("code")
         # Over HTTP these errors also have a status of their own.

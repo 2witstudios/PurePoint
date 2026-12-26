@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
-use pu_core::protocol::own_tools::{Secrets, key};
+use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
 use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -37,7 +37,25 @@ struct Hidden {
     #[serde(default, skip_serializing_if = "Secrets::is_empty")]
     values: Secrets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sign_in: Option<StoredCredentials>,
+    sign_in: Option<SignedIn>,
+}
+
+/// A sign-in, and what it is good for: nothing else is ever given it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct SignedIn {
+    /// Tells it from the entry's earlier and later ones.
+    pub id: String,
+    /// [`place`] of the server the person signed in to.
+    pub place: String,
+    pub credentials: StoredCredentials,
+}
+
+/// Names the address that `tool` has with `secrets`, which may be in it.
+pub(super) fn place(tool: &OwnTool, secrets: &Secrets) -> Option<String> {
+    let Runs::Web { url, .. } = &tool.runs else {
+        return None;
+    };
+    Some(digest(fill(url, secrets).ok()?.trim_end_matches('/')))
 }
 
 /// What a server had, and how it was spoken to.
@@ -118,15 +136,23 @@ impl Store {
         tool.uses().into_iter().filter(|it| !has(it)).collect()
     }
 
-    pub fn sign_in(&self, name: &str) -> Option<&StoredCredentials> {
+    /// The same, unless the entry is something else than `tool` by now: what
+    /// `tool` runs then has no claim to them.
+    pub fn secrets_for(&self, tool: &OwnTool) -> Option<Secrets> {
+        let still = self.get(&tool.name)?.tool.runs == tool.runs;
+        still.then(|| self.secrets(&tool.name))
+    }
+
+    /// The address of `name` as it is now.
+    pub fn place(&self, name: &str) -> Option<String> {
+        place(&self.get(name)?.tool, &self.secrets(name))
+    }
+
+    pub fn sign_in(&self, name: &str) -> Option<&SignedIn> {
         self.hidden.get(&key(name))?.sign_in.as_ref()
     }
 
-    /// Keep the sign-in, if the entry is still there.
-    pub fn set_sign_in(&mut self, name: &str, it: Option<StoredCredentials>) -> io::Result<()> {
-        if self.get(name).is_none() {
-            return Ok(());
-        }
+    pub fn set_sign_in(&mut self, name: &str, it: Option<SignedIn>) -> io::Result<()> {
         let mut hidden = self.hidden.clone();
         hidden.entry(key(name)).or_default().sign_in = it;
         self.write_hidden(hidden)
@@ -166,17 +192,11 @@ impl Store {
         }
         let before = old.as_ref().and_then(|old| self.hidden.get(old));
         let mut now = before.cloned().unwrap_or_default();
-        let same = |it: &Kept| it.tool.is_same_as(&kept.tool);
-        if !old
-            .as_ref()
-            .and_then(|old| self.kept.get(old))
-            .is_some_and(same)
-        {
-            now.sign_in = None;
-        }
         now.values.extend(secrets);
         let uses: BTreeSet<String> = kept.tool.uses();
         now.values.retain(|name, _| uses.contains(name));
+        let place = place(&kept.tool, &now.values);
+        now.sign_in = now.sign_in.filter(|it| Some(&it.place) == place.as_ref());
 
         let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
         if let Some(old) = &old {
@@ -245,10 +265,38 @@ impl Kept {
 /// `text` without any of `secrets`, for what people and agents read.
 pub(super) fn without(secrets: &Secrets, text: &str) -> String {
     let values = secrets.values().map(Secret::expose);
-    values
-        // One this short is in any text.
-        .filter(|value| value.len() >= 6)
-        .fold(text.to_owned(), |text, value| {
-            text.replace(value, "[secret]")
-        })
+    // One this short is in any text.
+    let values = values.filter(|value| value.len() >= 6);
+    values.fold(text.to_owned(), |text, value| {
+        let text = text.replace(value, "[secret]");
+        // As it is written in an address.
+        let query = reqwest::Url::parse_with_params("http://x/", [("x", value)]).ok();
+        let query = query
+            .as_ref()
+            .and_then(|url| url.query()?.strip_prefix("x="));
+        let path = reqwest::Url::parse(&format!("http://x/?{value}")).ok();
+        let path = path.as_ref().and_then(reqwest::Url::query);
+        let written = [query, path].into_iter().flatten();
+        written
+            .filter(|written| written.len() >= 6)
+            .fold(text, |text, written| text.replace(written, "[secret]"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_secret_should_be_gone_however_an_address_writes_it() {
+        let secrets = Secrets::from([("K".to_owned(), Secret::new("a+b/c d\u{e9}"))]);
+        let url = reqwest::Url::parse("https://x.com/?k=a+b/c d\u{e9}&l=1").unwrap();
+        let form =
+            reqwest::Url::parse_with_params("https://x.com/", [("k", "a+b/c d\u{e9}")]).unwrap();
+        for text in ["see a+b/c d\u{e9}", url.as_str(), form.as_str()] {
+            let told = without(&secrets, text);
+            assert!(told.contains("[secret]"), "{told}");
+            assert!(!told.contains("c%20d") && !told.contains("c+d"), "{told}");
+        }
+    }
 }

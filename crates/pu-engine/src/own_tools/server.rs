@@ -18,12 +18,13 @@ use rmcp::model::{
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
-    RequestContext, RequestHandle, RunningService, ServiceError, serve_client_with_lifecycle,
+    RequestContext, RequestHandle, RunningService, ServiceError, Subscription,
+    serve_client_with_lifecycle,
 };
 use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+    StreamableHttpClientTransport, StreamableHttpClientTransportConfig, StreamableHttpError,
 };
 use rmcp::{ClientHandler, ErrorData, RoleClient};
 use serde_json::Value;
@@ -32,13 +33,19 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::store::without;
-use super::{Update, clean};
+use super::{Tasks, Update, clean};
 use crate::callers::Registered;
-use crate::chat::{AgentStream, terminate};
+use crate::chat::{AgentStream, end_with_descendants};
 
 /// The first start of a server may download it.
 const START_WITHIN: Duration = Duration::from_secs(120);
 const LIST_WITHIN: Duration = Duration::from_secs(30);
+/// For a server to agree to tell of changes.
+const LISTEN_WITHIN: Duration = Duration::from_secs(10);
+/// How long until one that stopped telling is asked again: twice as long
+/// each time.
+const LISTEN_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+const LISTEN_AGAIN_MOST: Duration = Duration::from_secs(5 * 60);
 /// The longest message taken from a server.
 const LONGEST_LINE: usize = 16 * 1024 * 1024;
 /// How much of what a server prints is kept, for when it fails.
@@ -68,6 +75,7 @@ pub(super) struct Start<'a> {
     pub auth: Option<AuthClient<reqwest::Client>>,
     /// Told the process ID at once: who it stands for is settled there.
     pub register: &'a (dyn Fn(u32) -> Option<Registered> + Sync),
+    pub tasks: &'a Tasks,
 }
 
 /// A question of a server's for the person, asked while a call runs.
@@ -252,6 +260,7 @@ impl Server {
         running: Running,
         shared: Arc<Shared>,
         last_words: LastWords,
+        tasks: &Tasks,
         end: impl Future<Output = ()> + Send + 'static,
     ) -> Self {
         let peer = running.peer().clone();
@@ -260,12 +269,19 @@ impl Server {
         let stop = Arc::new(Notify::new());
         let (gone, ended) = watch::channel(false);
         let stopped = Arc::clone(&stop);
-        tokio::spawn(async move {
+        let closing = tasks.closing.clone();
+        tasks.tracker.spawn(async move {
             let cancel = running.cancellation_token();
+            let stopped = async {
+                tokio::select! {
+                    () = stopped.notified() => {}
+                    () = closing.cancelled() => {}
+                }
+            };
             let mut waiting = std::pin::pin!(running.waiting());
             tokio::select! {
                 _ = &mut waiting => {}
-                () = stopped.notified() => {
+                () = stopped => {
                     cancel.cancel();
                     // A remote session is ended with a request of its own.
                     let _ = tokio::time::timeout(Duration::from_secs(3), waiting).await;
@@ -290,11 +306,6 @@ impl Server {
 
     pub fn has_ended(&self) -> bool {
         self.peer.is_transport_closed()
-    }
-
-    /// Completes once it is gone, with everything it started.
-    pub async fn ended(&self) {
-        let _ = self.ended.clone().wait_for(|ended| *ended).await;
     }
 
     /// End it, with every call it still has.
@@ -337,17 +348,22 @@ impl Server {
         }
     }
 
-    /// Tells of the next change of its tools, without keeping it running.
-    pub fn changes(&self) -> Changes {
+    /// Tells of changes of its tools from now on, without keeping it running.
+    /// What they are has to be asked after this.
+    pub async fn changes(&self) -> Changes {
         let says = self.peer.peer_info().is_some_and(|info| {
             let tools = info.capabilities.tools.as_ref();
             tools.is_some_and(|tools| tools.list_changed == Some(true))
         });
-        Changes {
+        let mut changes = Changes {
             peer: (!self.old && says).then(|| self.peer.clone()),
+            listening: None,
+            again: LISTEN_AGAIN,
             shared: Arc::clone(&self.shared),
             ended: self.ended.clone(),
-        }
+        };
+        changes.listen().await;
+        changes
     }
 
     /// Call a tool. What this returns is followed with [`Call::next`], and
@@ -410,32 +426,50 @@ impl Drop for Server {
 pub(super) struct Changes {
     /// Set when it takes a request to be told.
     peer: Option<Peer<RoleClient>>,
+    listening: Option<Subscription>,
+    again: Duration,
     shared: Arc<Shared>,
     ended: watch::Receiver<bool>,
 }
 
 impl Changes {
-    /// Completes when its tools changed, or with `false` once it ended.
-    pub async fn next(mut self) -> bool {
-        let listened = async {
-            let Some(peer) = &self.peer else {
-                return std::future::pending().await;
-            };
-            let filter = SubscriptionFilter::builder().tools_list_changed().build();
-            let told = match peer.listen(filter).await {
-                Ok(mut changes) => matches!(changes.next().await, Ok(Some(_))),
-                Err(_) => false,
-            };
-            // It won't say after all.
-            if !told {
-                std::future::pending::<()>().await;
-            }
-        };
+    async fn listen(&mut self) {
+        let Some(peer) = &self.peer else { return };
+        let filter = SubscriptionFilter::builder().tools_list_changed().build();
+        let listening = tokio::time::timeout(LISTEN_WITHIN, peer.listen(filter)).await;
+        self.listening = listening.ok().and_then(Result::ok);
+    }
+
+    /// Completes when its tools changed or may have, or with `false` once it
+    /// ended.
+    pub async fn next(&mut self) -> bool {
+        let mut ended = self.ended.clone();
+        let shared = Arc::clone(&self.shared);
         tokio::select! {
-            () = listened => true,
-            () = self.shared.tools_changed.notified() => true,
-            _ = self.ended.wait_for(|ended| *ended) => false,
+            () = self.told() => true,
+            () = shared.tools_changed.notified() => true,
+            _ = ended.wait_for(|ended| *ended) => false,
         }
+    }
+
+    async fn told(&mut self) {
+        if self.peer.is_none() {
+            return std::future::pending().await;
+        }
+        if let Some(listening) = &mut self.listening {
+            if matches!(listening.next().await, Ok(Some(_))) {
+                self.again = LISTEN_AGAIN;
+                return;
+            }
+            self.listening = None;
+        }
+        // The stream broke off, as one over the web may at any time.
+        while self.listening.is_none() {
+            tokio::time::sleep(self.again).await;
+            self.again = (self.again * 2).min(LISTEN_AGAIN_MOST);
+            self.listen().await;
+        }
+        // Something may have changed in between.
     }
 }
 
@@ -587,16 +621,22 @@ impl Process {
         let transport =
             AsyncRwTransport::new_client(output, input).with_max_line_length(LONGEST_LINE);
         // Ends it wherever this stops, also when the wait for it is given up.
-        let end = Ending(Some(Box::pin(async move {
-            terminate(&mut child, pid).await;
-            crate::chat::kill_group(pid);
+        let ends = Box::pin(async move {
+            end_with_descendants(&mut child, pid).await;
             drop((containment, registered));
             listening.abort();
-        })));
+        });
+        let end = Ending(Some(ends), start.tasks.clone());
         let served =
             serve_client_with_lifecycle(Handler(Arc::clone(&shared)), transport, mode(old)).await;
         match served {
-            Ok(running) => Ok(Server::new(running, shared, last_words, end.now())),
+            Ok(running) => Ok(Server::new(
+                running,
+                shared,
+                last_words,
+                start.tasks,
+                end.now(),
+            )),
             Err(error) => {
                 // What it had to say may come after it closed its output.
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -617,7 +657,10 @@ impl Process {
 }
 
 /// The end of a process, run in a task of its own if it is dropped before.
-struct Ending(Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>);
+struct Ending(
+    Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>,
+    Tasks,
+);
 
 impl Ending {
     fn now(mut self) -> impl Future<Output = ()> + Send + 'static {
@@ -633,7 +676,7 @@ impl Ending {
 impl Drop for Ending {
     fn drop(&mut self) {
         if let (Some(end), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
-            runtime.spawn(end);
+            self.1.tracker.spawn_on(end, &runtime);
         }
     }
 }
@@ -700,7 +743,13 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
         }
     };
     match served {
-        Ok(running) => Ok(Server::new(running, shared, LastWords::default(), async {})),
+        Ok(running) => Ok(Server::new(
+            running,
+            shared,
+            LastWords::default(),
+            start.tasks,
+            async {},
+        )),
         Err(error) if error.is_authorization_required() => {
             Err(Failure::SignIn(error.auth_challenge().map(str::to_owned)))
         }
@@ -711,15 +760,20 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
     }
 }
 
-/// `error` with the innermost reason, which says most.
-fn root_cause(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut last = error;
+/// The innermost reason, which says most: no such host, connection refused.
+/// The library names its own parts around it and doesn't link them.
+fn root_cause(error: &ClientInitializeError) -> String {
+    let mut last: &(dyn std::error::Error + 'static) = match error {
+        ClientInitializeError::TransportError { error, .. } => error.error.as_ref(),
+        other => other,
+    };
+    if let Some(StreamableHttpError::Client(error)) =
+        last.downcast_ref::<StreamableHttpError<reqwest::Error>>()
+    {
+        last = error;
+    }
     while let Some(inner) = last.source() {
         last = inner;
     }
-    let (outer, inner) = (error.to_string(), last.to_string());
-    match outer.contains(&inner) {
-        true => outer,
-        false => format!("{outer}: {inner}"),
-    }
+    last.to_string()
 }

@@ -1,7 +1,7 @@
 // The Tools section of the Agents & skills page, against an in-memory daemon for each computer.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { OwnToolInfo } from '../../protocol';
+import type { OwnToolInfo, Response } from '../../protocol';
 import type { ToolPlace } from '../../model/ownTools.ts';
 import { DefinitionsState } from '../../state/definitionsState.ts';
 import { libraryDaemon } from '../../state/library.fixtures.ts';
@@ -25,9 +25,10 @@ async function open({
 }: { here?: OwnToolInfo[]; hub?: OwnToolInfo[]; places?: ToolPlace[] } = {}) {
   const daemons = { here: ownToolsDaemon(here), hub: ownToolsDaemon(hub) };
   const opened: string[] = [];
+  let port = 5000;
   let comeBack: (went: string | null) => void = () => undefined;
   const back = {
-    open: () => Promise.resolve('http://127.0.0.1:5000/signed-in'),
+    open: () => Promise.resolve(`http://127.0.0.1:${String(port++)}/signed-in`),
     wait: () => new Promise<string | null>((resolve) => (comeBack = resolve)),
     cancel: vi.fn(() => {
       comeBack(null);
@@ -201,6 +202,64 @@ describe('a tool', () => {
     expect(here.of('own_tool_signed_in')[0]?.address).toBe(
       'http://127.0.0.1:5000/signed-in?code=1',
     );
+  });
+
+  it('should leave a sign-in alone that began after one given up', async () => {
+    const { here, opened, comeBack } = await open({
+      here: [toolInfo(webTool('linear'), { state: 'needs_sign_in' })],
+    });
+    const asked: ((answer: Response) => void)[] = [];
+    here.intercept = (request) =>
+      request.type === 'own_tool_sign_in'
+        ? new Promise<Response>((resolve) => asked.push(resolve))
+        : undefined;
+    fireEvent.click(row('linear'));
+    for (const count of [1, 2]) {
+      fireEvent.click(detail().getByRole('button', { name: 'Sign in' }));
+      await waitFor(() => {
+        expect(asked).toHaveLength(count);
+      });
+      if (count === 1) fireEvent.click(detail().getByRole('button', { name: 'Cancel' }));
+    }
+    asked[0]?.({ type: 'own_tool_sign_in_at', url: 'https://sign.in/first' });
+    asked[1]?.({ type: 'own_tool_sign_in_at', url: 'https://sign.in/second' });
+    await waitFor(() => {
+      expect(opened).toEqual(['https://sign.in/second']);
+    });
+    comeBack('http://127.0.0.1:5001/signed-in?code=2');
+    await waitFor(() => {
+      expect(here.of('own_tool_signed_in')).toHaveLength(1);
+    });
+  });
+
+  it('should show a change made elsewhere while nothing is unsaved', async () => {
+    const { here } = await open({ here: [toolInfo(webTool('linear'))] });
+    fireEvent.click(row('linear'));
+    await waitFor(() => {
+      expect(here.of('own_tool_list').length).toBeGreaterThan(1);
+    });
+    const runs = { kind: 'web' as const, url: 'https://theirs', headers: [] };
+    here.change([toolInfo({ name: 'linear', runs })]);
+    await waitFor(() => {
+      expect(detail().getByLabelText('Address')).toHaveValue('https://theirs');
+    });
+  });
+
+  it('should keep each value with its own row while a name is typed', async () => {
+    const { here } = await open({ here: [toolInfo(webTool('linear'))] });
+    fireEvent.click(row('linear'));
+    const names = () => detail().getAllByLabelText('Name of the header');
+    for (const at of [0, 1]) {
+      fireEvent.click(detail().getByRole('button', { name: 'Add a header' }));
+      for (const value of at === 0 ? ['Key'] : ['Key', 'Key-2']) {
+        fireEvent.change(names()[at] as HTMLElement, { target: { value } });
+      }
+      type(at === 0 ? 'Value of Key' : 'Value of Key-2', `v${String(at)}`);
+    }
+    fireEvent.click(detail().getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(here.of('own_tool_save')[0]?.secrets).toEqual({ Key: 'v0', 'Key-2': 'v1' });
+    });
   });
 
   it('should let the person give up a sign-in', async () => {

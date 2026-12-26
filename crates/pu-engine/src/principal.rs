@@ -301,6 +301,8 @@ pub struct Within {
     pub access: Arc<Access>,
     /// The digests of the role files approved there.
     pub approved: Arc<[String]>,
+    /// Which agent, where its computer says so.
+    pub agent: Option<pu_core::protocol::AddedBy>,
 }
 
 impl PeerContext {

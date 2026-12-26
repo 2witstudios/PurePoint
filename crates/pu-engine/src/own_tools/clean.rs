@@ -129,7 +129,9 @@ fn tool(tool: Tool) -> Option<Value> {
         clean["outputSchema"] = output;
     }
     if let Some(hints) = &tool.annotations {
-        clean["annotations"] = serde_json::to_value(hints).ok()?;
+        let mut hints = serde_json::to_value(hints).ok()?;
+        strings(&mut hints, 200);
+        clean["annotations"] = hints;
     }
     Some(clean)
 }
@@ -142,14 +144,46 @@ fn schema(mut schema: Value) -> Option<Value> {
     Some(schema)
 }
 
-/// Clean every string in `value`, its keys aside.
+/// Clean every string in `value`, its keys aside. Pictures and sound are not
+/// text, and a cut one is none.
 fn strings(value: &mut Value, most: usize) {
     match value {
         Value::String(said) => *said = text(said, most),
         Value::Array(items) => items.iter_mut().for_each(|it| strings(it, most)),
-        Value::Object(fields) => fields.values_mut().for_each(|it| strings(it, most)),
+        Value::Object(fields) => {
+            // Of a picture or sound, and of a file that is no text.
+            let kind = fields.get("type").and_then(Value::as_str);
+            let is_media = matches!(kind, Some("image" | "audio"));
+            for (name, it) in fields {
+                if !(is_media && name == "data" || name == "blob") {
+                    strings(it, most);
+                }
+            }
+        }
         _ => {}
     }
+}
+
+/// What a server asks the person, saying that it is `who` that asks; `None`
+/// for what they can't be asked, or can't be shown for what it is.
+pub(super) fn question(mut asks: Value, who: &str) -> Option<Value> {
+    if asks["method"] != "elicitation/create" {
+        return None;
+    }
+    let params = asks.get_mut("params")?;
+    let is_plain = |said: &str| !said.chars().any(hidden);
+    let url = params["url"].as_str().unwrap_or_default();
+    let mut fields = params["requestedSchema"]["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|all| all.keys());
+    if !is_plain(url) || !fields.all(|name| is_plain(name)) {
+        return None;
+    }
+    strings(params, 4000);
+    let said = params["message"].as_str().unwrap_or_default();
+    params["message"] = format!("{who} asks: {said}").into();
+    Some(asks)
 }
 
 /// Those of `tools`, for a person.
@@ -165,15 +199,7 @@ pub(super) fn offered(tools: &[Value]) -> Vec<Offered> {
 pub(super) fn result(mut result: Value) -> Value {
     if let Some(blocks) = result["content"].as_array_mut() {
         for block in blocks {
-            let said = match block["type"].as_str() {
-                Some("text") => block.get_mut("text"),
-                Some("resource") => block["resource"].get_mut("text"),
-                // Pictures and sound are not text, and a cut one is none.
-                _ => None,
-            };
-            if let Some(said) = said {
-                strings(said, LONGEST_TEXT);
-            }
+            strings(block, LONGEST_TEXT);
         }
     }
     if let Some(structured) = result.get_mut("structuredContent") {
@@ -239,6 +265,26 @@ mod tests {
     }
 
     #[test]
+    fn given_a_question_should_show_what_it_says_or_not_ask_it() {
+        let ask = |params: Value| {
+            question(
+                json!({"method": "elicitation/create", "params": params}),
+                "it",
+            )
+        };
+        let field = json!({"one": {"type": "string", "title": "O\u{202e}ne"}});
+        let schema = json!({"type": "object", "properties": field});
+        let asked = ask(json!({"message": "W\u{1b}[2Jho?", "requestedSchema": schema})).unwrap();
+        assert_eq!(asked["params"]["message"], "it asks: Who?");
+        let shown = &asked["params"]["requestedSchema"]["properties"]["one"];
+        assert_eq!(shown["title"], "One");
+        let schema = json!({"type": "object", "properties": {"\u{202e}one": {}}});
+        assert!(ask(json!({"message": "Who?", "requestedSchema": schema})).is_none());
+        assert!(ask(json!({"message": "Go", "url": "https://x\u{202e}.com"})).is_none());
+        assert!(question(json!({"method": "roots/list"}), "it").is_none());
+    }
+
+    #[test]
     fn given_a_large_result_should_cut_text_and_refuse_the_rest() {
         let long = "x".repeat(LONGEST_TEXT + 7);
         let cut = result(json!({"content": [{"type": "text", "text": long}]}));
@@ -248,6 +294,13 @@ mod tests {
                 .unwrap()
                 .ends_with("[cut: 7 more bytes]")
         );
+        let sound =
+            json!({"type": "audio", "mimeType": "audio/wav", "data": "x".repeat(LONGEST_TEXT + 7)});
+        let kept = result(json!({"content": [sound]}));
+        assert_eq!(kept["content"][0], sound);
+        let link = json!({"type": "resource_link", "uri": "x://y", "name": "a\u{202e}b"});
+        let shown = result(json!({"content": [link]}));
+        assert_eq!(shown["content"][0]["name"], "ab");
         let picture = "x".repeat(LARGEST_RESULT);
         let refused = result(json!({"content": [{"type": "image", "data": picture}]}));
         assert_eq!(refused["isError"], true);

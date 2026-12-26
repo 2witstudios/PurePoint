@@ -1480,10 +1480,14 @@ pub enum Request {
     /// sending computer that has only `access`, or start an agent in a role
     /// that was approved there. `approved` are the digests of the role files
     /// the person approved there, which count here too: the roles themselves
-    /// are read here, from this computer's checkout. An `AsDevice` can be
-    /// inside. A local client and a device are refused.
+    /// are read here, from this computer's checkout. `agent` is who asks,
+    /// where that matters: a change to the person's own tools. An `AsDevice`
+    /// can be inside. A local client and a device are refused.
     Within {
         access: crate::roles::Access,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        agent: Option<AddedBy>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         approved: Vec<String>,

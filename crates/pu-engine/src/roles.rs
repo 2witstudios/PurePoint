@@ -187,11 +187,18 @@ impl Roles {
                 .map_err(|error| unsaved(&error))?,
             _ => Vec::new(),
         };
-        if access.is_full() && !names_roles && approved.is_empty() {
+        let agent = match carried(&request) {
+            Request::OwnToolSave { .. } | Request::OwnToolsBringIn { .. } => {
+                crate::engine::own_tools::added_by(caller).await
+            }
+            _ => None,
+        };
+        if access.is_full() && !names_roles && approved.is_empty() && agent.is_none() {
             return Ok(request);
         }
         Ok(Request::Within {
             access: (*access).clone(),
+            agent,
             approved,
             request: Box::new(request),
         })
@@ -406,6 +413,16 @@ pub(crate) fn check(agent: &AgentCaller, request: &Request) -> Result<(), Refusa
     }
     if matches!(carried(request), Request::RoleApprove { .. }) {
         return Err(Box::new(not_the_person()));
+    }
+    // In PurePoint's browser an agent has the person's own sign-ins.
+    if matches!(
+        carried(request),
+        Request::OwnToolSignIn { .. } | Request::OwnToolSignedIn { .. }
+    ) {
+        return Err(Box::new(Response::error(
+            ROLE_REFUSED,
+            "only the person can sign in to a tool: ask them to, in PurePoint under Agents & skills › Tools",
+        )));
     }
     if access.is_confined()
         && let Some(what) = breaks_out(agent, request)

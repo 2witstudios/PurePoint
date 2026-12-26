@@ -28,13 +28,15 @@ use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, Server
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::callers::{Callers, Refusal, Registered};
 use crate::chat::{AgentChild, AgentStream, Containment, agent_command, spawn_contained};
 use crate::engine::{Engine, LoginEnvironment};
 use crate::principal::Principal;
 pub(crate) use import::Harness;
-use server::{Call, Failure, Next, Question, Server, Start};
+use server::{Call, Changes, Failure, Next, Question, Server, Start};
 use store::{Kept, Offer, Store};
 
 /// How far a call is, on its way to whoever made it.
@@ -49,6 +51,8 @@ pub type Report<'a> = &'a mut (dyn FnMut(Update) + Send);
 
 /// The code of an entry that isn't there.
 pub const NOT_FOUND: &str = "TOOL_NOT_FOUND";
+/// Why what an entry was a moment ago isn't run.
+const CHANGED: &str = "it was changed just now: try again";
 /// The code of an entry that can't be kept as it is.
 pub const INVALID: &str = "TOOL_INVALID";
 
@@ -89,7 +93,16 @@ pub struct OwnTools {
     login_env: Arc<LoginEnvironment>,
     home: PathBuf,
     looks: OnceLock<()>,
+    tasks: Tasks,
     me: Weak<Self>,
+}
+
+/// What runs for them, so that none of it outlives this daemon.
+#[derive(Clone, Default)]
+struct Tasks {
+    /// Each ends what it started before it completes.
+    tracker: TaskTracker,
+    closing: CancellationToken,
 }
 
 /// An entry's [`key`], and the chat when each has its own.
@@ -159,6 +172,7 @@ impl OwnTools {
             login_env,
             home,
             looks: OnceLock::new(),
+            tasks: Tasks::default(),
             me: me.clone(),
         })
     }
@@ -221,7 +235,9 @@ impl OwnTools {
                 (
                     store.missing(tool),
                     store.offer(tool).map(|offer| clean::offered(&offer.tools)),
-                    store.sign_in(&tool.name).map(sign_in::state),
+                    store
+                        .sign_in(&tool.name)
+                        .map(|it| sign_in::state(&it.credentials)),
                 )
             })
             .unwrap_or_default();
@@ -317,18 +333,20 @@ impl OwnTools {
                     format!("there is a tool called `{name}` already"),
                 )));
             }
+            // An agent could send a secret anywhere by any change of what runs
+            // with it: a folder, a variable or a part of the address will do.
+            // (A sign-in is only ever good for its own address.)
             if by.is_some()
                 && let Some(before) = &before
-                && !before.tool.is_same_as(&tool)
+                && (before.tool.runs != tool.runs || !secrets.is_empty())
             {
-                // Otherwise it could be sent anywhere, by one who can't see it.
                 let had = store.secrets(&before.tool.name);
                 let kept = uses.iter().find(|name| had.contains_key(*name) && !secrets.contains_key(*name));
                 if let Some(secret) = kept {
                     return Err(Box::new(refused(
                         "SECRET_KEPT",
                         format!(
-                            "`{secret}` was given for what `{}` runs now. To run something else with it, only the person can keep it: give it again, or ask them to make this change",
+                            "`{secret}` was given for what `{}` runs now, just as it is. Only the person can change that and keep it: ask them to, or give every value again",
                             before.tool.name
                         ),
                     )));
@@ -563,11 +581,14 @@ impl OwnTools {
         let gone = || Failure::Other("PurePoint is closing".into());
         let me = self.me.upgrade().ok_or_else(gone)?;
         let tool = tool.clone();
+        let closing = self.tasks.closing.clone();
         // In a task of its own: it goes on when who asked first gives up, for
         // all others who wait.
-        tokio::spawn(async move { me.start_again(held, &copy, &tool).await })
-            .await
-            .unwrap_or_else(|_| Err(gone()))
+        let starting = self.tasks.tracker.spawn(async move {
+            let start = me.start_again(held, &copy, &tool);
+            closing.run_until_cancelled(start).await
+        });
+        starting.await.ok().flatten().unwrap_or_else(|| Err(gone()))
     }
 
     async fn start_again(
@@ -621,27 +642,44 @@ impl OwnTools {
         let (secrets, missing, old) = self
             .store(|store| {
                 let old = store.offer(tool).is_some_and(|offer| offer.old);
-                (store.secrets(&tool.name), store.missing(tool), old)
+                (store.secrets_for(tool), store.missing(tool), old)
             })
             .map_err(unreadable)?;
+        let secrets = secrets.ok_or_else(|| Failure::Other(CHANGED.into()))?;
+        let started = self.start_with(tool, of, &secrets, missing, old).await;
+        started.map_err(|failure| match failure {
+            Failure::Other(why) => Failure::Other(store::without(&secrets, &why)),
+            failure => failure,
+        })
+    }
+
+    async fn start_with(
+        &self,
+        tool: &OwnTool,
+        of: Option<&Principal>,
+        secrets: &Secrets,
+        missing: Vec<String>,
+        old: bool,
+    ) -> Result<Arc<Server>, Failure> {
         if !missing.is_empty() {
             return Err(Failure::Other(format!(
                 "`{}` has no value yet",
                 missing.join("`, `")
             )));
         }
-        let auth = self.auth(tool).await?;
+        let auth = self.auth(tool, secrets).await?;
         let register = |pid| self.register(pid, of);
         let start = |old| Start {
             tool,
-            secrets: &secrets,
+            secrets,
             env: Vec::new(),
             home: &self.home,
             old,
             auth: auth.clone(),
             register: &register,
+            tasks: &self.tasks,
         };
-        let env = self.env(tool, &secrets, of).await;
+        let env = self.env(tool, secrets, of).await;
         let mut started = Server::start(Start {
             env: env.clone(),
             ..start(old)
@@ -656,13 +694,10 @@ impl OwnTools {
             .await;
         }
         let server = Arc::new(started?);
-        self.learn(tool, &server)
-            .await
-            .map_err(|failure| match failure {
-                Failure::Other(why) => Failure::Other(store::without(&secrets, &why)),
-                failure => failure,
-            })?;
-        self.follow(tool.clone(), &server);
+        // First, so that no change is missed between the two.
+        let changes = server.changes().await;
+        self.learn(tool, &server).await?;
+        self.follow(tool.clone(), &server, changes);
         Ok(server)
     }
 
@@ -697,20 +732,10 @@ impl OwnTools {
     }
 
     /// Ask again each time it says that they changed.
-    fn follow(&self, tool: OwnTool, server: &Arc<Server>) {
+    fn follow(&self, tool: OwnTool, server: &Arc<Server>, mut changes: Changes) {
         let (me, server) = (self.me.clone(), Arc::downgrade(server));
         tokio::spawn(async move {
-            loop {
-                {
-                    let Some(server) = server.upgrade() else {
-                        return;
-                    };
-                    let changes = server.changes();
-                    drop(server);
-                    if !changes.next().await {
-                        return;
-                    }
-                }
+            while changes.next().await {
                 // One that says so all the time is asked now and then.
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let (Some(me), Some(server)) = (me.upgrade(), server.upgrade()) else {
@@ -764,15 +789,11 @@ impl OwnTools {
 
     /// End everything, within `limit`.
     pub async fn shutdown(&self, limit: Duration) {
+        self.tasks.closing.cancel();
+        self.tasks.tracker.close();
         lock(&self.waiting).clear();
-        let copies: Vec<_> = lock(&self.copies).drain().map(|(_, copy)| copy).collect();
-        let ends = copies.into_iter().map(|copy| async move {
-            if let Some(server) = copy.server.lock().await.take() {
-                server.stop();
-                server.ended().await;
-            }
-        });
-        let _ = tokio::time::timeout(limit, futures_util::future::join_all(ends)).await;
+        let _ = tokio::time::timeout(limit, self.tasks.tracker.wait()).await;
+        lock(&self.copies).clear();
     }
 
     // For agents.
@@ -894,7 +915,12 @@ impl OwnTools {
             Ok(asked) => asked,
             Err(why) => return Ok(clean::failed(&why)),
         };
-        let secrets = self.store(|store| store.secrets(&tool.name))?;
+        if self.tasks.closing.is_cancelled() {
+            return Ok(clean::failed("PurePoint is closing."));
+        }
+        let Some(secrets) = self.store(|store| store.secrets_for(tool))? else {
+            return Ok(clean::failed(&format!("`{}`: {CHANGED}.", tool.name)));
+        };
         let filled = std::iter::once(command)
             .chain(args)
             .map(|text| fill(text, &secrets))
@@ -914,7 +940,7 @@ impl OwnTools {
         };
         // It works for whoever calls it, and may do no more than they may.
         let register = |pid| self.register(pid, Some(caller));
-        Ok(program::run(run, limit(tool), register).await)
+        Ok(program::run(run, limit(tool), &self.tasks, register).await)
     }
 
     /// `text` without the secrets of `tool`, which it was given.
@@ -990,10 +1016,11 @@ impl OwnTools {
                 }
                 Next::Asks(Question { asks, answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
-                    if !call.can_ask {
+                    let Some(asks) = clean::question(asks, &tool.name).filter(|_| call.can_ask)
+                    else {
                         let _ = answer.send(ElicitResult::new(ElicitationAction::Decline));
                         continue;
-                    }
+                    };
                     let id = crate::engine_state::new_id("q");
                     let waiting = Waiting {
                         call: running,
@@ -1004,7 +1031,7 @@ impl OwnTools {
                     };
                     lock(&self.waiting).insert(id.clone(), waiting);
                     let asks = BTreeMap::from([(QUESTION, asks)]);
-                    return Ok(question(tool, json!(asks), Some(format!("w:{id}"))));
+                    return Ok(question(json!(asks), Some(format!("w:{id}"))));
                 }
                 Next::SignIn => {
                     let failure = Failure::SignIn(None);
@@ -1032,11 +1059,13 @@ impl OwnTools {
                 ServerResult::InputRequiredResult(asked) => {
                     let state = asked.request_state.as_ref().map(|it| format!("s:{it}"));
                     // Without questions, it only wants to be called again.
-                    let asks = json!(asked.input_requests.unwrap_or_default());
-                    let known = |asks: &Value| asks["method"] == "elicitation/create";
-                    let all = asks.as_object().filter(|all| all.values().all(known));
-                    match all {
-                        Some(all) if call.can_ask || all.is_empty() => question(tool, asks, state),
+                    let asks = asked.input_requests.unwrap_or_default().into_iter();
+                    let clean =
+                        |(name, asks)| Some((name, clean::question(json!(asks), &tool.name)?));
+                    match asks.map(clean).collect::<Option<serde_json::Map<_, _>>>() {
+                        Some(asks) if call.can_ask || asks.is_empty() => {
+                            question(json!(asks), state)
+                        }
                         Some(_) => clean::failed(&format!(
                             "`{}` has to ask the person something first, which this chat has no way to do.",
                             tool.name
@@ -1063,18 +1092,9 @@ impl OwnTools {
 /// What a question of an older server is called, beside those of newer ones.
 const QUESTION: &str = "question";
 
-/// What the person is asked, each saying who asks. A server that gave no state
-/// may refuse one, even an empty one.
-fn question(tool: &OwnTool, mut asks: Value, state: Option<String>) -> Value {
-    for asked in asks
-        .as_object_mut()
-        .into_iter()
-        .flat_map(|all| all.values_mut())
-    {
-        let said = asked["params"]["message"].as_str().unwrap_or_default();
-        let said = clean::text(said, 4000);
-        asked["params"]["message"] = format!("{} asks: {said}", tool.name).into();
-    }
+/// What the person is asked. A server that gave no state may refuse one, even
+/// an empty one.
+fn question(asks: Value, state: Option<String>) -> Value {
     let mut question = json!({"resultType": "input_required", "inputRequests": asks});
     if let Some(state) = state {
         question["requestState"] = state.into();

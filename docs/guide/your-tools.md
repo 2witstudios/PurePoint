@@ -16,7 +16,7 @@ pu tool add ffmpeg --program -- ffmpeg                       # any program
 
 A **program** needs no MCP: agents get one tool that runs it with the arguments they give, in the folder they work in.
 
-You can also ask an agent to add one. It can name the keys a tool needs, but not see or set them: you give their values.
+You can also ask an agent to add one. It can name the keys a tool needs, but not see or set them: you give their values. Once a tool has a key, an agent can't change what runs with it, since that decides where the key goes; it asks you to.
 
 **Bring in what you have.** **New › Bring in tools**, or `pu tool import`, lists the servers that Claude Code, Codex and OpenCode have on a machine, and copies the ones you choose, with their keys. Their own settings aren't changed. A chat whose harness already has the same server doesn't get it twice.
 
@@ -25,7 +25,7 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 ## Keys and sign-ins
 
 - **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too.
-- **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so.
+- **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
 
 Values and sign-ins stay on the machine that runs the tool, in a file only your user can read. No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files that are shared; it doesn't stop a program that goes looking for them.
 

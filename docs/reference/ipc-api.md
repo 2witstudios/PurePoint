@@ -175,13 +175,13 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 | `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
 | `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
 
-`state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID` and `SIGN_IN_FAILED`. An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
+`state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID`, `SIGN_IN_FAILED` and, for an agent that would change where a kept secret goes, `SECRET_KEPT`. An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
 
 ### Within
 
-`{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "approved": ["<digest>"], "request": {…}}`
+`{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "agent": {"agent_id": "ag-1", "name": "Build"}, "approved": ["<digest>"], "request": {…}}`
 
-How a daemon sends another machine a request of an agent with a role, or one that names a role. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
+How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
 
 ### MachineStats / SubscribeMachineStats
 

@@ -342,6 +342,30 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
         .await
         .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.role == "tester"));
+    // An agent without limits there is still no person.
+    let change = || {
+        let runs = json!({"kind": "web", "url": "https://x.com"});
+        request(json!({"type": "own_tool_save", "tool": {"name": "x", "runs": runs}}))
+    };
+    let any = Principal::Agent(agent(&Arc::new(Access::full())));
+    let sent = kept.sent(&any, change()).await.unwrap();
+    assert!(
+        matches!(&sent, Request::Within { agent: Some(agent), .. } if agent.agent_id == "ag-1"),
+        "{sent:?}"
+    );
+    let sent = kept.sent(&person, change()).await.unwrap();
+    assert!(matches!(sent, Request::OwnToolSave { .. }));
+}
+
+#[test]
+fn given_a_sign_in_to_a_tool_should_leave_it_to_the_person() {
+    let full = Arc::new(Access::full());
+    for ask in [
+        json!({"type": "own_tool_sign_in", "name": "x", "return_to": "http://127.0.0.1:1/"}),
+        json!({"type": "own_tool_signed_in", "name": "x", "address": "http://127.0.0.1:1/?code=1"}),
+    ] {
+        assert!(told(&full, ask).unwrap().contains("only the person"));
+    }
 }
 
 /// Each agent of a chain may be on another machine: its access goes there

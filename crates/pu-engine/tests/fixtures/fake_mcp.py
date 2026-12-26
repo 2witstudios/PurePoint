@@ -53,9 +53,11 @@ tools = [
     tool("huge"),
     tool("refuse"),
     tool("grow"),
+    tool("hang_up"),
     tool("not a name"),
 ]
-grown = threading.Event()
+# Wakes who listens for changes: of the tools, and of how often it hung up.
+told, hung_up = threading.Condition(), [0]
 
 
 def text(said):
@@ -141,9 +143,18 @@ class Chat:
             os._exit(3)
         if name == "huge":
             return text("x" * 5_000_000)
+        if name == "hang_up":
+            # And something changes before anybody listens again.
+            with told:
+                hung_up[0] += 1
+                told.notify_all()
+                time.sleep(0.05)
+                tools.append(tool("unheard"))
+            return text("bye")
         if name == "grow":
-            tools.append(tool("grown"))
-            grown.set()
+            with told:
+                tools.append(tool(f"grown{len(tools)}"))
+                told.notify_all()
             self.notify("notifications/tools/list_changed", {})
             return text("grown")
         raise ValueError(f"no such \x1b[1mtool: {name}")
@@ -184,9 +195,13 @@ class Chat:
             elif method == "subscriptions/listen":
                 meta = {"io.modelcontextprotocol/subscriptionId": id}
                 self.notify("notifications/subscriptions/acknowledged", {"_meta": meta, "notifications": params["notifications"]})
-                grown.wait()
-                self.notify("notifications/tools/list_changed", {"_meta": meta})
-                return
+                with told:
+                    seen, streams = len(tools), hung_up[0]
+                    while told.wait() and hung_up[0] == streams:
+                        if len(tools) != seen:
+                            seen = len(tools)
+                            self.notify("notifications/tools/list_changed", {"_meta": meta})
+                result = {"_meta": meta}
             else:
                 raise LookupError(f"no method {method}")
             if new or method == "server/discover":

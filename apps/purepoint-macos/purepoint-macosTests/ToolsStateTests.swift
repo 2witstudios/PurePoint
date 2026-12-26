@@ -234,8 +234,7 @@ struct ToolsStateTests {
         #expect(!draft.isDirty)
         edit(draft) {
             $0.addName()
-            $0.rename(0, to: "Authorization")
-            $0.values["Authorization"] = "key"
+            ($0.named[0].name, $0.named[0].value) = ("Authorization", "key")
         }
         draft.editor?.updateContent(content: "Use it for issues.")
         #expect(library.hasUnsavedEdits(draft.id))
@@ -273,6 +272,31 @@ struct ToolsStateTests {
         await draft.save()
         #expect(draft.editor?.saveConflict == true)
         #expect(here.requests("own_tool_save").isEmpty)
+    }
+
+    @Test func aToolOpenedWhileItsComputerWasAwayShouldBecomeEditable() async throws {
+        // The page opens the first one by itself.
+        here.put("atlas")
+        here.put("linear")
+        let tools = state()
+        let library = library(tools)
+        let following = Task { await tools.follow([mac]) }
+        defer { following.cancel() }
+        try await until("it is listed") { !tools.tools.isEmpty }
+        here.refuse("The computer is away.", code: "UNREACHABLE")
+        let asked = here.requests("own_tool_list").count
+        library.select(.tool("local:linear"))
+        let draft = try #require(library.drafts[.tool("local:linear")])
+        try await until("it was asked for in vain") { here.requests("own_tool_list").count > asked + 4 }
+        #expect(draft.editor?.currentFile == nil)
+        here.refuse(nil)
+        here.put("linear", ["time_limit": 60])
+        await draft.refresh()
+        try await until("its guide opens") { draft.editor?.currentFile != nil }
+        edit(draft) { $0.url = "https://mine.example" }
+        #expect(draft.canSave)
+        await draft.save()
+        #expect(here.requests("own_tool_save").count == 1)
     }
 
     @Test func theSectionShouldGroupByComputerAndHelpWhenItIsEmpty() async throws {

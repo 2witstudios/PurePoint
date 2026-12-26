@@ -28,7 +28,7 @@ mod mesh;
 mod mesh_admin;
 mod mesh_devices;
 mod mesh_role;
-mod own_tools;
+pub(crate) mod own_tools;
 mod placement;
 pub use machine_identity::MachineIdentityState;
 pub(crate) use mesh::computer_name;

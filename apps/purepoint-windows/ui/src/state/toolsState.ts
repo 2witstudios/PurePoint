@@ -234,6 +234,8 @@ export class ToolsState {
     const { name } = info.tool;
     const address = await this.back.open();
     this.noteSigningIn(id, address);
+    // The person may give this one up and begin another.
+    const isStill = () => this.store.getState().signingIn.get(id) === address;
     try {
       const request = { type: 'own_tool_sign_in', name, return_to: address } as const;
       const at = await this.ask(place.machineId, request);
@@ -241,13 +243,13 @@ export class ToolsState {
         throw new Error('Unexpected reply from the daemon');
       }
       // Given up while the server was asked.
-      if (!this.store.getState().signingIn.has(id)) return;
+      if (!isStill()) return;
       this.openUrl(at.url);
       const went = await this.back.wait(address);
       if (went === null) return;
       await this.askForTool(place, { type: 'own_tool_signed_in', name, address: went });
     } finally {
-      this.noteSigningIn(id, null);
+      if (isStill()) this.noteSigningIn(id, null);
       void this.back.cancel(address);
     }
   }

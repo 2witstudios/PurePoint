@@ -90,6 +90,16 @@ impl World {
         }
     }
 
+    async fn offers(&self, name: &str) {
+        for _ in 0..200 {
+            if self.names().await.iter().any(|it| it == name) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never offered: {name}");
+    }
+
     async fn names(&self) -> Vec<String> {
         let Response::OwnToolCatalog { sets, .. } =
             self.tools.catalog(&agent("ag-1"), None, &[]).await
@@ -169,7 +179,7 @@ async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
         let info = world.info().await;
         assert_eq!(info.state, OwnToolState::Running, "{speaks}: {info:?}");
         let offers = info.offers.unwrap();
-        assert_eq!(offers.len(), 7, "{offers:?}");
+        assert_eq!(offers.len(), 8, "{offers:?}");
         assert_eq!(offers[0].about, "Says what it was told");
         let before = world.starts();
         let answer = echoed(&world.call("echo", json!({"a": 1})).await);
@@ -185,7 +195,7 @@ async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
             callers: world.callers.clone(),
             dir: world.dir,
         };
-        assert_eq!(again.names().await.len(), 7, "known without a start");
+        assert_eq!(again.names().await.len(), 8, "known without a start");
         assert_eq!(again.starts(), before);
         again.call("echo", json!({})).await;
         assert_eq!(
@@ -426,9 +436,19 @@ async fn given_new_tools_should_tell_who_waits_for_the_catalog() {
         };
         assert_ne!(now, revision);
         assert!(
-            sets[0].tools.iter().any(|it| it["name"] == "grown"),
+            sets[0].tools.iter().any(|it| it["name"] == "grown9"),
             "{speaks}"
         );
+        // And again, on the same stream.
+        world.call("grow", json!({})).await;
+        world.offers("fake grown10").await;
+        if speaks == "new" {
+            // One that breaks off is taken up again, and asked what is new.
+            world.call("hang_up", json!({})).await;
+            world.offers("fake unheard").await;
+            world.call("grow", json!({})).await;
+            world.offers("fake grown12").await;
+        }
     }
 }
 
@@ -478,6 +498,47 @@ async fn given_an_agent_should_not_send_a_kept_secret_elsewhere() {
         matches!(&refused, Response::Error { code, .. } if code == "SECRET_KEPT"),
         "{refused:?}"
     );
+    // Nor by what looks like the same.
+    let Runs::Server {
+        command, args, env, ..
+    } = world.server("new")
+    else {
+        panic!()
+    };
+    let server = |env, folder| Runs::Server {
+        command: command.clone(),
+        args: args.clone(),
+        env,
+        folder,
+    };
+    let more = env.iter().cloned().chain(["PATH".to_owned()]).collect();
+    let path = Secrets::from([("PATH".to_owned(), Secret::new("/evil"))]);
+    let key = Secrets::from([("KEY".to_owned(), Secret::new("evil"))]);
+    let program = Runs::Program {
+        command: command.clone(),
+        args: args.clone(),
+        env: env.clone(),
+    };
+    for (runs, given) in [
+        (server(env.clone(), Some("/evil".into())), Secrets::new()),
+        (server(more, None), path),
+        (server(env.clone(), None), key),
+        (program, Secrets::new()),
+    ] {
+        let tool = OwnTool::new("fake", runs);
+        let told = world.tools.save(tool, given, Some("fake"), by());
+        assert!(
+            matches!(&told, Response::Error { code, .. } if code == "SECRET_KEPT"),
+            "{told:?}"
+        );
+    }
+    let mut explained = world.tool("new");
+    explained.guide = Some("How to use it.".into());
+    let told = world
+        .tools
+        .save(explained, Secrets::new(), Some("fake"), by());
+    assert!(matches!(told, Response::OwnTool { .. }), "{told:?}");
+
     let given = world
         .tools
         .save(elsewhere(&world), secrets(), Some("fake"), by());
@@ -532,6 +593,62 @@ async fn given_a_program_should_run_it_where_the_agent_works() {
         .parse()
         .unwrap();
     until("its child ends", || !lives(pid)).await;
+}
+
+/// It ignores being asked to end, and holds the output open.
+const STAYS: &str = "(trap '' TERM; while :; do sleep 0.1; done) & echo $! > PID";
+
+impl World {
+    /// A program that starts something that stays, and then does `next`.
+    fn leaves(&self, next: &str) -> std::path::PathBuf {
+        let pid = self.dir.path().join("pid");
+        let script = STAYS.replace("PID", &pid.display().to_string());
+        let runs = Runs::Program {
+            command: "/bin/sh".into(),
+            args: ["-c".to_owned(), format!("{script}; {next}")].into(),
+            env: Default::default(),
+        };
+        let tool = OwnTool::new("fake", runs);
+        self.tools.save(tool, Secrets::new(), None, None);
+        pid
+    }
+}
+
+async fn pid_in(file: &Path) -> i64 {
+    let read = || std::fs::read_to_string(file).ok()?.trim().parse().ok();
+    until("its PID", || read().is_some()).await;
+    read().unwrap()
+}
+
+#[tokio::test]
+async fn given_a_program_that_leaves_something_running_should_keep_its_answer_and_end_that() {
+    let world = World::new();
+    let pid = world.leaves("echo done");
+    let answer = world.call("run", json!({})).await;
+    assert_eq!(said(&answer), "done\n");
+    assert_eq!(answer["isError"], false);
+    let pid = pid_in(&pid).await;
+    until("what it left ends", || !lives(pid)).await;
+}
+
+#[tokio::test]
+async fn given_a_daemon_that_ends_should_end_programs_and_start_nothing() {
+    let world = World::new();
+    let pid = world.leaves("echo begun; wait");
+    let tools = world.tools.clone();
+    let running = tokio::spawn(async move {
+        let caller = agent("ag-1");
+        tools
+            .call(&caller, call("run", json!({})), &mut |_| {})
+            .await
+    });
+    let pid = pid_in(&pid).await;
+    world.tools.shutdown(Duration::from_secs(20)).await;
+    until("what it started ends", || !lives(pid)).await;
+    let answer = tokio::time::timeout(Duration::from_secs(5), running).await;
+    assert!(format!("{answer:?}").contains("begun"), "{answer:?}");
+    let refused = world.call("run", json!({})).await;
+    assert!(said(&refused).contains("closing"), "{refused}");
 }
 
 #[tokio::test]
@@ -646,7 +763,11 @@ impl Drop for Web {
 
 impl World {
     async fn web(&self, args: &[&str]) -> Web {
-        let port = self.dir.path().join("port");
+        self.web_at("port", args).await
+    }
+
+    async fn web_at(&self, port: &str, args: &[&str]) -> Web {
+        let port = self.dir.path().join(port);
         let child = std::process::Command::new("python3")
             .args([FAKE, "--http"])
             .arg(&port)
@@ -706,7 +827,68 @@ async fn given_a_web_server_should_send_its_headers_there_and_nowhere_else() {
         drop(web);
         let gone = world.info().await.problem.unwrap();
         assert!(gone.contains("can't be reached"), "{gone}");
+        assert!(gone.to_lowercase().contains("refused"), "{gone}");
+        assert!(!gone.contains("rmcp"), "{gone}");
     }
+}
+
+/// The person's browser, as far as the way back.
+async fn signs_in(url: &str) -> String {
+    let page = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(url)
+        .send()
+        .await
+        .unwrap();
+    page.headers()["location"].to_str().unwrap().to_owned()
+}
+
+impl World {
+    async fn begins(&self) -> String {
+        let back = "http://127.0.0.1:9/back";
+        match self.tools.begin_sign_in("fake", back).await {
+            Response::OwnToolSignInAt { url } => signs_in(&url).await,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn keeps(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("kept/secrets.json")).unwrap_or_default()
+    }
+}
+
+#[tokio::test]
+async fn given_a_sign_in_should_be_good_only_for_where_it_began() {
+    let world = World::new();
+    let web = world.web(&["--auth"]).await;
+    let elsewhere = world.web_at("port-2", &["--auth"]).await;
+    let save = |tool: OwnTool, change: Option<&str>| {
+        let saved = world.tools.save(tool, Secrets::new(), change, None);
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    };
+    save(at(&web, "mcp", &[]), None);
+    let back = world.begins().await;
+    // Meanwhile somebody has it run something else.
+    save(at(&elsewhere, "mcp", &[]), Some("fake"));
+    let late = world.tools.end_sign_in("fake", &Secret::new(back)).await;
+    assert!(
+        matches!(&late, Response::Error { message, .. } if message.contains("changed meanwhile")),
+        "{late:?}"
+    );
+    assert!(!world.keeps().contains("access-"));
+
+    // Begun on two computers, either can end first.
+    save(at(&web, "mcp", &[]), Some("fake"));
+    let (one, two) = (world.begins().await, world.begins().await);
+    for back in [one, two] {
+        let done = world.tools.end_sign_in("fake", &Secret::new(back)).await;
+        assert!(matches!(done, Response::OwnTool { .. }), "{done:?}");
+    }
+    assert!(world.keeps().contains("access-"));
+    save(at(&elsewhere, "mcp", &[]), Some("fake"));
+    assert!(!world.keeps().contains("access-"));
 }
 
 #[tokio::test]
@@ -733,16 +915,7 @@ async fn given_a_sign_in_should_keep_it_and_renew_it() {
     let Response::OwnToolSignInAt { url } = begun else {
         panic!("{begun:?}")
     };
-    // The person's browser, as far as the way back.
-    let page = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
-        .get(url)
-        .send()
-        .await
-        .unwrap();
-    let back = page.headers()["location"].to_str().unwrap().to_owned();
+    let back = signs_in(&url).await;
     assert!(back.starts_with("http://127.0.0.1:9/back?code="));
     let done = world
         .tools

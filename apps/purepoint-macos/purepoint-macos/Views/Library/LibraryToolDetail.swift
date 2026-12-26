@@ -262,17 +262,17 @@ struct LibraryToolFields: View {
                 Text("Values stay on \(placeName) and are never shown again.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            ForEach(draft.named) { row in
+            ForEach($draft.named) { $row in
                 HStack(spacing: 8) {
                     TextField(
                         "Name of the \(what)",
-                        text: Binding(get: { row.name }, set: { draft.rename(row.id, to: $0) }),
+                        text: $row.name,
                         prompt: Text(draft.kind == .web ? "Authorization" : "API_KEY")
                     )
                     .modifier(CodeText())
                     .frame(maxWidth: 200)
-                    value(row.name)
-                    Button("Remove") { draft.named.removeAll { $0.id == row.id } }
+                    value(row.name, $row.value)
+                    Button("Remove") { [id = row.id] in draft.named.removeAll { $0.id == id } }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Remove \(row.name.isEmpty ? "the \(what)" : row.name)")
                 }
@@ -281,7 +281,7 @@ struct LibraryToolFields: View {
                 HStack(spacing: 8) {
                     Text(name).font(.system(size: 12, design: .monospaced)).lineLimit(1).help(name)
                         .frame(maxWidth: 200, alignment: .leading)
-                    value(name)
+                    value(name, Binding(get: { draft.values[name] ?? "" }, set: { draft.values[name] = $0.isEmpty ? nil : $0 }))
                 }
             }
             Button("Add a \(what)") { draft.addName() }.buttonStyle(.borderless)
@@ -292,10 +292,9 @@ struct LibraryToolFields: View {
         .accessibilityLabel("Secrets")
     }
 
-    private func value(_ name: String) -> some View {
+    private func value(_ name: String, _ typed: Binding<String>) -> some View {
         SecureField(
-            "Value of \(name)",
-            text: Binding(get: { draft.values[name] ?? "" }, set: { draft.values[name] = $0.isEmpty ? nil : $0 }),
+            "Value of \(name)", text: typed,
             prompt: Text(draft.isKept(name, in: info) ? "Saved. Type to replace it" : "Needs a value")
         )
         .textFieldStyle(.roundedBorder)

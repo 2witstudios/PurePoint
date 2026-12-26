@@ -97,10 +97,17 @@ struct OwnToolsTests {
         var draft = ToolDraft(OwnTool(name: "t", kind: .web, what: "https://a.example/${TEAM}"), on: nil)
         #expect(draft.referencedSecrets == ["TEAM"])
         draft.addName()
-        let row = draft.named[0].id
-        draft.rename(row, to: "Auth")
-        draft.values = ["Auth": "key", "TEAM": "blue"]
-        draft.rename(row, to: "Authorization")
+        draft.named[0].value = "key"
+        draft.values = ["TEAM": "blue"]
+        // On its way to its own name, the second has the name of the first.
+        draft.addName()
+        draft.named[1].value = "other"
+        for name in ["Authorization", "Authorization-2"] {
+            draft.named[0].name = "Authorization"
+            draft.named[1].name = name
+        }
+        #expect(draft.secrets == ["Authorization": "key", "Authorization-2": "other", "TEAM": "blue"])
+        draft.named.removeLast()
         #expect(draft.secrets == ["Authorization": "key", "TEAM": "blue"])
         #expect(draft.edited.runs == .web(url: "https://a.example/${TEAM}", headers: ["Authorization"]))
         draft.named = []

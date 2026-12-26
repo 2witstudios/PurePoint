@@ -110,8 +110,12 @@ async fn entry(agent: &AgentCaller) -> Option<(String, String)> {
     tokio::task::spawn_blocking(read).await.ok().flatten()
 }
 
-/// Who adds a tool, unless it is the person.
-async fn added_by(principal: &Principal) -> Option<AddedBy> {
+/// The agent that adds a tool, here or on another computer; `None` for the
+/// person.
+pub(crate) async fn added_by(principal: &Principal) -> Option<AddedBy> {
+    if let Principal::Peer(peer) = principal {
+        return peer.within.agent.clone();
+    }
     let agent = principal.agent()?;
     let name = entry(agent).await.map(|(name, _)| name);
     Some(AddedBy {

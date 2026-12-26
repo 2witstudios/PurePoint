@@ -282,6 +282,8 @@ final class DefinitionSession: Identifiable {
 
     /// Follows a change made elsewhere, unless there are edits: those stay, and saving them says so.
     func refresh() async {
+        // It couldn't be read when it was opened. Without its text nothing can be saved.
+        if let editor, editor.currentFile == nil { return openText() }
         guard !isDirty, !isSaving, let fresh = try? await store.read(), !isDirty, !isSaving, fresh != saved
         else { return }
         adopt(fresh, keepingFields: false)

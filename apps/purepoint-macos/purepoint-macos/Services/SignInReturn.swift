@@ -112,7 +112,11 @@ nonisolated final class LoopbackAnswer: @unchecked Sendable {
         listener.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready: self?.started(.success(listener.port?.rawValue ?? 0))
-            case .failed(let error), .waiting(let error): self?.started(.failure(error))
+            case .failed(let error):
+                self?.started(.failure(error))
+                // Such as an iPad that let the app sleep.
+                self?.finish(.failure(error))
+            case .waiting(let error): self?.started(.failure(error))
             case .cancelled: self?.started(.failure(CancellationError()))
             default: break
             }

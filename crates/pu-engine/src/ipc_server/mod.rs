@@ -464,6 +464,7 @@ impl IpcServer {
             request = match request {
                 Some(Request::Within {
                     access,
+                    agent,
                     approved,
                     request: inner,
                 }) => {
@@ -473,6 +474,7 @@ impl IpcServer {
                     peer.within = crate::principal::Within {
                         access: Arc::new(access),
                         approved: approved.into(),
+                        agent,
                     };
                     line = inner_line;
                     Some(*inner)

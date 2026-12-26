@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OwnTool } from '../protocol';
 import {
   draftSecrets,
+  hasSecret,
   newTool,
   placeFor,
   referencedSecrets,
@@ -72,10 +73,10 @@ describe('changing a tool', () => {
       ...toolDraft(files),
       args: 'one\ntwo words',
       named: [
-        { key: 1, name: 'Z' },
-        { key: 2, name: ' A ' },
-        { key: 3, name: '' },
-        { key: 4, name: 'A' },
+        { key: 1, name: 'Z', value: '' },
+        { key: 2, name: ' A ', value: '' },
+        { key: 3, name: '', value: '' },
+        { key: 4, name: 'A', value: '' },
       ],
     };
     expect(withDraft(files, draft, '').runs).toEqual({
@@ -90,10 +91,25 @@ describe('changing a tool', () => {
     const draft = {
       ...toolDraft(files),
       args: '--key=${KEY}',
-      values: { A: 'one', B: '', KEY: 'two', GONE: 'three' },
+      named: [
+        { key: 0, name: 'A ', value: 'one' },
+        { key: 1, name: 'B', value: '' },
+        { key: 2, name: '', value: 'nameless' },
+      ],
+      values: { KEY: 'two', GONE: 'three' },
     };
     expect(referencedSecrets(draft)).toEqual(['KEY']);
     expect(draftSecrets(draft)).toEqual({ A: 'one', KEY: 'two' });
+  });
+
+  it('should say a secret is kept only where the saved tool uses it', () => {
+    const tool = newTool('t', 'server', 'run --key=${KEY} --id=${ID}');
+    const info = { tool, added_at: 0, state: 'ready' as const, missing: ['ID'] };
+    expect(['KEY', 'ID', 'TOKEN'].map((name) => hasSecret(info, name))).toEqual([
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('should be the same version whether it is on or off', () => {

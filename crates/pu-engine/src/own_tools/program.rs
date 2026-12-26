@@ -2,6 +2,7 @@
 //! the folder the agent works in, for as long as somebody waits for it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -10,9 +11,9 @@ use pu_core::protocol::own_tools::RUN;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::clean;
+use super::{Tasks, clean, lock};
 use crate::callers::Registered;
-use crate::chat::{AgentStream, terminate};
+use crate::chat::{AgentStream, end_with_descendants};
 
 /// The most bytes a program may print that are passed on: one picture.
 const MOST: usize = 4 * 1024 * 1024;
@@ -109,6 +110,7 @@ pub(super) fn asked(
 pub(super) async fn run(
     run: Run,
     limit: Duration,
+    tasks: &Tasks,
     register: impl FnOnce(u32) -> Option<Registered>,
 ) -> Value {
     let input = match run.stdin {
@@ -129,16 +131,17 @@ pub(super) async fn run(
     );
     let (ask_to_end, end) = tokio::sync::oneshot::channel::<()>();
     let (ended, exit) = tokio::sync::oneshot::channel();
+    let closing = tasks.closing.clone();
     // Its own task, so that it is ended and waited for however this stops.
-    tokio::spawn(async move {
+    tasks.tracker.spawn(async move {
         tokio::select! {
             status = child.wait() => {
                 let _ = ended.send(status);
             }
             _ = end => {}
+            () = closing.cancelled() => {}
         }
-        terminate(&mut child, pid).await;
-        crate::chat::kill_group(pid);
+        end_with_descendants(&mut child, pid).await;
         drop((containment, registered));
     });
     let text = run.stdin.unwrap_or_default();
@@ -149,32 +152,39 @@ pub(super) async fn run(
             let _ = stdin.shutdown().await;
         }
     };
+    let (out, err) = (Mutex::<Printed>::default(), Mutex::<Printed>::default());
     let work = async {
-        let printed = async { tokio::join!(all(output), all(errors), feed) };
+        let printed = async { tokio::join!(all(output, &out), all(errors, &err), feed) };
         tokio::pin!(printed);
         let mut exit = std::pin::pin!(exit);
         tokio::select! {
-            (output, errors, ()) = &mut printed => (output, errors, exit.await),
+            _ = &mut printed => exit.await,
             status = &mut exit => {
                 // Something it left running may hold its output open.
-                let rest = tokio::time::timeout(Duration::from_millis(500), printed).await;
-                let (output, errors, ()) = rest.unwrap_or_default();
-                (output, errors, status)
+                let _ = tokio::time::timeout(Duration::from_millis(500), printed).await;
+                status
             }
         }
     };
     let done = tokio::time::timeout(limit, work).await;
     drop(ask_to_end);
-    match done {
-        Err(_) => clean::failed(&format!(
-            "It was stopped: it took longer than {} s.",
-            limit.as_secs()
-        )),
-        Ok((output, errors, status)) => match status {
-            Ok(Ok(status)) => said(&output, &errors, status.code()),
-            _ => said(&output, &errors, None),
-        },
-    }
+    let end = match done {
+        Err(_) => End::TooLong(limit),
+        Ok(Ok(Ok(status))) => status.code().map_or(End::Signal, End::Code),
+        Ok(_) => End::Signal,
+    };
+    let (output, errors) = (
+        std::mem::take(&mut *lock(&out)),
+        std::mem::take(&mut *lock(&err)),
+    );
+    said(&output, &errors, end)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Code(i32),
+    Signal,
+    TooLong(Duration),
 }
 
 /// What came out of a stream, and how much more there was.
@@ -184,20 +194,23 @@ struct Printed {
     more: usize,
 }
 
-async fn all(mut from: impl AsyncRead + Unpin) -> Printed {
-    let mut printed = Printed::default();
+/// Reads `from` to its end into `printed`, which has what came so far when
+/// this is given up.
+async fn all(mut from: impl AsyncRead + Unpin, printed: &Mutex<Printed>) {
     let mut some = vec![0; 64 * 1024];
     while let Ok(read @ 1..) = from.read(&mut some).await {
+        let mut printed = lock(printed);
         let room = (MOST - printed.bytes.len()).min(read);
         printed.bytes.extend_from_slice(&some[..room]);
         printed.more += read - room;
     }
-    printed
 }
 
-fn said(output: &Printed, errors: &Printed, code: Option<i32>) -> Value {
+fn said(output: &Printed, errors: &Printed, end: End) -> Value {
     let mut content = Vec::new();
     match picture(&output.bytes) {
+        // Half of one is no picture.
+        Some(_) if matches!(end, End::TooLong(_)) => {}
         Some(_) if output.more > 0 => {
             content.push(text(
                 "It printed a picture that is too large to show.".into(),
@@ -211,14 +224,17 @@ fn said(output: &Printed, errors: &Printed, code: Option<i32>) -> Value {
         None => content.extend(readable(output, "")),
     }
     content.extend(readable(errors, "It printed as errors:\n"));
-    let failed = code != Some(0);
-    match code {
-        Some(0) if content.is_empty() => content.push(text("It printed nothing.".into())),
-        Some(0) => {}
-        Some(code) => content.push(text(format!("It failed with exit code {code}."))),
-        None => content.push(text("It was ended by a signal.".into())),
+    match end {
+        End::Code(0) if content.is_empty() => content.push(text("It printed nothing.".into())),
+        End::Code(0) => {}
+        End::Code(code) => content.push(text(format!("It failed with exit code {code}."))),
+        End::Signal => content.push(text("It was ended by a signal.".into())),
+        End::TooLong(limit) => content.push(text(format!(
+            "It was stopped: it took longer than {} s.",
+            limit.as_secs()
+        ))),
     }
-    json!({"content": content, "isError": failed})
+    json!({"content": content, "isError": !matches!(end, End::Code(0))})
 }
 
 fn text(said: String) -> Value {
@@ -317,18 +333,18 @@ mod tests {
             more: 0,
         };
         let none = Printed::default();
-        let shown = said(&printed(b"\x89PNG\r\n\x1a\nxx"), &none, Some(0));
+        let shown = said(&printed(b"\x89PNG\r\n\x1a\nxx"), &none, End::Code(0));
         assert_eq!(shown["content"][0]["mimeType"], "image/png");
         assert_eq!(shown["isError"], false);
-        let failed = said(&printed(b"out"), &printed(b"bad"), Some(3));
+        let failed = said(&printed(b"out"), &printed(b"bad"), End::Code(3));
         assert_eq!(failed["isError"], true);
         assert_eq!(failed["content"][0]["text"], "out");
         assert_eq!(failed["content"][1]["text"], "It printed as errors:\nbad");
         assert_eq!(failed["content"][2]["text"], "It failed with exit code 3.");
-        let binary = said(&printed(b"a\0b"), &none, Some(0));
+        let binary = said(&printed(b"a\0b"), &none, End::Code(0));
         assert_eq!(binary["content"][0]["text"], "[3 bytes that are not text]");
         assert_eq!(
-            said(&none, &none, Some(0))["content"][0]["text"],
+            said(&none, &none, End::Code(0))["content"][0]["text"],
             "It printed nothing."
         );
     }

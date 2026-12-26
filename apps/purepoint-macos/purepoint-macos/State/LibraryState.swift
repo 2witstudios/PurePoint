@@ -68,7 +68,10 @@ final class LibraryState {
             selecting = nil
             if let first = rows(kind).first { select(first.id) }
         }
-        if let selection, selection.kind == kind { await drafts[selection]?.refresh() }
+        if let selection, selection.kind == kind, let draft = drafts[selection] {
+            // A tool's computer may be away for long, and the lists of the others don't wait for it.
+            if kind == .tools { Task { await draft.refresh() } } else { await draft.refresh() }
+        }
     }
 
     // MARK: - Selecting

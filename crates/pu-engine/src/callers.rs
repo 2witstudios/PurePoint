@@ -444,7 +444,7 @@ impl Callers {
                 Ok(line) => match self.behind(&line)? {
                     Behind::Registered(caller) => {
                         return Ok(Known {
-                            caller,
+                            caller: *caller,
                             by_daemon: true,
                         });
                     }
@@ -481,13 +481,13 @@ impl Callers {
                 }
                 return runs
                     .lives(id)
-                    .then(|| Behind::Registered(run.caller()))
+                    .then(|| Behind::Registered(Box::new(run.caller())))
                     .ok_or_else(|| refused(ENDED));
             }
             if let Some(run) = runs.ending.values().find(|run| run.has(process)) {
                 return match run.agent {
                     Some(_) => Err(refused(ENDED)),
-                    None => Ok(Behind::Registered(Principal::Local)),
+                    None => Ok(Behind::Registered(Box::new(Principal::Local))),
                 };
             }
         }
@@ -495,7 +495,7 @@ impl Callers {
         for process in line {
             for run_id in process::runs_that_left(process) {
                 if let Some(run) = runs.live.get(&run_id).filter(|_| runs.lives(&run_id)) {
-                    return Ok(Behind::Registered(run.caller()));
+                    return Ok(Behind::Registered(Box::new(run.caller())));
                 }
                 if runs.live.contains_key(&run_id) || runs.over.contains(&run_id) {
                     return Err(refused(ENDED));
@@ -569,7 +569,7 @@ fn hosted_by_a_test() -> bool {
 }
 
 enum Behind {
-    Registered(Principal),
+    Registered(Box<Principal>),
     TheApp,
     /// Something the daemon started and has not registered, or not yet.
     TheDaemon,

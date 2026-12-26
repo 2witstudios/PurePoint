@@ -329,8 +329,10 @@ nonisolated struct ToolDraft: Equatable, Sendable {
     struct Named: Identifiable, Equatable, Sendable {
         let id: Int
         var name: String
+        /// What was typed for it. Empty leaves it as it is.
+        var value = ""
 
-        static func == (a: Named, b: Named) -> Bool { a.name == b.name }
+        static func == (a: Named, b: Named) -> Bool { (a.name, a.value) == (b.name, b.value) }
     }
 
     /// The computer that keeps it; nil for this one.
@@ -345,7 +347,7 @@ nonisolated struct ToolDraft: Equatable, Sendable {
     var args = ""
     var folder = ""
     var named: [Named]
-    /// What was typed for a secret, by its name; the others stay as they are.
+    /// The same for each secret that is part of a longer text, by its name.
     var values: [String: String] = [:]
     var timeLimit: Int
     var perChat: Bool
@@ -428,10 +430,9 @@ nonisolated struct ToolDraft: Equatable, Sendable {
 
     /// The typed values that it uses.
     var secrets: [String: String] {
-        let used = Set(named.map { trimmed($0.name) } + referencedSecrets)
-        return values.reduce(into: [:]) { kept, typed in
-            let name = trimmed(typed.key)
-            if used.contains(name), !typed.value.isEmpty { kept[name] = typed.value }
+        let typed = referencedSecrets.map { ($0, values[$0] ?? "") } + named.map { (trimmed($0.name), $0.value) }
+        return typed.reduce(into: [:]) { kept, typed in
+            if !typed.0.isEmpty, !typed.1.isEmpty { kept[typed.0] = typed.1 }
         }
     }
 
@@ -444,12 +445,6 @@ nonisolated struct ToolDraft: Equatable, Sendable {
             }
         let isUsed = names.contains(name) || ToolDraft(info.tool, on: machineId).referencedSecrets.contains(name)
         return isUsed && !info.missing.contains(name)
-    }
-
-    mutating func rename(_ row: Named.ID, to name: String) {
-        guard let index = named.firstIndex(where: { $0.id == row }) else { return }
-        if let typed = values.removeValue(forKey: named[index].name) { values[name] = typed }
-        named[index].name = name
     }
 
     mutating func addName() { named.append(.init(id: (named.map(\.id).max() ?? -1) + 1, name: "")) }
