@@ -560,12 +560,7 @@ async fn given_text_should_replace_the_targets_then_submit() {
         code: code.into(),
     };
     let (down, up) = (SimKeyAction::Down, SimKeyAction::Up);
-    let all = [
-        key(down, "MetaLeft"),
-        key(down, "KeyA"),
-        key(up, "KeyA"),
-        key(up, "MetaLeft"),
-    ];
+    let all = [ScreenInput::SelectAll];
     let after_tap = || {
         let inputs = std::mem::take(&mut *w.fake.inputs.lock().unwrap());
         let taps = inputs

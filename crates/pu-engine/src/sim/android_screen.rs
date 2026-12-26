@@ -599,6 +599,17 @@ impl Hands {
         Ok(())
     }
 
+    /// Past the keyboard too: as keys, a phone that is behind selected what was typed after.
+    async fn select_all(&self) -> SimResult<()> {
+        const CTRL_A: &str = "input keycombination 113 29 2>&1";
+        let said = self.adb.try_shell(&self.serial, CTRL_A).await?;
+        if said.ok && said.text().trim().is_empty() {
+            return Ok(());
+        }
+        // An older Android, which does not know that.
+        self.stroke("KeyA", Some("ControlLeft")).await
+    }
+
     async fn text(&self, text: &str) -> SimResult<()> {
         let strokes: Option<Vec<_>> = text.chars().map(keys::stroke).collect();
         let Some(strokes) = strokes else {
@@ -627,6 +638,7 @@ impl Hands {
             }
             ScreenInput::Scroll { at, by } => self.scroll(at, by).await,
             ScreenInput::Key { action, code } => self.key(&code, action).await,
+            ScreenInput::SelectAll => self.select_all().await,
             ScreenInput::Text(text) => self.text(&text).await,
             ScreenInput::Mark(_) => Ok(()),
             ScreenInput::Button(which) => {

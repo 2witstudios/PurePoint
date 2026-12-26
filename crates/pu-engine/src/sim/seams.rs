@@ -132,6 +132,8 @@ pub enum ScreenInput {
         action: SimKeyAction,
         code: String,
     },
+    /// Selects all text of the field that has the keys, before any input that follows.
+    SelectAll,
     Text(Text),
     /// Does nothing. The engine lets go of it once it has handed over all that came before.
     Mark(Arc<()>),
