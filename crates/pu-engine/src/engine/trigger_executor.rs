@@ -488,12 +488,8 @@ impl Engine {
         };
         let expected = expect_exit.unwrap_or(0);
         let timeout = timeout_secs.map_or(CHECK_TIMEOUT, Duration::from_secs);
-        let worktree = (cwd != Path::new(&chat.project_root)).then_some(cwd.as_path());
-        let mut env = self.check_env(worktree).await;
-        if chat.access().is_confined() {
-            let hooks = crate::git::own_hooks(&cwd).await;
-            crate::roles::git_env(&mut env, &hooks);
-        }
+        let root = Path::new(&chat.project_root);
+        let env = self.chat_check_env(&chat.access(), &cwd, root).await;
         let owner = Some(chat.agent_id.as_str());
         // The chat's own check acts for the chat.
         let caller = Principal::Agent(AgentCaller {

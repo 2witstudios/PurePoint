@@ -126,6 +126,22 @@ impl Engine {
         env
     }
 
+    /// The same, for a check of a chat that has `access`, run in `cwd`.
+    pub(super) async fn chat_check_env(
+        &self,
+        access: &pu_core::roles::Access,
+        cwd: &Path,
+        project_root: &Path,
+    ) -> Vec<(String, String)> {
+        let worktree = (cwd != project_root).then_some(cwd);
+        let mut env = self.check_env(worktree).await;
+        if access.is_confined() {
+            let hooks = crate::git::own_hooks(cwd).await;
+            crate::roles::git_env(&mut env, &hooks);
+        }
+        env
+    }
+
     /// `pu gate pre-commit` or `pre-push` run by hand.
     pub(super) async fn handle_evaluate_gate(
         &self,

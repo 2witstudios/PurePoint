@@ -334,3 +334,45 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
         .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.role == "tester"));
 }
+
+/// Each agent of a chain may be on another machine: its access goes there
+/// as it is, and no role further down gives back what one above took.
+#[tokio::test]
+async fn given_a_chain_of_agents_should_never_give_back_what_one_above_lacks() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(".pu/roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let builder = "permissions: [read, start, message, files]\nmay_start: [helper]";
+    let helper = "permissions: [read, start, message, terminal_input]\nmay_start: [builder]";
+    std::fs::write(dir.join("builder.yaml"), builder).unwrap();
+    std::fs::write(dir.join("helper.yaml"), helper).unwrap();
+    let root = project.path().to_str().unwrap();
+    let kept = Roles::default();
+    let start = async |by: &Arc<Access>, name: &str| {
+        let sent = serde_json::to_string(&**by).unwrap();
+        let by = Launcher {
+            access: Arc::new(serde_json::from_str(&sent).unwrap()),
+            approved: vec![digest(builder), digest(helper)].into(),
+            ..Launcher::default()
+        };
+        settle(&kept, root, Some(name), &by, false).await
+    };
+
+    let lead =
+        role("permissions: [read, start, message, terminal_input]\nmay_start: [builder, helper]");
+    let first = start(&lead, "builder").await.unwrap();
+    let second = start(&first, "helper").await.unwrap();
+    for (permission, has) in [
+        (Permission::Read, true),
+        (Permission::Start, true),
+        (Permission::Message, true),
+        // The builder had none, so the helper has none, whatever its role says.
+        (Permission::TerminalInput, false),
+        (Permission::Files, false),
+    ] {
+        assert_eq!(second.allows(permission), has, "{permission:?}");
+    }
+    // Nor does it start what only its own role names.
+    let third = start(&second, "builder").await;
+    assert!(third.is_err(), "{third:?}");
+}
