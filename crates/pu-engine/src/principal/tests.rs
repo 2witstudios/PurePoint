@@ -126,6 +126,10 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "register_app", "path": "/a", "version": "1", "can_update": true}),
         json!({"type": "report_app_update", "id": "up-1", "phase": "installing"}),
         json!({"type": "mesh_wake", "member": "m-x"}),
+        // Who calls this machine, and what they did (ROLE-1, ROLE-3).
+        json!({"type": "identify"}),
+        json!({"type": "who_am_i"}),
+        json!({"type": "audit", "limit": 1}),
         // Enrolment (C46, V8): invites and an admin's approvals.
         json!({"type": "mesh_invite", "for": "computer"}),
         json!({"type": "mesh_pending"}),

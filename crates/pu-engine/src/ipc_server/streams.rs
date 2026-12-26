@@ -254,6 +254,9 @@ impl<'a> FrameGate<'a> {
         match &self.principal {
             crate::principal::Principal::Local => return true,
             crate::principal::Principal::Agent(_) => {
+                if self.engine.callers().still(&self.principal).is_err() {
+                    return false;
+                }
                 let kind = crate::audit::kind_of(request);
                 if self.recorded.insert(kind)
                     && let Some(entry) = self

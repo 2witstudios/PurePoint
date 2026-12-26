@@ -43,6 +43,8 @@ mod streams;
 mod viewed;
 
 #[cfg(test)]
+mod caller_tests;
+#[cfg(test)]
 mod device_tests;
 #[cfg(test)]
 mod principal_tests;
@@ -328,7 +330,7 @@ impl IpcServer {
                         if !confirm_peer(&stream, peer, peer_allowed, first_line_timeout).await {
                             return; // dropping the stream closes it
                         }
-                        let caller = Caller::of(&engine, pid).await;
+                        let caller = Caller::of(&engine, pid);
                         Self::handle_connection(
                             stream, engine, caller, shutdown, first_line_timeout,
                         )
@@ -359,7 +361,7 @@ impl IpcServer {
         first_line_timeout: std::time::Duration,
     ) {
         let (reader, writer) = stream.into_split();
-        let mut reader = BufReader::new(conn::ConnReader::Local(reader));
+        let mut reader = BufReader::new(conn::ConnReader::local(reader));
         let mut writer = conn::ConnWriter::local(writer);
         let mut pending = Vec::new();
         // A connection that never sends a request would hold a permit forever.
@@ -397,6 +399,7 @@ impl IpcServer {
                 }
                 Said::Request(request, entry) => {
                     writer.answers(entry);
+                    reader.get_mut().ends_with(caller.over(&engine));
                     Self::dispatch(
                         *request,
                         &mut reader,
@@ -411,7 +414,9 @@ impl IpcServer {
             };
             // One that ended without a word is recorded as that.
             writer.answers(None);
-            if !more {
+            // Outside a stream, a run that is over is told so when it asks for
+            // something again.
+            if !more || reader.get_mut().is_over() {
                 return;
             }
             asked = true;

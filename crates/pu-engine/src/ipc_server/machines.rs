@@ -346,7 +346,7 @@ async fn accept_loop(
             if !confirm_peer(&stream, peer, peer_allowed, FIRST_LINE_TIMEOUT).await {
                 return;
             }
-            let caller = Caller::of(&engine, pid).await;
+            let caller = Caller::of(&engine, pid);
             handle_connection(stream, engine, caller, member, closed).await;
         });
     }
@@ -374,7 +374,7 @@ async fn handle_connection(
     mut closed: watch::Receiver<Option<&'static str>>,
 ) {
     let (reader, writer) = stream.into_split();
-    let mut reader: IpcReader = BufReader::new(conn::ConnReader::Local(reader));
+    let mut reader: IpcReader = BufReader::new(conn::ConnReader::local(reader));
     let mut writer: IpcWriter = conn::ConnWriter::local(writer);
     let mut pending = Vec::new();
     let mut first = true;
@@ -419,6 +419,7 @@ async fn handle_connection(
         };
         first = false;
         writer.answers(entry);
+        reader.get_mut().ends_with(caller.over(&engine));
         let relayed = tokio::select! {
             keep = relay::relay(
                 &mut reader,
@@ -432,6 +433,9 @@ async fn handle_connection(
             ) => Ok(keep),
             code = removed(&mut closed) => Err(code),
         };
+        if reader.get_mut().is_over() {
+            return;
+        }
         match relayed {
             Ok(true) => {}
             Ok(false) => return,

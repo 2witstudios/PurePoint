@@ -335,6 +335,21 @@ Check daemon health.
 pu health [--json]
 ```
 
+## audit
+
+See what your agents did with PurePoint, and what other machines and devices did here.
+
+```sh
+pu audit                          # the newest 100 entries, oldest first
+pu audit --about ag-1a2b3c4d      # what this agent did, and what was done to it
+pu audit --since 12h --limit 500  # also 30m, 7d
+pu audit --json
+```
+
+Each entry has the time, the agent, what it did and to what, and how it went. `--json` adds who started the agent, its run, the tool it called and how long it took. Your own commands aren't recorded, and neither is any message, path or output. An agent that looks at the same thing again and again is recorded once a minute.
+
+PurePoint tells who is calling from the process, not from what it says. If a command is refused with `CALLER_REFUSED`, the agent it comes from has ended: open a new terminal.
+
 ## recover
 
 Release an agent's runs that a daemon left `unknown` when it died: their processes could not be confirmed gone, so they still hold capacity. Each run is swept again; one the sweep confirms gone is marked `interrupted` and frees its capacity. `--mark-interrupted` releases every one of them whatever the sweep finds. Local only; a daemon too old to know the request says so.

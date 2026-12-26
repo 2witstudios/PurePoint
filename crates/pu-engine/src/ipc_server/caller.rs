@@ -1,7 +1,10 @@
 //! Who is at the other end of a local connection (ROLE-1): settled before its
 //! first request is answered, and looked at again for each one after it.
 
+use std::sync::Arc;
+
 use pu_core::protocol::{Request, Response};
+use tokio::task::JoinHandle;
 
 use crate::audit::Entry;
 use crate::callers::{Known, Refusal};
@@ -9,8 +12,9 @@ use crate::engine::Engine;
 use crate::principal::Principal;
 
 pub(super) struct Caller {
-    /// Who its process is, until it says who it is, or asks for something.
-    process: Option<Result<Known, Refusal>>,
+    /// Finds out who its process is, until it says who it is, or asks for
+    /// something.
+    process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
 }
 
@@ -27,16 +31,24 @@ pub(super) enum Said {
 }
 
 impl Caller {
-    /// The caller whose process is `pid`, as the system names it.
-    pub(super) async fn of(engine: &Engine, pid: Option<u32>) -> Self {
+    /// The caller whose process is `pid`, as the system names it. It is looked
+    /// at now: it may be gone by the time its request is read.
+    pub(super) fn of(engine: &Engine, pid: Option<u32>) -> Self {
+        let callers = Arc::clone(engine.callers());
         Self {
-            process: Some(engine.callers().by_process(pid).await),
+            process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
         }
     }
 
     pub(super) fn principal(&self) -> &Principal {
         &self.principal
+    }
+
+    /// Completes once the agent's run is over; `None` for the person.
+    pub(super) fn over(&self, engine: &Engine) -> Option<impl Future<Output = ()> + 'static> {
+        let agent = self.principal.agent()?;
+        Some(Arc::clone(engine.callers()).over(agent.run_id.clone()))
     }
 
     /// Take `line`, sent for the mesh member `machine` or for this one.
@@ -48,7 +60,12 @@ impl Caller {
     ) -> Said {
         let request = serde_json::from_str::<Request>(line.trim());
         let first = self.process.is_some();
-        let settled = self.settle(engine, request.as_ref().ok());
+        // Whoever asks is told at once that this daemon lives. One that can't
+        // be told yet, or ever, would take it for dead and start another.
+        if first && matches!(request, Ok(Request::Health)) {
+            return Said::Request(Box::new(Request::Health), None);
+        }
+        let settled = self.settle(engine, request.as_ref().ok()).await;
         if let Err(refusal) = settled {
             engine.turned_away(request.as_ref().ok(), &refusal);
             return Said::Refused(refusal);
@@ -72,12 +89,15 @@ impl Caller {
         }
     }
 
-    fn settle(&mut self, engine: &Engine, request: Option<&Request>) -> Result<(), Refusal> {
+    async fn settle(&mut self, engine: &Engine, request: Option<&Request>) -> Result<(), Refusal> {
         let callers = engine.callers();
         let Some(process) = self.process.take() else {
             return callers.still(&self.principal);
         };
-        let process = process?;
+        let process = process.await.unwrap_or_else(|error| {
+            tracing::error!(%error, "could not tell who is calling");
+            Err(crate::callers::unknown())
+        })?;
         self.principal = match request {
             Some(Request::Identify {
                 credential,

@@ -7,14 +7,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::client::{Mcp, NEWEST, Project, pu};
-use crate::tools::{configure, id, wait};
+use crate::tools::{configure, id, run_of, wait};
 
-/// The server the scripted agent `name` was told of, and what its own
-/// environment says about the tools.
-fn told(root: &Path, agent: &str) -> (Value, String) {
+/// The server the scripted `agent` was told of.
+fn told(root: &Path, agent: &str) -> Value {
     let log = std::fs::read_to_string(root.join(".pu/opened.log")).unwrap();
     let mut lines = log.lines();
-    while let (Some(given), Some(frame)) = (lines.next(), lines.next()) {
+    while let (Some(_), Some(frame)) = (lines.next(), lines.next()) {
         let frame: Value = serde_json::from_str(frame).unwrap();
         let servers = frame["params"]["mcpServers"].as_array().unwrap();
         let env = |server: &Value| server["env"].as_array().unwrap().clone();
@@ -22,7 +21,7 @@ fn told(root: &Path, agent: &str) -> (Value, String) {
             |server: &&Value| env(server).contains(&json!({"name": "PU_AGENT_ID", "value": agent}));
         if let Some(server) = servers.iter().find(is_its) {
             assert_eq!(servers.len(), 1, "{frame:#}");
-            return (server.clone(), given.to_owned());
+            return server.clone();
         }
     }
     panic!("{agent} was told of no server:\n{log}");
@@ -58,7 +57,7 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
     let agent = id(&started);
     wait(&person, agent).await;
 
-    let (server, given) = told(&project.root, agent);
+    let server = told(&project.root, agent);
     assert_eq!(server["name"], "purepoint");
     assert_eq!(
         Path::new(server["command"].as_str().unwrap()),
@@ -74,7 +73,6 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
         let text = |key: &str| variable[key].as_str().unwrap();
         command.env(text("name"), text("value"));
     }
-    command.env("PU_CHAT_TOOLS", &given);
     let own = Mcp::open(command, NEWEST).await;
     let list = own.call("agent_list", json!({})).await;
     assert_eq!(list["agents"][0]["id"], agent);
@@ -82,7 +80,7 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
 
     // The same tools again, which the person added by hand.
     let mut command = project.command();
-    command.env("PU_CHAT_TOOLS", &given);
+    command.env("PU_RUN_ID", run_of(&project.root, agent).await);
     let added = Mcp::open(command, NEWEST).await;
     let listed = added.ask("tools/list", json!({})).await;
     assert_eq!(listed["result"]["tools"], json!([]));
@@ -112,8 +110,6 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
     switch(&project, true).await;
     assert_eq!(done["said"], "plain");
     let log = std::fs::read_to_string(project.root.join(".pu/opened.log")).unwrap();
-    let last: Vec<_> = log.lines().rev().take(2).collect();
-    let opened: Value = serde_json::from_str(last[0]).unwrap();
+    let opened: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(opened["params"]["mcpServers"], json!([]));
-    assert_eq!(last[1], "", "its environment says it has the tools");
 }

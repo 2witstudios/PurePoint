@@ -325,16 +325,14 @@ impl Engine {
         }
     }
 
-    /// Whether `principal` is revoked, or an agent whose run ended, checked again on every frame a
+    /// Whether `principal` is revoked, checked again on every frame a
     /// stream reads after it opened: a stream holds no reference to the
     /// engine's request path, so this is its fence.
     pub(crate) fn revocation_fence(
         &self,
         principal: &Principal,
     ) -> impl Fn() -> bool + Send + Sync + 'static {
-        let revoked = self.revocation_fence_for(principal.key());
-        let (callers, principal) = (Arc::clone(&self.callers), principal.clone());
-        move || revoked() || callers.still(&principal).is_err()
+        self.revocation_fence_for(principal.key())
     }
 
     /// [`Self::revocation_fence`] of the principal whose [`Principal::key`]

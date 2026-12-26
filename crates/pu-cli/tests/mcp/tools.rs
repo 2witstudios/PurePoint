@@ -24,7 +24,7 @@ while IFS= read -r line; do
     *'"initialize"'*)
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}" ;;
     *'"session/new"'*)
-      printf '%s\n%s\n' "$PU_CHAT_TOOLS" "$line" >> "$(dirname "$0")/opened.log"
+      printf '%s %s %s\n%s\n' "$PU_AGENT_ID" "$PU_RUN_ID" "$PU_CREDENTIAL" "$line" >> "$(dirname "$0")/opened.log"
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s\"}}" ;;
     *'"session/cancel"'*) end "$pending" cancelled ;;
     *'"session/prompt"'*'do-ask'*)
@@ -382,7 +382,24 @@ async fn given_an_ended_agent_should_be_gone_and_leave_its_worktree() {
     }
 }
 
-/// The caller is who `PU_AGENT_ID` says. It is marked in the list, and can't
+/// The run of the scripted `agent`, which it has from its environment.
+pub async fn run_of(root: &Path, agent: &str) -> String {
+    let started = tokio::time::Instant::now();
+    loop {
+        let log = std::fs::read_to_string(root.join(".pu/opened.log")).unwrap_or_default();
+        let its = |line: &str| Some(line.strip_prefix(agent)?.trim().to_owned());
+        if let Some(run) = log.lines().find_map(its) {
+            return run;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{agent}: {log}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The caller is the agent whose run it comes from. It is marked in the list, and can't
 /// end, interrupt, message or wait for itself.
 #[tokio::test]
 async fn given_a_call_on_itself_should_refuse() {
@@ -392,7 +409,7 @@ async fn given_a_call_on_itself_should_refuse() {
         .await;
     let agent = id(&started);
     let mut command = project.command();
-    command.env("PU_AGENT_ID", agent);
+    command.env("PU_RUN_ID", run_of(&project.root, agent).await);
     let own = Mcp::open(command, NEWEST).await;
     assert_eq!(
         own.call("agent_list", json!({})).await["agents"][0]["you"],

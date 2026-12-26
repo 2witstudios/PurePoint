@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// The read half of an IPC connection.
 pub(crate) enum ConnReader {
-    Local(pu_transport::ReadHalf),
+    Local(LocalReader),
     Peer(PeerReader),
 }
 
@@ -90,6 +90,19 @@ impl Head {
     }
 }
 
+/// The read half of a local connection. It ends with the client, and while a
+/// request of an agent is served also with that agent's run: whatever
+/// survives the run reads no more of a stream and sends no more into one.
+pub(crate) struct LocalReader {
+    half: pu_transport::ReadHalf,
+    over: Option<Over>,
+}
+
+enum Over {
+    When(Pin<Box<dyn Future<Output = ()> + Send + Sync>>),
+    Now,
+}
+
 /// The read half of a peer's request channel. A long line has its memory
 /// set aside in the member's budget before it is read in.
 pub(crate) struct PeerReader {
@@ -107,6 +120,30 @@ enum LongLine {
 }
 
 impl ConnReader {
+    pub(crate) fn local(half: pu_transport::ReadHalf) -> Self {
+        Self::Local(LocalReader { half, over: None })
+    }
+
+    /// End a local connection once `over` completes, if it does before
+    /// [`Self::is_over`].
+    pub(crate) fn ends_with(
+        &mut self,
+        over: Option<impl Future<Output = ()> + Send + Sync + 'static>,
+    ) {
+        if let Self::Local(reader) = self {
+            reader.over = over.map(|over| Over::When(Box::pin(over)));
+        }
+    }
+
+    /// Whether [`Self::ends_with`] ended it already. If not, only the client
+    /// ends it from here on.
+    pub(crate) fn is_over(&mut self) -> bool {
+        match self {
+            Self::Local(reader) => matches!(reader.over.take(), Some(Over::Now)),
+            Self::Peer(_) => false,
+        }
+    }
+
     pub(crate) fn peer(half: MuxReader) -> Self {
         Self::Peer(PeerReader {
             half,
@@ -117,7 +154,7 @@ impl ConnReader {
     /// Whether the client sent more or hung up, without waiting.
     pub(crate) fn peer_sent_or_closed(&self) -> bool {
         match self {
-            Self::Local(half) => half.peer_sent_or_closed(),
+            Self::Local(reader) => reader.half.peer_sent_or_closed(),
             Self::Peer(reader) => reader.half.is_ready(),
         }
     }
@@ -253,7 +290,17 @@ impl AsyncRead for ConnReader {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Local(half) => Pin::new(half).poll_read(cx, buf),
+            Self::Local(reader) => {
+                if let Some(Over::When(over)) = &mut reader.over
+                    && over.as_mut().poll(cx).is_ready()
+                {
+                    reader.over = Some(Over::Now);
+                }
+                match reader.over {
+                    Some(Over::Now) => Poll::Ready(Ok(())),
+                    _ => Pin::new(&mut reader.half).poll_read(cx, buf),
+                }
+            }
             Self::Peer(reader) => Pin::new(&mut reader.half).poll_read(cx, buf),
         }
     }
@@ -397,7 +444,7 @@ pub(crate) trait IntoConn {
 impl IntoConn for pu_transport::Stream {
     fn into_conn(self) -> (ConnReader, ConnWriter) {
         let (read, write) = self.into_split();
-        (ConnReader::Local(read), ConnWriter::local(write))
+        (ConnReader::local(read), ConnWriter::local(write))
     }
 }
 

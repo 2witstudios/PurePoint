@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 const ACP_AGENT: &str = r#"
+printf '%s' "$PU_RUN_ID" > "$PU_AGENT_ID.run"
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
@@ -36,6 +37,11 @@ done
 const CLI_BUDGET: Duration = Duration::from_secs(30);
 
 async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
+    cli_of("", socket, root, args).await
+}
+
+/// As from a shell of the agent run `run_id`.
+async fn cli_of(run_id: &str, socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     let output = tokio::time::timeout(
         CLI_BUDGET,
         tokio::process::Command::from(test_isolation::program(
@@ -49,7 +55,7 @@ async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
         .arg(root)
         .args(args)
         .arg("--json")
-        .env("PU_AGENT_ID", "ag-sender")
+        .env("PU_RUN_ID", run_id)
         .output(),
     )
     .await
@@ -71,18 +77,23 @@ async fn drop_receipt(listener: UnixListener, upstream: std::path::PathBuf) {
     loop {
         let (client, _) = listener.accept().await.unwrap();
         let (reader, mut writer) = client.into_split();
-        let mut request = String::new();
-        BufReader::new(reader)
-            .read_line(&mut request)
-            .await
-            .unwrap();
+        let mut reader = BufReader::new(reader);
         let mut daemon = UnixStream::connect(&upstream).await.unwrap();
-        daemon.write_all(request.as_bytes()).await.unwrap();
+        let mut identified = false;
+        let request = loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            daemon.write_all(line.as_bytes()).await.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["type"] != "identify" {
+                break request;
+            }
+            identified = true;
+        };
         let mut reply = String::new();
         BufReader::new(daemon).read_line(&mut reply).await.unwrap();
-        let request: Value = serde_json::from_str(&request).unwrap();
         if request["type"] == "conversation_submit" {
-            assert_eq!(request["sender_agent_id"], "ag-sender");
+            assert!(identified);
             assert_eq!(request["follow_up"], true);
             assert!(request.get("follow_up_turn_id").is_none());
             let receipt: Value = serde_json::from_str(&reply).unwrap();
@@ -121,20 +132,33 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     .await;
     assert_eq!(status, 0, "{spawned:?}");
     let target = spawned["agent_id"].as_str().unwrap();
-    pu_core::manifest::update_manifest(&root, |mut manifest| {
-        let entry = serde_json::from_value(json!({
-            "id": "wt-sender", "name": "sender-worktree", "path": root,
-            "branch": "pu/sender", "status": "active", "createdAt": "2026-10-10T00:00:00Z",
-            "agents": {"ag-sender": {
-                "id": "ag-sender", "name": "Managed sender", "agentType": "codex",
-                "status": "running", "startedAt": "2026-10-10T00:00:00Z",
-            }}
-        }))
-        .unwrap();
-        manifest.worktrees.insert("wt-sender".into(), entry);
-        manifest
-    })
-    .unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "x"],
+    ] {
+        let mut git =
+            tokio::process::Command::from(test_isolation::program("git", test_isolation::home()));
+        git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+        let status = git.args(args).current_dir(&root).status().await.unwrap();
+        assert!(status.success());
+    }
+    let sender = ["spawn", "--name", "managed-sender", "--agent", "test-agent"];
+    let (status, sender) = cli(&socket, &root, &sender).await;
+    assert_eq!(status, 0, "{sender:?}");
+    let (sender, worktree) = (&sender["agent_id"], &sender["worktree_id"]);
+    let manifest = pu_core::manifest::read_manifest(&root).unwrap();
+    let path = &manifest.worktrees[worktree.as_str().unwrap()].path;
+    let run_file = Path::new(path).join(format!("{}.run", sender.as_str().unwrap()));
+    let started = tokio::time::Instant::now();
+    let run = loop {
+        match std::fs::read_to_string(&run_file) {
+            Ok(run) if !run.is_empty() => break run,
+            _ if started.elapsed() > CLI_BUDGET => panic!("the sender never started"),
+            _ => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    };
+    let cli =
+        async |socket: &Path, root: &Path, args: &[&str]| cli_of(&run, socket, root, args).await;
     let interrupted_socket = root.join("drop.sock");
     let listener = UnixListener::bind(&interrupted_socket).unwrap();
     let proxy = tokio::spawn(drop_receipt(listener, socket.clone()));
@@ -266,7 +290,7 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     assert_eq!(
         user_records[0]["sender"],
         json!({
-            "source": "managed_agent", "id": "ag-sender", "name": "Managed sender", "worktree_id": "wt-sender"
+            "source": "managed_agent", "id": sender, "name": "managed-sender", "worktree_id": worktree
         })
     );
     let (status, _) = cli(&socket, &root, &["kill", "--agent", target]).await;

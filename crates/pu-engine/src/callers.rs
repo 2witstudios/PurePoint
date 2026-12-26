@@ -127,6 +127,11 @@ fn refused(message: &str) -> Refusal {
     Box::new(Response::error(CALLER_REFUSED, message))
 }
 
+/// It was never found out who calls.
+pub(crate) fn unknown() -> Refusal {
+    refused("the calling process ended before PurePoint could tell whose it is")
+}
+
 const ENDED: &str = "the agent run this comes from has ended";
 
 /// A process the daemon started for itself or for someone, for as long as
@@ -254,6 +259,19 @@ impl Callers {
         }
     }
 
+    /// Completes once `run_id` is over.
+    pub(crate) async fn over(self: Arc<Self>, run_id: String) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.runs().live.contains_key(&run_id) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Who the process `pid` stands for. One that is gone can't be told, and
     /// is refused.
     pub(crate) async fn by_process(&self, pid: Option<u32>) -> Result<Known, Refusal> {
@@ -289,9 +307,7 @@ impl Callers {
                     return Ok(person);
                 }
                 Err(process::Unread::Gone) => {
-                    return Err(refused(
-                        "the calling process ended before PurePoint could tell whose it is",
-                    ));
+                    return Err(unknown());
                 }
             }
             if tokio::time::timeout_at(deadline, changed).await.is_err() {
@@ -328,7 +344,7 @@ impl Callers {
             }
         }
         let own = std::process::id();
-        if line.iter().any(|process| process.parent == own) {
+        if line.iter().any(|process| process.parent == own) && !hosted_by_a_test() {
             return Ok(Behind::TheDaemon);
         }
         Ok(Behind::Nobody)
@@ -379,6 +395,15 @@ impl Callers {
             _ => Ok(proven),
         }
     }
+}
+
+/// A test that has a daemon in its own process starts `pu` as the person
+/// would.
+fn hosted_by_a_test() -> bool {
+    #[cfg(all(feature = "test-support", not(test)))]
+    return crate::test_isolation::runs_programs();
+    #[cfg(not(all(feature = "test-support", not(test))))]
+    false
 }
 
 enum Behind {
