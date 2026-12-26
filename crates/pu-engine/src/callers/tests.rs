@@ -344,6 +344,32 @@ async fn given_a_run_that_left_something_should_know_that_alone() {
     assert!(callers.runs().ending.is_empty());
 }
 
+fn limited() -> Arc<pu_core::roles::Access> {
+    let role = pu_core::roles::Role::parse("permissions: [read]").unwrap();
+    Arc::new(role.within("tester", &Default::default()))
+}
+
+/// Its member speaks for the person there, and not for their agents.
+#[tokio::test]
+async fn given_a_command_for_another_machines_agent_should_keep_its_limits() {
+    let mut peer = crate::test_helpers::unchecked_peer("m-other");
+    for access in [Arc::default(), limited()] {
+        if let Principal::Peer(peer) = &mut peer {
+            peer.within.access = Arc::clone(&access);
+        }
+        let callers = Arc::new(Callers::default());
+        let command = waits();
+        let _registered = callers.register(command.0.id(), &peer);
+        let caller = callers
+            .by_process(Some(command.0.id()))
+            .await
+            .unwrap()
+            .caller;
+        assert_eq!(caller.access(), access);
+        assert_eq!(caller == Principal::Local, access.is_full());
+    }
+}
+
 #[test]
 fn given_a_terminal_should_be_whoever_opened_it() {
     let terminal = |started_by: &[&str]| {
@@ -353,6 +379,19 @@ fn given_a_terminal_should_be_whoever_opened_it() {
     };
     assert_eq!(terminal(&[]), None);
     assert_eq!(terminal(&["m-phone"]), None);
+    let limited = |started_by: &[&str]| {
+        let mut subject = subject("ag-term", started_by);
+        subject.terminal = true;
+        subject.access = limited();
+        subject.caller("r-1").unwrap()
+    };
+    // An agent of another machine.
+    let there = limited(&["m-other"]);
+    assert_eq!(
+        (&*there.agent_id, &there.access),
+        ("ag-term", &self::limited())
+    );
+    assert_eq!(limited(&["ag-1"]).agent_id, "ag-1");
     let agent = terminal(&["ag-1", "ag-0"]).unwrap();
     assert_eq!(
         (&*agent.agent_id, agent.started_by),

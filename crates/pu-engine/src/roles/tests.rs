@@ -154,8 +154,14 @@ fn given_a_confined_role_should_not_reach_past_its_lists_through_the_daemon() {
         spawn(json!({"extra_args": ["--dangerously-skip-permissions"]})),
         spawn(json!({"no_auto": true})),
         spawn(json!({"mode": "terminal"})),
-        json!({"type": "evaluate_gate", "event": "pre-commit", "project_root": "/other",
+        json!({"type": "evaluate_gate", "event": "pre-commit", "project_root": PROJECT,
                "worktree_path": "/other"}),
+        json!({"type": "open_machine_home"}),
+        json!({"type": "mesh_peer_call", "member": "m-1", "request":
+               {"type": "spawn_machine_home", "scope": "s", "request_id": "r",
+                "launch": spawn(json!({"project_root": ""}))}}),
+        spawn(json!({"project_root": "/other"})),
+        json!({"type": "run_swarm", "project_root": "/other", "swarm_name": "s"}),
     ] {
         let refused = told(&held, request.clone());
         assert!(
@@ -167,6 +173,8 @@ fn given_a_confined_role_should_not_reach_past_its_lists_through_the_daemon() {
     let open = |url: &str| json!({"type": "browser", "project_root": PROJECT, "op": {"action": "open", "url": url}});
     for request in [
         spawn(json!({})),
+        json!({"type": "mesh_peer_call", "member": "m-1",
+               "request": spawn(json!({"project_root": "/there"}))}),
         open("localhost:3000/a"),
         open("example.com"),
         open("https://example.com/file:/x"),

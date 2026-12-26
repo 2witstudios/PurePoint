@@ -448,6 +448,18 @@ fn carried(request: &Request) -> &Request {
     }
 }
 
+/// Whether `request` is about the machine's Home, wherever it is carried.
+fn opens_home(request: &Request) -> bool {
+    match request {
+        Request::OpenMachineHome | Request::SpawnMachineHome { .. } => true,
+        Request::NestedWorktree { request, .. }
+        | Request::MeshPeerCall { request, .. }
+        | Request::Within { request, .. }
+        | Request::AsDevice { request, .. } => opens_home(request),
+        _ => false,
+    }
+}
+
 /// An address without what a browser ignores in it.
 fn plain(url: &str) -> String {
     url.chars()
@@ -516,6 +528,20 @@ fn breaks_out(agent: &AgentCaller, request: &Request) -> Option<&'static str> {
             .iter()
             .any(|scheme| url.starts_with(scheme))
     };
+    if opens_home(request) {
+        return Some("it stays out of your home folder");
+    }
+    // What it starts keeps its lists, but works on the files there. One on
+    // another machine is for that machine's grants to allow.
+    let starts = operations::operation(request).needs == Some(Permission::Start);
+    let elsewhere =
+        |root: &str| !root.is_empty() && !pu_core::canon::same_path(root, &agent.project_root);
+    if starts
+        && !matches!(request, Request::MeshPeerCall { .. })
+        && carried(request).project_root().is_some_and(elsewhere)
+    {
+        return Some("it starts agents in its own project alone");
+    }
     match carried(request) {
         Request::FsWrite { .. } | Request::FsDelete { .. } | Request::GitExec { .. } => {
             Some(WRITES)
@@ -544,7 +570,9 @@ fn breaks_out(agent: &AgentCaller, request: &Request) -> Option<&'static str> {
         {
             Some(LAUNCH)
         }
-        Request::EvaluateGate { project_root, .. } if *project_root != agent.project_root => {
+        // They are any command, and it could name any folder for them.
+        Request::EvaluateGate { .. } => Some("its project's checks run as it commits and pushes"),
+        Request::EvaluateHookGate { project_root, .. } if elsewhere(project_root) => {
             Some("it runs its own project's checks alone")
         }
         _ => None,

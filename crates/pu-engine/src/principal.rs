@@ -73,6 +73,16 @@ impl Principal {
         }
     }
 
+    /// Who a process stands for that the daemon starts for this one. A
+    /// member's is the person's, there as here, unless an agent of theirs
+    /// asked: then it keeps to what that may do.
+    pub(crate) fn behind_a_process(&self) -> Self {
+        match self {
+            Self::Local | Self::Agent(_) => self.clone(),
+            Self::Peer(_) => self.launcher().principal(""),
+        }
+    }
+
     /// The calling agent, if one is.
     pub fn agent(&self) -> Option<&AgentCaller> {
         match self {
@@ -216,14 +226,17 @@ impl Launcher {
     /// Who a command run in `project_root` for this launch acts for.
     pub fn principal(&self, project_root: &str) -> Principal {
         match self.agents.split_first() {
-            Some((agent, above)) if agent.starts_with("ag-") => Principal::Agent(AgentCaller {
-                agent_id: agent.clone(),
-                run_id: String::new(),
-                project_root: project_root.into(),
-                started_by: above.to_vec(),
-                call: None,
-                access: Arc::clone(&self.access),
-            }),
+            // One of another machine has only that machine's name here.
+            Some((agent, above)) if agent.starts_with("ag-") || !self.access.is_full() => {
+                Principal::Agent(AgentCaller {
+                    agent_id: agent.clone(),
+                    run_id: String::new(),
+                    project_root: project_root.into(),
+                    started_by: above.to_vec(),
+                    call: None,
+                    access: Arc::clone(&self.access),
+                })
+            }
             _ => Principal::Local,
         }
     }

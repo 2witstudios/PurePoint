@@ -126,9 +126,13 @@ impl Subject {
         let mut started_by = self.started_by;
         let agent_id = match self.terminal {
             false => self.agent_id,
+            true if started_by.first().is_some_and(|id| id.starts_with("ag-")) => {
+                started_by.remove(0)
+            }
             // Another machine or a phone opened it: the person, there.
-            true if !started_by.first()?.starts_with("ag-") => return None,
-            true => started_by.remove(0),
+            true if self.access.is_full() => return None,
+            // An agent, there. Here only the terminal has a name.
+            true => self.agent_id,
         };
         Some(AgentCaller {
             agent_id,
@@ -279,7 +283,7 @@ impl Callers {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut registered = self.enlist(pid, caller);
         #[cfg(unix)]
-        if caller.agent().is_some()
+        if caller.behind_a_process().agent().is_some()
             && let Some(root) = Process::of(pid)
         {
             crate::guardian::tracker::track(&registered.id, (pid, root.started));
@@ -311,6 +315,7 @@ impl Callers {
 
     /// [`Self::register`], for one that leaves nothing behind.
     fn enlist(self: &Arc<Self>, pid: u32, caller: &Principal) -> Registered {
+        let caller = &caller.behind_a_process();
         let id = crate::engine_state::new_id("c");
         let agent = caller.agent().map(|agent| AgentCaller {
             run_id: id.clone(),

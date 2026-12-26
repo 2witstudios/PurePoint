@@ -2,22 +2,25 @@ description: Reads code and comments on pull requests. Can't edit files, push, o
 permissions: [read, message]
 # Nothing here writes a file, runs a program that a branch brings, or reads a
 # file outside the folder. Files are read with the agent's own tools, which
-# don't follow a link out of the folder as `cat` would.
+# don't follow a link out of the folder as `cat` would. A `--jq` can print the
+# environment.
 commands:
   - git status
-  - { run: git diff, without: [--ou, --no-i, --ext, --textc], here: true }
-  - { run: git log, without: [--ou, --ext, --textc], here: true }
-  - { run: git show, without: [--ou, --ext, --textc], here: true }
-  - { run: git blame, without: [--ou, --con], here: true }
+  - { run: git diff, without: [-O, --ou, --no-i, --ext, --textc], here: true }
+  - { run: git log, without: [-O, --ou, --ext, --textc], here: true }
+  - { run: git show, without: [-O, --ou, --ext, --textc], here: true }
+  - { run: git blame, without: [-S, --ou, --con, --ignore-revs], here: true }
   - git merge-base
   - git rev-parse
-  - git ls-files
-  - { run: gh pr view, without: [--web, -w] }
-  - { run: gh pr list, without: [--web, -w] }
+  - { run: git ls-files, without: [-X, --exclude-f], here: true }
+  - { run: gh pr view, without: [--web, -w, --jq, -q] }
+  - { run: gh pr list, without: [--web, -w, --jq, -q] }
   - { run: gh pr diff, without: [--web, -w] }
-  - { run: gh pr checks, without: [--web, -w] }
-  - { run: gh pr comment, without: [--web, -w, --editor, -e, --body-file, -F, --repo, -R] }
-  - { run: gh issue view, without: [--web, -w] }
-  - { run: gh issue list, without: [--web, -w] }
-  - { run: gh run view, without: [--web, -w] }
+  - { run: gh pr checks, without: [--web, -w, --jq, -q] }
+  # On a pull request of this repository, and never in place of a comment.
+  - run: gh pr comment
+    without: [--web, -w, --editor, -e, --body-file, -F, --repo, -R, --edit-last, --delete-last, --create-if-none, http]
+  - { run: gh issue view, without: [--web, -w, --jq, -q] }
+  - { run: gh issue list, without: [--web, -w, --jq, -q] }
+  - { run: gh run view, without: [--web, -w, --jq, -q] }
   - pwd

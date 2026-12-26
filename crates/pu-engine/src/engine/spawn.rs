@@ -325,8 +325,18 @@ impl Engine {
         if has_trigger {
             self.watch_chat_triggers(&session);
         }
-        if !prompt.trim().is_empty()
-            && let Err(e) = session.send(&prompt).await
+        // A confined chat is told whose words these are: only the person's may
+        // bring files or be a command.
+        let the_persons = access.is_confined() && launched_by.agents.is_empty();
+        let first = pu_core::conversation::UserMessage {
+            sender: the_persons.then(|| {
+                pu_core::conversation::Sender::from_source(pu_core::conversation::SenderSource::Ui)
+            }),
+            text: prompt.clone(),
+            ..Default::default()
+        };
+        if !first.text.trim().is_empty()
+            && let Err(e) = session.send_message(first).await
         {
             let mut message = e.to_string();
             if let Some(id) = worktree_id.as_deref().filter(|_| created_worktree) {

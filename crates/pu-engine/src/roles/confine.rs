@@ -13,7 +13,7 @@ use serde_json::Value;
 
 /// What configures Git, PurePoint or an agent, by the name of its file or
 /// folder in the project: an edit there could run something.
-const CONFIGURES: [&str; 14] = [
+const CONFIGURES: [&str; 15] = [
     ".agents",
     ".claude",
     ".codex",
@@ -25,6 +25,7 @@ const CONFIGURES: [&str; 14] = [
     ".husky",
     ".mcp.json",
     ".opencode",
+    ".pi",
     ".pu",
     "opencode.json",
     "opencode.jsonc",
@@ -61,18 +62,27 @@ fn verdict(access: &Access, home: &Path, call: GatedCall<'_>) -> Result<GateAnsw
                     Permission::Files
                 ));
             }
-            let path = text("file_path").or(text("notebook_path"));
-            let path = path.ok_or("there is no path in it")?;
-            editable(&Path::new(call.cwd).join(path), home)?;
+            let mut paths = ["file_path", "notebook_path"]
+                .into_iter()
+                .filter_map(text)
+                .peekable();
+            paths.peek().ok_or("there is no path in it")?;
+            for path in paths {
+                editable(&Path::new(call.cwd).join(path), home)?;
+            }
             Ok(GateAnswer::Allow)
         }
         // Claude keeps these to the folder, links followed. The person's own
         // rules may let it read more.
         "Read" | "Glob" | "Grep" | "WebFetch" | "AskUserQuestion" => Ok(GateAnswer::Rules),
         // Somewhere else, or in a new worktree, it would be held to nothing.
-        "Agent" | "Task" if call.input.get("isolation").is_some_and(|v| !v.is_null()) => {
+        "Agent" | "Task"
+            if ["isolation", "cwd"]
+                .iter()
+                .any(|name| call.input.get(name).is_some_and(|v| !v.is_null())) =>
+        {
             Err(format!(
-                "the role `{}` has its own agents work in its folder: leave `isolation` out",
+                "the role `{}` has its own agents work in its folder: leave `isolation` and `cwd` out",
                 access.role
             ))
         }
@@ -104,8 +114,11 @@ fn editable(path: &Path, home: &Path) -> Result<(), String> {
     };
     let configures = inside.components().find(|part| {
         // Some file systems don't tell the cases apart, and Windows drops
-        // what follows some names.
-        let name = part.as_os_str().to_string_lossy().to_lowercase();
+        // what follows some names. `ſ` is an `s` to some, and others skip
+        // what can't be seen.
+        let name = part.as_os_str().to_string_lossy();
+        let mut name = name.to_uppercase().to_lowercase();
+        name.retain(|c| c.is_ascii());
         let name = name.split(':').next().unwrap_or_default();
         CONFIGURES.contains(&name.trim_end_matches(['.', ' ']))
     });
@@ -145,7 +158,11 @@ fn resolved(path: &Path) -> Option<PathBuf> {
 /// the repository's own `hooks` folder alone, where PurePoint's are, never
 /// from one that a branch brings.
 pub(crate) fn git_env(env: &mut Vec<(String, String)>, hooks: &str) {
-    env.retain(|(key, _)| !key.to_ascii_uppercase().starts_with("GIT_CONFIG"));
+    // With `CDPATH` a `cd` could go to a folder of the same name elsewhere.
+    env.retain(|(key, _)| {
+        let key = key.to_ascii_uppercase();
+        !key.starts_with("GIT_CONFIG") && key != "CDPATH"
+    });
     let config = [
         ("safe.bareRepository", "explicit"),
         ("core.fsmonitor", ""),

@@ -63,7 +63,7 @@ pub enum CommandRule {
 pub struct Limited {
     run: String,
     /// What no argument begins with. A letter (`-w`) is also found among
-    /// others (`-cw`).
+    /// others (`-cw`). What is no option counts in any case (`HTTP:`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     without: Vec<String>,
     /// No argument is a path out of the folder it runs in.
@@ -79,7 +79,11 @@ impl Limited {
             let among = letter
                 .zip(letters)
                 .is_some_and(|(one, all)| all.contains(one));
-            !among && !arg.starts_with(not.as_str())
+            let begins = match not.starts_with('-') {
+                true => arg.starts_with(not.as_str()),
+                false => arg.to_lowercase().starts_with(&not.to_lowercase()),
+            };
+            !among && !begins
         });
         // Also in `--option=path`.
         let mut paths = arg.split(['=', ':']);
@@ -350,10 +354,17 @@ impl Access {
         if !self.is_confined() {
             return Ok(());
         }
-        let mut cwd = cwd.to_path_buf();
+        // The harness may have been left somewhere else.
+        inside(cwd, home)?;
+        let mut moved = false;
         for words in shell::commands(line)? {
             if words[0] == "cd" {
-                cwd = go(&cwd, home, &words[1..])?;
+                // It may not run, or in a shell of its own (`cd a &`). With
+                // one, what follows is in this folder or in that.
+                if std::mem::replace(&mut moved, true) {
+                    return Err("only one `cd` in a command with this role".into());
+                }
+                go(cwd, home, &words[1..])?;
                 continue;
             }
             for confine in &self.confines {
@@ -421,22 +432,36 @@ impl Access {
     }
 }
 
-/// Where `cd` with `args` goes from `cwd`, if that is in `home`. Links are
-/// followed, as Git follows them.
-fn go(cwd: &Path, home: &Path, args: &[String]) -> Result<PathBuf, String> {
+/// Whether `cd` with `args` from `cwd` stays in `home`.
+fn go(cwd: &Path, home: &Path, args: &[String]) -> Result<(), String> {
     let [to] = args else {
         return Err("`cd` takes one folder with this role".into());
     };
-    let real = |path: &Path| {
-        let real = path.canonicalize();
-        real.map_err(|error| format!("`cd {to}`: {error}"))
-    };
-    let there = real(&cwd.join(to))?;
+    // From a folder that a link led to, a shell's `..` is not Git's.
+    if to.split(['/', '\\']).any(|part| part == "..") {
+        return Err(format!(
+            "`cd {to}` can't be checked against this role: write the whole path, such as `{}`",
+            home.display()
+        ));
+    }
     // `cd -` and options go elsewhere than a folder of that name.
-    if to.starts_with('-') || !there.starts_with(real(home)?) {
+    if to.starts_with(['-', '+']) {
         return Err(format!("this role stays in {}", home.display()));
     }
-    Ok(there)
+    inside(&cwd.join(to), home)
+}
+
+/// Whether `folder` is in `home`, links followed, as Git follows them.
+fn inside(folder: &Path, home: &Path) -> Result<(), String> {
+    let real = |path: &Path| {
+        let real = path.canonicalize();
+        real.map_err(|error| format!("{}: {error}", path.display()))
+    };
+    if real(folder)?.starts_with(real(home)?) {
+        Ok(())
+    } else {
+        Err(format!("this role stays in {}", home.display()))
+    }
 }
 
 /// Where a role comes from.

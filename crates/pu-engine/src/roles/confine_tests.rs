@@ -80,9 +80,15 @@ fn given_an_edit_should_need_files_and_stay_among_the_projects_own() {
         ".pu/roles/tester.yaml",
         ".git./config",
         "src/new/.husky/pre-push",
+        ".mcp.j\u{17f}on",
+        ".gi\u{200c}t/config",
+        ".pi/extensions/a.ts",
     ] {
         assert_ne!(edit(&editor, "Write", path), "yes", "{path}");
     }
+    assert_eq!(edit(&editor, "Write", "docs/überblick.md"), "yes");
+    let both = json!({"file_path": "a.ipynb", "notebook_path": ".git/config"});
+    assert_ne!(says(&editor, &home, "NotebookEdit", both), "yes");
     let beside = outside.path().join("beside.rs");
     assert_ne!(edit(&editor, "Write", beside.to_str().unwrap()), "yes");
 }
@@ -140,6 +146,7 @@ fn given_a_tool_should_have_only_what_the_role_names_or_what_is_known() {
         assert!(says(tool, json!({})).contains("doesn't have"), "{tool}");
     }
     assert_ne!(says("Agent", json!({"isolation": "remote"})), "yes");
+    assert_ne!(says("Agent", json!({"cwd": "/"})), "yes");
 }
 
 /// A branch can bring hooks, a bare repository and a program for `git status`.

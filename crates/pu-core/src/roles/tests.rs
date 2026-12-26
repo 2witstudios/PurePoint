@@ -31,7 +31,8 @@ fn given_the_built_in_roles_should_be_everything_and_only_looking() {
         "git status && git diff main...HEAD -- src",
         "gh pr comment 7 --body 'Two things: a && b > c'",
         "cd src && git log --oneline -5 main..HEAD 2>/dev/null",
-        "cd src; cd ..; git show HEAD:crates/pu-core/Cargo.toml",
+        "cd src; git show HEAD:crates/pu-core/Cargo.toml",
+        "gh pr comment 7 --body 'see https://example.com'",
         "gh pr diff 7 --color never",
     ] {
         assert_eq!(try_run(&reviewer, line), Ok(()), "{line}");
@@ -59,6 +60,18 @@ fn given_the_built_in_roles_should_be_everything_and_only_looking() {
         "cd .. && git status",
         "cd /; git status",
         "cd src/../.. && git status",
+        "cd src/.. && git status",
+        "cd src & cd ../src ; git status",
+        "cd src || cd tests; git status",
+        "git blame --ignore-revs-file link README.md",
+        "git blame -wSlink README.md",
+        "git diff -Olink",
+        "git ls-files -X link",
+        "gh pr comment 7 --delete-last --yes",
+        "gh pr comment 7 --edit-last --body x",
+        "gh pr comment HTTPS://github.com/other/repo/pull/1 --body x",
+        "gh pr view 7 --json title --jq env",
+        "gh pr view 7 --json title -qenv",
         "cd",
         "cd -",
         "cd nowhere && git status",
@@ -83,6 +96,11 @@ fn given_a_link_out_of_its_folder_should_not_follow_it() {
             .unwrap_err()
             .contains("stays in")
     );
+    // Where the harness was left counts as well.
+    let from = |cwd: &Path| reviewer().runs("git status", cwd, home.path());
+    assert_eq!(from(&home.path().join("in")), Ok(()));
+    assert!(from(&home.path().join("out")).is_err());
+    assert!(from(Path::new("/")).is_err());
 }
 
 #[test]
