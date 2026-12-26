@@ -367,11 +367,21 @@ impl Access {
 
     fn not_listed(&self, confine: &Confine, words: &[String]) -> String {
         let close = |rule: &&CommandRule| rule.run().split_whitespace().next() == Some(&words[0]);
-        let mut same: Vec<_> = confine.commands.iter().filter(close).collect();
-        if same.is_empty() {
-            same.extend(&confine.commands);
+        // In full what it may have meant, else only what there is.
+        let mut listed: Vec<_> = confine
+            .commands
+            .iter()
+            .filter(close)
+            .map(ToString::to_string)
+            .collect();
+        if listed.is_empty() {
+            listed.extend(
+                confine
+                    .commands
+                    .iter()
+                    .map(|rule| format!("`{}`", rule.run())),
+            );
         }
-        let listed: Vec<_> = same.iter().map(|rule| rule.to_string()).collect();
         let command: String = words.join(" ").chars().take(200).collect();
         format!(
             "the role `{}` doesn't allow `{command}`. It allows: {}",
