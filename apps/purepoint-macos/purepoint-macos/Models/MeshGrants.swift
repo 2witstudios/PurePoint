@@ -167,6 +167,9 @@ nonisolated enum MeshGrants {
         "spawn": [
             "get_config", "list_agent_defs", "get_agent_def", "list_swarm_defs", "get_swarm_def", "run_swarm",
             "role_list", "skills_list", "skill_read",
+            "own_tool_list", "own_tool_save", "own_tool_switch", "own_tool_remove", "own_tool_try",
+            "own_tools_find", "own_tools_bring_in", "own_tool_sign_in", "own_tool_signed_in", "own_tool_sign_out",
+            "own_tool_catalog", "own_tool_call",
         ],
         "diff": ["worktree_changes"],
         "conversation_get": ["agent_triggers_get"],

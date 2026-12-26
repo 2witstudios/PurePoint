@@ -7,8 +7,9 @@ struct LibraryDetail: View {
     let onDuplicate: (LibraryItemID) -> Void
 
     @Environment(AppState.self) private var appState
-    @State private var deleting: LibraryItemID?
-    @State private var failure: String?
+    @State var deleting: LibraryItemID?
+    @State var failure: String?
+    @State var toolPart = ToolPart.offers
     @State private var isRunning = false
 
     var body: some View {
@@ -23,10 +24,10 @@ struct LibraryDetail: View {
         }
         .onChange(of: library.selection) { failure = nil }
         .alert(
-            "Delete \(deleting.map(name) ?? "")?",
+            "\(verb(deleting)) \(deleting.map(name) ?? "")?",
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
         ) { id in
-            Button("Delete", role: .destructive) { delete(id) }
+            Button(verb(id), role: .destructive) { delete(id) }
             Button("Cancel", role: .cancel) {}
         } message: { id in
             if let text = deleteText(id) { Text(text) }
@@ -38,7 +39,15 @@ struct LibraryDetail: View {
         if let (skill, path) = library.skillFile(id) {
             skillContent(id, skill: skill, path: path)
         } else if let draft = library.drafts[id] {
-            itemContent(draft)
+            if case .tool(let kept) = draft.saved {
+                // One that went while it had unsaved edits is shown as it was.
+                toolContent(
+                    draft,
+                    tool: library.tools.tool(kept.id)
+                        ?? ListedTool(place: library.place(of: kept), info: .init(kept.tool, state: .off)))
+            } else {
+                itemContent(draft)
+            }
         }
     }
 
@@ -49,7 +58,7 @@ struct LibraryDetail: View {
 
     // MARK: - Header
 
-    private func header(
+    func header(
         _ title: String, reach: String, @ViewBuilder actions: @escaping (_ narrow: Bool) -> some View
     ) -> some View {
         GeometryReader { geometry in
@@ -72,7 +81,7 @@ struct LibraryDetail: View {
         .overlay(alignment: .bottom) { SettingsLine() }
     }
 
-    private func saveButton(enabled: Bool, action: @escaping () -> Void) -> some View {
+    func saveButton(enabled: Bool, action: @escaping () -> Void) -> some View {
         Button("Save", action: action)
             .buttonStyle(SettingsButtonStyle(kind: .primary))
             .keyboardShortcut("s")
@@ -234,6 +243,7 @@ struct LibraryDetail: View {
                         set: { draft.item = .swarm($0) }),
                     agents: library.agents(for: def))
             }
+        case .tool: EmptyView()  // `toolContent` has its fields.
         case .preset(let saved):
             if draft.preset != nil {
                 ScrollView {
@@ -254,10 +264,10 @@ struct LibraryDetail: View {
     }
 
     @ViewBuilder
-    private func ownText(_ draft: DefinitionSession) -> some View {
+    func ownText(_ draft: DefinitionSession, leading: AnyView? = nil) -> some View {
         if let editor = draft.editor {
             text(
-                editor,
+                editor, leading: leading,
                 save: {
                     await draft.save(); await reload(draft)
                 }
@@ -284,11 +294,12 @@ struct LibraryDetail: View {
     }
 
     private func text(
-        _ editor: EditorState, action: (title: String, perform: () -> Void)? = nil,
+        _ editor: EditorState, leading: AnyView? = nil, action: (title: String, perform: () -> Void)? = nil,
         save: @escaping () async throws -> Void, onOpenFile: @escaping (String) -> Void
     ) -> some View {
         VStack(spacing: 0) {
             FileEditorStrip(editor: editor, showPreview: $library.showPreview, saysState: true) {
+                leading
             } placeholder: {
             }
             SettingsLine()
@@ -304,12 +315,12 @@ struct LibraryDetail: View {
     // MARK: - Notices
 
     @ViewBuilder
-    private func failureBanner(_ text: String?, dismiss: @escaping () -> Void) -> some View {
+    func failureBanner(_ text: String?, dismiss: @escaping () -> Void) -> some View {
         if let text { InlineErrorBanner(message: text, onDismiss: dismiss) }
     }
 
     /// For an item saved without its text: the text's editor says the same itself.
-    private func conflict(_ draft: DefinitionSession) -> some View {
+    func conflict(_ draft: DefinitionSession) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).accessibilityHidden(true)
             Text("\(draft.saved.name) changed on disk since it was opened.").font(.caption).lineLimit(2)
@@ -328,7 +339,7 @@ struct LibraryDetail: View {
 
     // MARK: - Actions
 
-    private func save(_ draft: DefinitionSession) {
+    func save(_ draft: DefinitionSession) {
         Task {
             await draft.save()
             await reload(draft)
@@ -344,16 +355,23 @@ struct LibraryDetail: View {
         let name = name(id)
         Task {
             do { try await library.delete(id, projectRoots: projectRoots) } catch {
-                failure = "Could not delete \(name): \(error.localizedDescription)"
+                failure = "Could not \(verb(id).lowercased()) \(name): \(error.localizedDescription)"
             }
         }
     }
+
+    /// A tool leaves the list; what it runs stays where it is.
+    private func verb(_ id: LibraryItemID?) -> String { id?.kind == .tools ? "Remove" : "Delete" }
 
     private func deleteText(_ id: LibraryItemID) -> String? {
         if let skill = library.skill(id) {
             return skill.scope == .project
                 ? "Its folder is removed from the project's .agents/skills. Commit the change to share it."
                 : "Its folder is removed from ~/.agents/skills, and no agent gets it any more."
+        }
+        if case .tool(let tool) = id, let listed = library.tools.tool(tool) {
+            return
+                "No agent has it any more, and \(listed.place.name) forgets its keys and its sign-in. The program itself stays."
         }
         return id.kind == .presets ? "Chats that already added it keep their triggers." : nil
     }
@@ -381,7 +399,7 @@ struct LibraryDetail: View {
                 guard let project else { return }
                 run(def, in: project, draft: draft)
             }
-        case .preset: EmptyView()
+        case .preset, .tool: EmptyView()
         }
     }
 

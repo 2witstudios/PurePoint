@@ -12,18 +12,22 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
         var description = ""
         /// It names the only commands its agent runs, so its harness is held to it.
         var namesCommands = false
+        /// Which of the person's own tools it then has.
+        var tools: [String] = []
 
-        private enum CodingKeys: String, CodingKey { case description, commands }
+        private enum CodingKeys: String, CodingKey { case description, commands, tools }
 
-        init(description: String = "", namesCommands: Bool = false) {
+        init(description: String = "", namesCommands: Bool = false, tools: [String] = []) {
             self.description = description
             self.namesCommands = namesCommands
+            self.tools = tools
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
             namesCommands = container.contains(.commands)
+            tools = try container.decodeIfPresent([String].self, forKey: .tools) ?? []
         }
     }
 
@@ -101,8 +105,15 @@ nonisolated enum Roles {
                 blocks: true, awaitsApproval: true)
         }
         let says = plainText((role.role?.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-        let how = namesCommands ? held : ownShell
+        let how = namesCommands ? "\(ownTools(role)) \(held)" : ownShell
         return Note(text: says.isEmpty ? how : "\(says) \(how)")
+    }
+
+    /// Which of the person's own tools a role that names its commands has.
+    private static func ownTools(_ role: RoleInfo) -> String {
+        let tools = (role.role?.tools ?? []).map(plainText)
+        return tools.isEmpty
+            ? "It has none of your own tools." : "Of your own tools it has \(tools.joined(separator: ", "))."
     }
 
     // MARK: - What there is to approve

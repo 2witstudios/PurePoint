@@ -81,7 +81,15 @@ struct RolesTests {
         #expect(Roles.note("full", nil, agent: "codex") == nil)
         #expect(
             Roles.note("reviewer", info(), agent: "claude")
-                == .init(text: "Reads code. Held to it by PurePoint's checks, not by a sandbox."))
+                == .init(
+                    text:
+                        "Reads code. It has none of your own tools. Held to it by PurePoint's checks, not by a sandbox."
+                ))
+        var tools = info()
+        tools.role = .init(description: "", namesCommands: true, tools: ["linear", "desk"])
+        #expect(
+            Roles.note("reviewer", tools, agent: "claude")?.text
+                .hasPrefix("Of your own tools it has linear, desk. Held to it") == true)
         let free = info(commands: false, description: "")
         #expect(Roles.note("reviewer", free, agent: "codex")?.text.contains("not its own shell") == true)
     }

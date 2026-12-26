@@ -1,13 +1,14 @@
 import Foundation
 import Observation
 
-/// A saved prompt, agent, swarm or trigger preset, with everything the daemon stores for it. The page
-/// edits a copy, so a value it doesn't show (an agent's icon) is saved back as it was.
+/// A saved prompt, agent, swarm, trigger preset or tool, with everything the daemon stores for it. The
+/// page edits a copy, so a value it doesn't show (an agent's icon) is saved back as it was.
 enum LibraryItem: Equatable {
     case prompt(SavedPrompt)
     case agent(AgentDefinition)
     case swarm(SwarmDefinition)
     case preset(TriggerSettingsState.SavedPreset)
+    case tool(ToolDraft)
 
     var id: LibraryItemID {
         switch self {
@@ -15,6 +16,7 @@ enum LibraryItem: Equatable {
         case .agent(let def): .agent(def.id)
         case .swarm(let def): .swarm(def.id)
         case .preset(let saved): .preset(saved.id)
+        case .tool(let draft): .tool(draft.id)
         }
     }
 
@@ -24,6 +26,7 @@ enum LibraryItem: Equatable {
         case .agent(let def): def.name
         case .swarm(let def): def.name
         case .preset(let saved): saved.preset.name
+        case .tool(let draft): draft.tool.name
         }
     }
 
@@ -34,6 +37,7 @@ enum LibraryItem: Equatable {
         case .agent(let def): def.projectRoot
         case .swarm(let def): def.projectRoot
         case .preset(let saved): saved.projectName == nil ? nil : saved.root
+        case .tool: nil
         }
     }
 
@@ -45,6 +49,7 @@ enum LibraryItem: Equatable {
             switch self {
             case .prompt(let prompt): prompt.body
             case .agent(let def): def.inlinePrompt ?? ""
+            case .tool(let draft): draft.guide
             case .swarm, .preset: nil
             }
         }
@@ -59,6 +64,9 @@ enum LibraryItem: Equatable {
                 // No text and an empty text are the same to the daemon; an agent without one keeps none.
                 if newValue != def.inlinePrompt ?? "" { def.inlinePrompt = newValue.isEmpty ? nil : newValue }
                 self = .agent(def)
+            case .tool(var draft):
+                draft.guide = newValue
+                self = .tool(draft)
             case .swarm, .preset: break
             }
         }
@@ -86,6 +94,10 @@ enum LibraryItem: Equatable {
             parts =
                 [String(def.worktreeCount), def.worktreeTemplate, String(def.includeTerminal)]
                 + def.roster.flatMap { [$0.agentDef, $0.role, String($0.quantity)] }
+        case .tool(let draft):
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            parts = [(try? encoder.encode(draft.tool)).map { String(decoding: $0, as: UTF8.self) }]
         case .preset(let saved):
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
@@ -164,6 +176,7 @@ final class DefinitionSession: Identifiable {
 
     var canSave: Bool {
         guard isDirty, !isSaving, editor == nil || editor?.currentFile != nil else { return false }
+        if case .tool(let draft) = item, !draft.isComplete { return false }
         return preset == nil || preset?.preset(prompts: prompts) != nil
     }
 
@@ -172,10 +185,11 @@ final class DefinitionSession: Identifiable {
 
     // MARK: - Text
 
-    private var fileName: String { "\(saved.name).md" }
+    private var fileName: String { if case .tool = saved { "guide.md" } else { "\(saved.name).md" } }
 
     /// Where the daemon keeps it, so closing its project counts it with the other unsaved files there.
     private var filePath: String {
+        if case .tool(let draft) = saved { return "~/.pu/tools/\(draft.id)/\(fileName)" }
         let folder = if case .agent = saved { "agents" } else { "templates" }
         return "\(saved.projectRoot ?? "~")/.pu/\(folder)/\(fileName)"
     }

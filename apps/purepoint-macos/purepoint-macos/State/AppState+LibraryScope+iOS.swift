@@ -65,7 +65,7 @@ final class LibraryStates {
             }
         let relay = endpoint?.machineId.map { MeshMachineTransport(machineId: $0) }
         let skills = SkillsState(client: client, host: host, isRelayed: { relay?.isRelayed == true })
-        library = LibraryState(definitions: definitions, triggers: triggers, skills: skills)
+        library = LibraryState(definitions: definitions, triggers: triggers, skills: skills, tools: ToolsState(clientFor: { _ in client }))
     }
 }
 

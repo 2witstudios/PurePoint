@@ -12,7 +12,9 @@ struct LibraryStateTests {
         let (definitions, triggers) = (
             DefinitionsState(client: daemon.client), TriggerSettingsState(client: daemon.client)
         )
-        return LibraryState(definitions: definitions, triggers: triggers, skills: SkillsState(client: daemon.client))
+        return LibraryState(
+            definitions: definitions, triggers: triggers, skills: SkillsState(client: daemon.client),
+            tools: ToolsState())
     }
 
     private func until(_ what: Comment, _ done: () -> Bool) async throws {

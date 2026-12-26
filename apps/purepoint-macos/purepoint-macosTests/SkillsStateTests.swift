@@ -202,7 +202,7 @@ struct SkillsStateTests {
         await state.load(projectRoots: [])
         let library = LibraryState(
             definitions: DefinitionsState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
-            skills: state)
+            skills: state, tools: ToolsState())
         let aidd = try #require(state.skills.first { $0.name == "aidd" })
         let review = try #require(state.skills.first { $0.name == "review" })
         library.select(.skill(aidd.id))
@@ -224,7 +224,7 @@ struct SkillsStateTests {
         await state.load(projectRoots: [])
         let library = LibraryState(
             definitions: DefinitionsState(client: daemon.client), triggers: TriggerSettingsState(client: daemon.client),
-            skills: state)
+            skills: state, tools: ToolsState())
         let aidd = try #require(state.skills.first { $0.name == "aidd" })
         let path = "\(aidd.dir)/notes.md"
         let editor = state.open(aidd, path: path)

@@ -17,7 +17,7 @@ private struct LibraryFieldGrid<Content: View>: View {
 }
 
 /// A control under its name.
-private struct LibraryField<Control: View>: View {
+struct LibraryField<Control: View>: View {
     let name: String
     @ViewBuilder var control: Control
 

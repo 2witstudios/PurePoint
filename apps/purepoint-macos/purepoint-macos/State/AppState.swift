@@ -88,6 +88,25 @@ final class AppState {
         #endif
     }
 
+    /// The computers whose tools the Agents & skills page has: this Mac and the mesh's others, or the
+    /// machine the iPad's page is about.
+    var toolPlaces: [ToolPlace] {
+        #if os(macOS)
+        let isHub = meshRoster.hub?.isHub == true
+        let hub = isHub ? nil : meshRoster.hub.map { MeshMachines.uuid(memberId: $0.memberId) }
+        return [ToolPlace(machineId: nil, name: localMachineName, isHub: isHub)] + machines.map { toolPlace($0, hub: hub) }
+        #else
+        let hub = deviceMesh.membership.membership?.hub.map(MeshMachines.uuid(memberId:))
+        return libraryMachine.map { [toolPlace($0, hub: hub)] } ?? []
+        #endif
+    }
+
+    private func toolPlace(_ machine: MachineState, hub: UUID?) -> ToolPlace {
+        ToolPlace(
+            machineId: machine.machine.id, name: machine.machine.name, isHub: machine.machine.id == hub,
+            isReachable: machine.state.isDaemonRunning)
+    }
+
     /// The project the Agents & skills page starts an item in: the item's own, or for one of every
     /// project the active one.
     func libraryProject(at root: String?) -> ProjectState? {
@@ -180,7 +199,7 @@ final class AppState {
     var triggerSettingsState = TriggerSettingsState()
     /// What the Agents & skills page shows: its selected item and unsaved edits.
     @ObservationIgnored private(set) lazy var libraryState = LibraryState(
-        definitions: definitionsState, triggers: triggerSettingsState, skills: skillsState)
+        definitions: definitionsState, triggers: triggerSettingsState, skills: skillsState, tools: ToolsState())
     #else
     /// The machine the library screens use when the selection names none (IPAD-012).
     var pickedLibraryMachineId: UUID?

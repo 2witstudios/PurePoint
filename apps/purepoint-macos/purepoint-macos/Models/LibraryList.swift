@@ -4,13 +4,14 @@ import Foundation
 
 /// The page's sections, in order.
 nonisolated enum LibraryKind: String, CaseIterable, Identifiable, Sendable {
-    case skills, prompts, agents, swarms, presets
+    case skills, tools, prompts, agents, swarms, presets
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .skills: "Skills"
+        case .tools: "Tools"
         case .prompts: "Prompts"
         case .agents: "Agents"
         case .swarms: "Swarms"
@@ -22,6 +23,7 @@ nonisolated enum LibraryKind: String, CaseIterable, Identifiable, Sendable {
     var singular: String {
         switch self {
         case .skills: "Skill"
+        case .tools: "Tool"
         case .prompts: "Prompt"
         case .agents: "Agent"
         case .swarms: "Swarm"
@@ -36,6 +38,8 @@ nonisolated enum LibraryItemID: Hashable, Sendable {
     case skill(String)
     /// Another file of a skill, by its path in the folder.
     case skillFile(String, path: String)
+    /// One of the person's own tools, by its computer and name.
+    case tool(ListedTool.ID)
     case prompt(String)
     case agent(String)
     case swarm(String)
@@ -44,6 +48,7 @@ nonisolated enum LibraryItemID: Hashable, Sendable {
     var kind: LibraryKind {
         switch self {
         case .skill, .skillFile: .skills
+        case .tool: .tools
         case .prompt: .prompts
         case .agent: .agents
         case .swarm: .swarms
@@ -60,6 +65,8 @@ nonisolated struct LibraryRow: Identifiable, Equatable {
     var note = ""
     /// Its file can't be used; the right side says why.
     var isInvalid = false
+    /// It waits for the person: its note says for what.
+    var needsPerson = false
 
     /// A skill's other file, under it.
     var isFile: Bool {
@@ -72,13 +79,15 @@ nonisolated struct LibraryRow: Identifiable, Equatable {
     }
 }
 
-/// Rows under a heading of their own, which only Skills has.
+/// Rows under a heading of their own, which only Skills and Tools have.
 nonisolated struct LibraryGroup: Identifiable, Equatable {
     let id: String
     var title: String?
     var note: String?
     /// The first-run help stands in for its rows.
     var isFirstRun = false
+    /// Why its rows could not be read again.
+    var error: String?
     var rows: [LibraryRow]
 }
 
@@ -103,6 +112,7 @@ nonisolated struct LibrarySection: Identifiable, Equatable {
             var group = group
             var ownerMatches = false
             group.isFirstRun = false
+            group.error = nil
             group.rows = group.rows.filter { row in
                 if !row.isFile { ownerMatches = row.matches(query) }
                 return ownerMatches

@@ -295,6 +295,21 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case roleList(projectRoot: String)
     /// The person read the role with this digest and approves it.
     case roleApprove(projectRoot: String, name: String, digest: String)
+    /// The person's own tools on this daemon's computer; with `after`, once they are something else than
+    /// at that revision, or after a while.
+    case ownToolList(after: String?)
+    /// Keeps `tool`: a new one, or in the place of `change`. Of `secrets` only new values are sent.
+    case ownToolSave(tool: OwnTool, secrets: [String: String], change: String?)
+    case ownToolSwitch(name: String, on: Bool)
+    case ownToolRemove(name: String)
+    case ownToolTry(name: String)
+    /// The servers that harnesses there already have.
+    case ownToolsFind
+    case ownToolsBringIn(names: [String])
+    /// Begins a sign-in whose browser comes back to `returnTo`; `address` is where it went.
+    case ownToolSignIn(name: String, returnTo: String)
+    case ownToolSignedIn(name: String, address: String)
+    case ownToolSignOut(name: String)
     case listSwarmDefs(projectRoot: String)
     case saveSwarmDef(
         projectRoot: String, name: String, worktreeCount: Int, worktreeTemplate: String,
@@ -793,6 +808,40 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(name, forKey: .key("name"))
             try container.encode(digest, forKey: .key("digest"))
+        case .ownToolList(let after):
+            try container.encode("own_tool_list", forKey: .key("type"))
+            try container.encodeIfPresent(after, forKey: .key("after"))
+        case .ownToolSave(let tool, let secrets, let change):
+            try container.encode("own_tool_save", forKey: .key("type"))
+            try container.encode(tool, forKey: .key("tool"))
+            try container.encode(secrets, forKey: .key("secrets"))
+            try container.encodeIfPresent(change, forKey: .key("change"))
+        case .ownToolSwitch(let name, let on):
+            try container.encode("own_tool_switch", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(on, forKey: .key("on"))
+        case .ownToolRemove(let name):
+            try container.encode("own_tool_remove", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+        case .ownToolTry(let name):
+            try container.encode("own_tool_try", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+        case .ownToolsFind:
+            try container.encode("own_tools_find", forKey: .key("type"))
+        case .ownToolsBringIn(let names):
+            try container.encode("own_tools_bring_in", forKey: .key("type"))
+            try container.encode(names, forKey: .key("names"))
+        case .ownToolSignIn(let name, let returnTo):
+            try container.encode("own_tool_sign_in", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(returnTo, forKey: .key("return_to"))
+        case .ownToolSignedIn(let name, let address):
+            try container.encode("own_tool_signed_in", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(address, forKey: .key("address"))
+        case .ownToolSignOut(let name):
+            try container.encode("own_tool_sign_out", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
         case .deleteAgentDef(let projectRoot, let name, let scope):
             try container.encode("delete_agent_def", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -1101,6 +1150,10 @@ nonisolated enum DaemonResponse: Decodable {
         command: String?)
     case agentDefList(agentDefs: [AgentDefInfo])
     case roleList(roles: [RoleInfo])
+    case ownTools(revision: String, tools: [OwnToolInfo])
+    case ownTool(OwnToolInfo)
+    case ownToolsFound([FoundTool])
+    case ownToolSignInAt(url: String)
     case skillList(skills: [SkillInfo], conflicts: [SkillConflict])
     case skillDetail(skill: SkillInfo)
     case skillImportResult(imported: [String], skipped: [String], failed: [String])
@@ -1295,6 +1348,15 @@ nonisolated enum DaemonResponse: Decodable {
             self = .agentDefList(agentDefs: p.agentDefs)
         case "role_list":
             self = .roleList(roles: try RoleListPayload(from: decoder).roles)
+        case "own_tools":
+            let p = try OwnToolsPayload(from: decoder)
+            self = .ownTools(revision: p.revision, tools: p.tools)
+        case "own_tool":
+            self = .ownTool(try OwnToolPayload(from: decoder).tool)
+        case "own_tools_found":
+            self = .ownToolsFound(try OwnToolsFoundPayload(from: decoder).found)
+        case "own_tool_sign_in_at":
+            self = .ownToolSignInAt(url: try OwnToolSignInAtPayload(from: decoder).url)
         case "skill_list":
             let p = try SkillListPayload(from: decoder)
             self = .skillList(skills: p.skills, conflicts: p.conflicts)
@@ -1699,6 +1761,17 @@ private nonisolated struct SkillImportResultPayload: Decodable {
 private nonisolated struct RoleListPayload: Decodable {
     let roles: [RoleInfo]
 }
+
+private nonisolated struct OwnToolsPayload: Decodable {
+    let revision: String
+    let tools: [OwnToolInfo]
+}
+
+private nonisolated struct OwnToolPayload: Decodable { let tool: OwnToolInfo }
+
+private nonisolated struct OwnToolsFoundPayload: Decodable { let found: [FoundTool] }
+
+private nonisolated struct OwnToolSignInAtPayload: Decodable { let url: String }
 
 private nonisolated struct AgentDefListPayload: Decodable {
     let agentDefs: [AgentDefInfo]
