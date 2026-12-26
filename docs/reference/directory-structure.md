@@ -64,6 +64,7 @@ Created automatically. Holds daemon runtime files and global-scope definitions.
 ├── templates/             # Global prompt templates
 ├── agents/                # Global agent definitions
 ├── roles/                 # This machine's roles
+├── state/daemon.sock/own-tools/  # The person's own tools: tools.json, secrets.json, offers.json (private)
 ├── swarms/                # Global swarm definitions
 └── triggers/              # Global trigger presets
 ```

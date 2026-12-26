@@ -25,16 +25,20 @@ PurePoint has three components: a CLI, a daemon, and a macOS app. They communica
 
 ```
 crates/
-├── pu-core/     # Shared types library (no async deps)
-├── pu-engine/   # Daemon binary (async, tokio)
-└── pu-cli/      # CLI binary (thin client)
+├── pu-core/       # Shared types library (no async deps)
+├── pu-transport/  # Sockets and named pipes to the daemon
+├── pu-tools/      # The daemon client, and PurePoint's tools over MCP
+├── pu-engine/     # Daemon binary (async, tokio)
+└── pu-cli/        # CLI binary (thin client), and `pu mcp`
 ```
 
 ### Dependency graph
 
 ```
-pu-cli ──> pu-core
-pu-engine ──> pu-core
+pu-transport ──> pu-core
+pu-tools ──> pu-core, pu-transport
+pu-cli ──> pu-core, pu-transport, pu-tools
+pu-engine ──> pu-core, pu-transport
 
 pu-cli --dev--> pu-engine  (integration tests)
 ```

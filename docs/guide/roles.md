@@ -45,7 +45,7 @@ Then approve it with `pu role approve fixer`, or in the app when you choose it. 
 | `description` | Shown where you choose the role |
 | `permissions` | What the agent may do through PurePoint, from the list below |
 | `commands` | The only shell commands it may run, by their first words. Left out, its shell isn't limited |
-| `tools` | Which of your own MCP servers it has, as `server` or `server/tool`. Needs `commands` |
+| `tools` | Which of [your own tools](your-tools.md) and your harness's MCP servers it has, as `name` or `name/tool`. Needs `commands` |
 | `may_start` | The roles it may start agents in. Left out, only its own. Needs `start` |
 
 A command can also be written as `run`, with `without` (arguments that begin with one of these are refused) and `here: true` (no path outside its folder).
@@ -78,7 +78,7 @@ A command can also be written as `run`, with `without` (arguments that begin wit
 
 - It runs only the commands on the list. Each part of a line is checked, and a line PurePoint can't read for certain is refused: `$(…)`, variables, unquoted wildcards, writing to a file with `>`. The refusal says what to write instead.
 - It edits files only with `files`, only in its own folder, and never what sets up Git, PurePoint or the agents (`.git`, `.pu`, `.claude`, `.mcp.json` and the like).
-- It gets your own MCP servers only if `tools` names them. The branch's Claude settings, hooks, skills and MCP servers aren't loaded, so a branch can't change the rules. Yours are.
+- It gets [your own tools](your-tools.md) and MCP servers only if `tools` names them, also on another machine. The branch's Claude settings, hooks, skills and MCP servers aren't loaded, so a branch can't change the rules. Yours are.
 - Git runs hooks only from the repository's own hooks folder. If the project keeps its hooks elsewhere, as Husky does, they don't run for this agent.
 - It isn't opened in a terminal, and its mode and launch options can't be changed.
 - `configure`, `terminal_input`, `simulator` and `admin` can't go with it, because each runs any command.

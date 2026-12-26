@@ -85,6 +85,15 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 | `sim_app`, `sim_set` | Install and run apps, and set up what they should cope with |
 | `page_show`, `workspace_view`, `workspace_arrange` | Put a page in front of you, and see and arrange your panes and tabs |
 
+**Your own tools**
+
+| Tool | What it does |
+|---|---|
+| `tool_list` | The tools you added for every agent, and how to use one |
+| `tool_change` | Add, change, test, turn off or remove one. It can't see or set a key |
+
+[Those tools](your-tools.md) themselves come through the same server, as `<name>__<tool>`.
+
 A few things differ from the commands of the same name:
 
 - **The project** is the chat's own, else the one of the folder the harness runs in. Tools that list or start take another as `project`.

@@ -158,6 +158,25 @@ The [roles](../guide/roles.md) an agent can be started in.
 
 `digest` names the contents the person saw; if the file is another by now, the answer is `ROLE_CHANGED`. It is for the person alone, on this machine: not for an agent, a peer, or anything the daemon started.
 
+### Own tools
+
+The person's [own tools](../guide/your-tools.md) on this daemon's machine. A tool is `{"name": "linear", "runs": {…}, "guide": "…", "time_limit": 60, "per_chat": true, "bound": true, "off": true}`, all but the first two optional. `runs` is `{"kind": "web", "url": "…", "headers": ["Authorization"]}`, `{"kind": "server", "command": "npx", "args": […], "env": ["API_KEY"], "folder": "…"}` or `{"kind": "program", "command": "…", "args": […], "env": […]}`. It only names its secrets: no answer holds a value.
+
+| Request | Response |
+|---|---|
+| `{"type": "own_tool_list", "after": "<revision>"}` | `{"type": "own_tools", "revision": "…", "tools": [{"tool": {…}, "added_by": {"agent_id": "ag-…", "name": "…"}, "added_at": 1766000000, "state": "ready", "problem": "…", "missing": ["API_KEY"], "offers": [{"name": "search", "about": "…"}], "sign_in": {"state": "signed_in", "until": 1766000000}}]}`. With `after`, once the list is something else than at that revision, or after 20 seconds |
+| `{"type": "own_tool_save", "tool": {…}, "secrets": {"API_KEY": "…"}, "change": "<name>"}` | `{"type": "own_tool", "tool": {…}}`. `change` names the tool it takes the place of; without it the tool is new. Of `secrets` only new values are sent |
+| `own_tool_switch` (`name`, `on`), `own_tool_try` (`name`) | `own_tool` |
+| `own_tool_remove` (`name`) | `ok` |
+| `own_tools_find` | `{"type": "own_tools_found", "found": [{"tool": {…}, "from": ["Codex"], "already": "linear", "problem": "…"}]}`: servers in the harnesses' own settings |
+| `own_tools_bring_in` (`names`) | `own_tools` |
+| `own_tool_sign_in` (`name`, `return_to`) | `{"type": "own_tool_sign_in_at", "url": "…"}`. `return_to` is where the person's browser goes afterwards |
+| `own_tool_signed_in` (`name`, `address`), `own_tool_sign_out` (`name`) | `own_tool`. `address` is the whole address the browser went to |
+| `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
+| `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
+
+`state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID` and `SIGN_IN_FAILED`. An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
+
 ### Within
 
 `{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "approved": ["<digest>"], "request": {…}}`

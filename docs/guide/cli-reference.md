@@ -502,6 +502,26 @@ pu spawn "review PR 42" --role reviewer
 
 Each change to a role's file has to be approved again. Only you can do that: `approve` is refused from an agent, another machine, and a terminal inside PurePoint.
 
+## tool
+
+MCP servers and programs of your own that every agent gets. See [Your own tools](your-tools.md).
+
+```sh
+pu tool list                                        # on every machine
+pu tool show <name>                                 # with its guide and what it offers
+pu tool add <name> --url <address> [--header NAME]  # a server on the web
+pu tool add <name> [--env NAME] -- <command...>     # a server started here
+pu tool add <name> --program -- <command...>        # any program
+pu tool change <name> [--rename <name>] [...]       # what you don't give stays
+pu tool on|off|remove|try <name>
+pu tool import [<name>...]                          # from Claude Code, Codex and OpenCode
+pu tool sign-in <name> [--no-browser]
+pu tool sign-out <name>
+pu tool call <name>__<tool> '<json>'                # or: <program> -- <args...>
+```
+
+`add` and `change` also take `--guide <file>`, `--time-limit <seconds>`, `--per-chat` and `--bound`. Values of the named variables and headers are taken from your environment or asked for, never from the command line. `list`, `show`, `import` and `call` take `--json`. `--machine <name>` before `tool` picks the machine; without it, a new server on the web goes to the mesh's hub and anything else stays here.
+
 ## agent
 
 Manage saved agent definitions.

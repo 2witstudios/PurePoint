@@ -87,7 +87,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/KeyBinding+iOS.swift` | 128 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Models/KeyBinding+macOS.swift` | 45 | — | — | excluded | Corrects Mac shortcuts saved by the character Shift gives, from the Mac's keyboard layouts. Windows saves the physical key (`event.code`), which Shift doesn't change. |
 | `Models/KeyBinding.swift` | 449 | `ui/src/model/keyBinding.ts` | WIN-6.7 | ported | — |
-| `Models/LibraryList.swift` | 124 | `ui/src/model/library.ts`, `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
+| `Models/LibraryList.swift` | 134 | `ui/src/model/library.ts`, `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
 | `Models/MachinesPage.swift` | 548 | `ui/src/model/machinesPage.ts` | WIN-9.5 | ported | V5: what Machines & devices says; the shared `docs/reference/fixtures/machines-page` table |
 | `Models/MachineUpdates.swift` | 238 | `ui/src/model/machineUpdate.ts`, `ui/src/services/machineUpdates.ts` | WIN-9.5 | ported | MESH-ADMIN: what a machine's page says about updating it, and following the update; the shared `docs/reference/fixtures/machine-update` table |
 | `Models/UpstreamStatus.swift` | 54 | `ui/src/model/upstreamStatus.ts` (`upstream` on `ProjectIdentity`, read by `identityFromWire` in `ui/src/model/projectGroup.ts`) | WIN-6.5 | ported | C16: the wire form. The generated `UpstreamStatus` is read leniently (`upstreamFromWire`). |
@@ -112,6 +112,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Models/MeshNames.swift` | 33 | `ui/src/model/meshName.ts` | WIN-9.5 | ported | MESH-NAME: a machine's name (its roster name; outside a mesh this Mac's own, this PC's host name) and Rename…'s check; the shared `docs/reference/fixtures/mesh-grants` `nameCases` |
 | `Models/MeshModels.swift` | 203 | `ui/src/model/machineAddress.ts` | WIN-9.5 | ported | MESH-APP (C43 Labels, C28): the `<machine>:<id>` grammar, resolution order and roster-name rule over `docs/reference/fixtures/machine-address`. `MeshMemberID` (a device deriving its `d-` ID) is device-only. |
 | `Models/MeshRefusals.swift` | 61 | `ui/src/model/meshErrors.ts` | WIN-9.5 | ported | MESH-APP (C43): a refusal's text with the machine it is about, by roster name. Split from `MeshMachines.swift` so the iPhone compiles it. |
+| `Models/OwnTools.swift` | 521 | `ui/src/model/ownTools.ts` | WIN-8.7 | ported | — |
 | `Models/PRModel.swift` | 33 | `ui/src/model/pr.ts` (`PullRequestInfo` from `ui/src/services/git.ts`) | WIN-6.0 | ported | — |
 | `Models/OpenAtComputerModel.swift` | 218 | `ui/src/model/openAtComputer.ts` (the C5 request and reply shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; the machines offered, the clone, the refresh and the pinned selection in `AppState.openAtTargets`, `suggestCloneDir`, `cloneProject` and `cancelClone`) | WIN-6.5 | ported | MESH-PROJ.4. The C5 wire types are hand-written until the daemon lane generates them (protocol 24); the clone's frames come through the backend's streamed request (`backendStreamRequester`, the default `cloneStreams`); placement requests go only to a daemon at `PROJECT_PLACEMENT_PROTOCOL` (24) or later. |
 | `Models/PublishProjectModel.swift` | 107 | `ui/src/model/publishProject.ts` (the C4 request and result shapes in `ui/src/services/subscriptions.ts`, decoded by `ui/src/services/daemonConnection.ts`; sent and applied by `AppState.publishProject`, which carries the project's order, closed row and selection from its `l-` ID to its `p-` ID) | WIN-6.5 | ported | MESH-PROJ.3. The C4 wire types are hand-written until the daemon lane generates them (protocol 24). |
@@ -194,6 +195,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/PushRegistrar+iOS.swift` | 209 | — | — | excluded | `+iOS` file (iPad push registration, PUSH-4.1) |
 | `Services/ReconnectBackoff.swift` | 53 | `ui/src/model/machineConnectionPolicy.ts` | WIN-8.14 | ported | — |
 | `Services/ShellUtilities.swift` | 15 | `ui/src/model/shellEscape.ts`, `src-tauri/src/conversations/util.rs` (`parse_json_line`) | WIN-6.0 | ported | — |
+| `Services/SignInReturn.swift` | 199 | `ui/src/services/signIn.ts`, `src-tauri/src/sign_in.rs`, `crates/pu-transport/src/sign_in.rs` | WIN-8.7 | ported | — |
 | `Services/SyntaxHighlightManager.swift` | 513 | `ui/src/services/syntaxHighlight.ts` (CodeMirror grammars from `codeHighlight.ts` for every tree-sitter language, plus C and Java) | WIN-8.5 | ported | — |
 | `Services/TerminalFeed.swift` | 86 | — | — | excluded | PERF-NAV-2/6: buffers a Mac/iPad SwiftTerm pane's output off the main thread and feeds it once per frame; xterm.js on Windows already batches `write()` into animation frames and draws hidden terminals lazily |
 | `Services/TextHost.swift` | 78 | `ui/src/state/definitionSession.ts` | WIN-8.7 | ported | — |
@@ -205,7 +207,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AgentIndex.swift` | 51 | — | — | excluded | SwiftUI Observation granularity for panes (PERF-NAV-1); the Windows UI has its own state store and render scoping |
 | `State/AgentConversation+Composer.swift` | 57 | `ui/src/views/chat/AgentChatComposer.tsx`, `ui/src/views/chat/AgentChatView.tsx` | WIN-8.16 | ported | — |
 | `State/AgentConversation.swift` | 227 | `ui/src/state/agentConversation.ts`, `ui/src/model/agentChatSession.ts` | WIN-8.16 | ported | — |
-| `State/AppState+LibraryScope+iOS.swift` | 130 | — | — | excluded | `+iOS` file (iPad build only) |
+| `State/AppState+LibraryScope+iOS.swift` | 132 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AppState+Machines.swift` | 89 | `ui/src/views/settings/MachinesView.tsx` | WIN-9.5 | ported | V5: the rows of the list, read from the roster, the mesh stream and the live sessions |
 | `State/AppState+Mesh.swift` | 470 | `ui/src/services/meshStream.ts` (`MeshFollower`), `ui/src/state/machineState.ts` (`TauriMachineDirectory`) | WIN-9.5 | ported | MESH-APP (C41, C44): the roster read at start, on each snapshot and on an event for an unlisted member; mesh machines merged into the machines list |
 | `State/AppState.swift` | 1728 | `ui/src/state/appState.ts` | WIN-6.0 | ported | — |
@@ -219,7 +221,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/FileTreeState.swift` | 208 | `ui/src/state/fileTreeState.ts`, `ui/src/services/fileHost.ts` (local: `src-tauri/src/files/tree.rs` `fs_list_dir` with `git check-ignore`; remote: daemon `fs_list`; remote watching is a 5 s poll while active) | WIN-8.4 | ported | — |
 | `State/KeyBindingState.swift` | 138 | `ui/src/state/keyBindingStore.ts` | WIN-6.7 | ported | — |
 | `State/LRUCache.swift` | 42 | — | — | excluded | macOS-only switch-latency cache (PERF-NAV-3/4). The Windows UI has no per-root Files or review cache yet; a port would be a separate Windows task. |
-| `State/LibraryState.swift` | 427 | `ui/src/state/libraryState.ts`, `ui/src/state/skillFiles.ts` | WIN-8.7 | ported | — |
+| `State/LibraryState.swift` | 534 | `ui/src/state/libraryState.ts`, `ui/src/state/skillFiles.ts` | WIN-8.7 | ported | — |
 | `State/MachineConnectionLog.swift` | 77 | `ui/src/model/machineConnectionPolicy.ts`, `ui/src/state/machineState.ts` | WIN-8.14 | ported | — |
 | `State/MachineHomeState.swift` | 20 | `ui/src/state/machineHome.ts` | WIN-8.14 | ported | Home discovery and Git project registration |
 | `State/MachineState+OpenProject.swift` | 67 | `ui/src/state/machineStateOpenProject.ts` (with `fsBrowseRequest`; the picker is `ui/src/state/remoteFolderBrowser.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx`) | WIN-8.14 | ported | — |
@@ -239,6 +241,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/StreamAccumulator.swift` | 193 | `ui/src/state/sessions.ts` | WIN-8.16 | ported | — |
 | `State/MeshProjectOrder.swift` | 91 | — | — | excluded | The iPad's reads and moves of the mesh's project order on the hub (MESH-PROJ.6). Windows asks its own daemon (`ui/src/state/appState.ts`). |
 | `State/TabletMesh+iOS.swift` | 63 | — | — | excluded | `+iOS` file: the iPad's mesh session, for its machines and Settings. Windows never dials as a `d-` device (C45/C46). |
+| `State/ToolsState.swift` | 228 | `ui/src/state/toolsState.ts`, `ui/src/state/toolSession.ts` | WIN-8.7 | ported | — |
 | `State/TriggerSettingsState.swift` | 86 | `ui/src/state/definitionsState.ts`, `ui/src/views/settings/SettingsCommitChecksView.tsx` | WIN-8.9 | ported | — |
 | `State/WorkspaceFilesState.swift` | 139 | `ui/src/state/workspaceFilesState.ts` (Files half: `fileTree`, `expandedFolders`, `expandedPreviews`; inline tree and previews in `ui/src/views/detail/WorkspaceFilesSidebar.tsx`) | WIN-8.4 | ported | — |
 | `State/WorkspaceCommandSupport.swift` | 131 | `ui/src/state/workspaceCommands.ts` | WIN-6.4 | ported | Pane regions, reading order, the split guard and the snapshot. |
@@ -299,11 +302,13 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/FilePane/FilePaneView.swift` | 76 | `ui/src/views/filePane/FilePaneView.tsx` (in `PaneCellView`'s file tabs) | WIN-8.5 | ported | — |
 | `Views/FilePane/MarkdownPreviewView+iOS.swift` | 98 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/FilePane/MarkdownPreviewView.swift` | 68 | `ui/src/views/filePane/MarkdownPreviewView.tsx` (iframe sandboxed without scripts; links through the opener or into the pane; relative images not loaded) | WIN-8.6 | ported | — |
-| `Views/Library/LibraryColumn.swift` | 328 | `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
-| `Views/Library/LibraryDetail.swift` | 406 | `ui/src/views/library/LibraryDetail.tsx`, `ui/src/views/library/libraryControls.tsx` | WIN-8.7 | ported | — |
-| `Views/Library/LibraryFields.swift` | 289 | `ui/src/views/library/DefinitionFields.tsx`, `ui/src/views/triggers/PresetTriggers.tsx` | WIN-8.7 | ported | — |
-| `Views/Library/LibraryPageView.swift` | 44 | `ui/src/views/library/LibraryPageView.tsx` | WIN-8.7 | ported | — |
+| `Views/Library/LibraryColumn.swift` | 352 | `ui/src/views/library/LibraryList.tsx`, `ui/src/views/library/library.css` | WIN-8.7 | ported | — |
+| `Views/Library/LibraryDetail.swift` | 432 | `ui/src/views/library/LibraryDetail.tsx`, `ui/src/views/library/libraryControls.tsx` | WIN-8.7 | ported | — |
+| `Views/Library/LibraryFields.swift` | 308 | `ui/src/views/library/DefinitionFields.tsx`, `ui/src/views/triggers/PresetTriggers.tsx` | WIN-8.7 | ported | — |
+| `Views/Library/LibraryPageView.swift` | 76 | `ui/src/views/library/LibraryPageView.tsx` | WIN-8.7 | ported | — |
 | `Views/Library/LibrarySheet.swift` | 161 | `ui/src/views/library/LibrarySheets.tsx` | WIN-8.7 | ported | — |
+| `Views/Library/LibraryToolDetail.swift` | 319 | `ui/src/views/library/ToolDetail.tsx` | WIN-8.7 | ported | — |
+| `Views/Library/LibraryToolSheets.swift` | 187 | `ui/src/views/library/ToolSheets.tsx` | WIN-8.7 | ported | — |
 | `Views/Library/SkillConflictsSheet.swift` | 181 | `ui/src/views/library/LibrarySheets.tsx` | WIN-8.7 | ported | — |
 | `Views/PaneGrid/DraggableSplit.swift` | 160 | `ui/src/views/panegrid/DraggableSplit.tsx` (geometry in `ui/src/model/paneSplit.ts`; arrow keys on the handle are the adjustable action) | WIN-7.4 | ported | — |
 | `Views/PaneGrid/PaneCellView.swift` | 325 | `ui/src/views/panegrid/PaneCellView.tsx` (file tabs are placeholders until WIN-8.4/8.5; the empty tab's palette is a WIN-7.5 stub; tab drop overlay for centre and edge drops) | WIN-7.4 | ported | — |
@@ -427,6 +432,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ContentBlockSplitterTests.swift` | all | `ui/src/model/content.test.ts` | WIN-8.16 | ported | — |
 | `ConversationModelTests.swift` | all | `ui/src/state/agentConversation.test.ts`, `ui/src/model/agentChatTranscript.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Shared daemon fixtures, conversation actions, history and draft submission. |
 | `TriggerSettingsStateTests.swift` | all | `ui/src/state/definitionsState.test.ts`, `ui/src/views/settings/SettingsCommitChecksView.test.tsx` | WIN-8.9 | ported | — |
+| `ToolsStateTests.swift` | all | `ui/src/views/library/Tools.test.tsx`, `crates/pu-transport/src/sign_in.rs` | WIN-8.7 | ported | — |
 | `DaemonClientParseTests.swift` | all | `ui/src/services/daemonConnection.test.ts` | WIN-6.0 | ported | The attach request case is asserted by `src-tauri/src/attach/session_tests.rs`; the three AppKit `ScrollableTerminal` cases are `it.todo` for the terminal view leaf |
 | `DaemonCompatibilityTests.swift` | all | `src-tauri/src/daemon/lifecycle.rs` | WIN-5.3 | ported | Tests use the shared protocol constant and compare the image of a renamed Windows executable. |
 | `DaemonTransportTests.swift` | all | `ui/src/services/daemonConnection.test.ts` | WIN-6.0 | ported | Platform-neutral cases only (`sendBlocking` as `send`); Unix-socket and macOS endpoint cases are the named-pipe tests in `src-tauri/src/daemon/client.rs`; stream cases in `src-tauri/src/subscriptions/tests.rs` and `src-tauri/src/attach/session_tests.rs`. Not yet ported: `AttachNotFoundPolicyTests` and the three `attachSession…NotFound`/suspension cases (PERF-NAV-ATTACH); the Windows session still reports AGENT_NOT_FOUND as gone at once |
@@ -494,6 +500,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `RemoteFolderPickerTests.swift` | `FsBrowseRequestTests` | `ui/src/state/machineState.fsBrowse.test.ts` (the Windows picker's browsing: `ui/src/state/remoteFolderBrowser.test.ts`) | WIN-8.14 | ported | Only `FsBrowseRequestTests` is platform-neutral; the rest is `#if os(iOS)` |
 | `RequestedUpdateTests.swift` | all | `src-tauri/src/remote_update.rs` (#[cfg(test)]), `src-tauri/tests/updater.rs` | WIN-10.3 | ported | MESH-ADMIN |
 | `RolesTests.swift` | all | `ui/src/model/roles.test.ts`, `ui/src/views/palette/PaletteRole.test.tsx` | WIN-7.5 | ported | ROLE-13 |
+| `OwnToolsTests.swift` | all | `ui/src/model/ownTools.test.ts` | WIN-8.7 | ported | — |
 | `ScheduleColorCleanupTests.swift` | all | `ui/src/views/shell/bootstrap.test.ts` | WIN-7.1 | ported | Launch deletes the calendar's saved `scheduleColor:*` keys |
 | `ScrollableTerminalIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `SessionListStateTests.swift` | all | `ui/src/state/sessions.test.ts` | WIN-8.16 | ported | — |
