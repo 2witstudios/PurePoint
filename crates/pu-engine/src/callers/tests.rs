@@ -186,9 +186,15 @@ async fn given_a_process_the_daemon_did_not_start_should_be_the_person() {
     let above = Some(std::os::unix::process::parent_id());
     #[cfg(windows)]
     let above = crate::win_proc::parent_of(std::process::id());
-    for pid in [above, None, Some(0)] {
-        let known = callers.by_process(pid).await.unwrap();
-        assert_eq!(known.caller, Principal::Local);
+    let known = callers.by_process(above).await.unwrap();
+    assert_eq!(known.caller, Principal::Local);
+    // Linux can't name one outside this container. Windows can, so there it
+    // is one that is gone.
+    for pid in [None, Some(0)] {
+        match callers.by_process(pid).await {
+            Ok(known) => assert!(cfg!(unix) && known.caller == Principal::Local),
+            refused => assert!(cfg!(windows) && refusal(refused).contains("ended before")),
+        }
     }
 }
 

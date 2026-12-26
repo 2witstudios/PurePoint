@@ -91,6 +91,22 @@ impl Daemon {
         }
     }
 
+    /// The audit once it holds anything: a line is written when its answer is
+    /// already on its way.
+    async fn recorded(&self) -> Vec<AuditEntry> {
+        let read = async {
+            loop {
+                let audit = self.audit().await;
+                if !audit.is_empty() {
+                    break audit;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(10), read).await;
+        read.expect("nothing was recorded")
+    }
+
     /// `op outcome` of each line.
     async fn operations(&self) -> Vec<String> {
         let entries = self.audit().await;
@@ -222,7 +238,7 @@ async fn given_a_credential_should_be_its_agent_and_record_the_tool_call() {
     };
     client.ask(&status).await;
 
-    let audit = daemon.audit().await;
+    let audit = daemon.recorded().await;
     let fields = &audit.last().unwrap().fields;
     for (name, value) in [
         ("by", "ag-1"),
@@ -254,6 +270,7 @@ async fn given_a_credential_that_proves_nothing_should_refuse_and_close() {
     assert_eq!(code(&answer), CALLER_REFUSED);
     assert!(client.next().await.is_none());
     let refused = format!("identify error:{CALLER_REFUSED}");
+    daemon.recorded().await;
     assert_eq!(daemon.operations().await, [refused]);
 }
 
@@ -461,7 +478,7 @@ async fn given_a_request_for_another_machine_should_record_it_and_the_machine() 
         }),
     };
     let answer = daemon.ask(&call).await;
-    let audit = daemon.audit().await;
+    let audit = daemon.recorded().await;
     let fields = &audit.last().unwrap().fields;
     assert_eq!(fields["op"], "status");
     assert_eq!(fields["machine"], "m-gone");
