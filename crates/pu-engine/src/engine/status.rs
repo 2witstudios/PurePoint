@@ -347,6 +347,28 @@ impl Engine {
         }
     }
 
+    /// `HostBranch`.
+    pub(super) async fn handle_host_branch(
+        &self,
+        project_root: &str,
+        worktree_id: &str,
+    ) -> Response {
+        let manifest = match self.read_manifest_async(project_root).await {
+            Ok(manifest) => manifest,
+            Err(error) => return Self::error_response(&error),
+        };
+        let Some(worktree) = manifest.worktrees.get(worktree_id) else {
+            return Response::error(
+                "WORKTREE_NOT_FOUND",
+                format!("worktree {worktree_id} not found"),
+            );
+        };
+        match git::host_branch(std::path::Path::new(project_root), &worktree.branch).await {
+            Ok(branch) => Response::HostBranch { branch },
+            Err(error) => Response::error("GIT_FAILED", error.to_string()),
+        }
+    }
+
     pub(super) async fn handle_diff(
         &self,
         project_root: &str,

@@ -10,7 +10,7 @@ edition = "2024"
 license = "MIT"
 # Matches the root rust-toolchain.toml. Edition 2024 resolves dependencies
 # MSRV-aware (resolver 3), so Cargo.lock picks crate versions that build on it.
-rust-version = "1.91"
+rust-version = "1.95"
 publish = false
 
 [lib]
