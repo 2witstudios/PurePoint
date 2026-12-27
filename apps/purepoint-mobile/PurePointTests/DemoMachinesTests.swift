@@ -178,6 +178,22 @@ final class DemoMachinesTests: XCTestCase {
         XCTAssertEqual(prompted.outcome, .sent)
     }
 
+    func testGivenAFileAChatNamesItShouldOpenAndAStaleWriteShouldBeRefused() async throws {
+        let client = demo.client(for: "demo-server")
+        let root = try XCTUnwrap(DemoContent.worktrees.first { $0.project == "/code/payments-api" }).path
+        let path = root + "/" + (try XCTUnwrap(DemoContent.changes("ag-refund").first).path)
+        guard case .fsReadResult(_, _, _, let read, _) = try await client.send(.fsRead(path: path)) else { return XCTFail("not read") }
+        func write(_ path: String, _ expected: Int64) async throws -> DaemonResponse {
+            try await client.send(.fsWrite(path: path, data: Data("a".utf8), expectedModifiedMs: expected, createDirs: true))
+        }
+        guard case .fsWriteResult = try await write(path, read) else { return XCTFail("not written") }
+        for (place, expected) in [(path, read), (path, -1)] {
+            guard case .error(let code, _, _) = try await write(place, expected) else { return XCTFail("overwritten") }
+            XCTAssertEqual(code, "conflict")
+        }
+        guard case .fsWriteResult = try await write(root + "/new.txt", -1) else { return XCTFail("not created") }
+    }
+
     func testGivenSomethingTheDemoCannotDoItShouldSaySo() async throws {
         do {
             _ = try await service.openBrowser(machine: "demo-studio", project: "/code/storefront", tab: "T")

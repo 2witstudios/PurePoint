@@ -33,7 +33,11 @@ import Foundation
         keeper.onStatus = { [weak self] in self?.show($0) }
         keeper.onMembership = { [weak self] in
             guard let self else { return }
-            if self.membership.membership != nil { demo = nil }
+            if self.membership.membership != nil {
+                demo = nil
+                // Joined in the background nothing is dialled yet, so nothing else replaces the demo's session.
+                if case .demo = sessions.state { sessions.set(.none) }
+            }
             onRoster()
         }
         show(connection.status)

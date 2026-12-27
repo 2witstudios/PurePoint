@@ -50,6 +50,8 @@ struct DemoView: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase != .inactive { control.setInventoryForeground(phase == .active) } }
         .onDisappear {
+            // Ends the reads under way first, or one could still save what it found.
+            control.transport(host: "demo", connected: false)
             control.revokeAccess()
             defaults.removePersistentDomain(forName: Self.suite)
         }

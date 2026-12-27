@@ -187,14 +187,15 @@ struct AgentTerminalView: UIViewRepresentable {
         }
         private func scrollToBottom() {
             guard followBottom, let scroll else { return }
-            // Rows below what the agent has drawn are left out, or a short session would show only those.
-            let used = terminal.map { CGFloat($0.getTerminal().usedRows) * cellSize.height * scroll.zoomScale } ?? scroll.contentSize.height
-            let maxY = max(0, min(used, scroll.contentSize.height) - scroll.bounds.height)
+            let maxY = bottom(scroll)
             if abs(scroll.contentOffset.y - maxY) > 0.5 { scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: maxY) }
         }
-        private func isAtBottom(_ scroll: UIScrollView) -> Bool {
-            scroll.contentOffset.y >= scroll.contentSize.height - scroll.bounds.height - 24
+        /// Rows below what the agent has drawn are left out, or a short session would show only those.
+        private func bottom(_ scroll: UIScrollView) -> CGFloat {
+            let used = terminal.map { CGFloat($0.getTerminal().usedRows) * cellSize.height * scroll.zoomScale } ?? scroll.contentSize.height
+            return max(0, min(used, scroll.contentSize.height) - scroll.bounds.height)
         }
+        private func isAtBottom(_ scroll: UIScrollView) -> Bool { scroll.contentOffset.y >= bottom(scroll) - 24 }
         // For agents the phone cannot size (view only, legacy daemons): fit width ↔ actual size.
         @objc func toggleFit() {
             guard let scroll else { return }

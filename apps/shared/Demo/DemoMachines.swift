@@ -35,6 +35,8 @@ nonisolated final class DemoMachines: @unchecked Sendable {
     private var files: [String: Data] = [:]
     /// What agents changed in a checkout and haven't committed, by its path.
     private var changes: [String: [DemoContent.Change]] = [:]
+    /// When each file was last written, for those written here: the rest are as old as each other.
+    private var modified: [String: Int64] = [:]
     private var written: Int64 = 1
     private var made = 0
     private var following: [String: [Connection]] = [:]
@@ -52,9 +54,9 @@ nonisolated final class DemoMachines: @unchecked Sendable {
         }
         for project in projects { addFiles(project.root, project: project.name) }
         for worktree in worktrees { addFiles(worktree.path, project: (worktree.project as NSString).lastPathComponent) }
-        for agent in agents where agent.id != DemoContent.committed {
+        for agent in agents {
             let root = cwd(agent), made = DemoContent.changes(agent.id)
-            changes[root, default: []] += made
+            if agent.id != DemoContent.committed { changes[root, default: []] += made }
             for change in made { files[root + "/" + change.path] = Data(change.text.utf8) }
         }
         for machine in DemoContent.machines {
@@ -520,22 +522,29 @@ nonisolated final class DemoMachines: @unchecked Sendable {
 
     private func isFolder(_ path: String) -> Bool { files.keys.contains { $0.hasPrefix(path + "/") } }
 
+    private func modifiedMs(_ path: String) -> Int64 { modified[path] ?? 1 }
+
     private func read(_ path: String, _ connection: Connection) {
         guard let data = files[path] else { return Self.refuse("not_found", "There is no file there.", connection) }
         connection.reply(["type": "fs_read_result", "path": path, "data_base64": data.base64EncodedString(), "size": data.count,
-                          "modified_ms": written, "truncated": false])
+                          "modified_ms": modifiedMs(path), "truncated": false])
     }
 
     private func stat(_ path: String, _ connection: Connection) {
         let folder = isFolder(path)
         connection.reply(["type": "fs_stat_result", "path": path, "exists": folder || files[path] != nil, "is_dir": folder,
-                          "size": files[path]?.count ?? 0, "modified_ms": written, "supports_exclusive_create": true])
+                          "size": files[path]?.count ?? 0, "modified_ms": modifiedMs(path), "supports_exclusive_create": true])
     }
 
     private func write(_ request: Frame, _ connection: Connection) {
         guard let path = request["path"] as? String, let data = (request["data_base64"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return }
+        // -1 asks for a new file, as with a real daemon.
+        if let expected = (request["expected_modified_ms"] as? NSNumber)?.int64Value, expected != (files[path] == nil ? -1 : modifiedMs(path)) {
+            return Self.refuse("conflict", "The file changed on that machine.", connection)
+        }
         written += 1
         files[path] = data
+        modified[path] = written
         connection.reply(["type": "fs_write_result", "path": path, "size": data.count, "modified_ms": written])
     }
 
@@ -551,7 +560,7 @@ nonisolated final class DemoMachines: @unchecked Sendable {
                 let place = root + "/" + parts.prefix(depth).joined(separator: "/"), folder = depth < parts.count
                 if folder == false, request["directories_only"] as? Bool == true { continue }
                 entries[place] = ["name": parts[depth - 1], "path": place, "is_dir": folder, "is_symlink": false, "size": folder ? 0 : data.count,
-                                  "modified_ms": written, "ignored": false]
+                                  "modified_ms": folder ? 1 : modifiedMs(place), "ignored": false]
             }
         }
         connection.reply(["type": "fs_list_result", "path": root, "entries": entries.sorted { $0.key < $1.key }.map(\.value), "truncated": false])
