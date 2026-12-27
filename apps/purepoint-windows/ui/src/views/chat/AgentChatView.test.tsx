@@ -1055,6 +1055,17 @@ describe('AgentChatView: approvals', () => {
     afterEach(() => {
       vi.unstubAllGlobals();
     });
+    const scrollsToTheEnd = async () => {
+      // The card is there a moment before it watches for its end.
+      await waitFor(() => {
+        expect(seen).not.toHaveLength(0);
+      });
+      act(() => {
+        seen.forEach((see) => {
+          see();
+        });
+      });
+    };
     const no = { id: 'no', label: "Don't allow", kind: 'deny' as const };
     const standIn = {
       id: 'person:plan:rq-1',
@@ -1094,11 +1105,7 @@ describe('AgentChatView: approvals', () => {
       expect(allow).toBeDisabled();
       expect(allow).toHaveAccessibleDescription(/more below/);
       expect(within(card).getByRole('button', { name: "Don't allow" })).toBeEnabled();
-      act(() => {
-        seen.forEach((see) => {
-          see();
-        });
-      });
+      await scrollsToTheEnd();
       expect(card).not.toHaveTextContent('more below');
       fireEvent.click(allow);
       await waitFor(() => {
@@ -1122,11 +1129,7 @@ describe('AgentChatView: approvals', () => {
       );
       renderChat(client);
       const list = await screen.findByRole('region', { name: /What it will do/ });
-      act(() => {
-        seen.forEach((see) => {
-          see();
-        });
-      });
+      await scrollsToTheEnd();
       const allow = screen.getByRole('button', { name: 'Allow once' });
       expect(allow).toBeEnabled();
       expect(list).not.toHaveTextContent('Second line');
