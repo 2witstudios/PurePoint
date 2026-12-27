@@ -126,7 +126,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
-- **Only you can make a mesh, let a phone or a machine in, or make one an admin.** An agent can't, and neither can anything typed in PurePoint's own terminals, where an agent could type it too: a phone you let in can answer for you. Do it in the app, or in a terminal outside PurePoint. With **Never ask me** on, agents without a role can let others in, but never make or recover a mesh: that shows or takes the recovery key.
+- **Only you can make a mesh, let a phone or a machine in, or make one an admin.** An agent can't, and neither can anything typed in PurePoint's own terminals, where an agent could type it too: a phone you let in can answer for you. Neither can an agent outside PurePoint that uses `pu mcp`. Do it in the app, or in a terminal outside PurePoint. With **Never ask me** on, agents without a role can let others in, but never make or recover a mesh: that shows or takes the recovery key.
 
 ### Fixed
 

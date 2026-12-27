@@ -171,12 +171,13 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
             member: "mini".into(),
             request: Box::new(answer.clone()),
         };
-        // Itself, a friend, and what is typed into one of the person's own
-        // terminals here.
+        // Itself, a friend, what is typed into one of the person's own
+        // terminals here, and a model in a harness outside PurePoint.
         for says_who in [
             with_credential(credential.clone()),
             with_credential(friends.clone()),
             from_shell_of("r-of-another"),
+            from_a_tool_elsewhere(),
         ] {
             for request in [&answer, &elsewhere] {
                 let mut agent = daemon.dial().await;
@@ -223,7 +224,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
     let refusal = format!("conversation_respond error:{PERSON_ONLY}");
     let refusals = daemon.operations().await;
     let refusals = refusals.iter().filter(|line| **line == refusal).count();
-    assert!(refusals >= 3 * 4, "{refusals}");
+    assert!(refusals >= 4 * 4, "{refusals}");
     let by: HashSet<_> = daemon
         .audit()
         .await

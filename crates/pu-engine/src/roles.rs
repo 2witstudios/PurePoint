@@ -835,7 +835,7 @@ pub(crate) fn not_the_persons_choice() -> Response {
 pub(crate) fn not_theirs_to_let_in() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint, and an agent without a role may do it for them while “Never ask me” is on in Settings › Computer use",
+        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint, and an agent in PurePoint without a role may do it for them while “Never ask me” is on in Settings › Computer use",
     )
 }
 
@@ -865,7 +865,7 @@ pub(crate) fn not_the_person() -> Response {
     Response::error(
         ROLE_REFUSED,
         format!(
-            "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it {place}"
+            "only the person can approve a role, and in PurePoint's own terminals an agent could type this too: they approve it {place}"
         ),
     )
 }

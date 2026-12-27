@@ -182,7 +182,11 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
                 request: Box::new(wanted.clone()),
             },
         ];
-        for who in [with_credential(full.clone()), from_shell_of("r-of-another")] {
+        for who in [
+            with_credential(full.clone()),
+            from_shell_of("r-of-another"),
+            from_a_tool_elsewhere(),
+        ] {
             for request in &carried {
                 let mut agent = daemon.dial().await;
                 agent.say(&who).await;
