@@ -388,6 +388,18 @@ impl Adb {
             .text())
     }
 
+    /// Runs a script nobody else may read: it is on no command line of this computer, and what
+    /// it says is left out if it fails.
+    pub async fn feed(&self, serial: &str, script: &str) -> SimResult<()> {
+        let mut command = self.command()?;
+        command.args(["-s", serial, "shell", "sh"]);
+        let output = procs::run_fed(command, script, QUICK).await?;
+        if output.ok {
+            return Ok(());
+        }
+        Err(failed("Android did not take it"))
+    }
+
     /// A script that keeps running on the phone, and what it says.
     pub fn follow(
         &self,

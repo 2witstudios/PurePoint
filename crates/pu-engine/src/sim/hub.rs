@@ -405,6 +405,16 @@ fn messages(input: &ScreenInput, turned: SimOrientation, pasted: &mut u64) -> Ve
             .map(|usage| key_message(*action, usage))
             .into_iter()
             .collect(),
+        ScreenInput::SelectAll => {
+            let [command, a] =
+                ["MetaLeft", "KeyA"].map(|c| keys::hid_usage(c).expect("in the table"));
+            vec![
+                key_message(SimKeyAction::Down, command),
+                key_message(SimKeyAction::Down, a),
+                key_message(SimKeyAction::Up, a),
+                key_message(SimKeyAction::Up, command),
+            ]
+        }
         ScreenInput::Text(text) => {
             let strokes: Option<Vec<_>> = text.chars().map(keys::stroke).collect();
             match strokes {
@@ -1002,6 +1012,12 @@ mod tests {
         assert_eq!(kinds("aB"), [kind::KEY; 6]);
         assert_eq!(kinds("é"), [kind::PASTE]);
         assert_eq!(kinds("a\n"), [kind::KEY; 4]);
+        let all = messages(&ScreenInput::SelectAll, SimOrientation::Portrait, &mut 0);
+        let usages: Vec<Value> = all
+            .into_iter()
+            .map(|m| serde_json::from_slice::<Value>(&m.into_data()[1..]).unwrap()["usage"].take())
+            .collect();
+        assert_eq!(usages, [0xe3, 4, 4, 0xe3]);
         let pasted = messages(
             &ScreenInput::Text("é".into()),
             SimOrientation::Portrait,
