@@ -200,12 +200,14 @@ async fn given_long_texts_should_say_first_that_they_are_shortened() {
     }
     let mark = &question["params"]["_meta"]["dev.purepoint/person-only"];
     assert_eq!(json!(plan), mark["plan"]);
-    assert!(
-        plan[0].starts_with("2 new texts are shortened"),
-        "{plan:?}"
-    );
+    assert!(plan[0].starts_with("2 new texts are shortened"), "{plan:?}");
     let all = plan.concat();
-    assert_eq!(all.matches("which begin \"").count(), 2, "{plan:?}");
+    // A text can take more than one line, and each says again whose it is.
+    for language in ["de-DE", "en-US"] {
+        let begins = format!("Replace the description, {language}, with");
+        assert!(all.contains(&begins), "{plan:?}");
+    }
+    assert!(all.matches("characters from \"brief.toml\"").count() >= 2);
     assert!(all.contains("nothing leaves your phone."), "{plan:?}");
     shop.answer(&asked, "no").await;
     let said = result(&mut calling).await;
