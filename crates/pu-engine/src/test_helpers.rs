@@ -3,7 +3,7 @@ use tempfile::TempDir;
 
 use crate::engine::Engine;
 
-pub(crate) use crate::test_isolation::isolate_worktrees;
+pub(crate) use crate::test_isolation::isolate_user_dirs;
 
 /// Shared test helper: initialise a project and spawn a root agent.
 /// Returns (engine, agent_id, _tmp).

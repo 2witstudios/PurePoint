@@ -511,6 +511,25 @@ impl Engine {
         }
 
         // 5. Spawn PTY process
+        // A terminal of an agent's is that agent.
+        let own = usize::from(launch_type == "terminal" && !agent_entry.started_by.is_empty());
+        let above = &agent_entry.started_by[own..];
+        let access = match self.roles.of(agent_id, agent_entry.role.as_deref(), above) {
+            Ok(access) => access,
+            Err(error) => return *error,
+        };
+        // A resume is a new run (C11): accepted, starting, then running.
+        let subject = crate::callers::Subject {
+            agent_id: agent_id.to_owned(),
+            project_root: project_root.to_owned(),
+            terminal: launch_type == "terminal",
+            started_by: agent_entry.started_by.clone(),
+            access,
+        };
+        let run = match self.accept_run(subject, "resume", None).await {
+            Ok(run) => run,
+            Err(error) => return error,
+        };
         let context = self.workspace_context(
             project_root,
             agent_id,
@@ -528,9 +547,19 @@ impl Engine {
         } else {
             None
         };
-        let flags = context
-            .terminal_args(&agent_entry.agent_type, &command, &args, version.as_deref())
+        let tools = self
+            .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
             .await;
+        // Before the note is written: see `WorkspaceContext::refresh`.
+        if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
+            run.with_tools();
+        }
+        let mut flags = tools.as_ref().map_or_else(Vec::new, |t| t.args.clone());
+        flags.extend(
+            context
+                .terminal_args(&agent_entry.agent_type, &command, &args, version.as_deref())
+                .await,
+        );
         let index = if agent_entry.agent_type == "codex" {
             args.len() - 2
         } else {
@@ -562,25 +591,6 @@ impl Engine {
         } else {
             crate::signals::strip_inherited(&mut env);
             None
-        };
-        // A terminal of an agent's is that agent.
-        let own = usize::from(launch_type == "terminal" && !agent_entry.started_by.is_empty());
-        let above = &agent_entry.started_by[own..];
-        let access = match self.roles.of(agent_id, agent_entry.role.as_deref(), above) {
-            Ok(access) => access,
-            Err(error) => return *error,
-        };
-        // A resume is a new run (C11): accepted, starting, then running.
-        let subject = crate::callers::Subject {
-            agent_id: agent_id.to_owned(),
-            project_root: project_root.to_owned(),
-            terminal: launch_type == "terminal",
-            started_by: agent_entry.started_by.clone(),
-            access,
-        };
-        let run = match self.accept_run(subject, "resume", None).await {
-            Ok(run) => run,
-            Err(error) => return error,
         };
         if let Some(run) = &run {
             run.set_env(&mut env);
@@ -627,6 +637,9 @@ impl Engine {
                 .await
                 .ok();
             return error;
+        }
+        if let Some(tools) = tools {
+            tools.keep_until(handle.exit_rx.clone());
         }
 
         if let Some(observation) = observation {

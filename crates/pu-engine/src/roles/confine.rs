@@ -94,7 +94,7 @@ fn verdict(access: &Access, home: &Path, call: GatedCall<'_>) -> Result<GateAnsw
         }
         tool => match tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
             // The daemon checks these.
-            Some((crate::chat_tools::SERVER, _)) => Ok(GateAnswer::Allow),
+            Some((crate::agent_tools::SERVER, _)) => Ok(GateAnswer::Allow),
             Some((server, name)) if access.has_tool(server, name) => Ok(GateAnswer::Allow),
             _ => Err(format!(
                 "the role `{}` doesn't have the tool `{tool}`",

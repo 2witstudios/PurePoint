@@ -16,7 +16,7 @@ pub struct GlobalAgentSettings {
     /// Observe agent status (working/idle/question) through the native adapters.
     #[serde(default = "crate::serde_defaults::default_true")]
     pub agent_status_tracking: bool,
-    /// Give every chat PurePoint's own tools, over MCP.
+    /// Give every agent PurePoint's own tools, over MCP.
     #[serde(default = "crate::serde_defaults::default_true")]
     pub agent_tools: bool,
     /// Per-agent command for every project on this machine, used when a

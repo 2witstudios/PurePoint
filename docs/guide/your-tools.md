@@ -1,6 +1,6 @@
 # Your own tools
 
-Add an MCP server or a program to PurePoint once, and every agent in a chat can use it: whichever harness it runs in, and on every machine in your mesh. The machine you add it on keeps it and runs it.
+Add an MCP server or a program to PurePoint once, and every agent with [PurePoint's tools](mcp.md) can use it: in whichever harness, and on every machine in your mesh. The machine you add it on keeps it and runs it.
 
 They come beside [PurePoint's own tools](mcp.md), through the same `pu mcp`. The servers you set up in a harness itself stay as they are.
 
@@ -100,4 +100,4 @@ pu tool call linear__search_issues '{"query": "login"}'
 - **Can't sign in.** Some services only let apps in that were registered with them beforehand. Use a header with a key or token of yours there.
 - **An older server** that only speaks HTTP with SSE (an address that often ends in `/sse`) isn't supported. Most services have a newer address beside it.
 - **An agent doesn't have a tool that uses your apps.** See `pu computer`.
-- **An agent doesn't have a tool you added.** Check that the tool is on, that the agent runs in a chat and not in a terminal, and that its role allows it. If so, start a new session in that chat.
+- **An agent doesn't have a tool you added.** Check that the tool is on, that the agent [has PurePoint's tools](mcp.md#in-purepoint) at all, and that its role allows it. If so, start a new session.

@@ -2,16 +2,25 @@
 
 `pu mcp` gives a coding agent PurePoint as tools: it can start other agents and work with them, check its work in a browser or a simulator, and show you things. It is a local [MCP](https://modelcontextprotocol.io) server, so it works in any harness that takes one. The `pu` commands stay as they are.
 
-## In PurePoint's chats
+## In PurePoint
 
-Every chat with Claude Code, Codex, pi or an ACP agent such as OpenCode has the tools already, beside the MCP servers you set up yourself. PurePoint starts `pu mcp` for each chat and puts nothing in the agent's own configuration.
+The agents you start in PurePoint have the tools already, beside the MCP servers you set up yourself. PurePoint adds `pu mcp` to each one as it starts and puts nothing in the agent's own configuration.
 
-- **Turn them off** in Settings › Agents, under **PurePoint tools in chats**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time a chat's agent starts.
-- **A sandboxed Codex chat has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers or your own tools. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this chat's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
-- **If you added `pu mcp` yourself**, keep it for use outside PurePoint. In a chat that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
+| | In a chat | In a terminal |
+|---|---|---|
+| Claude Code, Codex, pi, Gemini, Copilot | Yes | Yes |
+| OpenCode | Yes | No: all its terminal sessions share one background service. Use a chat |
+| Cursor and other ACP agents | Yes | No. Add them in the agent's own settings |
+
+An agent you start yourself, by typing `claude` in a plain terminal, isn't PurePoint's to set up.
+
+- **Turn them off** in Settings › Agents, under **PurePoint tools for agents**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time an agent starts. A `pu mcp` you added to an agent yourself stays on: turn that off in the agent's own settings.
+- **A sandboxed Codex has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers or your own tools. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this one's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
+- **If you added `pu mcp` yourself**, keep it for use outside PurePoint. For an agent that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.
-- **Claude Code on a computer whose organization sets its MCP servers** (`managed-mcp.json`) takes no others, so its chats go without these tools and use the `pu` commands.
-- Agents in a terminal don't get the tools. Add them as below.
+- **Claude Code on a computer whose organization sets its MCP servers** (`managed-mcp.json`) takes no others, so it goes without these tools and uses the `pu` commands.
+- **Gemini in a terminal** goes without them if the computer has a `system-defaults.json` for Gemini, which PurePoint leaves alone. Gemini starts no MCP servers in a folder you haven't told it to trust.
+- **An agent whose command you changed to a wrapper** goes without them in a terminal, because the wrapper may not pass them on.
 
 ## Add it elsewhere
 

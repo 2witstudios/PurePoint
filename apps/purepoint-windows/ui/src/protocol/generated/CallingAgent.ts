@@ -13,7 +13,7 @@ export type CallingAgent = {
    */
   started_by: Array<string>;
   /**
-   * Its chat was given PurePoint's tools.
+   * It was given PurePoint's tools.
    */
   has_tools: boolean;
   /**

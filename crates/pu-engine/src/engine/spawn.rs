@@ -1167,10 +1167,21 @@ impl Engine {
         if let Some(run) = &run {
             run.set_env(&mut env);
         }
+        let mut tools = None;
         if let Some(index) = prompt_index {
-            let flags = context
-                .terminal_args(launch_type, &command, &args[..index], None)
+            tools = self
+                .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
                 .await;
+            // Before the note is written: see `WorkspaceContext::refresh`.
+            if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
+                run.with_tools();
+            }
+            let mut flags = tools.as_ref().map_or_else(Vec::new, |t| t.args.clone());
+            flags.extend(
+                context
+                    .terminal_args(launch_type, &command, &args[..index], None)
+                    .await,
+            );
             args.splice(index..index, flags);
         } else {
             context.write().await;
@@ -1278,6 +1289,10 @@ impl Engine {
                 return error;
             }
         };
+
+        if let Some(tools) = tools {
+            tools.keep_until(handle.exit_rx.clone());
+        }
 
         // Claude draws a readable input box: its prompt is delivered with
         // screen confirmation before spawn returns (see below). Other stdin

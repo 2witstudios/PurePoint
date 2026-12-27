@@ -38,7 +38,19 @@ pub fn prompt_file(project_root: &Path, agent_id: &str) -> PathBuf {
 }
 
 pub fn global_pu_dir() -> Result<PathBuf, std::io::Error> {
+    if let Some(dir) = TEST_PU_DIR.get() {
+        return Ok(dir.clone());
+    }
     Ok(home_dir()?.join(".pu"))
+}
+
+static TEST_PU_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes `dir` this process's `~/.pu`, so tests that run a daemon in-process
+/// neither read nor change the user's settings. The first call wins.
+#[doc(hidden)]
+pub fn use_pu_dir_for_tests(dir: PathBuf) {
+    let _ = TEST_PU_DIR.set(dir);
 }
 
 pub fn daemon_pid_path() -> Result<PathBuf, std::io::Error> {

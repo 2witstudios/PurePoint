@@ -358,8 +358,8 @@ pub struct Engine {
     sims: crate::sim::SimManager,
     /// The person's own tools, and what runs of them.
     own_tools: Arc<crate::own_tools::OwnTools>,
-    /// What gives chats PurePoint's own tools; unset, they get none.
-    chat_tools: Option<crate::chat_tools::ChatTools>,
+    /// What gives agents PurePoint's own tools; unset, they get none.
+    agent_tools: Option<crate::agent_tools::AgentTools>,
     /// Records what the simulator engines run as this daemon's.
     sim_owner: crate::sim::Owner,
     /// Held while deleting trashed worktrees, so one deletion runs at a time.
@@ -536,9 +536,9 @@ impl Engine {
         tokio::spawn(async move { browsers.adopt_old_profiles().await });
     }
 
-    /// Give every chat PurePoint's own tools.
-    pub fn with_chat_tools(mut self, tools: crate::chat_tools::ChatTools) -> Self {
-        self.chat_tools = Some(tools);
+    /// Give every agent PurePoint's own tools.
+    pub fn with_agent_tools(mut self, tools: crate::agent_tools::AgentTools) -> Self {
+        self.agent_tools = Some(tools);
         self
     }
 
@@ -635,7 +635,7 @@ impl Engine {
         // In-process tests (this crate's, and pu-cli's integration tests through
         // the `test-support` feature) keep their worktree homes out of the user's home.
         #[cfg(any(test, feature = "test-support"))]
-        crate::test_isolation::isolate_worktrees();
+        crate::test_isolation::isolate_user_dirs();
         let mesh_monitor = Arc::new(crate::mesh::monitor::Monitor::default());
         let callers: Arc<crate::callers::Callers> = Arc::default();
         let login_env = Arc::new(OnceCell::new());
@@ -752,7 +752,7 @@ impl Engine {
             browsers: Arc::default(),
             sims: Default::default(),
             own_tools,
-            chat_tools: None,
+            agent_tools: None,
             sim_owner: Default::default(),
             trash_lock: Arc::default(),
             #[cfg(test)]

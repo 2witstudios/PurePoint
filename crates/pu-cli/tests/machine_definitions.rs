@@ -1,8 +1,7 @@
 // Machine-first definition commands: `--scope global` works without a
 // project, from any cwd. Unix-only: talks to the daemon over its Unix
-// socket, like global_inventory. HOME is isolated to a temp dir because
-// global definitions live in the daemon account's real ~/.pu; this file
-// holds a single test so the process-wide HOME change races with nothing.
+// socket, like global_inventory. Global definitions live in
+// `~/.pu`, which the engine puts in the tests' own home here.
 #![cfg(unix)]
 
 use pu_core::canon::CanonicalPath;
@@ -51,13 +50,6 @@ async fn ok_json(socket: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_any_cwd_global_scope_definitions_should_work_without_a_project() {
-    // Isolate the daemon account's home before the engine reads it. This
-    // file has exactly one test, so the process-wide change races with
-    // nothing; the engine resolves global dirs from HOME per request.
-    let home = tempfile::TempDir::new().unwrap();
-    // SAFETY: single-threaded test setup before any engine request.
-    unsafe { std::env::set_var("HOME", home.path()) };
-
     let tmp = tempfile::TempDir::new().unwrap();
     let socket = tmp.path().join("test.sock");
     let registry = pu_core::paths::project_registry_path(&socket);
@@ -98,7 +90,7 @@ async fn given_any_cwd_global_scope_definitions_should_work_without_a_project() 
     .await;
 
     // Machine list hoists it into the global section.
-    let global_dir = home.path().join(".pu/templates");
+    let global_dir = test_isolation::home().join(".pu/templates");
     eprintln!(
         "GLOBAL DIR exists={} files={:?}",
         global_dir.exists(),

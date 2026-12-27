@@ -115,7 +115,7 @@ pub struct Launch {
     pub version_note: Option<String>,
     pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
     /// PurePoint's own tools, given to each process the chat starts.
-    pub tools: Option<crate::chat_tools::ChatTools>,
+    pub tools: Option<crate::agent_tools::AgentTools>,
     /// Stop the process after this long with nothing to do. `None` keeps it
     /// running between turns for as long as the agent is in play, so what
     /// the agent left running (background shell commands, watches, session
@@ -393,7 +393,7 @@ struct Done {
     exit: watch::Sender<Option<i32>>,
     shutdown_killed: Option<Arc<StdMutex<std::collections::HashSet<u32>>>>,
     /// The file that names this process's MCP servers, for as long as it runs.
-    _servers: Option<crate::chat_tools::ServersFile>,
+    _servers: Option<crate::agent_tools::ServersFile>,
 }
 
 impl Done {
@@ -3748,7 +3748,7 @@ impl ChatSession {
         if let Some((run, _)) = run.as_ref().filter(|_| !has_tools) {
             run.without_tools();
         }
-        let crate::chat_tools::Given {
+        let crate::agent_tools::Given {
             servers: mcp_servers,
             file: servers_file,
         } = given.unwrap_or_default();
