@@ -377,7 +377,15 @@ mod tests {
 
         // and: no reason, no line
         request.reason = None;
-        assert!(!format_request("ag-1", &request).contains("why:"));
+        let shown = format_request("ag-1", &request);
+        assert!(!shown.contains("why:"));
+        assert!(shown.contains("pu approve ag-1"), "{shown}");
+
+        // and: no command answers what only the person can
+        request.id = "person:plan:rq-1".into();
+        let shown = format_request("ag-1", &request);
+        assert!(!shown.contains("pu approve"), "{shown}");
+        assert!(shown.contains("in the PurePoint app"), "{shown}");
     }
 
     #[test]

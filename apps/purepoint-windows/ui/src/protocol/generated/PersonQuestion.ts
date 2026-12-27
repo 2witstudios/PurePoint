@@ -21,6 +21,11 @@ export type PersonQuestion = {
    */
   app?: string;
   /**
+   * All that will be done, in the tool's words. Only for a daemon that says
+   * it can show it (`Within::plans`).
+   */
+  plan?: Array<string>;
+  /**
    * Whether it can be allowed for the whole job.
    */
   for_job: boolean;

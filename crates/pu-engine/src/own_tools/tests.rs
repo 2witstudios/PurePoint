@@ -1250,6 +1250,52 @@ async fn given_a_mark_that_is_not_right_should_ask_nobody() {
     assert_eq!(result["isError"], true, "{result}");
 }
 
+/// A tool that made a mistake hears which, and that nobody said no.
+#[tokio::test]
+async fn given_a_question_that_is_wrong_should_tell_the_server_why() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        let steps = json!({"mark": {"dev.purepoint/person-only": {"steps": 1}}});
+        let (got, result, asked) = with_the_person(&world, steps, &[]).await;
+        assert!(asked.is_empty(), "{asked:?}");
+        let why = "PurePoint doesn't know the field `steps`";
+        let meta = json!({"dev.purepoint/unanswered": "invalid", "dev.purepoint/why": why});
+        let invalid = json!([{"action": "cancel", "_meta": meta}]);
+        assert_eq!(got, invalid, "{speaks}");
+        assert!(said(&result).contains(why), "{result}");
+        assert!(said(&result).contains("means no"), "{result}");
+    }
+    // With one that is wrong, none of those beside it is shown.
+    let world = World::new();
+    world.save(world.tool("new"));
+    let two = json!({"says": ["One?", "Two\n?"], "at_once": true});
+    let (got, _, asked) = with_the_person(&world, two, &[]).await;
+    assert!(asked.is_empty(), "{asked:?}");
+    let why = |at: usize| &got[at]["_meta"]["dev.purepoint/unanswered"];
+    assert_eq!([why(0), why(1)], ["withdrawn", "invalid"]);
+}
+
+#[tokio::test]
+async fn given_a_plan_should_bring_all_of_it_and_let_the_server_ask_in_parts() {
+    let plan = ["Replace the description, en-US", "And de-DE"];
+    let mark = json!({"dev.purepoint/person-only": {"plan": plan}});
+    let asks = json!({"mark": mark, "offers": ["once"], "says": ["All?", "Part?"]});
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        let answers = [PersonAnswer::NoPlan, PersonAnswer::Once];
+        let (got, result, asked) = with_the_person(&world, asks.clone(), &answers).await;
+        assert_eq!(asked[0].plan, plan);
+        let none = json!({"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}});
+        assert_eq!(got[0], none, "{speaks}");
+        // It isn't a no, so the next question is asked.
+        assert_eq!(asked.len(), 2, "{speaks}");
+        assert_eq!(got[1]["action"], "accept", "{speaks}");
+        assert_eq!(echoed(&result), got, "{result}");
+    }
+}
+
 #[tokio::test]
 async fn given_a_no_should_not_ask_again_in_the_same_call() {
     let world = World::new();

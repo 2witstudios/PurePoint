@@ -312,6 +312,7 @@ export type Request =
       attachment_index: number;
       offset: number;
     }
+  | { type: 'conversation_plan'; agent_id: string; request_id: string }
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }
   | { type: 'conversation_set_effort'; agent_id: string; effort: string }
@@ -731,6 +732,10 @@ export type Request =
        * (`OwnToolAsks`), and passes on nothing that the agent sends.
        */
       asks?: boolean | null;
+      /**
+       * It can show them a whole plan too.
+       */
+      plans?: boolean | null;
       /**
        * What the agent is at there, for a call of a tool: the turn of its
        * chat.

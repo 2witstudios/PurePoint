@@ -2,7 +2,7 @@
 
 use pu_core::conversation::{
     Delivery, DeliveryState, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, PlanStatus,
-    RuntimeRequest, Snapshot, SteerOutcome, ToolCategory, TurnStatus,
+    RuntimeRequest, Snapshot, SteerOutcome, ToolCategory, TurnStatus, is_person_only,
 };
 use pu_core::read::clean_text;
 
@@ -281,9 +281,10 @@ pub fn format_request(agent_id: &str, request: &RuntimeRequest) -> String {
             .map(|o| format!("{} ({})", o.id, clean_text(&o.label)))
             .collect();
         out.push_str(&format!("  options: {}\n", options.join(", ")));
-        out.push_str(&format!(
-            "  answer with: pu approve {agent_id}  or  pu deny {agent_id}\n"
-        ));
+        out.push_str(&match is_person_only(&request.id) {
+            true => "  answer it in the PurePoint app: only a person can\n".into(),
+            false => format!("  answer with: pu approve {agent_id}  or  pu deny {agent_id}\n"),
+        });
     } else {
         out.push_str(&format!(
             "  answer with: pu answer {agent_id} \"<choice or text>\"\n"

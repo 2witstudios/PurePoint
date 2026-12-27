@@ -178,6 +178,41 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.role), [.primary, .secondary, .secondary, .deny, .deny])
     }
 
+    func testAQuestionWithAPlanIsHereOnlyInItsStandIn() {
+        let standIn = decode(
+            ConversationRequest.self,
+            """
+            {"id":"person:plan:rq-3","kind":"tool","title":"Too old","status":"pending",
+             "options":[{"id":"no","label":"Don't allow","kind":"deny"}]}
+            """)
+        XCTAssertTrue(standIn.isPersonOnly)
+        XCTAssertTrue(standIn.bringsPlan)
+        XCTAssertEqual(AgentChatApproval(request: standIn).buttons.map(\.role), [.deny])
+        let asked = decode(
+            AgentChatPlanQuestion.self,
+            """
+            {"type":"conversation_plan","plan":["Replace the description, en-US","And **de-DE**"],
+             "request":{"id":"person:plan:rq-3","kind":"tool","title":"Replace the page?","status":"pending",
+             "detail":"App: Shop","options":[{"id":"once","label":"Allow once","kind":"allow_once"},
+             {"id":"no","label":"Don't allow","kind":"deny"}]}}
+            """)
+        XCTAssertEqual(asked.plan, ["Replace the description, en-US", "And **de-DE**"])
+        XCTAssertEqual(asked.heading, "What it will do, in the tool's words (2)")
+        XCTAssertEqual(AgentChatApproval(request: asked.request).buttons.map(\.role), [.primary, .deny])
+    }
+
+    func testAPlanIsReadOnceItsEndHasBeenInView() {
+        let most = AgentChatPlanQuestion.maxListHeight
+        func shows(_ y: CGFloat, _ height: CGFloat) -> Bool {
+            AgentChatPlanQuestion.showsEnd(of: CGRect(x: 0, y: y, width: 400, height: height))
+        }
+        XCTAssertFalse(shows(0, 0), "not laid out yet")
+        XCTAssertTrue(shows(0, most), "all of it is in view")
+        XCTAssertFalse(shows(0, most * 3))
+        XCTAssertFalse(shows(-most, most * 3))
+        XCTAssertTrue(shows(-most * 2, most * 3), "scrolled to the end")
+    }
+
     func testCommandWithoutAllowAlwaysShowsOnlyAllowAndDeny() {
         let options = """
             [{"id":"a","label":"Allow","kind":"allow_once"},{"id":"c","label":"Cancel","kind":"cancel"}]

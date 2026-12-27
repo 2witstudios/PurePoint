@@ -407,6 +407,16 @@ final class PhoneConversation: AgentConversationControls {
         return data
     }
 
+    /// The question with a whole plan that the request `requestId` stands in for.
+    func fetchPlan(requestId: String) async -> AgentChatPlanQuestion? {
+        guard access != .off,
+            case let .conversationPlan(asked)? = try? await answer(
+                .conversationPlan(agentId: scope.agent, requestId: requestId)),
+            access != .off
+        else { return nil }
+        return asked
+    }
+
     func interrupt() { perform(.conversationInterrupt(agentId: scope.agent)) }
 
     func respond(to request: ConversationRequest, decision: ConversationDecision) {

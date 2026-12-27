@@ -191,6 +191,11 @@ fn shapes(c: char) -> bool {
     matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
 }
 
+/// Whether there is anything to see in `text`.
+pub fn shows(text: &str) -> bool {
+    text.contains(|c: char| !hidden(c) && !shapes(c) && !c.is_whitespace())
+}
+
 /// Whether a person would see all of `name` in one line, and nothing else.
 fn is_clear(name: &str, longest: usize) -> bool {
     let mut before = 'a';
@@ -330,8 +335,7 @@ impl About {
             }
         }
         // The server refuses every call with a rule about a button of no name.
-        let seen = |c: char| !hidden(c) && !shapes(c) && !c.is_whitespace();
-        if self.control.as_ref().is_some_and(|it| !it.contains(seen)) {
+        if self.control.as_ref().is_some_and(|it| !shows(it)) {
             return Err("`control` is the name of a button".into());
         }
         let name = self.app_name.as_ref().filter(|name| !is_name(name));

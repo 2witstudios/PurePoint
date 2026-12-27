@@ -47,10 +47,11 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 - `app` is the app it happens in, at most 100 characters. It may be left out.
 - The schema has the one field `allow`. Its `enum` is `["once"]`, with `"job"` after it to offer **Allow for this job** too, and `"always"` last to offer [**Always**](#always-and-never).
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.
-- Several marked questions in one result are asked one after another. A result that mixes marked and unmarked ones is refused.
+- Several marked questions in one result are asked one after another. With one of them wrong, none is shown, and the others get `withdrawn`. A result that mixes marked and unmarked ones ends the call.
 - After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
 - The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message`, `app` and `plan`, from the same tool and machine.
-- A mark that isn't as above is refused too. It never becomes a question that an agent can answer.
+- A mark that isn't as above is refused too. It never becomes a question that an agent can answer. The mark has `app`, `rule` and `plan`, and any other field, in it or in `rule`, makes the question wrong: shown without it, the person would agree to what they don't know. So a new field always comes with a capability of its own, as `plan` does. Look for that before you send it.
+- **Refused** means that nobody is asked, and that the tool hears why: [`"dev.purepoint/unanswered": "invalid"`](#3-what-the-tool-gets-back). It is a mistake in the tool, not a no, and the tool can ask again in the same call.
 
 Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call (older versions) works with the same mark, but such a question doesn't say which call it is about, so PurePoint declines it while the server has more than one.
 
@@ -92,8 +93,9 @@ One question can show everything that a tool is about to do, instead of one ques
 - `message` stays the one sentence above it, with its own limits.
 - The card shows all of it as a numbered list, in plain text, headed "What it will do, in the tool's words". PurePoint writes the numbers. Line breaks and characters that nobody sees are shown as marks, as in `exactly`: `⟨line break⟩`, `⟨U+202E⟩`.
 - `enum` is `["once"]` and nothing else: a plan is allowed once, never for the job or for good. A `rule` can come with it for **Never**, but not one about a place alone, whose question PurePoint writes itself.
+- The heading has the number of lines, on every device: "What it will do, in the tool's words (40)". While there are lines below that haven't been in view, the card says so next to the buttons.
 - **Allow once** can be pressed only after the end of the list has been in view, or a screen reader has reached it. The ways to say no work at once.
-- An app that can't show a plan doesn't show the question. It says that it is too old for it, and offers only **Don't allow**. PurePoint takes no yes from it.
+- An app that can't show a plan doesn't show the question. It says which device has a PurePoint that is too old for it, that it can be updated there, and that the question can be answered on another device that is up to date. It offers only **Don't allow**.
 - If the agent's chat is on another machine whose PurePoint can't show a plan, nobody is asked, and the tool gets `"dev.purepoint/unanswered": "plan"`. That isn't a no: ask again in parts, without `plan`.
 
 ## 3. What the tool gets back
@@ -109,21 +111,24 @@ For `input_required`, the same call again, with the same arguments, the `request
 | didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
 | can't be shown a `plan` where the agent's chat is | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}}` |
+| wasn't asked: the question is wrong | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "invalid", "dev.purepoint/why": "PurePoint doesn't know the field `steps`"}}` |
 | can't be asked: the agent has no chat, as in a terminal | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
 
 **Only `accept` with `"dev.purepoint/answered-by": "person"` is a yes.** PurePoint takes `_meta` out of every answer that comes from an agent, so an agent can't write that line.
+
+`dev.purepoint/why` is for whoever makes the tool: a sentence that names the field. Don't match its words, which can change.
 
 The tool's side of it:
 
 - `requestState` names the exact step that was asked about and can be used once. If the step would now do something else than the message or the plan said, ask again. A yes to a plan is for these lines, in this order, once.
 - Never take an answer to a question that this state doesn't hold: agents can call with `inputResponses` of their own.
-- Don't end the wait before 10 minutes. The time limit of the call doesn't run meanwhile.
+- Don't end the wait before 10 minutes, with a plan or without. The time limit of the call doesn't run meanwhile.
 
 If the harness gives up on the call, or the turn is stopped, the tool isn't called again. For `elicitation/create` it gets `notifications/cancelled`.
 
 ## 4. What the agent hears
 
-The tool's own result. When the answer wasn't a yes, PurePoint puts a line before it that says so, that it means no, and not to look for another way.
+The tool's own result. When the answer wasn't a yes, PurePoint puts a line before it that says so, that it means no, and not to look for another way. For a question that was wrong, the line has the reason.
 
 ## 5. Who can answer
 

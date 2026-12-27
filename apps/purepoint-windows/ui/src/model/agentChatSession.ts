@@ -592,6 +592,13 @@ function approvalKind(request: RuntimeRequest): ApprovalKind {
  */
 export const isPersonOnly = (request: RuntimeRequest) => request.id.startsWith('person:');
 
+/**
+ * It only stands in for a question with a whole plan, which is asked for on its own
+ * (`pu_core::conversation::PERSON_PLAN`): an app that doesn't know plans can't show the question
+ * without its plan.
+ */
+export const bringsPlan = (request: RuntimeRequest) => request.id.startsWith('person:plan:');
+
 function buttonLabel(kind: ApprovalKind, option: RequestOption): string {
   if (isDeny(option)) return kind === 'plan' ? 'Keep planning' : 'Deny';
   switch (kind) {

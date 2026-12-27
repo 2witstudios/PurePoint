@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pu_core::conversation::{
-    Decision, Event, ItemBody, ItemStatus, NoticeLevel, OptionKind, PERSON_ONLY, RequestKind,
-    RequestOption, RequestStatus, RuntimeRequest, is_person_only,
+    Decision, Event, ItemBody, ItemStatus, NoticeLevel, OptionKind, PERSON_ONLY, PERSON_PLAN,
+    RequestKind, RequestOption, RequestStatus, RuntimeRequest, is_person_only, is_person_plan,
 };
 use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
+use pu_core::roles::visible;
 use tokio::sync::oneshot;
 
 use super::{ChatError, ChatSession, DriverError, Effect, Inner};
@@ -20,8 +21,11 @@ const MOST: usize = 8;
 /// One that waits for its answer. Whoever takes it out of
 /// [`Inner::person_questions`] says what came of it.
 pub(super) struct Asked {
-    /// As it is shown, to the letter.
+    /// As the chat has it, to the letter: one with a plan is only stood in for.
     request: RuntimeRequest,
+    /// The question itself, and its plan.
+    card: RuntimeRequest,
+    plan: Vec<String>,
     says: String,
     answer: oneshot::Sender<PersonAnswer>,
 }
@@ -33,8 +37,11 @@ pub(super) struct Asked {
 pub(super) struct Refused {
     since: Option<String>,
     /// By what the card says, all of it.
-    cards: HashMap<(String, String), PersonAnswer>,
+    cards: HashMap<Card, PersonAnswer>,
 }
+
+/// The title, the details and the plan.
+type Card = (String, String, Vec<String>);
 
 /// See [`ChatSession::last_from_person`].
 pub(super) fn last_from(inner: &Inner) -> Option<String> {
@@ -123,6 +130,29 @@ fn request(
     }
 }
 
+/// What the chat has in the place of `card`, which brings a plan. An app that
+/// doesn't know plans shows it as it is, and so do `pu`, an agent's tools and
+/// notifications.
+fn stand_in(card: &RuntimeRequest) -> RuntimeRequest {
+    let no = |option: &RequestOption| option.id == "no";
+    RuntimeRequest {
+        title: "Will you look at a plan?".into(),
+        detail: "Only a PurePoint app that is up to date can show it.".into(),
+        options: card.options.iter().filter(|it| no(it)).cloned().collect(),
+        ..card.clone()
+    }
+}
+
+/// `request` as `device` shows it: what stands in for a plan says where
+/// PurePoint is too old.
+pub(crate) fn shown_on(request: &mut RuntimeRequest, device: &str) {
+    if is_person_plan(&request.id) {
+        request.detail = format!(
+            "PurePoint on “{device}” is too old to show this question: it brings a whole plan. Update PurePoint there, or answer on another device whose PurePoint is up to date."
+        );
+    }
+}
+
 /// The answers that make a rule.
 const ALWAYS: &str = "always";
 const NEVER: &str = "never";
@@ -199,7 +229,11 @@ impl ChatSession {
         question: &PersonQuestion,
         machine: &str,
     ) -> PersonAnswer {
-        let id = format!("{PERSON_ONLY}{}", crate::engine_state::new_id("rq"));
+        let is = match question.plan.is_empty() {
+            true => PERSON_ONLY,
+            false => PERSON_PLAN,
+        };
+        let id = format!("{is}{}", crate::engine_state::new_id("rq"));
         let (answer, answered) = oneshot::channel();
         let mut withdraws = {
             let mut inner = self.inner.lock().await;
@@ -209,7 +243,12 @@ impl ChatSession {
             let snapshot = inner.conversation.snapshot();
             let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
             let turn = turn.map(|turn| turn.id.clone());
-            let request = request(question, machine, turn, id.clone());
+            let asks = request(question, machine, turn, id.clone());
+            let plan: Vec<_> = question.plan.iter().map(|it| visible(it)).collect();
+            let request = match plan.is_empty() {
+                true => asks.clone(),
+                false => stand_in(&asks),
+            };
             let since = last_from(&inner);
             if inner.person_refused.since != since {
                 inner.person_refused = Refused {
@@ -217,12 +256,14 @@ impl ChatSession {
                     ..Refused::default()
                 };
             }
-            let card = (request.title.clone(), request.detail.clone());
+            let card = (asks.title.clone(), asks.detail.clone(), plan.clone());
             if let Some(answer) = inner.person_refused.cards.get(&card) {
                 return *answer;
             }
             inner.person_questions.push(Asked {
                 request: request.clone(),
+                card: asks,
+                plan,
                 says: question.says.clone(),
                 answer,
             });
@@ -247,6 +288,15 @@ impl ChatSession {
         said.unwrap_or(PersonAnswer::Withdrawn)
     }
 
+    /// The question that `id` stands in for, and its plan.
+    pub(crate) async fn plan(&self, id: &str) -> Result<(RuntimeRequest, Vec<String>), ChatError> {
+        let inner = self.inner.lock().await;
+        let mut all = inner.person_questions.iter();
+        all.find(|asked| asked.request.id == id && !asked.plan.is_empty())
+            .map(|asked| (asked.card.clone(), asked.plan.clone()))
+            .ok_or_else(|| DriverError::UnknownRequest(id.to_owned()).into())
+    }
+
     /// The person's answer to the question `id`.
     pub(super) fn answer_question(
         &self,
@@ -259,7 +309,7 @@ impl ChatSession {
         let asked = all.find(|asked| asked.request.id == id);
         let asked = asked.ok_or_else(unknown)?;
         let chosen = decision.option_id.as_deref().unwrap_or_default();
-        let offered = asked.request.options.iter().any(|it| it.id == chosen);
+        let offered = asked.card.options.iter().any(|it| it.id == chosen);
         let answer = match chosen {
             "once" if offered => PersonAnswer::Once,
             "job" if offered => PersonAnswer::Job,
@@ -294,12 +344,14 @@ impl ChatSession {
             | PersonAnswer::Always
             | PersonAnswer::No
             | PersonAnswer::Never => RequestStatus::Resolved,
-            PersonAnswer::Timeout | PersonAnswer::Withdrawn | PersonAnswer::Nobody => {
-                RequestStatus::Cancelled
-            }
+            PersonAnswer::Timeout
+            | PersonAnswer::Withdrawn
+            | PersonAnswer::Nobody
+            | PersonAnswer::NoPlan => RequestStatus::Cancelled,
         };
         let request = asked.request.clone();
-        let card = (request.title.clone(), request.detail.clone());
+        let (title, detail) = (asked.card.title.clone(), asked.card.detail.clone());
+        let card = (title, detail, asked.plan.clone());
         let shown = Effect::event(Event::Request { request });
         let mut effects = vec![shown];
         match answer {
@@ -366,7 +418,7 @@ impl ChatSession {
             PersonAnswer::Job => "You allowed this for the job",
             PersonAnswer::No | PersonAnswer::Never => "You didn't allow this",
             PersonAnswer::Timeout => "Nobody answered in 10 minutes, so this wasn't allowed",
-            PersonAnswer::Withdrawn | PersonAnswer::Nobody => {
+            PersonAnswer::Withdrawn | PersonAnswer::Nobody | PersonAnswer::NoPlan => {
                 "This was withdrawn before you answered, so it wasn't allowed"
             }
         };

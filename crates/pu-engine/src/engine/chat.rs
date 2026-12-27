@@ -1564,6 +1564,28 @@ impl Engine {
         }
     }
 
+    /// The question with a plan that `request_id` stands in for.
+    pub(super) async fn handle_conversation_plan(
+        &self,
+        principal: &Principal,
+        agent_id: &str,
+        request_id: &str,
+    ) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(e) => return e,
+        };
+        match session.plan(request_id).await {
+            Ok((mut request, plan)) => {
+                if principal.is_a_computer() {
+                    crate::chat::person::shown_elsewhere(&mut request);
+                }
+                Response::ConversationPlan { request, plan }
+            }
+            Err(e) => chat_error(e),
+        }
+    }
+
     pub(crate) async fn handle_conversation_respond(
         &self,
         principal: &Principal,

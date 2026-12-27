@@ -170,6 +170,16 @@ final class AgentConversation {
         return data
     }
 
+    /// The question with a whole plan that the request `requestId` stands in for.
+    func fetchPlan(requestId: String) async -> AgentChatPlanQuestion? {
+        guard let client,
+            case .conversationPlan(let asked)? = try? await client.send(
+                .conversationPlan(agentId: agentId, requestId: requestId)),
+            self.client?.socketPath == client.socketPath
+        else { return nil }
+        return asked
+    }
+
     /// Submit a message with files uploaded by `attach_file` and files named with `@`.
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: nil,

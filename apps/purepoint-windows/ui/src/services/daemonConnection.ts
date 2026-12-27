@@ -675,6 +675,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     type: 'conversation_attachment_data',
     data_base64: at(o, 'data_base64', string, '$'),
   }),
+  conversation_plan: passthrough(),
   // Batches: the backend puts them together, so none reaches the page.
   conversation_items: passthrough(),
   data_chunk: passthrough(),

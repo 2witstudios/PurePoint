@@ -477,6 +477,13 @@ nonisolated struct ConversationQuestion: Decodable, Equatable, Identifiable, Sen
     }
 }
 
+/// The question that a `person:plan:` request stands in for, and all that will be done, in the
+/// tool's own words. Plain text: never drawn as markdown.
+nonisolated struct AgentChatPlanQuestion: Decodable, Equatable, Sendable {
+    let request: ConversationRequest
+    let plan: [String]
+}
+
 /// Something the agent is waiting on a person for: an approval or a question.
 nonisolated struct ConversationRequest: Decodable, Equatable, Identifiable, Sendable {
     let id: String

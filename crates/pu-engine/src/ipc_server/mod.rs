@@ -473,6 +473,7 @@ impl IpcServer {
                     approved,
                     person,
                     asks,
+                    plans,
                     job,
                     request: inner,
                 }) => {
@@ -486,6 +487,7 @@ impl IpcServer {
                         agent,
                         person,
                         asks,
+                        plans,
                         job,
                     };
                     line = inner_line;
@@ -942,13 +944,7 @@ impl IpcServer {
                     return write_response(writer, &response).await.is_ok();
                 }
                 return Box::pin(streams::handle_conversation_stream(
-                    reader,
-                    pending,
-                    writer,
-                    engine,
-                    &agent_id,
-                    limit,
-                    principal.is_a_computer(),
+                    reader, pending, writer, engine, &agent_id, limit, principal,
                 ))
                 .await;
             }

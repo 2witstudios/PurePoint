@@ -191,6 +191,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
             approved: Vec::new(),
             person: true,
             asks: true,
+            plans: true,
             job: None,
             request: Box::new(answer),
         };
@@ -300,6 +301,7 @@ async fn given_no_answer_in_ten_minutes_should_be_a_no() {
         entry: "hand".into(),
         says: "Send it?".into(),
         app: None,
+        plan: Vec::new(),
         for_job: false,
         lasting: None,
     };
@@ -326,6 +328,7 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
         entry: "hand".into(),
         says: says.into(),
         app: None,
+        plan: Vec::new(),
         for_job: false,
         lasting: None,
     };
@@ -359,6 +362,100 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
     assert_eq!(now, PersonAnswer::Once);
 }
 
+/// An app that doesn't know plans has to be unable to show the question
+/// without its plan, so the chat holds nothing of it.
+#[tokio::test]
+async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let send = |last: &str| PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Replace the page?".into(),
+        app: Some("Shop".into()),
+        plan: vec!["One\u{202e}".into(), last.into()],
+        for_job: false,
+        lasting: None,
+    };
+    let (first, second) = (send("Two"), send("Three"));
+    let person = Principal::Local;
+    let answer = async {
+        let asked = question(&engine, &id).await;
+        assert!(pu_core::conversation::is_person_plan(&asked.id));
+        assert_eq!(options(&asked), ["no"]);
+        assert!(asked.detail.contains("up to date"), "{asked:?}");
+        let held = format!("{:?}", session.snapshot().await);
+        for part in ["Replace the page?", "Two", "Shop"] {
+            assert!(!held.contains(part), "{part}: {held}");
+        }
+        let fetch = Request::ConversationPlan {
+            agent_id: id.clone(),
+            request_id: asked.id.clone(),
+        };
+        let Response::ConversationPlan { request, plan } =
+            engine.handle_request_as(&person, fetch).await
+        else {
+            panic!("the plan");
+        };
+        assert_eq!(plan, ["One⟨U+202E⟩", "Two"]);
+        assert_eq!(request.id, asked.id);
+        assert_eq!(request.title, "Replace the page?");
+        assert!(request.detail.contains("App: Shop"), "{request:?}");
+        assert_eq!(options(&request), ["once", "no"]);
+        // Nothing that the question doesn't offer.
+        let job = engine.handle_request(answers(&id, &asked.id, "job")).await;
+        assert!(matches!(job, Response::Error { .. }), "{job:?}");
+        engine.handle_request(answers(&id, &asked.id, "no")).await
+    };
+    let (got, said) = tokio::join!(session.ask_person(&first, "here"), answer);
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got, PersonAnswer::No);
+    // What it was about stays in the chat, in its own words.
+    let after = session.snapshot().await;
+    assert!(says(&after, "Replace the page?"), "{after:?}");
+    // The same plan isn't asked again. Another one is.
+    let again = session.ask_person(&first, "here");
+    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert_eq!(again, Ok(PersonAnswer::No));
+    let answer = async {
+        let asked = question(&engine, &id).await;
+        engine.handle_request(answers(&id, &asked.id, "once")).await
+    };
+    let (got, _) = tokio::join!(session.ask_person(&second, "here"), answer);
+    assert_eq!(got, PersonAnswer::Once);
+    // It is over, so there is nothing to fetch.
+    let gone = Request::ConversationPlan {
+        agent_id: id.clone(),
+        request_id: "person:plan:rq-1".into(),
+    };
+    let gone = engine.handle_request_as(&person, gone).await;
+    assert!(matches!(gone, Response::Error { .. }), "{gone:?}");
+}
+
+#[test]
+fn given_a_plan_should_say_which_device_is_too_old_for_it() {
+    let mut request = RuntimeRequest {
+        id: "person:plan:rq-1".into(),
+        ..serde_json::from_value(json!({
+            "id": "x", "kind": "tool", "title": "t", "detail": "d", "status": "pending"
+        }))
+        .unwrap()
+    };
+    crate::chat::person::shown_on(&mut request, "Ana’s iPhone");
+    assert!(
+        request
+            .detail
+            .starts_with("PurePoint on “Ana’s iPhone” is too old"),
+        "{request:?}"
+    );
+    request.id = "person:rq-1".into();
+    request.detail = "Machine: here".into();
+    crate::chat::person::shown_on(&mut request, "Ana’s iPhone");
+    assert_eq!(request.detail, "Machine: here");
+}
+
 fn options(request: &RuntimeRequest) -> Vec<&str> {
     let options = request.options.iter();
     options.map(|option| option.id.as_str()).collect()
@@ -387,6 +484,7 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
         entry: "hand".into(),
         says: "Post it? Always and Never are only about this post.".into(),
         app: Some("Google Chrome".into()),
+        plan: Vec::new(),
         for_job: true,
         lasting: Some(for_good()),
     };
@@ -467,6 +565,7 @@ async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() 
         entry: "hand".into(),
         says: "Post it?".into(),
         app: None,
+        plan: Vec::new(),
         for_job: false,
         lasting: Some(lasting),
     };
@@ -512,6 +611,7 @@ async fn given_a_question_without_an_always_should_offer_the_never_alone() {
         entry: "hand".into(),
         says: "Let “Fixer” use x.com, without encryption?".into(),
         app: None,
+        plan: Vec::new(),
         for_job: true,
         lasting: Some(lasting),
     };
@@ -607,6 +707,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         entry: "hand".into(),
         says: "Delete it?".into(),
         app: None,
+        plan: Vec::new(),
         for_job: false,
         lasting: Some(for_good()),
     };
@@ -662,6 +763,38 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     let said = Client::dial(&path).await.ask(&answer).await;
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(waits.await.unwrap(), PersonAnswer::Once);
+}
+
+/// A daemon that asks its person, and doesn't say that it can show a plan,
+/// would show the question without it.
+#[tokio::test]
+async fn given_a_machine_too_old_for_plans_should_not_get_the_question() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let mut peer = mesh.peer("old", &["spawn"]);
+    if let Principal::Peer(peer) = &mut peer {
+        peer.within.asks = true;
+    }
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    give_the_tool(&engine);
+    let mut plan = asks();
+    if let Request::OwnToolCall { call } = &mut plan {
+        let mark = json!({"dev.purepoint/person-only": {"plan": ["One", "Two"]}});
+        call.arguments = [
+            ("mark".to_owned(), mark),
+            ("offers".to_owned(), json!(["once"])),
+        ]
+        .into_iter()
+        .collect();
+    }
+    let (_, response, _) =
+        crate::ipc_server::principal_tests::dispatch_on(engine, peer, &plan).await;
+    let Response::OwnToolResult { result } = response else {
+        panic!("{response:?}");
+    };
+    let result = result.to_string();
+    assert!(result.contains("too old to show the plan"), "{result}");
+    assert!(result.contains(r#"unanswered\": \"plan"#), "{result}");
 }
 
 #[path = "computer_tests.rs"]

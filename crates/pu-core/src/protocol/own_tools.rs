@@ -278,6 +278,11 @@ pub struct PersonQuestion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub app: Option<String>,
+    /// All that will be done, in the tool's words. Only for a daemon that says
+    /// it can show it (`Within::plans`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub plan: Vec<String>,
     /// Whether it can be allowed for the whole job.
     pub for_job: bool,
     /// What “Always” and “Never” would be about, where the person can say
@@ -313,6 +318,8 @@ pub enum PersonAnswer {
     Withdrawn,
     /// There is no chat to ask in.
     Nobody,
+    /// It brings a plan, which can't be shown where the chat is.
+    NoPlan,
 }
 
 /// What the daemon beside a chat sends back on an [`OwnToolCall`] to another

@@ -1016,14 +1016,14 @@ impl OwnTools {
         report: Report<'_>,
         person: For<'_>,
     ) -> Result<Value, Refusal> {
-        let mut told = String::new();
+        let mut told = person::Heard::default();
         let result = tokio::select! {
             biased;
             // Dropped, the call is cancelled and its question withdrawn.
             () = self.lowered(tool) => return Ok(clean::failed(computer::LOWERED)),
             result = self.answered(caller, tool, &mut call, report, (person, &mut told)) => result?,
         };
-        Ok(person::with(result, &told))
+        Ok(person::with(result, &told.says))
     }
 
     /// The result of `call`. What the agent has to hear about the person's
@@ -1040,7 +1040,7 @@ impl OwnTools {
                 calling,
             },
             told,
-        ): (For<'_>, &mut String),
+        ): (For<'_>, &mut person::Heard),
     ) -> Result<Value, Refusal> {
         let chat = chat_of(caller, &call.chat);
         if let Some(answers) = &mut call.answers {
@@ -1129,11 +1129,12 @@ impl OwnTools {
                                 // The server doesn't want to know any more.
                                 () = answer.closed() => continue,
                             };
-                            let _ = answer.send(person::result(said));
+                            let _ = answer.send(person::result(person::answer(said)));
                             continue;
                         }
-                        person::Marked::Wrong => {
-                            let _ = answer.send(person::result(PersonAnswer::Withdrawn));
+                        person::Marked::Wrong(why) => {
+                            told.wrong(&tool.name, &why);
+                            let _ = answer.send(person::result(person::wrong(&why)));
                             continue;
                         }
                     }
@@ -1196,29 +1197,42 @@ impl OwnTools {
                     let marked = |(name, asks): &(String, Value)| match person::marked(asks, &asker)
                     {
                         person::Marked::No => None,
-                        person::Marked::Yes(question) => Some(Some((name.clone(), question))),
-                        person::Marked::Wrong => Some(None),
+                        person::Marked::Yes(question) => Some((name.clone(), Ok(question))),
+                        person::Marked::Wrong(why) => Some((name.clone(), Err(why))),
                     };
                     let only: Vec<_> = asks.iter().filter_map(marked).collect();
                     if !only.is_empty() {
-                        let whole = only.len() == asks.len();
-                        let only: Option<Vec<_>> = only.into_iter().filter(|_| whole).collect();
-                        let Some(only) = only.filter(|only| !only.is_empty()) else {
+                        if only.len() != asks.len() {
                             return Ok(clean::failed(&format!(
-                                "`{}` asks the person something in a way that PurePoint can't show them, so they weren't asked, which means no.",
+                                "`{}` asks the person something together with questions that anyone may answer, so they weren't asked, which means no.",
                                 tool.name
                             )));
-                        };
+                        }
                         rounds += 1;
                         if rounds > person::ROUNDS {
                             return Ok(clean::failed(&format!(
-                                "`{}` asked the person {} times about one call, so PurePoint ended it.",
+                                "`{}` asked {} times about one call, so PurePoint ended it.",
                                 tool.name,
                                 person::ROUNDS
                             )));
                         }
                         let mut answers = BTreeMap::new();
+                        // With one of them wrong, none is asked.
+                        let wrong = only.iter().any(|(_, it)| it.is_err());
                         for (name, question) in only {
+                            let question = match question {
+                                Ok(question) if !wrong => question,
+                                Ok(_) => {
+                                    let said = person::answer(PersonAnswer::Withdrawn);
+                                    answers.insert(name, said);
+                                    continue;
+                                }
+                                Err(why) => {
+                                    told.wrong(&tool.name, &why);
+                                    answers.insert(name, person::wrong(&why));
+                                    continue;
+                                }
+                            };
                             let said = tokio::select! {
                                 said = self.put(person, *question, told) => said,
                                 // There is nothing left that a yes would do.
@@ -1292,14 +1306,14 @@ impl OwnTools {
         &self,
         person: &person::Asks,
         question: PersonQuestion,
-        told: &mut String,
+        told: &mut person::Heard,
     ) -> PersonAnswer {
-        if !told.is_empty() {
+        if told.over {
             return PersonAnswer::Withdrawn;
         }
         let keep = |answer| self.keep(&question, answer);
         let answer = person::put(person, question.clone(), keep).await;
-        *told = person::told(&question.says, answer);
+        told.answered(&question.says, answer);
         answer
     }
 }

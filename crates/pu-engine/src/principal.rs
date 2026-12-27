@@ -363,6 +363,8 @@ pub struct Within {
     pub person: bool,
     /// The daemon there puts a tool's questions to them.
     pub asks: bool,
+    /// A whole plan too.
+    pub plans: bool,
     /// The turn of its chat, there.
     pub job: Option<String>,
 }
@@ -743,6 +745,7 @@ request_classes! {
         ConversationSubmitSteered,
         ConversationDelivery,
         ConversationAttachmentRead,
+        ConversationPlan,
         ConversationSetModel,
         ConversationSetMode,
         ConversationSetEffort,

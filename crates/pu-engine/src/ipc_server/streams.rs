@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
 use crate::principal::Principal;
-use pu_core::protocol::{PersonAnswered, Request, Response};
+use pu_core::protocol::{PersonAnswer, PersonAnswered, Request, Response};
 use pu_transport::budget::{Charge, Opening};
 use tokio::io::AsyncWriteExt;
 
@@ -631,12 +631,14 @@ pub(super) async fn handle_conversation_stream(
     engine: &Engine,
     agent_id: &str,
     limit: Option<usize>,
-    elsewhere: bool,
+    principal: &Principal,
 ) -> bool {
     use pu_core::conversation::Event;
+    let device = engine.device_of(principal);
     let shown = Shown {
         agent_id,
-        elsewhere,
+        elsewhere: principal.is_a_computer(),
+        device: &device,
     };
     // Every change after `sent`, the last revision the client got, is in `rx`.
     let wire = Parts::wire(writer.account());
@@ -756,15 +758,22 @@ struct Shown<'a> {
     agent_id: &'a str,
     /// Another computer does.
     elsewhere: bool,
+    /// What the computer or phone that does is called.
+    device: &'a str,
 }
 
 impl Shown<'_> {
+    fn request(self, request: &mut pu_core::conversation::RuntimeRequest) {
+        if self.elsewhere {
+            crate::chat::person::shown_elsewhere(request);
+        }
+        crate::chat::person::shown_on(request, self.device);
+    }
+
     fn update(self, update: crate::chat::Update) -> Response {
         let mut event = update.event;
-        if self.elsewhere
-            && let pu_core::conversation::Event::Request { request } = &mut event
-        {
-            crate::chat::person::shown_elsewhere(request);
+        if let pu_core::conversation::Event::Request { request } = &mut event {
+            self.request(request);
         }
         Response::ConversationUpdate {
             agent_id: self.agent_id.to_owned(),
@@ -838,13 +847,9 @@ async fn send_snapshot(
     let snapshot = engine.subscribe_conversation(shown.agent_id, limit, &parts);
     match write_batches(writer, &parts, &mut batches, snapshot).await? {
         Ok((mut closing, updates)) => {
-            if shown.elsewhere
-                && let Response::ConversationSubscribed { snapshot, .. } = &mut closing
-            {
+            if let Response::ConversationSubscribed { snapshot, .. } = &mut closing {
                 let requests = &mut snapshot.requests;
-                requests
-                    .iter_mut()
-                    .for_each(crate::chat::person::shown_elsewhere);
+                requests.iter_mut().for_each(|it| shown.request(it));
             }
             write_end(writer, &parts, &closing).await?;
             let revision = match &closing {
@@ -1300,6 +1305,14 @@ pub(super) async fn handle_tool_call(
                 Some(ask) = asked.recv() => match principal {
                     Principal::Agent(agent) => {
                         here.set(Some(engine.ask_the_person(&agent.agent_id, ask)));
+                    }
+                    Principal::Peer(peer)
+                        if peer.within.asks
+                            && !peer.within.plans
+                            && !ask.question.plan.is_empty() =>
+                    {
+                        // It would show the question without it.
+                        let _ = ask.answer.send(PersonAnswer::NoPlan);
                     }
                     Principal::Peer(peer) if peer.within.asks => {
                         let crate::own_tools::person::Ask { question, answer, .. } = ask;

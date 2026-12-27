@@ -71,7 +71,7 @@ struct AgentConversationView: View {
                 rewind: conversation.canAct ? AgentChatRewindActions(controls: conversation, openAgent: openAgent) : nil))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
-            onDecide: { conversation.respond(to: $0, decision: $1) })
+            fetchPlan: conversation.fetchPlan, onDecide: { conversation.respond(to: $0, decision: $1) })
         AgentChatActivityIndicator(
             agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
             showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty

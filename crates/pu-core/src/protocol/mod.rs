@@ -464,6 +464,12 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(type = "number"))]
         offset: u64,
     },
+    /// The question that a request stands in for, whose ID says that it brings
+    /// a plan ([`crate::conversation::PERSON_PLAN`]).
+    ConversationPlan {
+        agent_id: String,
+        request_id: String,
+    },
     /// Change the agent's model. Needs `set_model`.
     ConversationSetModel {
         agent_id: String,
@@ -1522,6 +1528,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
         asks: bool,
+        /// It can show them a whole plan too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        plans: bool,
         /// What the agent is at there, for a call of a tool: the turn of its
         /// chat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2437,6 +2447,12 @@ pub enum Response {
     },
     ConversationAttachmentData {
         data_base64: String,
+    },
+    ConversationPlan {
+        /// As it is to be shown, with the answers it offers.
+        request: crate::conversation::RuntimeRequest,
+        /// What it will do, in the tool's words: all of it, as plain text.
+        plan: Vec<String>,
     },
     /// Bytes of a `fs_read_result`, `git_exec_result` or
     /// `conversation_attachment_data` that follows. The pieces of one part

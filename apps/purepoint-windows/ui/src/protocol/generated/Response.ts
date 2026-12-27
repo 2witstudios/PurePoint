@@ -430,6 +430,17 @@ export type Response =
       requests: Array<RuntimeRequest>;
     }
   | { type: 'conversation_attachment_data'; data_base64: string }
+  | {
+      type: 'conversation_plan';
+      /**
+       * As it is to be shown, with the answers it offers.
+       */
+      request: RuntimeRequest;
+      /**
+       * What it will do, in the tool's words: all of it, as plain text.
+       */
+      plan: Array<string>;
+    }
   | { type: 'data_chunk'; part: DataPart; data_base64: string }
   | {
       type: 'inventory_rows';

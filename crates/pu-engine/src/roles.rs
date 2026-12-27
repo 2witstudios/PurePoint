@@ -260,6 +260,7 @@ impl Roles {
             approved,
             person,
             asks,
+            plans: asks,
             job: job.filter(|_| asks),
             request: Box::new(request),
         })

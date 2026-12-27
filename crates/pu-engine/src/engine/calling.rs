@@ -150,6 +150,16 @@ impl Engine {
         Some(me.member_id)
     }
 
+    /// What the computer or phone that `principal` uses is called.
+    pub(crate) fn device_of(&self, principal: &Principal) -> String {
+        let Some(member) = principal.peer_member_id() else {
+            return self.machine_name(None);
+        };
+        let policy = self.mesh_policy();
+        let entry = policy.as_ref().and_then(|policy| policy.member(member));
+        entry.map_or_else(|| member.to_owned(), |entry| entry.name.clone())
+    }
+
     /// What the mesh member `member`, or this machine, is called.
     pub(crate) fn machine_name(&self, member: Option<&str>) -> String {
         let id = match member {

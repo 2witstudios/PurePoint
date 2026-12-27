@@ -108,8 +108,9 @@ impl ClientHandler for Handler {
                 .with_form(Default::default())
                 .with_url(Default::default()),
         );
-        capabilities.extensions =
-            Some([(super::person::MARK.to_owned(), Default::default())].into());
+        let can = [super::person::MARK, super::person::PLANS];
+        let can = can.map(|name| (name.to_owned(), Default::default()));
+        capabilities.extensions = Some(can.into());
         let me = Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint");
         ClientConfig::new(capabilities, me)
     }

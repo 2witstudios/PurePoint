@@ -130,7 +130,7 @@ export const MESH_IMPLIED: Readonly<Record<string, readonly string[]>> = {
     'own_tool_call',
   ],
   diff: ['worktree_changes'],
-  conversation_get: ['agent_triggers_get'],
+  conversation_get: ['agent_triggers_get', 'conversation_plan'],
   conversation_submit: [
     'list_templates',
     'get_template',

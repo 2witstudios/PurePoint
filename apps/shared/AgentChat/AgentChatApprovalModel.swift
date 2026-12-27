@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
@@ -7,6 +8,25 @@ nonisolated extension ConversationRequest {
     /// Only the person can answer it: PurePoint asks it itself, for a tool the agent called
     /// (`pu_core::conversation::PERSON_ONLY`). Its answers are shown as they are.
     var isPersonOnly: Bool { id.hasPrefix("person:") }
+
+    /// It only stands in for a question with a whole plan, which is asked for on its own
+    /// (`pu_core::conversation::PERSON_PLAN`): an app that doesn't know plans can't show the
+    /// question without its plan.
+    var bringsPlan: Bool { id.hasPrefix("person:plan:") }
+}
+
+nonisolated extension AgentChatPlanQuestion {
+    /// The number of lines is told before the person has scrolled to the last.
+    var heading: String { "What it will do, in the tool's words (\(plan.count))" }
+
+    static let maxListHeight: CGFloat = 320
+
+    static func listHeight(content: CGFloat) -> CGFloat { min(content, maxListHeight) }
+
+    /// Whether the end of the list is in view, with the list's frame in its scroll view.
+    static func showsEnd(of list: CGRect) -> Bool {
+        list.height > 0 && list.maxY <= listHeight(content: list.height) + 1
+    }
 }
 
 nonisolated struct AgentChatApproval: Equatable, Sendable {

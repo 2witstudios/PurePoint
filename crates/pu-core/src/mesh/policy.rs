@@ -204,7 +204,11 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
     // contents of one Git doesn't track take `fs_read`, which the engine asks
     // for.
     ("diff", &["worktree_changes"]),
-    ("conversation_get", &["agent_triggers_get"]),
+    (
+        "conversation_get",
+        // Part of the chat: what a request in it stands in for.
+        &["agent_triggers_get", "conversation_plan"],
+    ),
     (
         "conversation_submit",
         &[

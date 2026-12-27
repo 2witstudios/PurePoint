@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
-use pu_core::roles::{About, Answer, EVERY, Rule, SaidOf, hidden};
+use pu_core::roles::{About, Answer, EVERY, Rule, SaidOf, hidden, shows};
 use rmcp::model::ElicitResult;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -18,10 +18,15 @@ use super::clean;
 
 /// What a client can do that has these, and what marks such a question.
 pub(super) const MARK: &str = "dev.purepoint/person-only";
+/// The same, for one that brings a whole plan.
+pub(super) const PLANS: &str = "dev.purepoint/person-only-plan";
 /// In the `_meta` of an answer that the person gave.
 const ANSWERED_BY: &str = "dev.purepoint/answered-by";
 /// The same, of one they didn't.
 const UNANSWERED: &str = "dev.purepoint/unanswered";
+
+/// What is wrong with a question that wasn't shown.
+const WHY: &str = "dev.purepoint/why";
 
 /// How long they have. After that it is a no.
 pub(crate) const WITHIN: Duration = Duration::from_secs(10 * 60);
@@ -35,6 +40,10 @@ pub(super) const ROUNDS: usize = 16;
 const LONGEST_SAID: usize = 300;
 const LONGEST_APP: usize = 100;
 const LONGEST_NAME: usize = 80;
+const MOST_LINES: usize = 100;
+const LONGEST_LINE: usize = 300;
+/// All lines of a plan together.
+const LONGEST_PLAN: usize = 8000;
 
 /// A question on its way to the person.
 #[derive(Debug)]
@@ -53,8 +62,8 @@ pub(super) enum Marked {
     /// It is for whoever answers.
     No,
     Yes(Box<PersonQuestion>),
-    /// It has the mark, and can't be shown for what it is.
-    Wrong,
+    /// It has the mark, and can't be shown for what it is: why.
+    Wrong(String),
 }
 
 /// Who asks the person something.
@@ -73,7 +82,10 @@ pub(super) fn marked(asks: &Value, who: &Asker<'_>) -> Marked {
     if !mentions(asks) {
         return Marked::No;
     }
-    question(asks, who).map_or(Marked::Wrong, |it| Marked::Yes(Box::new(it)))
+    match question(asks, who) {
+        Ok(question) => Marked::Yes(Box::new(question)),
+        Err(why) => Marked::Wrong(clean::text(&why, 300)),
+    }
 }
 
 /// Whether the mark is anywhere in it.
@@ -87,51 +99,89 @@ fn mentions(value: &Value) -> bool {
     }
 }
 
-fn question(asks: &Value, who: &Asker<'_>) -> Option<PersonQuestion> {
+fn question(asks: &Value, who: &Asker<'_>) -> Result<PersonQuestion, String> {
     let params = &asks["params"];
-    let mark = params["_meta"].get(MARK)?.as_object()?;
+    let mark = params["_meta"].get(MARK);
+    let mark = mark.ok_or_else(|| format!("`{MARK}` belongs in the `_meta` of a question"))?;
+    let mark = mark.as_object().ok_or("the mark is an object")?;
+    // Shown without it, the person would agree to what they don't know.
+    let known = |field: &&String| ["app", "rule", "plan"].contains(&field.as_str());
+    if let Some(field) = mark.keys().find(|field| !known(field)) {
+        return Err(format!("PurePoint doesn't know the field `{field}`"));
+    }
     if asks["method"] != "elicitation/create" || params.get("url").is_some() {
-        return None;
+        return Err("it is no form of `elicitation/create`".into());
     }
     let schema = &params["requestedSchema"];
-    let fields = schema["properties"].as_object()?;
-    let allow = fields.get("allow").filter(|_| fields.len() == 1)?;
-    let offers: Option<Vec<_>> = allow["enum"]
-        .as_array()?
-        .iter()
-        .map(Value::as_str)
-        .collect();
-    let (for_job, always) = match offers?.as_slice() {
+    let fields = schema["properties"].as_object();
+    let allow = fields.filter(|fields| fields.len() == 1);
+    let allow = allow.and_then(|fields| fields.get("allow"));
+    let allow = allow.ok_or("the form has the one field `allow`")?;
+    let offers = allow["enum"].as_array().into_iter().flatten();
+    let offers: Vec<_> = offers.map(|it| it.as_str().unwrap_or_default()).collect();
+    let (for_job, always) = match offers.as_slice() {
         ["once"] => (false, false),
         ["once", "job"] => (true, false),
         ["once", "always"] => (false, true),
         ["once", "job", "always"] => (true, true),
-        _ => return None,
+        _ => return Err("`enum` is `once`, then `job`, then `always`".into()),
     };
     // What the answers for good would be about. Alone, it offers only a “Never”.
     let rule = match mark.get("rule") {
+        None if always => return Err("`always` needs `rule`".into()),
         None => None,
-        Some(rule) => Some(serde_json::from_value::<About>(rule.clone()).ok()?),
+        Some(rule) => {
+            let rule = serde_json::from_value::<About>(rule.clone());
+            let rule = rule.map_err(|error| format!("`rule`: {error}"))?;
+            is_clear(&rule, always).map_err(|why| format!("`rule`: {why}"))?;
+            Some(rule)
+        }
     };
-    let clear = |rule: &About| is_clear(rule, always);
-    if (always && rule.is_none()) || !rule.as_ref().is_none_or(clear) {
-        return None;
-    }
     let app = match mark.get("app") {
         None => None,
-        Some(app) => Some(plain(app.as_str()?, LONGEST_APP)?),
+        Some(app) => {
+            let app = app.as_str().and_then(|app| plain(app, LONGEST_APP));
+            Some(app.ok_or_else(|| {
+                format!("`app` is one line of 1 to {LONGEST_APP} characters, all of them visible")
+            })?)
+        }
     };
-    let says = match rule.as_ref().filter(|rule| rule.is_a_place()) {
+    let place = rule.as_ref().filter(|rule| rule.is_a_place());
+    let plan = match mark.get("plan") {
+        None => Vec::new(),
+        Some(plan) => {
+            let plan = serde_json::from_value::<Vec<String>>(plan.clone());
+            let plan = plan.map_err(|_| "`plan` is a list of texts")?;
+            fits(&plan)?;
+            if for_job || always {
+                return Err("a `plan` is allowed once: `enum` is `once` alone".into());
+            }
+            if place.is_some() {
+                return Err("a `plan` can't come with a `rule` about a place alone".into());
+            }
+            plan
+        }
+    };
+    let says = match place {
         // Nothing the tool says of it could be more than this.
         Some(place) => format!("Let {} {}?", named(who.agent), place.says()),
-        None => plain(params["message"].as_str()?, LONGEST_SAID)?,
+        None => {
+            let says = params["message"].as_str();
+            says.and_then(|says| plain(says, LONGEST_SAID))
+                .ok_or_else(|| {
+                    format!(
+                        "`message` is one line of 1 to {LONGEST_SAID} characters, all of them visible"
+                    )
+                })?
+        }
     };
     let lasting = rule.zip(who.said_of.cloned());
-    Some(PersonQuestion {
+    Ok(PersonQuestion {
         id: crate::engine_state::new_id("pq"),
         entry: who.entry.to_owned(),
         says,
         app,
+        plan,
         for_job,
         lasting: lasting.map(|(about, said_of)| Lasting {
             about,
@@ -141,18 +191,41 @@ fn question(asks: &Value, who: &Asker<'_>) -> Option<PersonQuestion> {
     })
 }
 
+/// Whether a person can be shown all of `plan`. Nothing of it is ever cut.
+fn fits(plan: &[String]) -> Result<(), String> {
+    if !(1..=MOST_LINES).contains(&plan.len()) {
+        return Err(format!("`plan` has 1 to {MOST_LINES} texts"));
+    }
+    let long = |text: &String| text.chars().count();
+    let wrong = |text: &String| !shows(text) || long(text) > LONGEST_LINE;
+    if let Some(at) = plan.iter().position(wrong) {
+        return Err(format!(
+            "`plan[{at}]` is empty or has more than {LONGEST_LINE} characters"
+        ));
+    }
+    match plan.iter().map(long).sum::<usize>() > LONGEST_PLAN {
+        true => Err(format!("`plan` has more than {LONGEST_PLAN} characters")),
+        false => Ok(()),
+    }
+}
+
 /// Whether a person can tell what a “Never” to `rule` is about, and an
 /// “Always” if that is offered: a name goes with the ID of an app, and with an
 /// Always for a button all that is filled in.
-fn is_clear(rule: &About, always: bool) -> bool {
+fn is_clear(rule: &About, always: bool) -> Result<(), String> {
+    rule.check()?;
+    Rule::new(Answer::Never, rule.never()).check()?;
+    if always {
+        Rule::new(Answer::Allow, rule.clone()).check()?;
+        if rule.is_unencrypted() {
+            return Err("a page without encryption can't be allowed for good".into());
+        }
+    }
     let is_an_id = rule.app.as_ref().is_some_and(|app| app != EVERY);
-    let never = Rule::new(Answer::Never, rule.never());
-    let allow = Rule::new(Answer::Allow, rule.clone());
-    let may_allow = !always || (allow.check().is_ok() && !rule.is_unencrypted());
-    rule.check().is_ok()
-        && never.check().is_ok()
-        && may_allow
-        && rule.app_name.is_some() == is_an_id
+    match rule.app_name.is_some() == is_an_id {
+        true => Ok(()),
+        false => Err("the ID of an app comes with its `app_name`".into()),
+    }
 }
 
 /// What an agent named `name` is called in a question.
@@ -191,7 +264,11 @@ pub(crate) fn checked(asked: PersonQuestion) -> Option<PersonQuestion> {
             None => None,
             Some(app) => Some(plain(&app, LONGEST_APP)?),
         },
-        for_job: asked.for_job,
+        for_job: asked.for_job && asked.plan.is_empty(),
+        plan: match asked.plan.is_empty() || fits(&asked.plan).is_ok() {
+            true => asked.plan,
+            false => return None,
+        },
         lasting: None,
     })
 }
@@ -250,13 +327,19 @@ pub(super) fn answer(answer: PersonAnswer) -> Value {
         PersonAnswer::Timeout => unanswered("timeout"),
         PersonAnswer::Withdrawn => unanswered("withdrawn"),
         PersonAnswer::Nobody => unanswered("nobody"),
+        PersonAnswer::NoPlan => unanswered("plan"),
     }
 }
 
+/// What the server gets for a question that wasn't shown, and `why`.
+pub(super) fn wrong(why: &str) -> Value {
+    json!({"action": "cancel", "_meta": {UNANSWERED: "invalid", WHY: why}})
+}
+
 /// The same, for a server that waits for it in the middle of the call.
-pub(super) fn result(said: PersonAnswer) -> ElicitResult {
+pub(super) fn result(answer: Value) -> ElicitResult {
     use rmcp::model::ElicitationAction::Cancel;
-    serde_json::from_value(answer(said)).unwrap_or(ElicitResult::new(Cancel))
+    serde_json::from_value(answer).unwrap_or(ElicitResult::new(Cancel))
 }
 
 /// Answers that came from an agent, without what only the daemon says: who
@@ -269,8 +352,35 @@ pub(super) fn from_an_agent(answers: &mut BTreeMap<String, Value>) {
     }
 }
 
+/// What the agent hears of the questions of one call.
+#[derive(Debug, Default)]
+pub(super) struct Heard {
+    /// Before the tool's own result.
+    pub says: String,
+    /// The person didn't say yes, so nothing more is asked.
+    pub over: bool,
+}
+
+impl Heard {
+    /// The person wasn't asked, for `why`. The tool may ask in another way,
+    /// unless they said no before: then that is what the agent hears.
+    pub fn wrong(&mut self, tool: &str, why: &str) {
+        if self.over {
+            return;
+        }
+        self.says = format!(
+            "`{tool}` asked the person something in a way that PurePoint can't show them, so they weren't asked, which means no: {why}."
+        );
+    }
+
+    pub fn answered(&mut self, says: &str, answer: PersonAnswer) {
+        self.says = told(says, answer);
+        self.over = !self.says.is_empty() && answer != PersonAnswer::NoPlan;
+    }
+}
+
 /// What the agent hears before the tool's own result.
-pub(super) fn told(says: &str, answer: PersonAnswer) -> String {
+fn told(says: &str, answer: PersonAnswer) -> String {
     let what = match answer {
         PersonAnswer::Once | PersonAnswer::Job | PersonAnswer::Always => return String::new(),
         PersonAnswer::No => "and said no",
@@ -278,6 +388,11 @@ pub(super) fn told(says: &str, answer: PersonAnswer) -> String {
         PersonAnswer::Timeout => "and didn't answer in 10 minutes, which means no",
         PersonAnswer::Withdrawn => {
             "and the question was withdrawn before an answer, which means no"
+        }
+        PersonAnswer::NoPlan => {
+            return format!(
+                "PurePoint had to ask the person “{says}”, and PurePoint on the machine of this chat is too old to show the plan that comes with it. They weren't asked, which means no. Don't look for another way to do it: say that PurePoint has to be updated there."
+            );
         }
         PersonAnswer::Nobody => {
             return format!(
@@ -405,9 +520,73 @@ mod tests {
         wrong.extend([two, url, astray]);
         for asked in wrong {
             assert!(
-                matches!(marked(&asked, &of("it")), Marked::Wrong),
+                matches!(marked(&asked, &of("it")), Marked::Wrong(_)),
                 "{asked}"
             );
+        }
+    }
+
+    #[test]
+    fn given_a_no_should_say_that_whatever_the_tool_asks_after_it() {
+        let mut heard = Heard::default();
+        heard.wrong("send", "`app` is too long");
+        assert!(heard.says.contains("`app` is too long") && !heard.over);
+        heard.answered("Send it?", PersonAnswer::NoPlan);
+        assert!(heard.says.contains("too old") && !heard.over);
+        heard.answered("Send it?", PersonAnswer::Once);
+        assert!(heard.says.is_empty() && !heard.over);
+        heard.answered("Send it?", PersonAnswer::No);
+        let no = heard.says.clone();
+        assert!(no.contains("said no") && heard.over);
+        heard.wrong("send", "`app` is too long");
+        assert_eq!(heard.says, no);
+    }
+
+    #[test]
+    fn given_a_plan_should_take_all_of_it_or_say_what_is_wrong() {
+        let plan = |plan: Value| json!({MARK: {"plan": plan}});
+        let once = || json!(["once"]);
+        // Counted as it was sent, in characters and not in bytes.
+        let full = vec!["ä".repeat(LONGEST_LINE); LONGEST_PLAN / LONGEST_LINE];
+        let odd = vec!["one\ntwo".to_owned(), "a\u{202e}b".into()];
+        for lines in [full, odd, vec!["x".into(); MOST_LINES]] {
+            let asked = asks("Go?", once(), plan(json!(lines)));
+            let Marked::Yes(question) = marked(&asked, &of("it")) else {
+                panic!("{lines:?}");
+            };
+            assert_eq!(question.plan, lines);
+            assert_eq!(checked((*question).clone()), Some(*question.clone()));
+            // Another machine is held to the same.
+            let mut more = *question;
+            more.plan[0] = "x".repeat(LONGEST_LINE + 1);
+            assert_eq!(checked(more), None);
+        }
+        let place = json!({MARK: {"plan": ["One"], "rule": {"site": "x.com"}}});
+        let deep = json!({MARK: {"rule": {"what": "send", "steps": 1}}});
+        for (offers, mark, why) in [
+            (once(), plan(json!([])), "1 to 100"),
+            (once(), plan(json!(vec!["x"; MOST_LINES + 1])), "1 to 100"),
+            (once(), plan(json!(["One", " \u{200b}"])), "`plan[1]`"),
+            (
+                once(),
+                plan(json!(["x".repeat(LONGEST_LINE + 1)])),
+                "`plan[0]`",
+            ),
+            (once(), plan(json!(vec!["x".repeat(200); 41])), "8000"),
+            (once(), plan(json!("One")), "list of texts"),
+            (once(), plan(json!(["One", 2])), "list of texts"),
+            (once(), plan(Value::Null), "list of texts"),
+            (json!(["once", "job"]), plan(json!(["One"])), "allowed once"),
+            (once(), place, "place alone"),
+            // Shown without it, they would agree to what they don't know.
+            (once(), json!({MARK: {"steps": ["One"]}}), "`steps`"),
+            (once(), deep, "`steps`"),
+        ] {
+            let asked = asks("Go?", offers, mark);
+            let Marked::Wrong(said) = marked(&asked, &of("it")) else {
+                panic!("{asked}");
+            };
+            assert!(said.contains(why), "{said}");
         }
     }
 

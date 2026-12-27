@@ -88,6 +88,7 @@ import { importImage } from '../../services/attachmentImport.ts';
 import { uploadAttachment } from '../../services/attachmentUpload.ts';
 import { type ChatReminders, chatReminders } from '../../services/chatReminders.ts';
 import { readConversationImage } from '../../services/conversationImage.ts';
+import { readPlanQuestion } from '../../services/conversationPlan.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
 import { type AgentConversation, useAgentConversation } from '../../state/agentConversation.ts';
@@ -771,6 +772,11 @@ export function AgentChatView({
         : readConversationImage(client, agentId, itemId, index, mime, signal),
     [agentId, client],
   );
+  const loadPlan = useCallback(
+    (requestId: string) =>
+      client === null ? Promise.resolve(null) : readPlanQuestion(client, agentId, requestId),
+    [agentId, client],
+  );
   const [undo, setUndo] = useState<UndoState | null>(null);
   // A chat forked from a message opens with that message in its composer (SES-B).
   const [draftRequest, setDraftRequest] = useState<{ text: string; serial: number } | undefined>(
@@ -1073,6 +1079,7 @@ export function AgentChatView({
                       void answer(request, decision);
                     }}
                     openUrl={openUrl}
+                    loadPlan={loadPlan}
                   />
                 ))}
                 {bannerViews}

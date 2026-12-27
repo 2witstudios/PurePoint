@@ -179,7 +179,7 @@ operations! {
             Status, SubscribeStatus, Inventory, ResolveAgent, AgentHealth, MeshStatus,
         ];
         Read, Tool("agent_read"): [
-            Read, ConversationGet, ConversationPoll, ConversationAttachmentRead,
+            Read, ConversationGet, ConversationPoll, ConversationAttachmentRead, ConversationPlan,
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
         Read, Tool("worktree_diff"): [WorktreeChanges];

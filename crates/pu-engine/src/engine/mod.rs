@@ -1676,6 +1676,13 @@ impl Engine {
                 )
                 .await
             }
+            Request::ConversationPlan {
+                agent_id,
+                request_id,
+            } => {
+                self.handle_conversation_plan(principal, &agent_id, &request_id)
+                    .await
+            }
             Request::ConversationSetModel { agent_id, model } => {
                 self.handle_conversation_set_model(&agent_id, &model).await
             }

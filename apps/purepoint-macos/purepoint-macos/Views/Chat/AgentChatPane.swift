@@ -152,7 +152,7 @@ struct AgentChatPane: View {
             agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
             deliveriesByMessage: deliveryIndex.value(
                 for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
-            fetchAttachment: conversation.fetchAttachment,
+            fetchAttachment: conversation.fetchAttachment, fetchPlan: conversation.fetchPlan,
             onOpenFile: onOpenFile.map { open -> (String) -> Void in
                 { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
             },
@@ -218,7 +218,7 @@ struct AgentChatPane: View {
             context: transcriptContext(conversation, workspace: workspace))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
-            onDecide: { conversation.respond(to: $0, decision: $1) })
+            fetchPlan: conversation.fetchPlan, onDecide: { conversation.respond(to: $0, decision: $1) })
         AgentChatActivityIndicator(
             agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
             showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty

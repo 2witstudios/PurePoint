@@ -1252,6 +1252,47 @@ button.agent-chat-tool-line:focus-visible {
   font-size: 14.5px;
 }
 
+.agent-chat-plan-heading {
+  color: var(--ac-text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.agent-chat-plan-lines {
+  max-height: 320px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: var(--ac-code-bg);
+  color: var(--ac-mono-text);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.agent-chat-plan-lines ol {
+  margin: 0;
+  padding: 12px 14px 12px 44px;
+}
+
+.agent-chat-plan-lines li {
+  padding: 2px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-chat-plan-end {
+  display: block;
+  height: 1px;
+}
+
+.agent-chat-plan-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ac-text-2);
+  font-size: 13px;
+}
+
 .agent-chat-approval-buttons {
   display: flex;
   flex-wrap: wrap;

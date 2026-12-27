@@ -24,6 +24,8 @@ nonisolated struct AgentChatTranscriptContext {
     var deliveriesByMessage: [String: ConversationDelivery] = [:]
     /// Fetches the daemon's stored image using its message id and attachment index.
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
+    /// Asks for the question with a plan that a request stands in for, by the request's ID.
+    var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
     var agentNames: [String: String] = [:]

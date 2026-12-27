@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Delivery, Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
@@ -1031,6 +1031,102 @@ describe('AgentChatView: approvals', () => {
         request_id: 'r1',
         decision: { option_id: 'allow' },
       });
+    });
+  });
+
+  describe('given a question with a whole plan', () => {
+    let seen: (() => void)[] = [];
+    beforeEach(() => {
+      seen = [];
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+            callback([{ isIntersecting: false }]);
+            seen.push(() => {
+              callback([{ isIntersecting: true }]);
+            });
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+    const no = { id: 'no', label: "Don't allow", kind: 'deny' as const };
+    const standIn = {
+      id: 'person:plan:rq-1',
+      kind: 'tool' as const,
+      title: 'Will you look at a plan?',
+      detail: 'too old',
+      options: [no],
+      status: 'pending' as const,
+    };
+    const asked = {
+      type: 'conversation_plan' as const,
+      request: {
+        ...standIn,
+        title: 'Replace the page?',
+        detail: 'App: Shop',
+        options: [{ id: 'once', label: 'Allow once', kind: 'allow_once' as const }, no],
+      },
+      plan: ['Replace the description, en-US', 'And **de-DE**'],
+    };
+
+    it('should show every line, and take a yes only after the end was in view', async () => {
+      const { client, sent } = daemon(
+        () => ({ ...snapshot, requests: [standIn] }),
+        (request) => (request.type === 'conversation_plan' ? asked : undefined),
+      );
+      renderChat(client);
+      const list = await screen.findByRole('region', {
+        name: "What it will do, in the tool's words (2)",
+      });
+      const lines = within(list).getAllByRole('listitem');
+      // In plain text: nothing is taken for formatting.
+      expect(lines.map((line) => line.textContent)).toEqual(asked.plan);
+      const card = screen.getByTestId('agent-chat-request');
+      expect(card).toHaveTextContent('Replace the page?');
+      expect(card).not.toHaveTextContent('too old');
+      const allow = within(card).getByRole('button', { name: 'Allow once' });
+      expect(allow).toBeDisabled();
+      expect(allow).toHaveAccessibleDescription(/more below/);
+      expect(within(card).getByRole('button', { name: "Don't allow" })).toBeEnabled();
+      act(() => {
+        seen.forEach((see) => {
+          see();
+        });
+      });
+      expect(card).not.toHaveTextContent('more below');
+      fireEvent.click(allow);
+      await waitFor(() => {
+        expect(sent).toContainEqual({
+          type: 'conversation_respond',
+          agent_id: 'ag-1',
+          request_id: 'person:plan:rq-1',
+          decision: { option_id: 'once' },
+        });
+      });
+    });
+
+    it('should offer only a no while it is not here, and ask for it again', async () => {
+      let answers = false;
+      const { client } = daemon(
+        () => ({ ...snapshot, requests: [standIn] }),
+        (request) => {
+          if (request.type !== 'conversation_plan') return undefined;
+          return answers ? asked : { type: 'error', code: 'IO_ERROR', message: 'gone' };
+        },
+      );
+      renderChat(client);
+      const again = await screen.findByRole('button', { name: 'Try again' });
+      expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: "Don't allow" })).toBeEnabled();
+      answers = true;
+      fireEvent.click(again);
+      expect(await screen.findByText('Replace the page?')).toBeInTheDocument();
     });
   });
 

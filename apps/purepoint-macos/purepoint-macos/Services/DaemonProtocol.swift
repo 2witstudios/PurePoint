@@ -206,6 +206,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         role: String? = nil)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
+    /// The question with a whole plan that a request stands in for.
+    case conversationPlan(agentId: String, requestId: String)
     /// What Review… can target in the agent's folder (protocol 20).
     case conversationReviewSources(agentId: String)
     /// `limit`: only the newest this many items in the first snapshot.
@@ -583,6 +585,10 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .conversationReviewSources(let agentId):
             try container.encode("conversation_review_sources", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationPlan(let agentId, let requestId):
+            try container.encode("conversation_plan", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
         case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
             try container.encode("conversation_attachment_read", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -1182,6 +1188,7 @@ nonisolated enum DaemonResponse: Decodable {
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
     case conversationAttachmentData(Data)
+    case conversationPlan(AgentChatPlanQuestion)
     /// Part of an answer sent in batches; only `DaemonReplyBatches` sees one.
     case batch(DaemonReplyBatch)
     case conversationReviewSources(AgentChatReviewSourcesReply)
@@ -1425,6 +1432,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .attachFileResult(received: p.received, path: p.path)
         case "conversation_attachment_data":
             self = .conversationAttachmentData(try DataBase64Payload(from: decoder).data)
+        case "conversation_plan":
+            self = .conversationPlan(try AgentChatPlanQuestion(from: decoder))
         case "conversation_items":
             let p = try ConversationItemsPayload(from: decoder)
             self = .batch(.items(p.items, start: p.start))
