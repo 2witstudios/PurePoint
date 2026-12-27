@@ -243,10 +243,10 @@ async fn given_more_than_sixteen_parts_should_ask_nobody() {
     assert_eq!((sent(&shop.folder).len(), writes(&shop.folder)), (0, 0));
 }
 
-/// The brief is another one when the yes comes: only what stood on the card.
+/// The brief is another one when the yes comes: nothing is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs thirdhand"]
-async fn given_a_brief_that_changed_should_do_what_was_agreed_or_nothing() {
+async fn given_a_brief_that_changed_should_do_nothing() {
     let shop = Shop::open("card").await;
     let mut calling = shop.call(runs(&shop.folder, "fill")).await;
     let asked = shop.asked().await;
@@ -261,38 +261,39 @@ async fn given_a_brief_that_changed_should_do_what_was_agreed_or_nothing() {
     shop.answer(&asked, "once").await;
     let said = result(&mut calling).await;
     println!("changed brief: {said}");
-    assert!(!account(&shop.folder).contains("Somebody Else"), "{said}");
-    // The new one is a new question.
-    if said.ends_with("Ends with 0.") {
-        let before = writes(&shop.folder);
-        let _calling = shop.call(runs(&shop.folder, "fill")).await;
-        shop.asked().await;
-        assert_eq!(writes(&shop.folder), before);
-    }
+    // The card can send the person to that file, so they may have read the other text.
+    assert!(said.contains("Nothing was done"), "{said}");
+    assert!(said.ends_with("Ends with 1."), "{said}");
+    assert_eq!(writes(&shop.folder), 0);
 }
 
 /// Somebody types a text in the store after the plan was made. The card said
 /// what it would replace, and that wasn't there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs thirdhand"]
-async fn given_a_store_that_changed_should_keep_what_somebody_typed() {
+async fn given_a_store_that_changed_should_ask_again_before_it_begins() {
     let shop = Shop::open("card").await;
     let mut calling = shop.call(runs(&shop.folder, "fill")).await;
     let asked = shop.asked().await;
     std::fs::write(shop.folder.join("meanwhile"), "").unwrap();
     shop.answer(&asked, "once").await;
+    // Nothing is done yet, and the person is asked about the plan as it is now.
+    let again = shop.asked().await;
+    assert_ne!(again.id, asked.id);
+    let (_, plan) = shop.card(&again).await;
+    let replaces = |plan: &[String]| {
+        plan.iter()
+            .any(|l| l.starts_with("Replace the subtitle, de-DE"))
+    };
+    assert!(replaces(&plan), "{plan:?}");
+    assert_eq!(writes(&shop.folder), 0);
+    shop.answer(&again, "no").await;
     let said = result(&mut calling).await;
     println!("changed store: {said}");
-    assert!(!said.ends_with("Ends with 0."), "{said}");
-    assert!(
-        account(&shop.folder).contains("Someone typed this."),
-        "{said}"
-    );
-    // What was agreed goes on until the change is met. That is named, and there it stops.
-    assert!(said.contains("a change that wasn't planned"), "{said}");
-    assert!(said.contains("Someone typed this."), "{said}");
-    assert!(said.ends_with("Ends with 2."), "{said}");
-    assert!(!account(&shop.folder).contains("Schreib es auf"), "{said}");
+    assert!(said.contains("changed de-DE subtitle"), "{said}");
+    assert!(said.ends_with("Ends with 4."), "{said}");
+    assert!(account(&shop.folder).contains("Someone typed this."));
+    assert_eq!(writes(&shop.folder), 0);
 }
 
 /// The agent's chat is on a machine whose daemon can't show a plan: the
