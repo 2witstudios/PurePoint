@@ -170,7 +170,7 @@ A tool only ever talks to the daemon of its own machine, and takes `layers` from
 
 A phone or tablet can read the level and the rules, and change neither. It has to be one that may answer questions in every project of this computer, on its own connection to it: a computer that relays for it would read them too. No other computer is told them. The same goes for what a chat's header shows: the level of its agent, and the apps it uses now. One that may start agents or terminals here can still read them that way, like anything else this user can.
 
-The person: the app's Settings › Computer use, and `pu computer` in a terminal outside PurePoint. The app shows the level and the rules, sets the level and takes back a rule. It also lists the roles, with what comes out for each here, and sets a role's level. The command shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
+The person: the app's Settings › Computer use, and on Windows and Linux also `pu computer` in a terminal outside PurePoint. On a Mac the app [proves](../architecture/daemon-engine.md) that it is the one that asks, and a terminal is refused (`APP_ONLY`): `pu computer` only shows what holds, and makes a rule that says `never`, which only takes away. The app shows the level and the rules, sets the level and takes back a rule. It also lists the roles, with what comes out for each here, and sets a role's level. The command shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
 
 **A role's level** chosen in the app is written into the role's file, which stays the only place that says it. The rest of the file stays as it is, comments too. That choice approves the file as it then is, so it is possible only while the person has approved it as it was: they never approve something else along with it. A built-in role can't be changed. Changed by hand instead, a level counts for agents that start after the person approved the file, also when it is a lower one.
 
@@ -188,6 +188,8 @@ computer:
 
 `app` is `"*"`, or `mac`, `windows` or both. PurePoint sends the ID for the system the call is on. A rule that names an app of the other system alone isn't sent.
 
+**Choosing less ends what runs.** A call that may do less from then on is ended, and the agent hears why. Its chat says so too, except for one limit: when this machine's level is lowered while an agent on another machine uses the apps here, that chat gets no line.
+
 ## 6. The audit
 
 Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` (the lowest level of the layers), the tool, and the rules it went by (`used=cr-9x4p2c7d:1,release/2:2`, at most 20 of them). It is there also when the call was refused at `off`. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
@@ -198,7 +200,7 @@ Agents run as the person's own user. One with a shell and full access that sets 
 
 - start the tool itself, or have it in its harness's own MCP settings. The tool then sees that PurePoint isn't asking, and asks in a window of its own;
 - have another do it: an agent with `message` can ask one that may do more, and one with `terminal_input` can type `pu tool call` into a terminal of the person's, which has the machine's level. At `ask`, such a terminal has no chat to ask in, so what needs an answer isn't done. A role without these two closes this;
-- start a process that the daemon can't trace to it (`launchctl`, `cron`, `ssh localhost`, Docker), which then counts as the person;
+- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On a Mac it still can't choose a level, a rule or a role, or answer a question, but it can let in a machine that then answers;
 - change the file with the level and the rules (`computer.json` beside the daemon's other state), the daemon or the tool.
 
 A role with `commands` keeps an agent from the others. What closes them for every agent is a sandbox (ROLE-10).

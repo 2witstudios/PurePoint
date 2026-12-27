@@ -311,7 +311,7 @@ pub fn needs(info: &OwnToolInfo) -> Option<String> {
     }
     if info.computer == Some(pu_core::roles::Trust::Off) {
         return Some(
-            "the person to let agents use apps on that computer (`pu computer ask` there, outside PurePoint)".into(),
+            "the person to let agents use apps on that computer (in PurePoint's Settings › Computer use there)".into(),
         );
     }
     None

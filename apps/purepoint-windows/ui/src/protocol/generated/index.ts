@@ -174,6 +174,7 @@ export type * from './ProjectLocationsReport';
 export type * from './ProjectSettings';
 export type * from './ProjectSettingsChange';
 export type * from './ProjectSettingsEntry';
+export type * from './ProveApp';
 export type * from './PullRequestLink';
 export type * from './PullRequestState';
 export type * from './PushDeviceRegistration';

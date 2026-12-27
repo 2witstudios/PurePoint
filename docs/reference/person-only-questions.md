@@ -134,7 +134,7 @@ The tool's own result. When the answer wasn't a yes, PurePoint puts a line befor
 
 ## 5. Who can answer
 
-The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here. PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
+The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here. On a Mac, the app proves that it is the one that answers ([how](../architecture/daemon-engine.md)). On Windows and Linux, PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
 
 - an agent, through `agent_respond`, `pu approve` or the socket, for itself or another agent, here or on another machine;
 - anything the daemon started, also a terminal of the person's, because agents can type there;
@@ -152,9 +152,9 @@ The question is shown where the agent's chat is, whichever machine the tool runs
 
 Agents run as the person's own user. One with a shell and full access that sets out to cheat can do what that user account can:
 
-- start a process that the daemon can't trace to it (`launchctl`, `cron`, `ssh localhost`, Docker), which then counts as the person: it can answer, or let in a phone of its own that answers;
+- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On Windows and Linux it can answer. On a Mac it can't, but **still open there** is that it lets in a phone or a machine of its own, which then answers;
 - click the card, with any program that may control the screen;
 - read this machine's mesh key and act as its daemon towards another;
-- change or replace the tool, the daemon or their files.
+- change or replace the tool, the daemon or their files. A daemon that was built on this Mac, not delivered with the app, has no signature to go by, and doesn't ask the app for proof.
 
 A role with `commands` closes the first and the last two, and keeps the agent from other programs. What closes them for every agent is a sandbox (ROLE-10). See [who is calling](../architecture/daemon-engine.md).

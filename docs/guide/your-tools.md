@@ -59,7 +59,7 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 
 An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it.
 
-Or in a terminal outside PurePoint:
+On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works:
 
 ```sh
 pu computer                  # what it is now

@@ -630,12 +630,28 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     }
 }
 
+/// Whether PurePoint's app has to prove that it asks for `request`, on a Mac.
+/// Letting a phone or a machine in isn't among them: a Mac without a screen
+/// joins over SSH. Nor is a "never", which only ever takes away, and which
+/// the app has no page to make.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn the_app_proves(request: &Request) -> bool {
+    match carried(request) {
+        Request::ComputerRuleAdd { rule } => rule.answer != pu_core::roles::Answer::Never,
+        Request::RoleApprove { .. }
+        | Request::ComputerTrustSet { .. }
+        | Request::RoleTrustSet { .. }
+        | Request::ComputerRuleRemove { .. } => true,
+        _ => answers_for_the_person(request),
+    }
+}
+
 /// Choosing what agents may do with the apps here, asked from where an agent
 /// could be asking.
 pub(crate) fn not_the_persons_choice() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it in the app's Settings › Computer use, or with `pu computer` in a terminal outside PurePoint",
+        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it in the app's Settings › Computer use or, but not on a Mac, with `pu computer` in a terminal outside PurePoint",
     )
 }
 
@@ -660,12 +676,12 @@ pub(crate) fn person_only() -> Response {
 pub(crate) fn not_the_person() -> Response {
     Response::error(
         ROLE_REFUSED,
-        "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it in the app, or in a terminal outside PurePoint",
+        "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it in the app or, but not on a Mac, in a terminal outside PurePoint",
     )
 }
 
 /// The request that is carried out in the end.
-fn carried(request: &Request) -> &Request {
+pub(crate) fn carried(request: &Request) -> &Request {
     match request {
         Request::NestedWorktree { request, .. }
         | Request::MeshPeerCall { request, .. }

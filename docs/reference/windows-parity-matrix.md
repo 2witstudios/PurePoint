@@ -19,6 +19,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 421 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
+| `Services/AppProof.swift` | 49 | — | — | excluded | Proves to a Mac's daemon that the app asks; Windows has no such message, and stays open (person-only-questions.md, section 6). |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `Views/Simulator/SimPaneView.swift` | 51 | `ui/src/views/panegrid/PaneCellView.tsx` | WIN-7.4 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |
@@ -145,6 +146,8 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
 | `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; the daemon stops before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
 | `Services/AppUpdateRegistration.swift` | 180 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: offers the app to its daemon as what installs updates |
+| `Services/DaemonIntroduction.swift` | 123 | — | — | excluded | XPC to thirdhand on a Mac. |
+| `Services/DaemonProcess.swift` | 129 | — | — | excluded | Audit tokens and a suspended start are macOS's; `src-tauri/src/daemon/lifecycle.rs` starts the daemon there. |
 | `Services/ReplyDeadline.swift` | 45 | — | — | excluded | Swift concurrency helper: a time limit on one reply, for Mac, iPad and iPhone |
 | `Services/RequestedUpdate.swift` | 356 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: installs the update another machine asked for and reports each phase |
 | `Services/UpdateUserDriver.swift` | 241 | `src-tauri/src/updater.rs` | WIN-10.3 | ported | MESH-ADMIN: Sparkle's steps, shown to the person or answered by a requested update; tauri-plugin-updater asks nothing by itself |
@@ -403,6 +406,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `AgentIndexTests.swift` | all | — | — | excluded | Tests `State/AgentIndex.swift`, which is excluded (SwiftUI Observation only) |
 | `AgentSignalBadgeTests.swift` | all | — | — | ios-only | Badge-count rules re-expressed as new vitest cases in WIN-7.7 (`ui/src/model/agentSignalPolicy.test.ts`, `ui/src/services/agentSignalNotifications.test.ts`) |
 | `AppLifecycleTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` (`AppActivityTests`), though WIN-6.0 lists it; nothing to port |
+| `AppProofTests.swift` | all | — | — | excluded | See `Services/AppProof.swift`. |
 | `AppPerfTests.swift` | all | — | — | excluded | Tests macOS-only perf instrumentation (`AppPerf`, PERF-MEASURE-2); Windows has its own perf marks. |
 | `ConversationBatchApplyTests.swift` | all | — | — | excluded | Tests batched `apply(events:)` with delta-run joining against sequential apply (chat-lag Fix 2). Not a parity gap: Windows already renders once per batch because it folds each `conversation_poll` reply in `ui/src/model/conversation.ts`; single-publish, delta-join and the item index are macOS subscription-path performance. |
 | `ConversationEventCoalescerTests.swift` | all | — | — | excluded | Tests `ConversationEventCoalescer` (excluded). Not a parity gap: Windows polls `conversation_poll`, whose replies are already batches, so it renders once per batch without a coalescer. |
@@ -445,6 +449,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `ToolsStateTests.swift` | all | `ui/src/views/library/Tools.test.tsx`, `crates/pu-transport/src/sign_in.rs` | WIN-8.7 | ported | — |
 | `DaemonClientParseTests.swift` | all | `ui/src/services/daemonConnection.test.ts` | WIN-6.0 | ported | The attach request case is asserted by `src-tauri/src/attach/session_tests.rs`; the three AppKit `ScrollableTerminal` cases are `it.todo` for the terminal view leaf |
 | `DaemonCompatibilityTests.swift` | all | `src-tauri/src/daemon/lifecycle.rs` | WIN-5.3 | ported | Tests use the shared protocol constant and compare the image of a renamed Windows executable. |
+| `DaemonProcessTests.swift` | all | — | — | excluded | See `Services/DaemonProcess.swift` and `Services/DaemonIntroduction.swift`. |
 | `DaemonTransportTests.swift` | all | `ui/src/services/daemonConnection.test.ts` | WIN-6.0 | ported | Platform-neutral cases only (`sendBlocking` as `send`); Unix-socket and macOS endpoint cases are the named-pipe tests in `src-tauri/src/daemon/client.rs`; stream cases in `src-tauri/src/subscriptions/tests.rs` and `src-tauri/src/attach/session_tests.rs`. Not yet ported: `AttachNotFoundPolicyTests` and the three `attachSession…NotFound`/suspension cases (PERF-NAV-ATTACH); the Windows session still reports AGENT_NOT_FOUND as gone at once |
 | `DaemonWorkspaceServiceTests.swift` | all | `ui/src/services/workspaceService.test.ts` | WIN-6.0 | ported | — |
 | `DateParsingTests.swift` | all | `src-tauri/src/conversations/util.rs` (#[cfg(test)]) | WIN-8.12 | ported | Shared RFC 3339 / ISO 8601 timestamp parsing (#58) |

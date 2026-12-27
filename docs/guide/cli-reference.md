@@ -500,13 +500,15 @@ pu role list                # built in, the project's and this machine's
 pu role show reviewer       # what it allows
 pu role approve fixer       # allow it as its file is now; shows what changed
 pu computer                 # what agents may do with the apps on this computer
-pu computer ask             # or: off, full; only outside PurePoint
+pu computer ask             # or: off, full; only outside PurePoint, and not on a Mac
 pu computer rule never delete       # a rule for every agent; also with --app or --site
 pu computer remove cr-7k2m9x1a      # take a rule back, also an Always or a Never
 pu spawn "review PR 42" --role reviewer
 ```
 
 Each change to a role's file has to be approved again. Only you can do that: `approve` is refused from an agent, another machine, and a terminal inside PurePoint.
+
+**On a Mac, use the app** to approve a role or change `pu computer`: a terminal is refused, because an agent can start a program that looks as if you had. Looking works everywhere, and so does `pu computer rule never …`, which only takes away.
 
 ## tool
 

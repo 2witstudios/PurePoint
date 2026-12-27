@@ -3010,6 +3010,24 @@ pub struct ErrorDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
+    /// On `APP_ONLY`: how the app proves that it asks, and not another
+    /// program. Left out when it can't any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub prove: Option<ProveApp>,
+}
+
+/// How PurePoint's app proves to the daemon of its Mac that a request is its
+/// own: it sends the Mach service `service` the SHA-256 of `service`, a line
+/// break, `once`, a line break and the request's line without its end, and
+/// then the request again. The daemon knows the app by the message's sender.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ProveApp {
+    /// This daemon's alone.
+    pub service: String,
+    /// Good for one request, for ten seconds.
+    pub once: String,
 }
 
 impl Response {

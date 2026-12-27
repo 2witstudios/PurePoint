@@ -664,3 +664,80 @@ async fn given_a_chat_should_say_its_level_and_the_app_it_uses_now() {
     drop(calling);
     nothing_in_use(engine, &mine).await;
 }
+
+/// On a Mac, whoever no agent can be seen behind has to prove that it is the
+/// app, for what only the person may do, and for nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    let proofs = crate::app_proof::AppProofs::here();
+    engine.want_proofs(Arc::clone(&proofs));
+
+    assert!(matches!(
+        daemon.ask(&Request::ComputerTrust).await,
+        Response::ComputerTrust { .. }
+    ));
+    let rule = |answer| {
+        let rule = json!({"answer": answer, "about": {"what": "pay"}});
+        Request::ComputerRuleAdd {
+            rule: serde_json::from_value(rule).unwrap(),
+        }
+    };
+    // It only takes away.
+    assert!(matches!(
+        daemon.ask(&rule("never")).await,
+        Response::ComputerTrust { .. }
+    ));
+    let role = json!({"type": "role_trust_set", "project_root": "/work", "name": "x", "digest": "y", "trust": "ask"});
+    for asked in [
+        set(Trust::Full),
+        rule("allow"),
+        rule("ask"),
+        Request::ComputerRuleRemove { id: "x".into() },
+        serde_json::from_value(role).unwrap(),
+        serde_json::from_value(
+            json!({"type": "role_approve", "project_root": "/work", "name": "x", "digest": "y"}),
+        )
+        .unwrap(),
+        answers("ag-1", "person:x", "once"),
+        Request::MeshPeerCall {
+            member: "mini".into(),
+            request: Box::new(set(Trust::Full)),
+        },
+    ] {
+        assert_eq!(code(&daemon.ask(&asked).await), "APP_ONLY", "{asked:?}");
+    }
+    assert_eq!(trust(engine).await, Trust::Off);
+
+    // The app asks, proves it, and asks again.
+    let mut app = daemon.dial().await;
+    let refused = app.ask(&set(Trust::Ask)).await;
+    let Response::Error {
+        detail: Some(detail),
+        message,
+        ..
+    } = refused
+    else {
+        panic!("{refused:?}")
+    };
+    assert!(message.contains("in the PurePoint app"), "{message}");
+    let line = serde_json::to_string(&set(Trust::Ask)).unwrap();
+    proofs.proven_by_the_app(&detail.prove.unwrap(), &line);
+    assert!(matches!(
+        app.ask(&set(Trust::Ask)).await,
+        Response::ComputerTrust { .. }
+    ));
+    assert_eq!(trust(engine).await, Trust::Ask);
+    // Not once more.
+    assert_eq!(code(&app.ask(&set(Trust::Ask)).await), "APP_ONLY");
+
+    // Letting a machine in still works in a terminal.
+    let join = json!({"type": "mesh_join", "code": "pu-x"});
+    let join = daemon.ask(&serde_json::from_value(join).unwrap()).await;
+    assert!(
+        !matches!(&join, Response::Error { code, .. } if code == "APP_ONLY"),
+        "{join:?}"
+    );
+}

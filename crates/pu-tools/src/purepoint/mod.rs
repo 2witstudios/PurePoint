@@ -714,7 +714,7 @@ fn next(code: &str) -> &'static str {
         ROLE_REFUSED => {
             "Your role keeps you from this, and no other way round it is meant to work. Ask the agent or person who gave you the task to do it."
         }
-        "PERSON_ONLY" => {
+        "PERSON_ONLY" | "APP_ONLY" => {
             "Leave it to the person: they see it in PurePoint. Don't look for another way."
         }
         "COMPUTER_OFF" => {

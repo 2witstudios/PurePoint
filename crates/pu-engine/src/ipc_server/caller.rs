@@ -79,6 +79,14 @@ impl Caller {
             engine.turned_away(Some(request), &refusal);
             return Said::Unreadable(Box::new(refusal), None);
         }
+        // What no agent can be seen behind may still be one's.
+        #[cfg(any(target_os = "macos", test))]
+        if self.principal == Principal::Local
+            && let Ok(request) = &request
+            && let Err(refusal) = engine.proven(line, request).await
+        {
+            return Said::Unreadable(refusal, None);
+        }
         match request {
             Ok(Request::Identify { .. }) if first => Said::Identified,
             Ok(request) => {

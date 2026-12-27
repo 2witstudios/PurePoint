@@ -495,6 +495,12 @@ impl Entry {
         }
     }
 
+    /// It comes to nothing that the audit keeps.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn not_written(mut self) {
+        self.written = true;
+    }
+
     pub(crate) fn answered_with(mut self, response: &Response) {
         let made = match response {
             Response::SpawnResult { agent_id, .. } => Some(agent_id.as_str()),

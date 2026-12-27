@@ -79,6 +79,12 @@ mdns-sd = { version = "0.23", default-features = false }
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["term", "signal", "process", "fs", "resource", "user", "net"] }
 
+# Whose program sends the app's proofs, by its code signature.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+security-framework-sys = "2.17"
+core-foundation = "0.10"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Wdk_System_Threading",

@@ -179,6 +179,9 @@ pub struct Engine {
     mesh_audit_writer: std::sync::OnceLock<crate::audit::AuditWriter>,
     /// What this machine's agents did.
     agents_audit: Arc<crate::audit::AgentsAudit>,
+    /// Set once the app has to prove what only the person may ask.
+    #[cfg(any(target_os = "macos", test))]
+    app_proofs: std::sync::OnceLock<Arc<crate::app_proof::AppProofs>>,
     /// What each agent may do.
     roles: crate::roles::Roles,
     /// Revoked mesh members' principal keys (C20).
@@ -655,6 +658,8 @@ impl Engine {
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
             agents_audit: Arc::default(),
+            #[cfg(any(target_os = "macos", test))]
+            app_proofs: std::sync::OnceLock::new(),
             roles: Default::default(),
             mesh_wake: Default::default(),
             restart: Default::default(),

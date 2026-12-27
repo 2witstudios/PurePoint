@@ -111,6 +111,36 @@ impl Engine {
         self.agents_audit.asked(None, asked).answered_with(refusal);
     }
 
+    /// From now on, what only the person may ask on this Mac has to come from
+    /// the app, which proves it. A daemon that wasn't delivered with one
+    /// can't tell, and changes nothing. Called once, at startup.
+    #[cfg(target_os = "macos")]
+    pub fn want_proof_of_the_app(&self) {
+        if let Some(proofs) = crate::app_proof::AppProofs::start() {
+            let _ = self.app_proofs.set(proofs);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn want_proofs(&self, proofs: Arc<crate::app_proof::AppProofs>) {
+        assert!(self.app_proofs.set(proofs).is_ok());
+    }
+
+    /// Whether `line`, which says `request` and seems to come from the
+    /// person, may be answered: the refusal, if the app has to prove it.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) async fn proven(&self, line: &str, request: &Request) -> Result<(), Box<Response>> {
+        match self.app_proofs.get() {
+            Some(proofs) if crate::roles::the_app_proves(request) => {
+                let refused = self
+                    .agents_audit
+                    .asked(None, Asked::new(request, None, None));
+                proofs.take(line, request, refused).await
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Put a tool's question to the person, in the chat of `agent_id`, which
     /// called it here. Withdrawn once nobody waits for the answer.
     pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask) {
