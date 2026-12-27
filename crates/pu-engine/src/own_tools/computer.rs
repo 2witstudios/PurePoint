@@ -111,26 +111,34 @@ pub(super) struct Sent {
 /// The `_meta` of one request, and what it says of the rules.
 pub(super) type Told = (Map<String, Value>, Sent);
 
+/// A count of a rule in [`USED`].
+fn count(times: &Value) -> Option<u32> {
+    let times = times.as_u64()?;
+    Some(u32::try_from(times).unwrap_or(u32::MAX))
+}
+
 impl Sent {
+    /// Note for the audit what `result` says the whole call went by. One that
+    /// only asks settles nothing by it, but may be the last that is heard.
+    pub fn noted(&self, result: &Value, used: &Used) {
+        let Some(said) = result["_meta"][USED].as_object() else {
+            return;
+        };
+        let said = said.iter().filter_map(|(id, times)| {
+            // It can only have gone by what it was sent.
+            let times = count(times).filter(|it| *it > 0 && self.ids.contains(id))?;
+            Some((id.clone(), times))
+        });
+        *lock(&used.0) = said.collect();
+    }
+
     /// The call ended with `result`.
     pub fn answered(mut self, result: &Value, used: &Used) {
         // One that says nothing couldn't tell what it used: all of it, then.
         let Some(said) = result["_meta"][USED].as_object() else {
             return;
         };
-        let count = |times: &Value| {
-            let times = times.as_u64()?;
-            Some(u32::try_from(times).unwrap_or(u32::MAX))
-        };
-        for (id, times) in said {
-            // It can only have gone by what it was sent.
-            let Some(times) = count(times).filter(|it| *it > 0 && self.ids.contains(id)) else {
-                continue;
-            };
-            let mut used = lock(&used.0);
-            let sum = used.entry(id.clone()).or_default();
-            *sum = sum.saturating_add(times);
-        }
+        self.noted(result, used);
         // One that is named with something else than a count was used.
         self.settle(|id| said.get(id).map_or(0, |times| count(times).unwrap_or(1)));
     }

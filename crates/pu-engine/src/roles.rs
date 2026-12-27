@@ -508,7 +508,7 @@ impl Engine {
             let write = tokio::task::spawn_blocking(move || {
                 // A link stays one. What it leads to by now is what they saw,
                 // or nothing is written.
-                let path = path.canonicalize()?;
+                let path = pu_core::canon::canonicalize(&path)?;
                 let same = roles::read(&path)? == before;
                 if same {
                     pu_core::private_fs::write_file(&path, text.as_bytes())?;

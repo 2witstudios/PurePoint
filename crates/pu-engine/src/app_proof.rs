@@ -176,7 +176,7 @@ impl AppProofs {
         self.looked_at(&proof_of(prove, line), Ok(()));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn not_the_apps(&self, prove: &ProveApp, line: &str, why: &str) {
         self.looked_at(&proof_of(prove, line), Err(why.into()));
     }

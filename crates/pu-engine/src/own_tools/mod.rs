@@ -1300,6 +1300,9 @@ impl OwnTools {
                     clean::result(result)
                 }
                 ServerResult::InputRequiredResult(asked) => {
+                    if let Some(sent) = &sent {
+                        sent.noted(&json!(asked), &calling.used);
+                    }
                     // Without questions, it only wants to be called again.
                     let asks = asked.input_requests.unwrap_or_default().into_iter();
                     let asks: Vec<_> = asks.map(|(name, asks)| (name, json!(asks))).collect();

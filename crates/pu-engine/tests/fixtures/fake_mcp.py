@@ -198,7 +198,7 @@ class Chat:
                 asks = {f"q{n}": {"method": "elicitation/create", "params": question(one)} for n, one in enumerate(step)}
                 if "beside" in arguments:
                     asks["z"] = {"method": "elicitation/create", "params": question("Beside?") | {"_meta": {}}}
-                return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)}
+                return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)} | used(arguments)
         log("got " + json.dumps(got))
         log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
         return text(json.dumps(got)) | used(arguments)
