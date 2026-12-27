@@ -196,6 +196,7 @@ final class AppState {
     var definitionsState = DefinitionsState()
     var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
+    let computerUseState = ComputerUseState()
     var triggerSettingsState = TriggerSettingsState()
     /// What the Agents & skills page shows: its selected item and unsaved edits.
     @ObservationIgnored private(set) lazy var libraryState = LibraryState(

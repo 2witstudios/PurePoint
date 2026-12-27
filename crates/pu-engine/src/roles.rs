@@ -544,7 +544,7 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
 pub(crate) fn not_the_persons_choice() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: use `pu computer` in a terminal outside PurePoint",
+        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it in the app's Settings › Computer use, or with `pu computer` in a terminal outside PurePoint",
     )
 }
 

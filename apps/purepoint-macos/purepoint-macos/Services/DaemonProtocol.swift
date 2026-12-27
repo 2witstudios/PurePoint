@@ -323,6 +323,11 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case triggerPresets(projectRoot: String, TriggerPresetsRequest)
     case commitChecks(projectRoot: String, CommitChecksRequest)
     case getConfig(projectRoot: String)
+    /// How much agents may do with the apps on the computer. It and the two changes, which only the
+    /// person can make and only there, answer `computerTrust`.
+    case computerTrust
+    case computerTrustSet(ComputerTrust)
+    case computerRuleRemove(id: String)
     case getGlobalAgentSettings
     /// `commands` and `launchArgs` map agent type to its machine-level command and launch args
     /// string; a blank string removes it. A type that is not built in adds that agent.
@@ -891,6 +896,14 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .getConfig(let projectRoot):
             try container.encode("get_config", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
+        case .computerTrust:
+            try container.encode("computer_trust", forKey: .key("type"))
+        case .computerTrustSet(let trust):
+            try container.encode("computer_trust_set", forKey: .key("type"))
+            try container.encode(trust, forKey: .key("trust"))
+        case .computerRuleRemove(let id):
+            try container.encode("computer_rule_remove", forKey: .key("type"))
+            try container.encode(id, forKey: .key("id"))
         case .getGlobalAgentSettings:
             try container.encode("get_global_agent_settings", forKey: .key("type"))
         case .updateGlobalAgentSettings(
@@ -1168,6 +1181,7 @@ nonisolated enum DaemonResponse: Decodable {
     case agentTriggers(AgentTriggers)
     case triggerPresets([TriggerPreset])
     case commitChecks(CommitChecks)
+    case computerTrust(ComputerUse)
     case configReport(defaultAgent: String, agents: [AgentConfigPayload], terminalAvailable: Bool = true)
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
@@ -1389,6 +1403,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .triggerPresets(try TriggerPresetsPayload(from: decoder).presets)
         case "commit_checks":
             self = .commitChecks(try CommitChecks(from: decoder))
+        case "computer_trust":
+            self = .computerTrust(try ComputerUse(from: decoder))
         case "config_report":
             let p = try ConfigReportPayload(from: decoder)
             self = .configReport(

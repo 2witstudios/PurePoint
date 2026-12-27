@@ -51,16 +51,23 @@ A tool's own tools are named `<name>__<tool>`, such as `linear__search_issues`. 
 
 ## Apps on your computer
 
-A tool such as thirdhand uses the apps on your computer. You choose how much agents may do with it, for each computer:
+A tool such as thirdhand uses the apps on your computer. You choose how much agents may do with it, for each computer, in **Settings › Computer use**:
+
+- **Off**: agents can't use the apps on that computer.
+- **Ask me first**: agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything.
+- **Full**: agents use your apps for anything, without asking you, except where your rules say otherwise.
+
+Or in a terminal outside PurePoint:
 
 ```sh
 pu computer                  # what it is now
-pu computer ask              # agents ask you before they send, delete, pay, publish or install
-pu computer full             # nothing asks
+pu computer ask              # agents ask you before they use an app or website for the first time,
+                             # and before they send, delete, pay, publish or install anything
+pu computer full             # nothing asks, except where your rules say otherwise
 pu computer off              # agents don't have the tool
 ```
 
-It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, on that computer and in a terminal outside PurePoint. A [role](roles.md#the-apps-on-your-computer) can allow less. An agent never gets more than the one that started it.
+It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, and only on that computer. A [role](roles.md#the-apps-on-your-computer) can allow less. An agent never gets more than the one that started it.
 
 At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. You get these two buttons in the app on the computer that has the apps, and on your phone.
 

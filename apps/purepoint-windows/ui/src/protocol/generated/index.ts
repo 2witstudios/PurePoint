@@ -221,6 +221,7 @@ export type * from './SessionStats';
 export type * from './SettingApplies';
 export type * from './SettingChoice';
 export type * from './SettingKind';
+export type * from './ShownComputerRule';
 export type * from './SignIn';
 export type * from './SignInState';
 export type * from './SignalActivity';

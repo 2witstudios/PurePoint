@@ -2578,7 +2578,7 @@ pub enum Response {
         trust: crate::roles::Trust,
         /// What the person said of single steps, apps and websites, oldest
         /// first.
-        rules: Vec<crate::roles::KeptRule>,
+        rules: Vec<crate::roles::ShownRule>,
     },
     OwnTools {
         /// Names these contents, for `after`.

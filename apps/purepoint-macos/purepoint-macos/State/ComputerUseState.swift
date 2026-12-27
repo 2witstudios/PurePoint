@@ -1,0 +1,81 @@
+import Foundation
+import Observation
+
+/// How much agents may do with the apps on one computer, and the person's rules there
+/// (Settings › Computer use). Only what that computer's daemon answered is ever shown as chosen.
+@MainActor
+@Observable
+final class ComputerUseState {
+    /// What went wrong last, and what to do again.
+    struct Failure: Equatable {
+        enum Step: Equatable { case load, choose(ComputerTrust), remove(id: String) }
+        let step: Step
+        let message: String
+        /// A change was refused or lost, so what is shown still counts.
+        var isChange: Bool { step != .load }
+    }
+
+    /// Nil until the daemon has answered.
+    private(set) var current: ComputerUse?
+    private(set) var failure: Failure?
+    /// A change is on its way: no other may start.
+    private(set) var isChanging = false
+
+    @ObservationIgnored private let send: (DaemonRequest) async throws -> DaemonResponse
+    /// Counts requests, so an answer that a newer one overtook doesn't show.
+    @ObservationIgnored private var asked = 0
+
+    init(send: @escaping (DaemonRequest) async throws -> DaemonResponse) { self.send = send }
+
+    #if os(macOS)
+    convenience init() {
+        let client = DaemonEndpoint.local.makeClient()
+        self.init {
+            try await DaemonLifecycle.ensureDaemon()
+            return try await client.send($0)
+        }
+    }
+    #endif
+
+    func load() async {
+        guard !isChanging else { return }
+        await run(.load)
+    }
+
+    func choose(_ trust: ComputerTrust) async { await change(.choose(trust)) }
+    func remove(ruleId: String) async { await change(.remove(id: ruleId)) }
+
+    /// What failed, once more.
+    func retry() async {
+        guard let step = failure?.step else { return }
+        if step == .load { await load() } else { await change(step) }
+    }
+
+    private func change(_ step: Failure.Step) async {
+        guard !isChanging else { return }
+        isChanging = true
+        await run(step)
+        isChanging = false
+    }
+
+    private func run(_ step: Failure.Step) async {
+        asked += 1
+        let mine = asked
+        let request: DaemonRequest =
+            switch step {
+            case .load: .computerTrust
+            case .choose(let trust): .computerTrustSet(trust)
+            case .remove(let id): .computerRuleRemove(id: id)
+            }
+        do {
+            let response = try await send(request)
+            guard case .computerTrust(let answer) = response else { throw AgentControlFailure(response) }
+            guard mine == asked else { return }
+            current = answer
+            failure = nil
+        } catch {
+            guard mine == asked, !(error is CancellationError) else { return }
+            failure = Failure(step: step, message: error.localizedDescription)
+        }
+    }
+}

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{DateTime, Utc};
 use pu_core::protocol::{AddedBy, OwnTool, PersonAnswer, PersonQuestion, Response, Runs};
-use pu_core::roles::{Access, Answer, KeptRule, Link, Rule, SaidOf, System, Trust, Who};
+use pu_core::roles::{Access, Answer, KeptRule, Link, Rule, SaidOf, ShownRule, System, Trust, Who};
 use serde_json::{Map, Value, json};
 
 use super::server::Server;
@@ -204,7 +204,7 @@ fn is_it(word: &str) -> bool {
 fn off() -> Refusal {
     Box::new(refused(
         OFF,
-        "Agents may not use apps on this computer. Only the person can change that, with `pu computer ask` in a terminal outside PurePoint, or in this agent's role. Don't look for another way: say what you would have done",
+        "Agents may not use apps on this computer. Only the person can change that, in the app's Settings › Computer use or with `pu computer ask` in a terminal outside PurePoint, or in this agent's role. Don't look for another way: say what you would have done",
     ))
 }
 
@@ -215,7 +215,7 @@ impl OwnTools {
         let read = self.store(|store| {
             let Computer { level, rules } = store.computer().clone();
             let rules = rules.into_iter().filter(|kept| !kept.rule.has_ended(now));
-            (level, rules.collect())
+            (level, rules.map(ShownRule::from).collect())
         });
         match read {
             Ok((trust, rules)) => Response::ComputerTrust { trust, rules },

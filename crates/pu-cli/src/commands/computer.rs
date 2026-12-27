@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use pu_core::protocol::{Request, Response};
-use pu_core::roles::{About, Answer, EVERY, KeptRule, Rule, Step, Trust};
+use pu_core::roles::{About, Answer, EVERY, Rule, ShownRule, Step, Trust};
 
 use crate::error::CliError;
 use crate::{client, daemon_ctrl, output};
@@ -15,10 +15,10 @@ use crate::{client, daemon_ctrl, output};
 pub enum Computer {
     /// They don't have the tools
     Off,
-    /// They ask you before a step that sends, deletes, pays, publishes or
-    /// installs
+    /// They ask you before they use an app or website for the first time, and
+    /// before they send, delete, pay, publish or install anything
     Ask,
-    /// Nothing asks you
+    /// Nothing asks you, except where your rules say otherwise
     Full,
     /// Make a rule for every agent: for a step, an app, a website, or a step
     /// there
@@ -129,10 +129,10 @@ pub fn print(response: &Response) {
             "agents don't have the tools that use the apps on this computer.\n`pu computer ask` switches them on"
         }
         Trust::Ask => {
-            "agents may use the apps on this computer, and ask you before a step that sends, deletes, pays, publishes or installs"
+            "agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything"
         }
         Trust::Full => {
-            "agents may do anything with the apps on this computer, and nothing asks you"
+            "agents use your apps for anything, without asking you, except where your rules say otherwise"
         }
     };
     println!("{trust}: {means}.\nA role can say less (`computer:`), never more.");
@@ -140,22 +140,21 @@ pub fn print(response: &Response) {
         return;
     }
     println!("\nRules:");
-    for kept in rules {
-        println!("{}", line(kept));
+    for rule in rules {
+        println!("{}", line(rule));
     }
     println!("`pu computer remove <ID>` takes one back.");
 }
 
 /// `cr-7k2m9x1a  never (every agent): use bank.example`. The words of an app or
 /// a page are the last in it, so none of them can pass for ours.
-fn line(kept: &KeptRule) -> String {
+fn line(ShownRule { kept, about, whose }: &ShownRule) -> String {
     let rule = &kept.rule;
-    let (says, whose) = match (&kept.said_of, rule.answer) {
-        (None, Answer::Allow) => ("allow", "every agent".to_owned()),
-        (None, Answer::Ask) => ("ask", "every agent".to_owned()),
-        (None, Answer::Never) => ("never", "every agent".to_owned()),
-        (Some(of), Answer::Never) => ("never", format!("{}, and each it starts", of.who)),
-        (Some(of), _) => ("always", of.says()),
+    let says = match rule.answer {
+        Answer::Allow if kept.said_of.is_some() => "always",
+        Answer::Allow => "allow",
+        Answer::Ask => "ask",
+        Answer::Never => "never",
     };
     let until = rule.until.map(|until| {
         let until = until.with_timezone(&chrono::Local);
@@ -166,11 +165,10 @@ fn line(kept: &KeptRule) -> String {
         times => format!(", {times} times more"),
     });
     format!(
-        "{}  {says} ({whose}{}{}): {}",
+        "{}  {says} ({whose}{}{}): {about}",
         kept.id,
         until.unwrap_or_default(),
         times.unwrap_or_default(),
-        rule.about.says(),
     )
 }
 
@@ -296,7 +294,7 @@ mod apps {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use pu_core::roles::{SaidOf, Who};
+    use pu_core::roles::{KeptRule, SaidOf, Who};
 
     use super::*;
 
@@ -352,7 +350,7 @@ mod tests {
                 rule: rule(words).unwrap(),
                 said_of: None,
             };
-            assert_eq!(line(&kept), format!("cr-1  {shown}"));
+            assert_eq!(line(&kept.into()), format!("cr-1  {shown}"));
         }
         for wrong in [
             "never",
@@ -388,11 +386,11 @@ mod tests {
             }),
         };
         assert_eq!(
-            line(&kept(Answer::Allow)),
+            line(&kept(Answer::Allow).into()),
             "cr-1  always (an agent in the role “reviewer” that you started yourself): publish on github.com"
         );
         assert_eq!(
-            line(&kept(Answer::Never)),
+            line(&kept(Answer::Never).into()),
             "cr-1  never (an agent in the role “reviewer”, and each it starts): publish on github.com"
         );
     }

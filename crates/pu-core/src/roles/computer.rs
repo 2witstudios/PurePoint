@@ -16,10 +16,10 @@ pub enum Trust {
     /// It doesn't have the tools.
     #[default]
     Off,
-    /// The person is asked before a step that sends, deletes, pays, publishes
-    /// or installs.
+    /// The person is asked before the first use of an app or a website, and
+    /// before a step that sends, deletes, pays, publishes or installs.
     Ask,
-    /// Nothing asks.
+    /// Nothing asks but the person's own rules.
     Full,
 }
 
@@ -875,6 +875,42 @@ pub struct KeptRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub said_of: Option<SaidOf>,
+}
+
+impl KeptRule {
+    /// For whom it counts, for people.
+    pub fn whose(&self) -> String {
+        match &self.said_of {
+            None => "every agent".into(),
+            Some(of) if self.rule.answer == Answer::Never => {
+                format!("{}, and each it starts", of.who)
+            }
+            Some(of) => of.says(),
+        }
+    }
+}
+
+/// A rule as this computer shows it to people: every app says the same words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ShownComputerRule"))]
+pub struct ShownRule {
+    pub kept: KeptRule,
+    /// What it is about: "send in “Mail” (com.apple.mail)". An app or a page
+    /// chose the names in it.
+    pub about: String,
+    /// For whom it counts: "every agent".
+    pub whose: String,
+}
+
+impl From<KeptRule> for ShownRule {
+    fn from(kept: KeptRule) -> Self {
+        Self {
+            about: kept.rule.about.says(),
+            whose: kept.whose(),
+            kept,
+        }
+    }
 }
 
 /// The agent that the person answered “Always” or “Never” to.

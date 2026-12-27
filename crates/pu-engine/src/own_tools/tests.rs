@@ -1491,7 +1491,7 @@ fn about(value: Value) -> pu_core::roles::About {
 
 fn rules_of(tools: &OwnTools) -> Vec<pu_core::roles::KeptRule> {
     match tools.computer() {
-        Response::ComputerTrust { rules, .. } => rules,
+        Response::ComputerTrust { rules, .. } => rules.into_iter().map(|it| it.kept).collect(),
         other => panic!("{other:?}"),
     }
 }

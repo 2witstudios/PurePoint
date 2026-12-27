@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+/// Settings › Computer use (HAND-5.7). The Windows app's counterpart is SettingsComputerUseView.test.tsx.
+@MainActor
+struct ComputerUseTests {
+    private static func reply(_ trust: String, rules: String = "") throws -> DaemonResponse {
+        let line = #"{"type":"computer_trust","trust":"\#(trust)","rules":[\#(rules)]}"#
+        return try JSONDecoder().decode(DaemonResponse.self, from: Data(line.utf8))
+    }
+
+    private static let always = #"""
+        {"kept":{"id":"cr-1","rule":{"answer":"allow","about":{"what":"send"},"until":"2026-12-31T18:00:00Z","times":1},
+         "said_of":{"who":{"role":"reviewer"}}},"about":"send in “Mail”","whose":"an agent in the role “reviewer”"}
+        """#
+    private static let never =
+        #"{"kept":{"id":"cr-2","rule":{"answer":"never","about":{"what":"delete"}}},"about":"delete anywhere","whose":"every agent"}"#
+
+    private func json(_ request: DaemonRequest) throws -> [String: String] {
+        try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(request))
+    }
+
+    @Test func theRequestsSayWhatTheDaemonReads() throws {
+        #expect(try json(.computerTrust) == ["type": "computer_trust"])
+        #expect(try json(.computerTrustSet(.ask)) == ["type": "computer_trust_set", "trust": "ask"])
+        #expect(try json(.computerRuleRemove(id: "cr-1")) == ["type": "computer_rule_remove", "id": "cr-1"])
+    }
+
+    @Test func aRuleReadsAsTheDaemonSendsIt() throws {
+        guard case .computerTrust(let use) = try Self.reply("full", rules: "\(Self.always),\(Self.never)") else {
+            Issue.record("Expected the computer's trust")
+            return
+        }
+        #expect(use.trust == .full)
+        #expect(use.rules.map(\.says) == ["Always", "Never"])
+        #expect(use.rules.map(\.title) == ["Send in “Mail”", "Delete anywhere"])
+        #expect(use.rules[0].until == Date(timeIntervalSince1970: 1_798_740_000))
+        #expect(use.rules[0].counts.hasSuffix(" · once more"))
+        #expect(use.rules[1].counts == "Every agent")
+    }
+
+    @Test func aFailedChangeKeepsTheLevelThatCountsAndCanBeTriedAgain() async throws {
+        var sent: [DaemonRequest] = []
+        var fails = false
+        let state = ComputerUseState { request in
+            sent.append(request)
+            if fails { return .error(code: "PERSON_ONLY", message: "Only you can.", detail: nil) }
+            if case .computerTrustSet(let trust) = request { return try Self.reply(trust.rawValue) }
+            return try Self.reply("ask", rules: Self.never)
+        }
+        #expect(state.current == nil)
+        await state.load()
+        #expect(state.current?.trust == .ask)
+
+        fails = true
+        await state.choose(.off)
+        #expect(state.current?.trust == .ask)
+        #expect(state.failure == .init(step: .choose(.off), message: "Only you can."))
+        #expect(!state.isChanging)
+
+        fails = false
+        await state.retry()
+        #expect(state.current?.trust == .off)
+        #expect(state.failure == nil)
+        #expect(sent.count == 3)
+    }
+
+    @Test func aReadThatAChangeOvertookDoesNotShow() async throws {
+        var release: CheckedContinuation<Void, Never>?
+        let state = ComputerUseState { request in
+            if case .computerTrustSet(let trust) = request { return try Self.reply(trust.rawValue) }
+            await withCheckedContinuation { release = $0 }
+            return try Self.reply("full")
+        }
+        let load = Task { await state.load() }
+        while release == nil { await Task.yield() }
+        await state.choose(.off)
+        release?.resume()
+        await load.value
+        #expect(state.current?.trust == .off)
+    }
+}

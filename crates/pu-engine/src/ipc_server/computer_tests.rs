@@ -109,7 +109,9 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         Response::ComputerTrust { .. }
     ));
     let kept = async || match engine.handle_request(Request::ComputerTrust).await {
-        Response::ComputerTrust { rules, .. } => rules,
+        Response::ComputerTrust { rules, .. } => {
+            rules.into_iter().map(|it| it.kept).collect::<Vec<_>>()
+        }
         other => panic!("{other:?}"),
     };
     let before = kept().await;
@@ -335,7 +337,9 @@ async fn given_a_never_taken_back_should_not_come_back_without_the_person() {
     let mine = chat(engine, daemon.dir.path(), "").await;
     let credential = run_with(engine, RUN, &mine, "permissions: [read]");
     let rules = async || match engine.handle_request(Request::ComputerTrust).await {
-        Response::ComputerTrust { rules, .. } => rules,
+        Response::ComputerTrust { rules, .. } => {
+            rules.into_iter().map(|it| it.kept).collect::<Vec<_>>()
+        }
         other => panic!("{other:?}"),
     };
     let Request::OwnToolCall { mut call } = asks() else {
@@ -399,7 +403,7 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     let Request::OwnToolCall { mut call } = asks() else {
         unreachable!()
     };
-    let arguments = json!({"used": {&rules[0].id: 1}});
+    let arguments = json!({"used": {&rules[0].kept.id: 1}});
     call.arguments = arguments.as_object().unwrap().clone();
     let mut calling = daemon.dial().await;
     calling.say(&with_credential(credential)).await;
@@ -407,7 +411,7 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     question(engine, &mine).await;
     drop(calling);
     until(engine, &mine, |it| says(it, "withdrawn")).await;
-    let expected = format!("{}:1", rules[0].id);
+    let expected = format!("{}:1", rules[0].kept.id);
     let entry = written_down(engine, &mine, |_| true).await;
     assert_eq!(entry.fields["used"], expected, "{entry:?}");
 }
@@ -509,7 +513,7 @@ async fn given_a_terminal_should_hold_it_to_the_rules_and_take_nothing_for_a_yes
                 rule: serde_json::from_value(allow).unwrap(),
             },
             Request::ComputerRuleRemove {
-                id: rules[0].id.clone(),
+                id: rules[0].kept.id.clone(),
             },
         ] {
             let refused = daemon.ask(&request).await;

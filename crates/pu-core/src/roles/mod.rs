@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::paths;
 use crate::protocol::Permission;
 pub use computer::{
-    About, Answer, App, Computer, EVERY, Every, Ids, KeptRule, Link, RoleRule, Rule, SaidOf, Step,
-    System, Trust, Who, hidden, shows, visible,
+    About, Answer, App, Computer, EVERY, Every, Ids, KeptRule, Link, RoleRule, Rule, SaidOf,
+    ShownRule, Step, System, Trust, Who, hidden, shows, visible,
 };
 
 /// Everything, and what an agent has when nothing else is said.

@@ -29,7 +29,6 @@ import type { FoundTool } from './FoundTool';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
-import type { KeptComputerRule } from './KeptComputerRule';
 import type { MachineStats } from './MachineStats';
 import type { MeshAdmin } from './MeshAdmin';
 import type { MeshAdminError } from './MeshAdminError';
@@ -60,6 +59,7 @@ import type { ReviewSources } from './ReviewSources';
 import type { RoleInfo } from './RoleInfo';
 import type { RootKey } from './RootKey';
 import type { RuntimeRequest } from './RuntimeRequest';
+import type { ShownComputerRule } from './ShownComputerRule';
 import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SimApp } from './SimApp';
 import type { SimClosedReason } from './SimClosedReason';
@@ -533,7 +533,7 @@ export type Response =
        * What the person said of single steps, apps and websites, oldest
        * first.
        */
-      rules: Array<KeptComputerRule>;
+      rules: Array<ShownComputerRule>;
     }
   | {
       type: 'own_tools';

@@ -190,7 +190,7 @@ What agents may do with [the apps on this computer](computer-trust.md): the leve
 | `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
 | `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `NOT_FOUND` if there is none |
 
-Each of `rules` has `id`, `rule` (`answer`, `about`, `until`, `times`) and, for an "Always" or a "Never", `said_of`: the role it was said for (`who`) and those above it (`above`).
+Each of `rules` has the rule as it is `kept`, and in words for people: what it is `about` ("delete anywhere") and `whose` it is ("every agent"). `kept` has `id`, `rule` (`answer`, `about`, `until`, `times`) and, for an "Always" or a "Never", `said_of`: the role it was said for (`who`) and those above it (`above`).
 
 All are local. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
 

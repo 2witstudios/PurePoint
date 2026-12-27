@@ -204,3 +204,93 @@ nonisolated enum Roles {
         return String(plain)
     }
 }
+
+// MARK: - The apps on a computer
+
+/// How much agents may do with the apps on a computer (`pu_core::roles::Trust`). The names and the
+/// sentences are the same wherever the app shows a level; model/computerUse.ts has the Windows app's.
+nonisolated enum ComputerTrust: String, Codable, CaseIterable, Sendable {
+    case off, ask, full
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .ask: "Ask me first"
+        case .full: "Full"
+        }
+    }
+
+    /// What it means, to be read before it is chosen. `computer`: "this Mac", or a machine's name.
+    func sentence(on computer: String) -> String {
+        switch self {
+        case .off: "Agents can’t use the apps on \(computer)."
+        case .ask:
+            "Agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything."
+        case .full: "Agents use your apps for anything, without asking you, except where your rules say otherwise."
+        }
+    }
+}
+
+/// The level of a computer and the person's rules there, oldest first: the daemon's `computer_trust`.
+nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
+    /// One rule, in the daemon's words: an app or a page chose the names in `about`.
+    struct Rule: Decodable, Equatable, Identifiable, Sendable {
+        enum Answer: String, Decodable, Sendable { case allow, ask, never }
+
+        let id: String
+        let answer: Answer
+        /// The person answered it on a question, for the agent that asked.
+        let isAnswer: Bool
+        let about: String
+        let whose: String
+        var until: Date?
+        /// How often it still counts.
+        var times: Int?
+
+        private enum CodingKeys: String, CodingKey { case kept, about, whose }
+        private enum KeptKeys: String, CodingKey {
+            case id, rule
+            case saidOf = "said_of"
+        }
+        private enum RuleKeys: String, CodingKey { case answer, until, times }
+
+        init(from decoder: Decoder) throws {
+            let shown = try decoder.container(keyedBy: CodingKeys.self)
+            let kept = try shown.nestedContainer(keyedBy: KeptKeys.self, forKey: .kept)
+            let rule = try kept.nestedContainer(keyedBy: RuleKeys.self, forKey: .rule)
+            id = try kept.decode(String.self, forKey: .id)
+            isAnswer = kept.contains(.saidOf)
+            answer = try rule.decode(Answer.self, forKey: .answer)
+            until = try rule.decodeIfPresent(String.self, forKey: .until).flatMap {
+                (try? Date($0, strategy: .iso8601))
+                    ?? (try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+            }
+            times = try rule.decodeIfPresent(Int.self, forKey: .times)
+            about = try shown.decode(String.self, forKey: .about)
+            whose = try shown.decode(String.self, forKey: .whose)
+        }
+
+        var says: String {
+            switch answer {
+            case .allow: isAnswer ? "Always" : "Allow"
+            case .ask: "Ask first"
+            case .never: "Never"
+            }
+        }
+
+        /// "Every agent · until 31 Dec 2026 at 18:00 · once more".
+        var counts: String {
+            var parts = [Self.capitalized(whose)]
+            if let until { parts.append("until \(until.formatted(date: .abbreviated, time: .shortened))") }
+            if let times { parts.append(times == 1 ? "once more" : "\(times) times more") }
+            return parts.joined(separator: " · ")
+        }
+
+        var title: String { Self.capitalized(about) }
+
+        private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+    }
+
+    let trust: ComputerTrust
+    let rules: [Rule]
+}
