@@ -633,13 +633,14 @@ async fn given_a_program_should_run_it_where_the_agent_works() {
 const STAYS: &str = "(trap '' TERM; while :; do sleep 0.1; done) & echo $! > PID";
 
 impl World {
-    /// A program that starts something that stays, and then does `next`.
-    fn leaves(&self, next: &str) -> std::path::PathBuf {
+    /// A program that does `first`, starts something that stays, and then does
+    /// `next`.
+    fn leaves(&self, first: &str, next: &str) -> std::path::PathBuf {
         let pid = self.dir.path().join("pid");
         let script = STAYS.replace("PID", &pid.display().to_string());
         let runs = Runs::Program {
             command: "/bin/sh".into(),
-            args: ["-c".to_owned(), format!("{script}; {next}")].into(),
+            args: ["-c".to_owned(), format!("{first}; {script}; {next}")].into(),
             env: Default::default(),
         };
         let tool = OwnTool::new("fake", runs);
@@ -657,7 +658,7 @@ async fn pid_in(file: &Path) -> i64 {
 #[tokio::test]
 async fn given_a_program_that_leaves_something_running_should_keep_its_answer_and_end_that() {
     let world = World::new();
-    let pid = world.leaves("echo done");
+    let pid = world.leaves("true", "echo done");
     let answer = world.call("run", json!({})).await;
     assert_eq!(said(&answer), "done\n");
     assert_eq!(answer["isError"], false);
@@ -668,7 +669,7 @@ async fn given_a_program_that_leaves_something_running_should_keep_its_answer_an
 #[tokio::test]
 async fn given_a_daemon_that_ends_should_end_programs_and_start_nothing() {
     let world = World::new();
-    let pid = world.leaves("echo begun; wait");
+    let pid = world.leaves("echo begun", "wait");
     let tools = world.tools.clone();
     let running = tokio::spawn(async move {
         let caller = agent("ag-1");

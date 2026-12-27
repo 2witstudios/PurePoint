@@ -743,6 +743,10 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
     // Not once more.
     assert_eq!(code(&app.ask(&set(Trust::Ask)).await), "APP_ONLY");
 
+    // One that an agent could be behind learns that its answers don't count.
+    let agents = engine.handle_request_as(&Principal::Terminal, Request::AppProof);
+    assert_eq!(code(&agents.await), "PERSON_ONLY");
+
     // The app learns that it can, or why not.
     let me = serde_json::to_string(&Request::AppProof).unwrap();
     for whose in [Ok(()), Err("it was changed on disk")] {

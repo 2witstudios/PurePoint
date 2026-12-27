@@ -660,10 +660,12 @@ pub fn find(project_root: Option<&Path>, name: &str) -> Result<Option<Found>, St
     Ok(None)
 }
 
-fn read(path: &Path) -> std::io::Result<String> {
+/// What the role's file `path` says. A pipe is refused: nobody may ever write
+/// to it.
+pub fn read(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut content = String::new();
-    let file = std::fs::File::open(path)?;
+    let file = crate::private_fs::open_regular(path)?;
     if file.metadata()?.len() > LONGEST {
         return Err(std::io::Error::other("it is larger than 64 KB"));
     }

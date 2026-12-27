@@ -40,8 +40,7 @@ pub(crate) struct Roles {
     state: OnceLock<EngineState>,
     /// `None`: what is stored for it can't be read.
     limited: Mutex<HashMap<String, Option<Arc<Access>>>>,
-    /// Held while the person's choice for a role is written into its file, and
-    /// while an agent that starts reads what its role allows.
+    /// Held while the person's choice for a role is written into its file.
     choosing: tokio::sync::Mutex<()>,
 }
 
@@ -55,11 +54,6 @@ fn unsaved(error: &StateError) -> Response {
 impl Roles {
     fn limited(&self) -> MutexGuard<'_, HashMap<String, Option<Arc<Access>>>> {
         self.limited.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Until it is dropped, the person's choice for a role isn't half made.
-    pub(crate) async fn none_is_chosen(&self) -> impl Drop {
-        self.choosing.lock().await
     }
 
     /// Read what earlier daemons kept in `state`, and keep it there from now
@@ -498,15 +492,16 @@ impl Engine {
             project: Some(place(project_root, &role)).filter(|root| !root.is_empty()),
             machine: None,
         };
-        // First: whatever fails after it, no agent that runs has more than was
-        // chosen, and none starts with what the file said.
+        // First the approval goes, then the lower level counts, then the file
+        // is written: whatever fails, no agent that runs has more than was
+        // chosen, and none that has heard of it starts with what the file said.
         let level = trust.unwrap_or(Trust::Full);
         let mut then = "";
         if level < had {
+            self.roles().withdraw(project_root, &role).await?;
             let lowered = self.own_tools().lower_role(who, level);
             lowered.map_err(|refused| *refused)?;
-            self.roles().withdraw(project_root, &role).await?;
-            then = ". Agents that run are held to what you chose, and none can start in this role until you approve it again";
+            then = ". Agents that run are held to what you chose, and none can start in this role: its file still has the level from before, so change that before you approve it again";
         }
         if content != role.content {
             let (before, text) = (role.content.clone(), content.clone());
@@ -514,7 +509,7 @@ impl Engine {
                 // A link stays one. What it leads to by now is what they saw,
                 // or nothing is written.
                 let path = path.canonicalize()?;
-                let same = std::fs::read(&path)? == before.as_bytes();
+                let same = roles::read(&path)? == before;
                 if same {
                     pu_core::private_fs::write_file(&path, text.as_bytes())?;
                 }
@@ -688,6 +683,14 @@ pub(crate) fn the_app_proves(request: &Request) -> bool {
         | Request::MeshRecover { .. } => true,
         _ => answers_for_the_person(request),
     }
+}
+
+/// Whether its answers count, asked by an app that they don't count from.
+pub(crate) fn not_the_persons_app() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "it was started by an agent or in one of PurePoint's own terminals, so an agent could be behind it",
+    )
 }
 
 /// Choosing what agents may do with the apps here, asked from where an agent

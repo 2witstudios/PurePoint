@@ -655,15 +655,6 @@ async fn given_a_level_the_person_chose_should_write_and_approve_only_that() {
         assert_eq!(Some(allows(&*start().await)), trust);
     }
     choose(&person, &info().await.digest, None).await;
-
-    // While a choice is written, no agent starts on the way.
-    let chosen = engine.roles().none_is_chosen().await;
-    let digest = info().await.digest;
-    let choice = choose(&person, &digest, Some(Trust::Ask));
-    let waits = tokio::time::timeout(std::time::Duration::from_millis(100), choice).await;
-    assert!(waits.is_err());
-    drop(chosen);
-
     let role = info().await.role.unwrap().computer.unwrap();
     assert_eq!((role.level, role.rules.len()), (None, 1));
     let built_in = engine
@@ -707,30 +698,22 @@ async fn given_a_lower_level_that_cant_be_written_should_start_nobody_with_the_o
     assert_eq!(code(&start().await.unwrap_err()), ROLE_NOT_APPROVED);
 }
 
-/// Between the counter and the file, an agent that starts would keep the
-/// level that the person just took.
+/// A pipe that nobody writes to holds up nobody.
+#[cfg(unix)]
 #[tokio::test]
-async fn given_a_choice_half_written_should_start_no_agent_until_it_is() {
-    let (engine, _agent, folder) = crate::test_helpers::init_and_spawn().await;
-    let engine = &engine;
-    let start = async || {
-        let start = json!({
-            "type": "spawn", "project_root": folder.path().join("project"),
-            "prompt": "", "agent": "terminal", "root": true,
-            "command": crate::test_helpers::ECHO_COMMAND,
-        });
-        let start = serde_json::from_value(start).unwrap();
-        engine.handle_request(start).await
-    };
-    let chosen = engine.roles().none_is_chosen().await;
-    let one = start();
-    tokio::pin!(one);
-    let waits = tokio::time::timeout(std::time::Duration::from_secs(2), &mut one).await;
-    assert!(waits.is_err(), "{waits:?}");
-    drop(chosen);
-    let started = one.await;
-    assert!(
-        matches!(started, Response::SpawnResult { .. }),
-        "{started:?}"
-    );
+async fn given_a_pipe_for_a_role_should_refuse_it_at_once() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(".pu/roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pipe = dir.join("builder.yaml");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let root = project.path().to_str().unwrap();
+    let found = find(root, "builder");
+    let found = tokio::time::timeout(std::time::Duration::from_secs(5), found).await;
+    // Whoever waits for the pipe goes on, so that a failure ends too.
+    if found.is_err() {
+        let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+    }
+    assert_eq!(code(&found.expect("it waits").unwrap_err()), ROLE_INVALID);
 }

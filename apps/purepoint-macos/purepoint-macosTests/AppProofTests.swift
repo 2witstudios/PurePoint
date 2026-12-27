@@ -34,6 +34,8 @@ struct AppProofTests {
         detail.unproven = "it was changed on disk"
         #expect(refused(detail) == "it was changed on disk")
         #expect(AppProof.failure(in: .ok) == nil)
+        // Started by an agent, no answer of it counts.
+        #expect(AppProof.failure(in: .error(code: "PERSON_ONLY", message: "by an agent")) == "by an agent")
         // A daemon from before it doesn't know the question.
         #expect(AppProof.failure(in: .error(code: "PARSE_ERROR", message: "unknown variant")) == nil)
 
