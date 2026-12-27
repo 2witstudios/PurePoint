@@ -585,35 +585,52 @@ mod tests {
         assert!(!context.write().await.unwrap().contains("agent_read"));
     }
 
-    /// A rename reads whether the agent has the tools, then the agent starts
-    /// with them and writes its note, then the rename writes what it read.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn given_a_new_name_while_the_agent_starts_should_keep_its_tools_in_the_note() {
+    /// The note for a new name can be written after the one of a process that
+    /// starts meanwhile, and then says what the last process had.
+    #[tokio::test]
+    async fn given_tools_while_the_note_for_a_new_name_is_written_should_say_so() {
         let engine = Engine::new();
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().to_str().unwrap();
         std::fs::create_dir_all(pu_core::paths::pu_dir(temp.path())).unwrap();
-        for n in 0..50 {
-            let (id, run) = (format!("ag-{n}"), format!("r-{n}"));
-            let subject = crate::callers::Subject {
-                agent_id: id.clone(),
-                project_root: project.into(),
-                terminal: false,
-                started_by: Vec::new(),
-                access: Arc::default(),
-            };
-            engine.callers.accepted(&run, subject);
-            let context = |name| engine.workspace_context(project, &id, name, None, project);
-            let (starting, renaming) = (context("Ada"), context("Host"));
-            let path = starting.path();
-            let rename = tokio::spawn(async move { renaming.refresh().await });
-            starting.set_tools(true);
-            engine.callers.given_tools(&run);
-            starting.write().await.unwrap();
-            rename.await.unwrap().unwrap();
-            let note = std::fs::read_to_string(path).unwrap();
-            assert!(note.contains("`agent_*`"), "{n}: {note}");
-        }
+        let subject = crate::callers::Subject {
+            agent_id: "ag-1".into(),
+            project_root: project.into(),
+            terminal: false,
+            started_by: Vec::new(),
+            access: Arc::default(),
+        };
+        engine.callers.accepted("r-1", subject);
+        let renamed = engine.workspace_context(project, "ag-1", "Host", None, project);
+        let path = renamed.path();
+        // It goes on only when polled here, so stops after its first note.
+        let refresh = loop {
+            let mut refresh = Box::pin(renamed.refresh());
+            let mut over = false;
+            while !over && !path.exists() {
+                over = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(refresh.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                tokio::task::yield_now().await;
+            }
+            if !over {
+                break refresh;
+            }
+            std::fs::remove_file(&path).unwrap();
+        };
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("`agent_*`")
+        );
+        engine.callers.given_tools("r-1");
+        refresh.await.unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("`agent_*`")
+        );
     }
 
     #[tokio::test]
