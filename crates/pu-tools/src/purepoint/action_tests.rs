@@ -1550,7 +1550,10 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
             {"member_id": "d-phone", "kind": "device", "fingerprint": "d-ph",
              "name": "phone", "at": 0, "expires_at": 60, "via": "m-here"},
             {"member_id": "m-abcdefgh", "kind": "computer", "fingerprint": "m-abcdef",
-             "name": "box", "at": 0, "expires_at": 60, "via": "m-here"}]})),
+             "name": "box", "at": 0, "expires_at": 60, "via": "m-here"},
+            {"member_id": "m-former", "kind": "computer", "fingerprint": "m-former",
+             "name": "old", "at": 0, "expires_at": 60, "via": "m-here",
+             "returning": "admin", "needs_update": true}]})),
         Request::PushDevices => Some(json!({"type": "push_devices", "devices": []})),
         Request::MeshJoin { .. } => Some(json!({"type": "mesh_join_result", "joining": {
             "member_id": "m-here", "fingerprint": "m-heregh", "via": "studio",
@@ -1592,6 +1595,17 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
     let problem = machine["problem"].as_str().unwrap();
     assert!(problem.contains("try again"), "{machine:#}");
 
+    // One that was an admin is one again, so that has to be meant.
+    let mesh = fake.call("mesh_show", json!({})).await;
+    let old = &mesh["waiting_to_join"][2];
+    assert!(old["was"].as_str().unwrap().contains("admin"), "{mesh:#}");
+    assert_eq!(old["out_of_date"], true, "{mesh:#}");
+    let mut old = json!({"action": "approve", "member": "m-former"});
+    let code = fake.refused("mesh_change", old.clone()).await;
+    assert_eq!(code, "INVALID_ARGUMENT");
+    old["admin"] = json!(true);
+    change(old).await;
+
     let add = json!({"action": "add_admin", "member": "box", "anyway": true});
     let admin = change(add).await;
     assert_eq!(admin["member"]["admin"], true, "{admin:#}");
@@ -1614,7 +1628,8 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
         approved,
         [
             ("d-phone", Some("view"), Some("here"), false),
-            ("m-abcdefgh", None, None, true)
+            ("m-abcdefgh", None, None, true),
+            ("m-former", None, None, false)
         ]
     );
     let adds = |one: &Request| matches!(one, Request::MeshAddAdmin { member, anyway: true } if member == "box");
@@ -1637,6 +1652,24 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
         one,
         Request::MeshApprove { .. } | Request::MeshRefuse { .. } | Request::MeshJoin { .. }
     )));
+}
+
+/// The person turned the setting off between the two steps.
+#[tokio::test]
+async fn given_a_machine_that_got_in_but_may_be_no_admin_should_leave_that_to_the_person() {
+    let fake = fake(|request| match request {
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": []})),
+        Request::MeshApprove { .. } => Some(json!({"type": "mesh_policy_result", "version": 2,
+            "envelope": {"format": 1, "alg": "", "policy": {}, "signer": "m-here", "sig": "",
+                "admins": {"set": {}, "sig": ""}},
+            "admin_error": {"code": "PERSON_ONLY", "message": "not yours"}})),
+        _ => None,
+    });
+    let both = json!({"action": "approve", "member": "m-box", "admin": true});
+    let done = fake.call("mesh_change", both).await;
+    assert_eq!(done["state"], "done", "{done:#}");
+    let next = done["next"].as_str().unwrap();
+    assert!(next.contains("tell the person"), "{done:#}");
 }
 
 /// It hears what the person can do, so that it doesn't try again.

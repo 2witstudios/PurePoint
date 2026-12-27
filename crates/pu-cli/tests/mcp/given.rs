@@ -493,21 +493,30 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
         let set = ask(&project, json!({"type": "never_ask_set", "on": on})).await;
         assert_ne!(set["type"], "error", "{set:#}");
     };
-    let refused = async || {
+    let refused_to = async |who: &Mcp| {
         for (tool, arguments) in [("mesh_change", &let_in), ("role_approve", &approve)] {
-            let error = own.refused(tool, arguments.clone()).await;
+            let error = who.refused(tool, arguments.clone()).await;
             let next = error["next"].as_str().unwrap();
             assert!(next.contains("tell the person"), "{error:#}");
         }
         let mesh = own.call("mesh_show", json!({})).await;
         assert_eq!(mesh["members"].as_array().unwrap().len(), 1, "{mesh:#}");
     };
-    refused().await;
+    refused_to(&own).await;
     never_ask(true).await;
     never_ask(false).await;
-    refused().await;
+    refused_to(&own).await;
 
     never_ask(true).await;
+    // One that the person started outside PurePoint, and one with a role.
+    refused_to(&person).await;
+    let hello = json!({"name": "looker", "prompt": "say hello", "role": "full"});
+    let started = person.call("agent_spawn", hello).await;
+    let looker = id(&started);
+    wait(&person, looker).await;
+    let looker = start(&project, &told(&project.root, looker)).await;
+    refused_to(&looker).await;
+
     let done = own.call("mesh_change", let_in.clone()).await;
     let member = &done["member"];
     assert_eq!([&member["name"], &member["is"]], ["phone", "device"]);

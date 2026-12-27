@@ -5,8 +5,10 @@
 /// a role's file must not look like another one to who approves it.
 pub fn plain(text: &str) -> String {
     let acts = |c: &char| {
-        (c.is_control() && *c != '\t')
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        *c != '\t'
+            && (pu_core::roles::hidden(*c)
+                // They shape the character before, and are unseen themselves.
+                || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}'))
     };
     let mut plain = String::with_capacity(text.len());
     for c in text.chars() {
@@ -93,6 +95,11 @@ mod tests {
         assert_eq!(
             plain("a\tb é\u{1b}[2K\r\u{202e}"),
             "a\tb é\\u{1b}[2K\\u{d}\\u{202e}"
+        );
+        // A model reads these though nobody sees them.
+        assert_eq!(
+            plain("\u{e0041}\u{ad}\u{200d}\u{fe01}"),
+            "\\u{e0041}\\u{ad}\\u{200d}\\u{fe01}"
         );
     }
 }

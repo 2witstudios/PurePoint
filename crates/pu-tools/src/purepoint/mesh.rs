@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use pu_core::mesh::policy::Grant;
 use pu_core::mesh::root::MemberKind;
-use pu_core::protocol::{LetIn, LetInAs, Request, Response};
+use pu_core::protocol::{LetIn, LetInAs, PendingMember, PendingReturn, Request, Response};
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -118,8 +118,17 @@ pub async fn show(session: Session, _: Show) -> Outcome {
         && !pending.is_empty()
     {
         let row = |one: &pu_core::protocol::PendingMember| {
-            json!({"name": one.name, "is": one.kind, "code": one.fingerprint,
-                "id": one.member_id, "until": iso(one.expires_at)})
+            let mut row = json!({"name": one.name, "is": one.kind, "code": one.fingerprint,
+                "id": one.member_id, "until": iso(one.expires_at)});
+            row["was"] = match one.returning {
+                Some(PendingReturn::Admin) => json!("an admin here, and will be one again"),
+                Some(PendingReturn::Member) => json!("a member here"),
+                None => Value::Null,
+            };
+            if one.needs_update == Some(true) {
+                row["out_of_date"] = json!(true);
+            }
+            row
         };
         value["waiting_to_join"] = pending.iter().map(row).collect();
     }
@@ -294,9 +303,16 @@ impl Change {
 /// `error` with what to do about it here.
 fn failed(error: Error) -> Failure {
     let mut failure = Failure::from(error);
-    let next = match failure.code.as_str() {
+    if let Some(next) = what_next(&failure.code) {
+        failure.next = next.into();
+    }
+    failure
+}
+
+fn what_next(code: &str) -> Option<&'static str> {
+    Some(match code {
         PERSON_ONLY => {
-            "Don't try again or look for another way: tell the person. They can do it in PurePoint under Settings › Machines & devices. An agent may only if it has no role, while the person has “Never ask me” on, and that is theirs to choose."
+            "Don't try again or look for another way: tell the person. They can do it in PurePoint under Settings › Machines & devices. An agent may only if PurePoint started it without a role, while the person has “Never ask me” on, and that is theirs to choose."
         }
         "OP_CONFLICT" => {
             "Something else changed meanwhile. mesh_show says how it is now: call again if it is still to be done."
@@ -311,18 +327,22 @@ fn failed(error: Error) -> Failure {
         "TIMEOUT" | "CONNECTION_LOST" | "DELIVERY_UNKNOWN" | "ANSWER_LOST" => {
             "It may have been done: look with mesh_show before you call again."
         }
-        _ => return failure,
-    };
-    failure.next = next.into();
-    failure
+        _ => return None,
+    })
 }
 
-/// The ID of the join that `named` means.
-async fn waits(daemon: &Daemon, named: Option<String>) -> Result<String, Failure> {
+/// The ID of the join that `named` means, and the join if it is there.
+async fn waits(
+    daemon: &Daemon,
+    named: Option<String>,
+) -> Result<(String, Option<PendingMember>), Failure> {
     let named = need(named, "member")?;
     match daemon.ask(&Request::MeshPending).await.map_err(failed)? {
-        Response::MeshPendingResult { pending } => {
-            waiting(&pending, named).map_err(|why| wrong(why, "mesh_show has the IDs."))
+        Response::MeshPendingResult { mut pending } => {
+            let id =
+                waiting(&pending, named).map_err(|why| wrong(why, "mesh_show has the IDs."))?;
+            pending.retain(|one| one.member_id == id);
+            Ok((id, pending.pop()))
         }
         other => Err(unexpected("who waits", &other).into()),
     }
@@ -331,7 +351,7 @@ async fn waits(daemon: &Daemon, named: Option<String>) -> Result<String, Failure
 /// What is true of the member that `named` means, now that it was let in or
 /// made an admin. That it was stands, whether or not this can be read.
 async fn now_in(daemon: &Daemon, named: &str) -> Value {
-    let mut row = json!({"id": named});
+    let mut row = json!({"named": named});
     if let Ok(Response::MeshResult {
         policy: Some(policy),
         let_in,
@@ -358,7 +378,7 @@ async fn let_in(daemon: &Daemon, member: &str, request: Request) -> Outcome {
     let mut value = json!({"state": "done", "member": now_in(daemon, member).await});
     if let Some(error) = admin_error {
         value["problem"] = json!(format!("It is in, but no admin: {}", error.message));
-        value["next"] = json!("`add_admin` tries that again.");
+        value["next"] = json!(what_next(&error.code).unwrap_or("`add_admin` tries that again."));
     }
     Ok(value)
 }
@@ -415,13 +435,21 @@ pub async fn change(session: Session, args: Change) -> Outcome {
             if args.level.is_some() && args.operations.is_some() {
                 return Err(wrong("`level` or `operations`, not both", "Leave one out."));
             }
-            let member = waits(&daemon, member).await?;
+            let (member, waiting) = waits(&daemon, member).await?;
+            let was_admin = waiting.is_some_and(|one| one.returning == Some(PendingReturn::Admin));
+            if was_admin && !args.admin {
+                return Err(wrong(
+                    "it was an admin of this mesh, and letting it in makes it one again",
+                    "If that is wanted, call again with `admin`. Otherwise `refuse` it.",
+                ));
+            }
             let approve = Request::MeshApprove {
                 member: member.clone(),
                 preset: args.level.map(|level| level.preset().to_owned()),
                 ops: args.operations,
                 to: args.to,
-                admin: args.admin,
+                // One that comes back as one is made it by that alone.
+                admin: args.admin && !was_admin,
                 anyway: args.anyway,
             };
             return let_in(&daemon, &member, approve).await;
@@ -435,7 +463,7 @@ pub async fn change(session: Session, args: Change) -> Outcome {
             return let_in(&daemon, &member, add).await;
         }
         Action::Refuse => vec![Request::MeshRefuse {
-            member: waits(&daemon, member).await?,
+            member: waits(&daemon, member).await?.0,
         }],
         Action::Rename => vec![Request::MeshRename {
             member: need(member, "member")?,

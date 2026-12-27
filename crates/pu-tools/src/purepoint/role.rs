@@ -2,6 +2,7 @@
 //! unless they chose never to be asked: the daemon decides.
 
 use pu_core::protocol::{Request, Response, RoleInfo};
+use pu_core::roles::RolePlace;
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,6 +40,7 @@ pub async fn approve(session: Session, args: Approve) -> Outcome {
     if args.confirm.as_deref() != Some(&*role.digest) {
         let mut value = json!({
             "role": role.name,
+            "from": from(&role),
             "state": if args.confirm.is_some() { "changed_since" } else { "not_approved_yet" },
             "file": shown(&role.content),
             "confirm": role.digest,
@@ -85,8 +87,18 @@ fn shown(content: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// Where it is, which says for what an approval counts.
+fn from(role: &RoleInfo) -> Value {
+    let counts_in = match role.place {
+        RolePlace::BuiltIn => return json!("built in"),
+        RolePlace::Machine => "every project on this machine",
+        RolePlace::Project => "this project",
+    };
+    json!({"file": role.path, "counts_in": counts_in})
+}
+
 fn approved(role: &RoleInfo) -> Value {
-    let mut value = json!({"role": role.name, "state": "approved"});
+    let mut value = json!({"role": role.name, "from": from(role), "state": "approved"});
     by_an_agent(&mut value, role);
     value
 }
@@ -110,7 +122,10 @@ fn failed(error: Error) -> Failure {
     let mut failure = Failure::from(error);
     let next = match failure.code.as_str() {
         PERSON_ONLY | ROLE_REFUSED => {
-            "Don't try again or look for another way: tell the person the role's name. They can approve it in PurePoint, where they choose the role for a new agent. An agent may only if it has no role, while the person has “Never ask me” on, and that is theirs to choose."
+            "Don't try again or look for another way: tell the person the role's name. They can approve it in PurePoint, where they choose the role for a new agent. An agent may only if PurePoint started it without a role, while the person has “Never ask me” on, and that is theirs to choose."
+        }
+        "TIMEOUT" | "CONNECTION_LOST" | "DELIVERY_UNKNOWN" => {
+            "It may have been done. Call again without `confirm`: that says whether it is approved."
         }
         "ROLE_CHANGED" => "Call again without `confirm` to see it as it is now.",
         _ => return failure,

@@ -125,7 +125,7 @@ A few things differ from the commands of the same name:
 - **What takes longer than 45 seconds goes on without the call**: a simulator that boots, an app that installs, a swarm. The answer says how to check on it.
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
 
-**Who gets in is yours to say.** Joining a mesh, letting in a machine, a phone or an admin, and approving a role are refused to an agent, and it is told to leave them to you. While [Never ask me](your-tools.md#never-be-asked) is on, an agent without a role may do them. Its answer then says who was let in, and `mesh_show` which agent did it, as Settings › Machines & devices does. Approving a role takes two calls: the first shows the file and what changed since you approved it.
+**Who gets in is yours to say.** Joining a mesh, letting in a machine, a phone or an admin, and approving a role are refused to an agent, and it is told to leave them to you. While [Never ask me](your-tools.md#never-be-asked) is on, an agent that PurePoint started without a role may do them. The answer then says who was let in, and `mesh_show` which agent did it, as Settings › Machines & devices does. The tools never do them for an agent that you started yourself outside PurePoint, with `pu mcp` added to it: PurePoint can't tell what it may do. Approving a role takes two calls: the first shows the file and what changed since you approved it.
 
 Some things have no tool. Making a mesh and getting it back show or take the recovery key, so they are yours to do, in the app or with `pu mesh`, and so is choosing how much agents may do. The Git hooks' own commands, stopping the daemon and following an agent's terminal live stay in `pu` too.
 

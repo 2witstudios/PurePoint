@@ -146,6 +146,7 @@ The person: in the PurePoint app here, on their phone, or on another of their ma
 
 - an agent, through `agent_respond`, `pu approve` or the socket, for itself or another agent, here or on another machine;
 - anything the daemon started, also a terminal of the person's, because agents can type there;
+- PurePoint's tools (`pu mcp`) in a harness that the person started themselves, outside PurePoint: a model calls them, not the person. Everything else they ask for counts as the person's;
 - another machine, unless its daemon says that its person is asking. That daemon is taken at its word, so a machine with the grant `conversation_respond` can answer these questions too: give it only to machines you trust that far.
 
 Each refusal is a line in `pu audit`. `pu approve`, `pu deny` and `pu answer` don't answer these questions for anybody.
@@ -167,7 +168,7 @@ Turning it on also answers a marked question that is open. Any other that is ope
 
 ### What an agent may do then
 
-While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). The tools for it are `mesh_change` and `role_approve`. It has to have no role, and neither may any agent above it. An agent on another machine can't, nor can anything typed into a PurePoint terminal.
+While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). The tools for it are `mesh_change` and `role_approve`. It has to have no role, and neither may any agent above it. An agent on another machine can't, nor can anything typed into a PurePoint terminal, nor `pu mcp` in a harness that PurePoint didn't start.
 
 These stay with the person, always:
 
