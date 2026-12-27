@@ -1986,7 +1986,10 @@ impl Engine {
                 secret,
                 from,
             } => match principal.is_the_person() {
-                true => self.own_tools().fetch(&name, &runs, &secret, from),
+                true => {
+                    let answer = self.own_tools().fetch(&name, &runs, &secret, from);
+                    self.say_changeable(answer)
+                }
                 false => crate::roles::not_theirs_to_fetch(),
             },
             Request::NeverAskSet { on } => match principal.is_the_person() {

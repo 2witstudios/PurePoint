@@ -34,6 +34,11 @@ export type OwnToolInfo = {
    */
   fetched?: { [key in string]: FetchedFrom };
   /**
+   * Agents can change what it runs, so they can get at its secrets: it is a
+   * shell, or in a folder that they work in.
+   */
+  changeable?: boolean;
+  /**
    * What it had when it was last asked; `None` before that.
    */
   offers?: Array<Offered>;

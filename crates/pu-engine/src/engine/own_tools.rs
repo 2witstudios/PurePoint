@@ -35,7 +35,7 @@ impl Engine {
         request: Request,
     ) -> Response {
         let tools = self.own_tools();
-        match request {
+        let answer = match request {
             Request::OwnToolList { after: None } => tools.list(),
             Request::OwnToolList { after: Some(after) } => tools.list_after(&after).await,
             Request::OwnToolSave {
@@ -44,7 +44,8 @@ impl Engine {
                 change,
             } => {
                 let by = added_by(principal).await;
-                tools.save(tool, secrets, change.as_deref(), by)
+                let person = principal.is_the_person();
+                tools.save(tool, secrets, change.as_deref(), by, person)
             }
             Request::OwnToolSwitch { name, on } => tools.switch(&name, on),
             Request::OwnToolRemove { name } => tools.remove(&name),
@@ -67,7 +68,34 @@ impl Engine {
                 tools.catalog(principal, after.as_deref(), &has).await
             }
             _ => Response::error("INVALID_REQUEST", "not about the person's tools"),
+        };
+        self.say_changeable(answer)
+    }
+
+    /// Say in `answer` of which tools agents can change what they run.
+    pub(super) fn say_changeable(&self, answer: Response) -> Response {
+        let mut theirs = self.project_folders();
+        theirs.extend(pu_core::worktree_layout::worktrees_root());
+        self.own_tools().say_changeable(answer, &theirs)
+    }
+
+    /// Whether PurePoint's app has to prove that it asks for `request`, on a
+    /// Mac.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn the_app_proves(&self, request: &Request) -> bool {
+        let Request::OwnToolSave {
+            tool,
+            secrets,
+            change: Some(change),
+        } = crate::roles::carried(request)
+        else {
+            return crate::roles::the_app_proves(request);
+        };
+        if matches!(request, Request::OwnToolSave { .. }) {
+            return self.own_tools().takes_along(tool, secrets, change);
         }
+        // What another machine keeps can't be seen from here.
+        tool.uses().iter().any(|name| !secrets.contains_key(name))
     }
 
     fn project_folders(&self) -> Vec<PathBuf> {

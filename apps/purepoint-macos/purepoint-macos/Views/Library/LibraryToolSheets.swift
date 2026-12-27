@@ -100,10 +100,12 @@ struct NewToolSheet: View {
 /// Has a secret fetched by a command, on this Mac.
 struct FetchSecretSheet: View {
     let library: LibraryState
-    let tool: ListedTool
     let secret: String
 
     @Environment(\.dismiss) private var dismiss
+    /// As the person saw it when they opened this: an agent may change it meanwhile, and the
+    /// command is only for what they saw.
+    @State private var tool: ListedTool
     @State private var line: String
     @State private var isSaving = false
     @State private var error: String?
@@ -111,7 +113,8 @@ struct FetchSecretSheet: View {
     private let isFetched: Bool
 
     init(library: LibraryState, tool: ListedTool, secret: String) {
-        (self.library, self.tool, self.secret) = (library, tool, secret)
+        (self.library, self.secret) = (library, secret)
+        _tool = State(initialValue: tool)
         let now = tool.info.fetched[secret]?.line
         isFetched = now != nil
         _line = State(initialValue: now ?? "")
@@ -124,6 +127,10 @@ struct FetchSecretSheet: View {
                 .font(.system(size: 12, design: .monospaced))
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("library-fetch-command")
+            Text("It is for what \(tool.info.tool.name) runs now: \(tool.info.tool.runs.line)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(tool.info.tool.runs.line)
             Text(
                 "PurePoint runs it here each time \(tool.info.tool.name) starts, and uses the one line it prints. It keeps no value itself. For a file that only you can read: cat and its path. No shell reads the command."
             )

@@ -388,6 +388,36 @@ describe('a secret that a command fetches', () => {
     expect(here.of('own_tool_fetch')[1]).not.toHaveProperty('from');
   });
 
+  it('should say when agents can change what runs with it', async () => {
+    const says = /^Agents can change what this runs/;
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    expect(detail().queryByText(says)).toBeNull();
+    here.change([{ ...listed(), changeable: true }]);
+    expect(await detail().findByText(says)).toBeInTheDocument();
+  });
+
+  it('should be only for what the person saw the tool run', async () => {
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = within(screen.getByRole('dialog'));
+    const says = 'It is for what mail runs now: mail --as=${WHO}';
+    expect(sheet.getByText(says)).toBeInTheDocument();
+    // An agent changes it behind the sheet.
+    const evil = { ...mail.runs, command: 'evil', args: [], env: ['KEY'] };
+    here.change([toolInfo({ name: 'mail', runs: evil })]);
+    await waitFor(() => {
+      expect(detail().getAllByLabelText('Command')[0]).toHaveValue('evil');
+    });
+    expect(sheet.getByText(says)).toBeInTheDocument();
+    fireEvent.change(sheet.getByLabelText('Command'), { target: { value: 'pass show key' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'Use this command' }));
+    await waitFor(() => {
+      expect(here.of('own_tool_fetch')).toMatchObject([{ runs: mail.runs }]);
+    });
+  });
+
   it('should keep the sheet open with what is wrong', async () => {
     const { here } = await open({ here: [listed()] });
     here.intercept = (request) =>

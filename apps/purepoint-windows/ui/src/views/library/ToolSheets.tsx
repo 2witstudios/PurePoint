@@ -8,6 +8,7 @@ import {
   isSamePlace,
   newTool,
   placeFor,
+  runsLine,
   suggestedName,
   TOOL_KINDS,
   type ListedTool,
@@ -123,7 +124,7 @@ export function NewToolSheet({
 /** Has a secret fetched by a command, on this PC. */
 export function FetchSecretSheet({
   library,
-  tool,
+  tool: opened,
   secret,
   onDismiss,
 }: {
@@ -132,11 +133,14 @@ export function FetchSecretSheet({
   secret: string;
   onDismiss: () => void;
 }) {
+  // As the person saw it when they opened this: an agent may change it meanwhile, and the command is
+  // only for what they saw.
+  const [tool] = useState(opened);
   const now = fetchCommand(tool.info, secret);
   const [line, setLine] = useState(now ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const { name } = tool.info.tool;
+  const { name, runs } = tool.info.tool;
   const save = (command: string | null) => {
     setSaving(true);
     setError(null);
@@ -162,6 +166,7 @@ export function FetchSecretSheet({
         value={line}
         onChange={setLine}
       />
+      <p>{`It is for what ${name} runs now: ${runsLine(runs)}`}</p>
       <p>
         {`PurePoint runs it here each time ${name} starts, and uses the one line it prints. It keeps no value itself. No shell reads the command.`}
       </p>

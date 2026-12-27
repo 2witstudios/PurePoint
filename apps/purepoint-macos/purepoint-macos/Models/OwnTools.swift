@@ -181,12 +181,15 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
     var missing: [String] = []
     /// Those that are fetched each time it starts.
     var fetched: [String: FetchedFrom] = [:]
+    /// Agents can change what it runs, so they can get at its secrets.
+    var isChangeable = false
     /// What it had when it was last asked; nil before that.
     var offers: [Offered]?
     var signIn: SignIn?
 
     private enum CodingKeys: String, CodingKey {
         case tool, state, problem, missing, fetched, offers
+        case isChangeable = "changeable"
         case addedBy = "added_by"
         case addedAt = "added_at"
         case signIn = "sign_in"
@@ -205,6 +208,7 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
         problem = try container.decodeIfPresent(String.self, forKey: .problem)
         missing = try container.decodeIfPresent([String].self, forKey: .missing) ?? []
         fetched = try container.decodeIfPresent([String: FetchedFrom].self, forKey: .fetched) ?? [:]
+        isChangeable = try container.decodeIfPresent(Bool.self, forKey: .isChangeable) ?? false
         offers = try container.decodeIfPresent([Offered].self, forKey: .offers)
         signIn = try container.decodeIfPresent(SignIn.self, forKey: .signIn)
     }
@@ -345,6 +349,16 @@ nonisolated extension ListedTool {
         case .needsSignIn: return "Sign in to see its tools."
         case .starting: return "Starting it to see its tools…"
         case .ready, .running, .failed: return info.offers == nil ? "Its tools aren’t known yet." : "It has no tools."
+        }
+    }
+}
+
+nonisolated extension OwnTool.Runs {
+    /// What it runs, in one line.
+    var line: String {
+        switch self {
+        case .web(let url, _): url
+        case .server(let command, let args, _, _), .program(let command, let args, _): OwnTool.line([command] + args)
         }
     }
 }

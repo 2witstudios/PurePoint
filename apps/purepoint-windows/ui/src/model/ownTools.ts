@@ -268,6 +268,10 @@ export function fetchCommand({ fetched }: OwnToolInfo, name: string): string | n
   return from === undefined ? null : commandLine(from.run);
 }
 
+/** What `runs` runs, in one line. */
+export const runsLine = (runs: Runs): string =>
+  runs.kind === 'web' ? runs.url : commandLine([runs.command, ...runs.args]);
+
 /**
  * Whether `name` can be fetched by a command: a secret that is saved with the tool, which runs what
  * `draft` says, on this computer. Not one in an address: a sign-in is good for one address.

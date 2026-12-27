@@ -255,6 +255,8 @@ struct ToolsStateTests {
         let (library, _, following) = try await openLinear()
         defer { following.cancel() }
         let tool = try #require(library.tools.tools.first)
+        #expect(tool.info.tool.runs.line == "mail")
+        #expect(OwnTool.Runs.server(command: "npx", args: ["a b"], env: [], folder: nil).line == #"npx "a b""#)
         try await library.tools.fetch("KEY", with: #"pass show "my mail""#, for: tool)
         try await library.tools.fetch("KEY", with: nil, for: tool)
         let sent = here.requests("own_tool_fetch")

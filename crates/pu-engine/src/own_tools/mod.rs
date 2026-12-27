@@ -9,6 +9,7 @@
 
 #[cfg(target_os = "macos")]
 mod app_store;
+mod changeable;
 mod clean;
 mod computer;
 mod fetch;
@@ -367,10 +368,25 @@ impl OwnTools {
             },
             missing,
             fetched: kept.fetched.clone(),
+            changeable: false,
             offers,
             sign_in,
             computer,
         }
+    }
+
+    /// Say in `answer` of which tools agents can change what they run: `theirs`
+    /// are the folders that they work in.
+    pub(crate) fn say_changeable(&self, mut answer: Response, theirs: &[PathBuf]) -> Response {
+        let tools = match &mut answer {
+            Response::OwnTool { tool } => std::slice::from_mut(&mut **tool),
+            Response::OwnTools { tools, .. } => &mut tools[..],
+            _ => return answer,
+        };
+        for info in tools {
+            info.changeable = changeable::is_changeable(&info.tool.runs, &self.home, theirs);
+        }
+        answer
     }
 
     fn answer(&self, name: &str) -> Response {
@@ -382,13 +398,24 @@ impl OwnTools {
         }
     }
 
-    /// Keep `tool`, for the person or the agent `by`.
+    /// The secret that `tool`, in place of `change`, would run something else
+    /// with than its value or its command was given for.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn takes_along(&self, tool: &OwnTool, given: &Secrets, change: &str) -> bool {
+        let takes = |store: &mut Store| store.takes_along(tool, given, change).is_some();
+        // Unread, there may be one.
+        self.store(takes).unwrap_or(true)
+    }
+
+    /// Keep `tool`, added `by` an agent or the person. Only for the person
+    /// themselves (`person`) may what runs with a kept secret change.
     pub fn save(
         &self,
         tool: OwnTool,
         secrets: Secrets,
         change: Option<&str>,
         by: Option<AddedBy>,
+        person: bool,
     ) -> Response {
         if let Err(why) = tool.check() {
             return refused(INVALID, why);
@@ -401,6 +428,7 @@ impl OwnTools {
             );
         }
         let name = tool.name.clone();
+        let agents = by.is_some();
         let saved = self.store(|store| {
             let before = match change {
                 None => None,
@@ -416,25 +444,22 @@ impl OwnTools {
                     format!("there is a tool called `{name}` already"),
                 )));
             }
-            // An agent could send a secret anywhere by any change of what runs
-            // with it: a folder, a variable or a part of the address will do.
-            // (A sign-in is only ever good for its own address.)
-            if by.is_some()
-                && let Some(before) = &before
-                && (before.tool.runs != tool.runs || !secrets.is_empty())
+            if !person
+                && let Some(change) = change
+                && let Some(secret) = store.takes_along(&tool, &secrets, change)
             {
-                let had = store.secrets(&before.tool.name);
-                let has = |name: &String| had.contains_key(name) || before.fetched.contains_key(name);
-                let kept = uses.iter().find(|name| has(name) && !secrets.contains_key(*name));
-                if let Some(secret) = kept {
-                    return Err(Box::new(refused(
-                        "SECRET_KEPT",
-                        format!(
-                            "`{secret}` was given for what `{}` runs now, just as it is. Only the person can change that and keep it: ask them to, or give every value again",
-                            before.tool.name
-                        ),
-                    )));
-                }
+                let way = match agents {
+                    true => "ask them to, or give every value again",
+                    false => {
+                        "in PurePoint's own terminals an agent could type this too. They do it in the app under Agents & skills › Tools or, but not on a Mac, in a terminal outside PurePoint. Or give every value again"
+                    }
+                };
+                return Err(Box::new(refused(
+                    "SECRET_KEPT",
+                    format!(
+                        "`{secret}` was given for what `{change}` runs now, just as it is. Only the person can change that and keep it: {way}"
+                    ),
+                )));
             }
             let kept = match before {
                 Some(before) => Kept { tool, ..before },
@@ -452,19 +477,24 @@ impl OwnTools {
     }
 
     pub fn switch(&self, name: &str, on: bool) -> Response {
-        let kept = match self.get(name) {
-            Ok(kept) => kept,
-            Err(refusal) => return *refusal,
-        };
-        let mut now = kept.clone();
-        now.tool.off = !on;
-        if now != kept {
-            let saved = self.store(|store| store.save(now, Secrets::new(), Some(name)));
-            match saved {
-                Err(refusal) => return *refusal,
-                Ok(Err(error)) => return failed(error),
-                Ok(Ok(())) => {}
+        let changed = self.store(|store| {
+            let Some(mut kept) = store.get(name).cloned() else {
+                return Err(Box::new(no_such(name)));
+            };
+            if kept.tool.off != on {
+                return Ok(false);
             }
+            kept.tool.off = !on;
+            let saved = store.save(kept, Secrets::new(), Some(name));
+            saved
+                .map(|()| true)
+                .map_err(|error| Box::new(failed(error)))
+        });
+        let changed = match changed {
+            Err(refusal) | Ok(Err(refusal)) => return *refusal,
+            Ok(Ok(changed)) => changed,
+        };
+        if changed {
             self.end(name);
             self.tell();
             if on {
@@ -557,7 +587,7 @@ impl OwnTools {
             // It may hold values for what it doesn't use, such as a default.
             let uses = tool.uses();
             let secrets = secrets.into_iter().filter(|(name, _)| uses.contains(name));
-            let saved = self.save(tool, secrets.collect(), None, by.clone());
+            let saved = self.save(tool, secrets.collect(), None, by.clone(), true);
             if let Response::Error { .. } = saved {
                 return saved;
             }
@@ -581,7 +611,6 @@ impl OwnTools {
     /// End every server of `name`, and forget what went wrong.
     fn end(&self, name: &str) {
         let of = key(name);
-        lock(&self.trouble).remove(&of);
         let mut ended = Vec::new();
         lock(&self.copies).retain(|(entry, _), copy| {
             let other = *entry != of;
@@ -590,6 +619,8 @@ impl OwnTools {
             }
             other
         });
+        // After its copies: none of them says what is wrong any more.
+        lock(&self.trouble).remove(&of);
         for copy in ended {
             // One that still starts ends when nobody holds it.
             if let Ok(server) = copy.server.try_lock()
@@ -704,10 +735,15 @@ impl OwnTools {
         }
         *lock(&copy.now) = Now::Starts;
         let started = self.start(tool, copy.of.as_ref()).await;
+        // Removed, changed or tried again meanwhile, this is about nothing.
+        // Held until that is written down.
+        let copies = lock(&self.copies);
+        let still = copies.values().any(|it| std::ptr::eq(&**it, copy));
         let before = match &started {
             Ok(server) => {
                 *held = Some(Arc::clone(server));
-                lock(&self.trouble).remove(&of).map(|it| it.failure)
+                let trouble = still.then(|| lock(&self.trouble).remove(&of)).flatten();
+                trouble.map(|it| it.failure)
             }
             Err(failure) => {
                 tracing::warn!(
@@ -719,16 +755,13 @@ impl OwnTools {
                     failure: failure.clone(),
                     at: Instant::now(),
                 };
-                // Removed or changed meanwhile, this is about nothing.
-                let still = self
-                    .get(&tool.name)
-                    .is_ok_and(|kept| kept.tool.runs == tool.runs);
                 still
                     .then(|| lock(&self.trouble).insert(of, trouble))
                     .flatten()
                     .map(|it| it.failure)
             }
         };
+        drop(copies);
         *lock(&copy.now) = match &started {
             Ok(server) => Now::Runs(Arc::downgrade(server)),
             Err(_) => Now::Nothing,
@@ -1064,7 +1097,13 @@ impl OwnTools {
         };
         // It works for whoever calls it, and may do no more than they may.
         let register = |pid| self.register(pid, Some(caller));
-        Ok(program::run(run, limit(tool), &self.tasks, register).await)
+        let mut result = program::run(run, limit(tool), &self.tasks, register).await;
+        for said in result["content"].as_array_mut().into_iter().flatten() {
+            if let Some(Value::String(text)) = said.get_mut("text") {
+                *text = store::without(&secrets, text);
+            }
+        }
+        Ok(result)
     }
 
     async fn ask(

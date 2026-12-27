@@ -173,6 +173,11 @@ pub struct OwnToolInfo {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub fetched: BTreeMap<String, FetchedFrom>,
+    /// Agents can change what it runs, so they can get at its secrets: it is a
+    /// shell, or in a folder that they work in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub changeable: bool,
     /// What it had when it was last asked; `None` before that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

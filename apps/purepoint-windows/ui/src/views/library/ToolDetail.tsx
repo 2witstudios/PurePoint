@@ -394,6 +394,9 @@ function SecretFields({
       {(draft.named.length > 0 || parts.length > 0) && (
         <p>{`Values stay on ${place.name} and are never shown again.`}</p>
       )}
+      {(draft.named.length > 0 || parts.length > 0) && info.changeable === true && (
+        <p>Agents can change what this runs, so they can get at this key.</p>
+      )}
       {draft.named.map((row) => (
         <div key={row.key} className="library-secret">
           <input

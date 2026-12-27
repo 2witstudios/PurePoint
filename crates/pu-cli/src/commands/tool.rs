@@ -50,6 +50,10 @@ pub enum Action {
         setup: Options,
     },
     /// Change one: what you don't give stays as it is
+    ///
+    /// A saved secret was given for what the tool runs. In PurePoint's own
+    /// terminals, and in any terminal on a Mac, changing that takes every value
+    /// again: name each with `--env` or `--header`. The app keeps them.
     Change {
         name: String,
         /// A new name
@@ -65,7 +69,8 @@ pub enum Action {
     /// From a file only you can read:     pu tool fetch mail API_KEY -- cat ~/.mail-key
     ///
     /// It has to print the value as one line, within 30 seconds, and not ask
-    /// anything in the terminal. Only on the machine that runs the tool, and on
+    /// anything in the terminal. No shell reads it, but `~/` at the start of an
+    /// argument is your home folder. Only on the machine that runs the tool, and on
     /// a Mac only in the app. It keeps the value out of PurePoint's files. An
     /// agent that may run commands there can run this one too.
     #[command(verbatim_doc_comment)]
@@ -265,7 +270,12 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
                 from: (!stop).then_some(FetchedFrom::Command { run: command }),
             };
             let info = own::info(machine.daemon.ask(&request).await?)?;
-            println!("Changed {}.", at(&machine, &info));
+            // An agent may have changed it since the person looked.
+            println!(
+                "Changed {}, which runs: {}",
+                at(&machine, &info),
+                runs(&info.tool.runs)
+            );
             settled(&machine, info).await
         }
         Action::On { name } => {
@@ -380,22 +390,37 @@ fn line(machine: &Machine, info: &OwnToolInfo) -> String {
     line.trim_end().to_owned()
 }
 
+/// What is run or called, in one line.
+fn runs(runs: &Runs) -> String {
+    match runs {
+        Runs::Server { command, args, .. } | Runs::Program { command, args, .. } => {
+            plain(&shell_words::join(std::iter::once(command).chain(args)))
+        }
+        Runs::Web { url, .. } => plain(url),
+    }
+}
+
+/// What the person should know before they keep a key with it.
+fn changeable(info: &OwnToolInfo) -> Option<&'static str> {
+    (info.changeable && !info.tool.uses().is_empty())
+        .then_some("Agents can change what this runs, so they can get at this key.")
+}
+
 fn show(machine: &Machine, info: &OwnToolInfo) {
     let tool = &info.tool;
     println!("{} ({})", at(machine, info).bold(), state(info));
-    let words = |command: &String, args: &[String]| {
-        plain(&shell_words::join(std::iter::once(command).chain(args)))
+    let secrets = match &tool.runs {
+        Runs::Server { .. } | Runs::Program { .. } => "variables",
+        Runs::Web { .. } => "headers",
     };
-    let (runs, secrets) = match &tool.runs {
-        Runs::Server { command, args, .. } => (words(command, args), "variables"),
-        Runs::Program { command, args, .. } => (words(command, args), "variables"),
-        Runs::Web { url, .. } => (plain(url), "headers"),
-    };
-    println!("  {}: {runs}", Is::of(&tool.runs).name());
+    println!("  {}: {}", Is::of(&tool.runs).name(), runs(&tool.runs));
     let uses = tool.uses();
     if !uses.is_empty() {
         let uses: Vec<_> = uses.iter().map(|name| plain(name)).collect();
         println!("  {secrets}: {}", uses.join(", "));
+    }
+    if let Some(said) = changeable(info) {
+        println!("  {said}");
     }
     for (name, FetchedFrom::Command { run }) in &info.fetched {
         let run = plain(&shell_words::join(run));
@@ -467,6 +492,9 @@ async fn settled(machine: &Machine, info: OwnToolInfo) -> Result<(), CliError> {
     };
     let info = own::info(machine.daemon.ask(&request).await?)?;
     println!("{}", line(machine, &info));
+    if let Some(said) = changeable(&info) {
+        println!("{said}");
+    }
     let name = &info.tool.name;
     match info.state {
         _ if !info.missing.is_empty() => {

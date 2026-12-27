@@ -9,7 +9,7 @@ use pu_core::protocol::{FetchedFrom, OwnTool, Response, Runs, Secret};
 use tokio::io::AsyncReadExt as _;
 
 use super::store::LONGEST_SECRET;
-use super::{CHANGED, INVALID, OwnTools, failed, refused, spawn};
+use super::{CHANGED, INVALID, OwnTools, expand, failed, refused, spawn};
 use crate::chat::{AgentStream, end_with_descendants};
 
 /// How long a command may take: the person may have to unlock something.
@@ -87,7 +87,18 @@ impl OwnTools {
             .iter()
             .map(|(name, from)| self.printed(name, from, &env));
         let all = futures_util::future::try_join_all(all).await;
-        secrets.extend(all.map_err(Without::Failed)?);
+        let all = all.map_err(Without::Failed)?;
+        // The person may have waited at a question, and changed it meanwhile.
+        let now = self.store(|store| {
+            let on = store
+                .get(&tool.name)
+                .is_some_and(|it| it.tool.off == tool.off);
+            on.then(|| store.secrets_for(tool)).flatten()
+        });
+        if now.map_err(unreadable)? != Some((secrets.clone(), fetched.clone())) {
+            return Err(Without::Changed);
+        }
+        secrets.extend(all);
         Ok(secrets)
     }
 
@@ -116,7 +127,13 @@ impl OwnTools {
     /// All that `run` prints. It ends when this is dropped.
     async fn output(&self, run: &[String], env: &[(String, String)]) -> Result<Vec<u8>, String> {
         let (command, args) = run.split_first().ok_or("there is none")?;
-        let (mut child, containment) = spawn(command, args, env, &self.home, AgentStream::Null)?;
+        // As the person's shell has it, for `cat ~/.mail-key`.
+        let homely = |arg: &String| match arg.starts_with("~/") || arg.starts_with("~\\") {
+            true => expand(arg, &self.home).display().to_string(),
+            false => arg.clone(),
+        };
+        let args: Vec<_> = args.iter().map(homely).collect();
+        let (mut child, containment) = spawn(command, &args, env, &self.home, AgentStream::Null)?;
         let pid = child.id().unwrap_or(0);
         let mut output = child.stdout.take().expect("piped");
         let mut errors = child.stderr.take().expect("piped");

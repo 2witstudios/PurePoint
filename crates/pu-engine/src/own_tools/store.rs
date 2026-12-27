@@ -433,6 +433,22 @@ impl Store {
         (kept.tool.runs == tool.runs).then(|| (self.secrets(&tool.name), kept.fetched.clone()))
     }
 
+    /// The first secret that `tool`, in place of `change`, takes along to
+    /// something else than its value or its command was given for, unless
+    /// there is a new value among `given`. Any change of what runs could send
+    /// it anywhere: a folder, another variable or a part of the address will
+    /// do. (A sign-in is only ever good for its own address.)
+    pub fn takes_along(&self, tool: &OwnTool, given: &Secrets, change: &str) -> Option<String> {
+        let before = self.get(change)?;
+        if before.tool.runs == tool.runs && given.is_empty() {
+            return None;
+        }
+        let had = self.secrets(change);
+        let has = |name: &String| had.contains_key(name) || before.fetched.contains_key(name);
+        let mut uses = tool.uses().into_iter();
+        uses.find(|name| has(name) && !given.contains_key(name))
+    }
+
     /// Fetch `secret` of `name` from `from`, or no longer. Whether it was: not
     /// for what runs anything but `runs`.
     pub fn set_fetched(

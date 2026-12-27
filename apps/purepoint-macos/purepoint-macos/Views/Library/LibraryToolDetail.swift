@@ -268,6 +268,11 @@ struct LibraryToolFields: View {
             if !draft.named.isEmpty || !parts.isEmpty {
                 Text("Values stay on \(placeName) and are never shown again.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
+                if info.isChangeable {
+                    Text("Agents can change what this runs, so they can get at this key.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             ForEach($draft.named) { $row in
                 HStack(spacing: 8) {

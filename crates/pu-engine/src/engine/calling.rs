@@ -138,7 +138,7 @@ impl Engine {
         request: &Request,
     ) -> Result<(), Box<Response>> {
         match self.app_proofs.get() {
-            Some(proofs) if crate::roles::the_app_proves(request) => {
+            Some(proofs) if self.the_app_proves(request) => {
                 let refused = self
                     .agents_audit
                     .asked(None, Asked::new(request, None, None));

@@ -348,7 +348,7 @@ mod tests {
             headers: Default::default(),
         };
         let tool = OwnTool::new("fake", runs);
-        tools.save(tool.clone(), Secrets::new(), None, None);
+        tools.save(tool.clone(), Secrets::new(), None, None, true);
         let keeper = |id: &str, is_new| Keeper {
             tools: Arc::downgrade(&tools),
             name: "fake".into(),

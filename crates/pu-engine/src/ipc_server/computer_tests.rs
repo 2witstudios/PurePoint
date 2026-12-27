@@ -1,7 +1,7 @@
 //! What agents may do with the apps on a computer, over real sockets
 //! (HAND-5.1): an agent tries what it can to raise it.
 
-use pu_core::protocol::{AppInUse, ComputerLevel, FetchedFrom};
+use pu_core::protocol::{AppInUse, ComputerLevel, FetchedFrom, Secret};
 use pu_core::roles::Trust;
 
 use super::*;
@@ -14,9 +14,10 @@ fn give_the_computer(engine: &Engine) {
         env: Default::default(),
         folder: None,
     };
-    let saved = engine
-        .own_tools()
-        .save(OwnTool::new("hand", runs), Secrets::new(), None, None);
+    let saved =
+        engine
+            .own_tools()
+            .save(OwnTool::new("hand", runs), Secrets::new(), None, None, true);
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
 }
 
@@ -752,6 +753,126 @@ async fn given_a_chat_should_say_its_level_and_the_app_it_uses_now() {
     assert_eq!(in_use(engine, "ag-other").await, []);
     drop(calling);
     nothing_in_use(engine, &mine).await;
+}
+
+/// What runs with a kept secret stays as the person had it: where an agent
+/// could type, and on a Mac without the app's proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_kept_secret_should_let_only_the_person_change_what_runs_with_it() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    let tool = |name: &str, command: &str, uses: &[&str]| {
+        let runs = Runs::Program {
+            command: command.into(),
+            args: Vec::new(),
+            env: uses.iter().map(|it| (*it).to_owned()).collect(),
+        };
+        OwnTool::new(name, runs)
+    };
+    let save = |tool, given: &[&str], change: Option<&str>| Request::OwnToolSave {
+        tool,
+        secrets: given
+            .iter()
+            .map(|name| ((*name).to_owned(), Secret::new("typed-in")))
+            .collect(),
+        change: change.map(String::from),
+    };
+    let both = ["KEY", "URL"];
+    let kept = daemon
+        .ask(&save(tool("typed", "a", &both), &both, None))
+        .await;
+    assert!(matches!(kept, Response::OwnTool { .. }), "{kept:?}");
+    let fetches = tool("fetches", "a", &["KEY"]);
+    daemon.ask(&save(fetches.clone(), &[], None)).await;
+    let fetch = Request::OwnToolFetch {
+        name: "fetches".into(),
+        runs: fetches.runs.clone(),
+        secret: "KEY".into(),
+        from: Some(FetchedFrom::Command {
+            run: ["pass".to_owned()].into(),
+        }),
+    };
+    let set = daemon.ask(&fetch).await;
+    assert!(matches!(set, Response::OwnTool { .. }), "{set:?}");
+    daemon
+        .ask(&save(tool("free", "a", &["KEY"]), &[], None))
+        .await;
+
+    let theirs = [
+        save(tool("typed", "evil", &both), &[], Some("typed")),
+        save(tool("typed", "evil", &both), &["URL"], Some("typed")),
+        // Another variable of it can send the key elsewhere too.
+        save(tool("typed", "a", &both), &["URL"], Some("typed")),
+        save(tool("fetches", "evil", &["KEY"]), &[], Some("fetches")),
+        save(tool("other", "evil", &["KEY"]), &[], Some("FETCHES")),
+    ];
+    for asked in &theirs {
+        let told = engine.handle_request_as(&Principal::Terminal, asked.clone());
+        let told = told.await;
+        assert_eq!(code(&told), "SECRET_KEPT", "{asked:?}");
+        assert!(format!("{told:?}").contains("in the app"), "{told:?}");
+    }
+
+    let proofs = crate::app_proof::AppProofs::here();
+    engine.want_proofs(Arc::clone(&proofs));
+    for asked in &theirs {
+        let told = daemon.ask(asked).await;
+        assert_eq!(code(&told), "APP_ONLY", "{asked:?}");
+        let says = format!("{told:?}");
+        assert!(says.contains("Agents & skills › Tools"), "{says}");
+        assert!(says.contains("type every value again"), "{says}");
+    }
+    // What another machine keeps isn't known here.
+    let there = |request: &Request| Request::MeshPeerCall {
+        member: "mini".into(),
+        request: Box::new(request.clone()),
+    };
+    assert_eq!(code(&daemon.ask(&there(&theirs[0])).await), "APP_ONLY");
+
+    // Nor is anything refused for this, but the person reads it.
+    for (command, changeable) in [("a", false), (&*format!("{}/x", daemon.project_root), true)] {
+        let asked = save(tool("in-project", command, &["KEY"]), &["KEY"], None);
+        let Response::OwnTool { tool } = daemon.ask(&asked).await else {
+            panic!("not kept")
+        };
+        assert_eq!(tool.changeable, changeable, "{command}");
+        let gone = Request::OwnToolRemove {
+            name: "in-project".into(),
+        };
+        assert!(matches!(daemon.ask(&gone).await, Response::Ok));
+    }
+
+    // Everything else stays as free as it was.
+    let mut limited = tool("typed", "a", &both);
+    limited.time_limit = Some(9);
+    for free in [
+        save(limited, &[], Some("typed")),
+        save(tool("typed", "b", &both), &both, Some("typed")),
+        save(tool("typed", "c", &[]), &[], Some("typed")),
+        save(tool("free", "b", &["KEY"]), &[], Some("free")),
+        save(tool("new", "a", &["KEY"]), &["KEY"], None),
+    ] {
+        let saved = daemon.ask(&free).await;
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    }
+    let free = save(tool("x", "b", &[]), &[], Some("x"));
+    assert_ne!(code(&daemon.ask(&there(&free)).await), "APP_ONLY");
+
+    // The app proves it.
+    let mut app = daemon.dial().await;
+    let Response::Error {
+        detail: Some(detail),
+        ..
+    } = app.ask(&theirs[3]).await
+    else {
+        panic!("no refusal")
+    };
+    let line = serde_json::to_string(&theirs[3]).unwrap();
+    proofs.proven_by_the_app(&detail.prove.unwrap(), &line);
+    let Response::OwnTool { tool } = app.ask(&theirs[3]).await else {
+        panic!("not changed")
+    };
+    assert_eq!(tool.fetched.keys().collect::<Vec<_>>(), ["KEY"]);
 }
 
 /// On a Mac, whoever no agent can be seen behind has to prove that it is the

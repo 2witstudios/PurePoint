@@ -119,6 +119,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
+- **A saved key stays with what its tool runs.** To change what a tool runs while it has a saved key, use the app, or give every value again. In a terminal outside PurePoint on Windows and Linux it works as before, and so does every change of a tool without saved keys. If agents can change what a tool runs, its page says so beside the key.
 - **A sandboxed Codex chat can use all of PurePoint's tools, and your own.** Until now it could only list and read. Codex asks you first before a call that can delete something, type into a terminal or use the browser. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
 
 ### Fixed
