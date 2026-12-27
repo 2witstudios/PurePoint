@@ -148,6 +148,8 @@ struct Waiting {
     /// What its server was told of the rules here.
     sent: Option<computer::Sent>,
     entry: String,
+    /// What the entry was then.
+    runs: Runs,
     chat: String,
     /// What its agent may do.
     access: Arc<Access>,
@@ -1260,6 +1262,7 @@ impl OwnTools {
                         asked: Asked::Open(Box::new(running), answer),
                         sent,
                         entry: tool.name.clone(),
+                        runs: tool.runs.clone(),
                         chat,
                         access,
                         since: Instant::now(),
@@ -1385,6 +1388,7 @@ impl OwnTools {
                                     }),
                                     sent,
                                     entry: tool.name.clone(),
+                                    runs: tool.runs.clone(),
                                     chat,
                                     access,
                                     since: Instant::now(),

@@ -447,6 +447,11 @@ impl OwnTools {
         // here is dropped after it, since that needs the store.
         self.store(|store| {
             let it = waiting.as_ref()?;
+            let entry = store.get(&it.entry);
+            if entry.is_none_or(|kept| kept.tool.runs != it.runs) {
+                // It has ended with what its entry was.
+                return None;
+            }
             let computer = store.computer();
             if it
                 .sent
@@ -563,7 +568,11 @@ impl OwnTools {
         let (layers, kept, ids, times, tightened) =
             told.map_err(|error| Box::new(super::failed(error)))?;
         let sent = match goes_on {
-            Some(GoesOn { mut sent, .. }) => {
+            Some(GoesOn { mut sent, known }) => {
+                if !known {
+                    // Its server can't say what of it the call has used.
+                    sent.settle(|_| 1);
+                }
                 sent.ids.extend(ids);
                 sent.tightened = tightened;
                 sent.access = access;
