@@ -1,16 +1,14 @@
-//! Read-only observation of the service already used by the native OpenCode TUI.
+//! Read-only observation of the server an OpenCode terminal shows.
 use super::{LaunchState, Prepared, install, now_ms};
 use pu_core::signals::*;
-use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub(super) struct Observer {
-    registration: PathBuf,
+    server: Server,
     outcome_fence: OutcomeFence,
 }
 
@@ -30,35 +28,42 @@ impl NativeObservation {
     }
 }
 
+/// The server the terminal was told to show.
 #[derive(Clone)]
-struct Root {
-    identity: SignalIdentity,
-    cwd: String,
+struct Server {
+    url: reqwest::Url,
+    password: Option<String>,
 }
-struct Service {
-    client: reqwest::Client,
-    sampler: Arc<super::batch::Sampler<Root, NativeObservation>>,
-}
-/// Groups only observers of the same private native service registration.
-/// Weak entries and registration guards prevent retaining finished launches.
-#[derive(Default)]
-pub(super) struct Services(Mutex<HashMap<PathBuf, Weak<Service>>>);
-impl Services {
-    fn group(&self, path: &Path) -> Option<Arc<Service>> {
-        let mut services = self.0.lock().unwrap();
-        services.retain(|_, service| service.strong_count() > 0);
-        if let Some(service) = services.get(path).and_then(Weak::upgrade) {
-            return Some(service);
-        }
-        if services.len() >= 256 {
-            return None;
-        }
-        let service = Arc::new(Service {
-            client: client()?,
-            sampler: Arc::new(super::batch::Sampler::new(Duration::from_millis(500))),
-        });
-        services.insert(path.to_owned(), Arc::downgrade(&service));
-        Some(service)
+
+impl Server {
+    /// As the terminal's own arguments and environment name it.
+    fn of(args: &[String], env: &[(String, String)]) -> Option<Self> {
+        let mut args = args.iter();
+        let url = loop {
+            let arg = args.next()?;
+            match arg.strip_prefix("--server") {
+                Some("") => break args.next()?.as_str(),
+                Some(value) if value.starts_with('=') => break &value[1..],
+                _ => {}
+            }
+        };
+        let url = reqwest::Url::parse(url).ok()?;
+        // The password never leaves this computer.
+        let here = url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/";
+        here.then(|| Self {
+            url,
+            password: env
+                .iter()
+                .rev()
+                .find(|(key, _)| key == pu_core::opencode_server::PASSWORD_ENV)
+                .map(|(_, password)| password.clone()),
+        })
     }
 }
 
@@ -105,7 +110,7 @@ impl OutcomeFence {
         }
         let mut snapshot = value.snapshot;
         // This is a fresh, authenticated full view of the same native session.
-        // The managed service can keep executing after its TUI is suspended;
+        // A server the person chose can keep executing while its TUI is gone;
         // live activity/requests therefore remain valid when that TUI resumes.
         // They are current conditions, unlike a persisted past terminal event.
         if snapshot.activity == SignalActivity::Working {
@@ -125,6 +130,8 @@ impl OutcomeFence {
 }
 
 fn client() -> Option<reqwest::Client> {
+    // Building one without it panics.
+    crate::push::transport::install_crypto_provider();
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -152,7 +159,7 @@ pub(super) async fn prepare_launch(
             return None;
         };
         let baseline = tokio::time::timeout(Duration::from_millis(500), async {
-            poll(&client()?, &observer.registration, &identity, cwd).await
+            poll(&client()?, &observer.server, &identity, cwd).await
         })
         .await
         .ok()
@@ -173,21 +180,10 @@ pub(super) fn prepare(
     args: &[String],
     env: &[(String, String)],
 ) -> Option<Prepared> {
-    if !crate::read_source::valid_session_id(session)
-        || args
-            .iter()
-            .any(|a| a == "--standalone" || a == "--server" || a.starts_with("--server="))
-    {
+    if !crate::read_source::valid_session_id(session) {
         return None;
     }
-    let get = |key: &str| {
-        env.iter()
-            .rev()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| PathBuf::from(v))
-    };
-    let state_home =
-        get("XDG_STATE_HOME").or_else(|| get("HOME").map(|p| p.join(".local/state")))?;
+    let server = Server::of(args, env)?;
     let launch = pu_core::id::session_id();
     let artifacts = install::Artifacts::new(Path::new(project), &launch).ok()?;
     let socket = artifacts.bind_signal().ok()?;
@@ -213,57 +209,20 @@ pub(super) fn prepare(
         }),
         output: None,
         observer: Some(super::NativeObserver::OpenCode(Observer {
-            registration: state_home.join("opencode/service.json"),
+            server,
             outcome_fence: OutcomeFence::default(),
         })),
     })
 }
 
-#[derive(Deserialize)]
-struct Registration {
-    url: String,
-    pid: u32,
-    version: String,
-    password: Option<String>,
-}
-
-fn registration(path: &Path) -> Option<Registration> {
-    let file = pu_core::private_fs::open_no_follow(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > 16 * 1024 || !super::exact_private_file(&file, path) {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(16 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 16 * 1024 {
-        return None;
-    }
-    let r: Registration = serde_json::from_slice(&bytes).ok()?;
-    let url = reqwest::Url::parse(&r.url).ok()?;
-    if r.pid == 0
-        || r.version.trim().is_empty()
-        || r.version.len() > 64
-        || url.scheme() != "http"
-        || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "::1"))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
-        return None;
-    }
-    Some(r)
-}
-
 async fn fetch_json(
     client: &reqwest::Client,
-    r: &Registration,
+    server: &Server,
     path: &str,
 ) -> Option<(reqwest::StatusCode, Value)> {
-    let url = reqwest::Url::parse(&r.url).ok()?.join(path).ok()?;
+    let url = server.url.join(path).ok()?;
     let mut request = client.get(url);
-    if let Some(password) = &r.password {
+    if let Some(password) = &server.password {
         request = request.basic_auth("opencode", Some(password));
     }
     let mut response = request.send().await.ok()?;
@@ -281,18 +240,18 @@ async fn fetch_json(
     Some((status, serde_json::from_slice(&bytes).ok()?))
 }
 
-async fn get(client: &reqwest::Client, r: &Registration, path: &str) -> Option<Value> {
-    let (status, value) = fetch_json(client, r, path).await?;
+async fn get(client: &reqwest::Client, server: &Server, path: &str) -> Option<Value> {
+    let (status, value) = fetch_json(client, server, path).await?;
     status.is_success().then_some(value)
 }
 
 async fn get_session(
     client: &reqwest::Client,
-    r: &Registration,
+    server: &Server,
     path: &str,
     session: &str,
 ) -> Option<Option<Value>> {
-    let (status, value) = fetch_json(client, r, path).await?;
+    let (status, value) = fetch_json(client, server, path).await?;
     session_response(status, value, session)
 }
 
@@ -313,167 +272,46 @@ fn session_response(
     None
 }
 
+/// One complete view of the session, or `None` when it changed meanwhile or
+/// the server did not answer in time.
 async fn poll(
     client: &reqwest::Client,
-    path: &Path,
+    server: &Server,
     identity: &SignalIdentity,
     cwd: &str,
 ) -> Option<NativeObservation> {
-    let path = path.to_owned();
-    let r = tokio::task::spawn_blocking(move || registration(&path))
-        .await
-        .ok()??;
-    let health = get(client, &r, "/api/info").await?;
-    if health["pid"].as_u64() != Some(u64::from(r.pid)) || health["version"] != r.version {
-        return None;
-    }
-    let session = format!("/api/session/{}", identity.native_session_id);
-    let before = get(client, &r, "/api/session/active").await?;
-    let info = get(client, &r, &session).await?;
-    let permissions = get(client, &r, &format!("{session}/permission")).await?;
-    let forms = get(client, &r, &format!("{session}/form")).await?;
-    // Never combine the old outcome with a newly started/stopped execution.
-    let after = get(client, &r, "/api/session/active").await?;
-    let final_info = get(client, &r, &session).await?;
-    if before["data"][&identity.native_session_id] != after["data"][&identity.native_session_id]
-        || info != final_info
-        || get(client, &r, "/api/info").await? != health
-    {
-        return None;
-    }
-    Some(
-        NativeObservation {
-            snapshot: snapshot(identity, cwd, &info, &after, &permissions, &forms, now_ms())?,
-            idle_revision: info["data"]["time"]["idle"].as_i64(),
-            materialized: true,
-        }
-        .with_version(&r.version),
-    )
-}
-
-// Per-service bracketing avoids downloading the global active map per agent.
-// Each root still has its own metadata bracket and exact identity/cwd checks.
-// A changing unrelated root does not invalidate another root's current view.
-async fn poll_batch(
-    client: &reqwest::Client,
-    path: &Path,
-    roots: Vec<(String, Root)>,
-) -> HashMap<String, Option<NativeObservation>> {
-    async fn sample(
-        client: &reqwest::Client,
-        path: &Path,
-        roots: Vec<(String, Root)>,
-    ) -> Option<HashMap<String, Option<NativeObservation>>> {
-        let path = path.to_owned();
-        let r = tokio::task::spawn_blocking(move || registration(&path))
-            .await
-            .ok()??;
-        let health = get(client, &r, "/api/info").await?;
-        if health["pid"].as_u64() != Some(u64::from(r.pid)) || health["version"] != r.version {
-            return None;
-        }
-        let before = get(client, &r, "/api/session/active").await?;
+    let view = async {
+        let sid = &identity.native_session_id;
+        let session = format!("/api/session/{sid}");
+        let health = get(client, server, "/api/info").await?;
+        let version = health["version"].as_str()?;
+        let before = get(client, server, "/api/session/active").await?;
         before["data"].as_object()?;
-        let r = Arc::new(r);
-        let mut pending = roots.into_iter();
-        let mut tasks = tokio::task::JoinSet::new();
-        let mut observed = Vec::new();
-        loop {
-            while tasks.len() < 32 {
-                let Some((id, root)) = pending.next() else {
-                    break;
-                };
-                let (client, r) = (client.clone(), r.clone());
-                tasks.spawn(async move {
-                    let value = async {
-                        let session = format!("/api/session/{}", root.identity.native_session_id);
-                        let sid = &root.identity.native_session_id;
-                        let info = get_session(&client, &r, &session, sid).await?;
-                        let permissions =
-                            get_session(&client, &r, &format!("{session}/permission"), sid).await?;
-                        let forms =
-                            get_session(&client, &r, &format!("{session}/form"), sid).await?;
-                        Some((info, permissions, forms))
-                    }
-                    .await;
-                    (id, root, value)
-                });
-            }
-            if tasks.is_empty() {
-                break;
-            }
-            observed.push(tasks.join_next().await?.ok()?);
-        }
-        let after = get(client, &r, "/api/session/active").await?;
-        after["data"].as_object()?;
-        let mut tasks = tokio::task::JoinSet::new();
-        let mut pending = observed.into_iter();
-        let mut observed = Vec::new();
-        loop {
-            while tasks.len() < 32 {
-                let Some((id, root, value)) = pending.next() else {
-                    break;
-                };
-                let (client, r) = (client.clone(), r.clone());
-                tasks.spawn(async move {
-                    let value = async {
-                        let (info, permissions, forms) = value?;
-                        let session = format!("/api/session/{}", root.identity.native_session_id);
-                        if get_session(&client, &r, &session, &root.identity.native_session_id)
-                            .await?
-                            != info
-                        {
-                            return None;
-                        }
-                        Some((info, permissions, forms))
-                    }
-                    .await;
-                    (id, root, value)
-                });
-            }
-            if tasks.is_empty() {
-                break;
-            }
-            observed.push(tasks.join_next().await?.ok()?);
-        }
-
-        if get(client, &r, "/api/info").await? != health {
+        let info = get_session(client, server, &session, sid).await?;
+        let permissions =
+            get_session(client, server, &format!("{session}/permission"), sid).await?;
+        let forms = get_session(client, server, &format!("{session}/form"), sid).await?;
+        // Never combine the old outcome with a newly started/stopped execution.
+        let after = get(client, server, "/api/session/active").await?;
+        if before["data"][sid] != after["data"][sid]
+            || info != get_session(client, server, &session, sid).await?
+        {
             return None;
         }
-        let now = now_ms();
-        Some(
-            observed
-                .into_iter()
-                .map(|(id, root, value)| {
-                    let sid = &root.identity.native_session_id;
-                    let value = value.and_then(|(info, permissions, forms)| {
-                        if before["data"][sid] != after["data"][sid] {
-                            return None;
-                        }
-                        observation(
-                            &root.identity,
-                            &root.cwd,
-                            info.as_ref(),
-                            &after,
-                            permissions.as_ref(),
-                            forms.as_ref(),
-                            now,
-                        )
-                        .map(|o| o.with_version(&r.version))
-                    });
-                    (id, value)
-                })
-                .collect(),
-        )
-    }
-    if roots.is_empty() || roots.len() > 256 {
-        return HashMap::new();
-    }
-    tokio::time::timeout(Duration::from_secs(2), sample(client, path, roots))
+        let observed = observation(
+            identity,
+            cwd,
+            info.as_ref(),
+            &after,
+            permissions.as_ref(),
+            forms.as_ref(),
+            now_ms(),
+        )?;
+        Some(observed.with_version(version))
+    };
+    tokio::time::timeout(Duration::from_secs(2), view)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+        .ok()?
 }
 
 impl Observer {
@@ -484,23 +322,14 @@ impl Observer {
         cwd: String,
         mut exit: tokio::sync::watch::Receiver<Option<i32>>,
         channels: Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
-        services: &Services,
     ) {
-        let Some(service) = services.group(&self.registration) else {
+        let Some(client) = client() else {
             return;
         };
         let Some(identity) = state.upgrade().map(|s| s.identity.lock().unwrap().clone()) else {
             return;
         };
-        let launch = identity.launch_id.clone();
-        let Some(registration) = service
-            .sampler
-            .register(launch.clone(), Root { identity, cwd })
-        else {
-            return;
-        };
         tokio::spawn(async move {
-            let _registration = registration;
             let mut outcome_fence = self.outcome_fence;
             let mut interval = tokio::time::interval(Duration::from_millis(500));
             let mut publication = super::NativePublication::default();
@@ -514,11 +343,7 @@ impl Observer {
                 let result = if dead {
                     None
                 } else {
-                    service
-                        .sampler
-                        .sample(&launch, false, |roots| {
-                            poll_batch(&service.client, &self.registration, roots)
-                        })
+                    poll(&client, &self.server, &identity, &cwd)
                         .await
                         .and_then(|value| outcome_fence.apply(value))
                 };
@@ -904,248 +729,49 @@ mod tests {
         assert!(ended.pending_attention.is_empty());
         assert!(ended.outcome.is_none());
     }
-    #[cfg(unix)]
-    fn write_registration(path: &Path, url: &str, version: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(
-            path,
-            serde_json::to_vec(
-                &json!({"url":url,"pid":123,"version":version,"password":"private-fixture"}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    fn server(url: &str) -> Server {
+        let (args, env) = launch(url);
+        Server::of(&args, &env).unwrap()
     }
-    #[cfg(unix)]
+    fn launch(url: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let args = ["--server", url, "--session", "ses_owned"];
+        let password = ("OPENCODE_PASSWORD".to_owned(), "private-fixture".to_owned());
+        (args.map(String::from).to_vec(), vec![password])
+    }
     #[test]
-    fn given_registration_should_accept_only_private_owner_file_and_local_pinned_service() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("service.json");
-        write_registration(&path, "http://127.0.0.1:1234", "2.0.28");
-        assert!(registration(&path).is_some());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(registration(&path).is_none());
-        for url in [
-            "http://example.com:1234",
-            "https://127.0.0.1:1234",
-            "http://127.0.0.1:1234/other",
-            "http://user@127.0.0.1:1234",
+    fn given_a_launch_should_observe_only_a_server_on_this_computer() {
+        let of = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            Server::of(&args, &[])
+        };
+        assert!(of(&["--auto", "--server", "http://127.0.0.1:1234"]).is_some());
+        assert!(of(&["--server=http://[::1]:1234/"]).is_some());
+        for args in [
+            &["--session", "ses_owned"][..],
+            &["--server"],
+            &["--server", "http://example.com:1234"],
+            &["--server", "https://127.0.0.1:1234"],
+            &["--server", "http://127.0.0.1:1234/other"],
+            &["--server", "http://user@127.0.0.1:1234"],
         ] {
-            write_registration(&path, url, "2.0.28");
-            assert!(registration(&path).is_none());
+            assert!(of(args).is_none(), "{args:?}");
         }
-        write_registration(&path, "http://127.0.0.1:1234", "2.0.29");
-        assert!(registration(&path).is_some());
-        write_registration(&path, "http://127.0.0.1:1234", "");
-        assert!(registration(&path).is_none());
-        let link = temp.path().join("link");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(registration(&link).is_none());
+        assert_eq!(
+            server("http://127.0.0.1:1234").password.as_deref(),
+            Some("private-fixture")
+        );
     }
     #[cfg(unix)]
     #[tokio::test]
-    async fn given_multiple_roots_should_share_service_reads_and_preserve_each_root() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let requests = observed.clone();
-        let racing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let active_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let server_racing = racing.clone();
-        let server_reads = active_reads.clone();
-        let task = tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = [0; 8192];
-                let n = stream.read(&mut bytes).await.unwrap();
-                let request = String::from_utf8_lossy(&bytes[..n]);
-                let line = request.lines().next().unwrap();
-                assert!(line.starts_with("GET "));
-                let path = line.split_whitespace().nth(1).unwrap().to_owned();
-                requests.lock().unwrap().push(path.clone());
-                let body = match path.as_str() {
-                    "/api/info" => json!({"version":"2.0.28","pid":123}),
-                    "/api/session/active" => {
-                        let n = server_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let mut value = json!({"data":{"ses_1":{"type":"running"}}});
-                        if server_racing.load(std::sync::atomic::Ordering::SeqCst) && n > 0 {
-                            value["data"]["unrelated"] = json!({"type":"running"});
-                        }
-                        value
-                    }
-                    p if p.ends_with("/permission") || p.ends_with("/form") => json!({"data":[]}),
-                    p => {
-                        let sid = p.strip_prefix("/api/session/").unwrap();
-                        let mut value = info();
-                        value["data"]["id"] = sid.into();
-                        if sid == "ses_1"
-                            && server_racing.load(std::sync::atomic::Ordering::SeqCst)
-                            && server_reads.load(std::sync::atomic::Ordering::SeqCst) >= 2
-                        {
-                            value["data"]["time"]["idle"] = 99999.into();
-                        }
-                        value
-                    }
-                }
-                .to_string();
-                stream
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(temp.path().join("opencode")).unwrap();
-        let path = temp.path().join("opencode/service.json");
-        write_registration(&path, &url, "2.0.28");
-        let roots: Vec<_> = (0..3)
-            .map(|n| {
-                let mut identity = identity();
-                identity.native_session_id = format!("ses_{n}");
-                identity.launch_id = format!("launch-{n}");
-                (
-                    n.to_string(),
-                    Root {
-                        identity,
-                        cwd: "/owned".into(),
-                    },
-                )
-            })
-            .collect();
-        let values = poll_batch(&client().unwrap(), &path, roots.clone()).await;
-        assert_eq!(values.len(), 3);
-        assert_eq!(
-            values["1"].as_ref().unwrap().snapshot.activity,
-            SignalActivity::Working
-        );
-        assert_eq!(
-            values["0"]
-                .as_ref()
-                .unwrap()
-                .snapshot
-                .identity
-                .native_session_id,
-            "ses_0"
-        );
-        assert_eq!(
-            values["2"].as_ref().unwrap().snapshot.identity.launch_id,
-            "launch-2"
-        );
-        {
-            let requests = observed.lock().unwrap();
-            assert_eq!(requests.len(), 4 + 4 * 3);
-            assert_eq!(
-                requests
-                    .iter()
-                    .filter(|p| *p == "/api/session/active")
-                    .count(),
-                2
-            );
-            assert_eq!(requests.iter().filter(|p| *p == "/api/info").count(), 2);
-        }
-        racing.store(true, std::sync::atomic::Ordering::SeqCst);
-        active_reads.store(0, std::sync::atomic::Ordering::SeqCst);
-        let raced = poll_batch(&client().unwrap(), &path, roots).await;
-        assert!(
-            raced["1"].is_none(),
-            "Metadata changed across the active-map bracket"
-        );
-        assert!(
-            raced["0"].is_some(),
-            "Unrelated activity must not invalidate root 0"
-        );
-        assert!(
-            raced["2"].is_some(),
-            "Unrelated activity must not invalidate root 2"
-        );
-        racing.store(false, std::sync::atomic::Ordering::SeqCst);
-        observed.lock().unwrap().clear();
-        let sources = Arc::new(super::super::NativeSources::default());
-        let states = super::super::SignalStates::default();
-        let (exit, receiver) = tokio::sync::watch::channel(None);
-        let environment = vec![(
-            "XDG_STATE_HOME".into(),
-            temp.path().to_string_lossy().into_owned(),
-        )];
-        for n in 0..3 {
-            prepare(
-                temp.path().to_str().unwrap(),
-                &format!("agent{n}"),
-                None,
-                &format!("ses_{n}"),
-                &[],
-                &environment,
-            )
-            .unwrap()
-            .activate_with_sources(
-                &states,
-                "project",
-                "/owned",
-                777,
-                receiver.clone(),
-                Arc::default(),
-                sources.clone(),
-            );
-        }
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if states
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter(|state| state.snapshot().is_some())
-                    .count()
-                    == 3
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        {
-            let requests = observed.lock().unwrap();
-            let first = &requests[..16];
-            assert_eq!(
-                first.iter().filter(|p| *p == "/api/session/active").count(),
-                2,
-                "Production launch activation must share its service sampler"
-            );
-            assert_eq!(first.iter().filter(|p| *p == "/api/info").count(), 2);
-            for n in 0..3 {
-                assert_eq!(
-                    first
-                        .iter()
-                        .filter(|p| *p == &format!("/api/session/ses_{n}"))
-                        .count(),
-                    2
-                );
-            }
-        }
-        exit.send(Some(0)).unwrap();
-        task.abort();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn given_existing_service_should_read_native_snapshots_without_starting_server_or_mutating_requests()
-     {
+    async fn given_its_server_should_read_native_snapshots_without_mutating_requests() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let native = Arc::new(Mutex::new(info()));
         let observed = Arc::new(Mutex::new(Vec::new()));
+        let moving = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_moving = moving.clone();
+        let active_reads = Mutex::new(0);
         let server_native = native.clone();
         let server_observed = observed.clone();
         let task = tokio::spawn(async move {
@@ -1174,7 +800,16 @@ mod tests {
                 server_observed.lock().unwrap().push(path.clone());
                 let body = match path.as_str() {
                     "/api/info" => json!({"version":"2.0.28","pid":123}),
-                    "/api/session/active" => json!({"data":{}}),
+                    "/api/session/active" => {
+                        let mut reads = active_reads.lock().unwrap();
+                        *reads += 1;
+                        let moved = server_moving.load(std::sync::atomic::Ordering::SeqCst)
+                            && *reads % 2 == 0;
+                        match moved {
+                            true => json!({"data":{"ses_owned":{"type":"running"}}}),
+                            false => json!({"data":{}}),
+                        }
+                    }
                     "/api/session/ses_owned" => server_native.lock().unwrap().clone(),
                     "/api/session/ses_owned/permission" => {
                         json!({"data":[{"id":"perm_one","sessionID":"ses_owned"}]})
@@ -1194,35 +829,38 @@ mod tests {
             }
         });
         let temp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(temp.path().join("opencode")).unwrap();
-        let path = temp.path().join("opencode/service.json");
-        write_registration(&path, &url, "2.0.28");
+        let server = server(&url);
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(1))
             .build()
             .unwrap();
-        let current = poll(&client, &path, &identity(), "/owned").await.unwrap();
+        let current = poll(&client, &server, &identity(), "/owned").await.unwrap();
         assert_eq!(current.snapshot.pending_attention.len(), 2);
         assert_eq!(
             current.snapshot.outcome.unwrap().kind,
             OutcomeKind::Completed
         );
-        assert_eq!(observed.lock().unwrap().len(), 8);
+        assert_eq!(observed.lock().unwrap().len(), 7);
+        moving.store(true, std::sync::atomic::Ordering::SeqCst);
+        let raced = poll(&client, &server, &identity(), "/owned").await;
+        assert!(raced.is_none(), "it started working while it was read");
+        moving.store(false, std::sync::atomic::Ordering::SeqCst);
         native.lock().unwrap()["data"]["location"]["directory"] = "/foreign".into();
-        assert!(poll(&client, &path, &identity(), "/owned").await.is_none());
+        assert!(
+            poll(&client, &server, &identity(), "/owned")
+                .await
+                .is_none()
+        );
         *native.lock().unwrap() = info();
-        let environment = vec![(
-            "XDG_STATE_HOME".into(),
-            temp.path().to_string_lossy().into_owned(),
-        )];
+        let (args, environment) = launch(&url);
         let prepared = prepare(
             temp.path().to_str().unwrap(),
             "agent",
             Some("worktree".into()),
             "ses_owned",
-            &[],
+            &args,
             &environment,
         )
         .unwrap();
@@ -1389,12 +1027,13 @@ mod tests {
         let context: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let cwd = context["cwd"].as_str().unwrap();
         let env: Vec<(String, String)> = serde_json::from_value(context["env"].clone()).unwrap();
+        let args: Vec<String> = serde_json::from_value(context["args"].clone()).unwrap();
         let prepared = prepare(
             cwd,
             "probe",
             None,
             context["session"].as_str().unwrap(),
-            &[],
+            &args,
             &env,
         )
         .unwrap();

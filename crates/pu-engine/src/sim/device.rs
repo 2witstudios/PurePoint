@@ -461,7 +461,7 @@ impl Sim {
         let message = match asker.peer {
             true => format!("{name} is in use; name another simulator, or wait"),
             false => format!(
-                "agent {} in {} is using {name}; name another simulator (`pu sim list`), or wait",
+                "agent {} in {} is using {name}; name another simulator, or wait",
                 claim.agent, claim.project,
             ),
         };
@@ -507,7 +507,7 @@ impl Sim {
             None => {
                 return Err(SimError::new(
                     "SIM_NOT_OPEN",
-                    format!("open {} first (`pu sim open`)", self.name()),
+                    format!("open {} first", self.name()),
                 ));
             }
         }

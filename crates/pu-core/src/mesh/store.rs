@@ -1658,11 +1658,14 @@ impl MeshStore {
         Ok(envelope)
     }
 
-    /// `pu mesh grant` on an admin.
-    pub fn grant(&self, grant: Grant, now: i64) -> Result<Envelope, MeshError> {
-        super::policy::check_grant(&grant)?;
+    /// `pu mesh grant` on an admin. Its ends are member IDs, names or
+    /// wildcards; the policy has the IDs, which is what counts.
+    pub fn grant(&self, mut grant: Grant, now: i64) -> Result<Envelope, MeshError> {
         let _lock = self.lock()?;
         let mut policy = self.current_policy()?.next(now);
+        grant.from = policy.resolve_end(&grant.from)?;
+        grant.to = policy.resolve_end(&grant.to)?;
+        super::policy::check_grant(&grant)?;
         self.audit(
             now,
             &format!(
@@ -1764,6 +1767,12 @@ impl MeshStore {
         }
         let _lock = self.lock()?;
         let current = self.current_policy()?;
+        // A grant can outlive its member.
+        let end = |end: &str| match current.grants.iter().any(|g| g.from == end || g.to == end) {
+            true => Ok(end.to_owned()),
+            false => current.resolve_end(end),
+        };
+        let (from, to) = (&*end(from)?, &*end(to)?);
         let grants = super::policy::ungrant(&current.grants, from, to, ops, projects);
         if grants == current.grants {
             return self

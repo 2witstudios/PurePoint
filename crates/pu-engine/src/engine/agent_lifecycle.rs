@@ -545,10 +545,17 @@ impl Engine {
         {
             self.agent_health("claude", &agent_cfg, &cwd).await.version
         } else {
-            None
+            self.terminal_version(launch_type, &agent_cfg, &cwd).await
         };
         let tools = self
-            .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
+            .terminal_tools(
+                &context,
+                launch_type,
+                &command,
+                &args,
+                version.as_deref(),
+                &mut env,
+            )
             .await;
         // Before the note is written: see `WorkspaceContext::refresh`.
         if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
@@ -574,6 +581,29 @@ impl Engine {
             &mut env,
             worktree_id.as_ref().map(|_| Path::new(&cwd)),
         );
+        if let Some(run) = &run {
+            run.set_env(&mut env);
+        }
+        // Launched or resumed for another computer: it disclaims (C14).
+        let launched_by = agent_entry.launched_by.and(&launched_by);
+        let started = self
+            .own_opencode_server(
+                super::opencode_server::Starting {
+                    agent_type: launch_type,
+                    command: &command,
+                    version: version.as_deref(),
+                    cwd: &cwd,
+                    launched_by: &launched_by,
+                    run: run.as_ref(),
+                },
+                &mut args,
+                &mut env,
+            )
+            .await;
+        let server = match started {
+            Ok(server) => server,
+            Err(error) => return error,
+        };
         let observation = if crate::signals::tracking_enabled().await {
             crate::signals::prepare(
                 project_root,
@@ -592,14 +622,11 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
-        if let Some(run) = &run {
-            run.set_env(&mut env);
-            if let Err(error) = run.starting().await {
-                return error;
-            }
+        if let Some(run) = &run
+            && let Err(error) = run.starting().await
+        {
+            return error;
         }
-        // Launched or resumed for another computer: it disclaims (C14).
-        let launched_by = agent_entry.launched_by.and(&launched_by);
         // A one-off command resumes as the person's shell (above).
         let plain_shell = launch_type == "terminal";
         let mut spawn_config = SpawnConfig::for_launch(
@@ -640,6 +667,9 @@ impl Engine {
         }
         if let Some(tools) = tools {
             tools.keep_until(handle.exit_rx.clone());
+        }
+        if let Some(server) = server {
+            server.keep_until(handle.exit_rx.clone());
         }
 
         if let Some(observation) = observation {
@@ -768,10 +798,13 @@ impl Engine {
             "codex" => {
                 // Top-level flags (e.g. --sandbox) must precede the subcommand
                 args.extend(launch_args);
-                let sid = session_id.filter(|id| crate::read_source::valid_session_id(id)).ok_or_else(|| Response::Error {
-                    code: "READ_IDENTITY_UNAVAILABLE".into(), message: "cannot resume without an exact native session; bind it with pu read --session ID".into(),
-                    detail: None,
-                })?;
+                let sid = session_id
+                    .filter(|id| crate::read_source::valid_session_id(id))
+                    .ok_or_else(|| Response::Error {
+                        code: "READ_IDENTITY_UNAVAILABLE".into(),
+                        message: "cannot resume without an exact native session".into(),
+                        detail: None,
+                    })?;
                 if !args.iter().any(|arg| arg == "--no-daemon") {
                     args.push("--no-daemon".into());
                 }
@@ -781,10 +814,13 @@ impl Engine {
             }
             "opencode" => {
                 args.extend(launch_args);
-                let sid = session_id.filter(|id| crate::read_source::valid_session_id(id)).ok_or_else(|| Response::Error {
-                    code: "READ_IDENTITY_UNAVAILABLE".into(), message: "cannot resume without an exact native session; bind it with pu read --session ID".into(),
-                    detail: None,
-                })?;
+                let sid = session_id
+                    .filter(|id| crate::read_source::valid_session_id(id))
+                    .ok_or_else(|| Response::Error {
+                        code: "READ_IDENTITY_UNAVAILABLE".into(),
+                        message: "cannot resume without an exact native session".into(),
+                        detail: None,
+                    })?;
                 args.push("--session".into());
                 args.push(sid.into());
                 Ok((command, args, Some(sid.into())))

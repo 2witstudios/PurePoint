@@ -311,6 +311,26 @@ pub struct AgreedLoss {
     pub state: Option<String>,
     /// The agents in it, which end with it.
     pub agents: Vec<String>,
+    /// [`HostBranch::tip`]. `DeleteWorktree` deletes the branch on the git
+    /// host only while it is at this commit, and leaves it without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub host_branch: Option<String>,
+}
+
+/// A worktree's branch on the git host, as it is there now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HostBranch {
+    /// Its last commit. `None` when the host doesn't have the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tip: Option<String>,
+    /// Commits on it that no other branch has. `None` when some of them were
+    /// never fetched here, so they can't be counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub commits_only_there: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -23,7 +23,10 @@ struct PurePointiPadApp: App {
     var body: some Scene {
         // Each window (scene) gets its own shell over the shared state, as each Mac window does.
         WindowGroup {
-            ContentView()
+            VStack(spacing: 0) {
+                ContentView()
+                TabletDemoBar(mesh: appState.deviceMesh)
+            }
                 .environment(appState)
                 .environment(settingsState)
                 .environment(viewCache)

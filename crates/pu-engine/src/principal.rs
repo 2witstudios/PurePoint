@@ -748,6 +748,7 @@ request_classes! {
         DeleteWorktreeLocal,
         Diff,
         WorktreeChanges,
+        HostBranch,
         Pulse,
         EvaluateGate,
         RunSwarm,

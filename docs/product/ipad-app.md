@@ -84,6 +84,8 @@ IPAD-005 to IPAD-010 specified machines reached over SSH. They are retired and t
 - REQ-IPAD-043: Given a membership, should show every machine of the mesh in the sidebar, reached over one session, and follow machines that join, leave or are renamed.
 - REQ-IPAD-044: Given a machine that can't take the session, should try each other machine at once, then go round again with the usual delays. Given that this iPad was removed or its certificate expired, should say so and try no other.
 - REQ-IPAD-045: Given the app suspended, should end the session, and reopen it in the foreground.
+- REQ-IPAD-047: Given no membership, should offer two ways in and start neither by itself: connect a computer (Settings › Machines & devices), or try the demo.
+- REQ-IPAD-048: Given the demo, should show its sample machines, which answer in memory (`DemoMachines`) and dial nothing, under a bar that says it is a demo and has Exit and Connect a computer. Exiting it or joining a mesh should remove them all.
 
 - REQ-IPAD-015: Given a session that drops, should fail the daemon streams on it with the same errors a closed Unix socket produces, reconnect with backoff, and resubscribe the streams as after a daemon restart on the Mac.
 - REQ-IPAD-019: Given a daemon with an unsupported protocol version, should show the machine as incompatible and make no other requests (as on the Mac).
