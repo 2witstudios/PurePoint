@@ -384,7 +384,7 @@ impl Questions<'_> {
                     let meant = (whole && ends).then(|| for_this_daemon(&line)).flatten();
                     whole = ends;
                     match meant {
-                        Some(ForThisDaemon::Asks(asked)) => open.set(Some(self.ask(asked))),
+                        Some(ForThisDaemon::Asks(asked)) => open.set(Some(self.ask(*asked))),
                         Some(ForThisDaemon::Uses(app)) => {
                             let tools = self.engine.own_tools();
                             _in_use = tools.uses(self.agent, &app, Some(self.machine));
@@ -428,14 +428,14 @@ impl Questions<'_> {
 /// What the daemon at the other end says to this one, and not to the agent.
 enum ForThisDaemon {
     /// A question to the person.
-    Asks(PersonQuestion),
+    Asks(Box<PersonQuestion>),
     /// The app that the call uses.
     Uses(String),
 }
 
 fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
     match serde_json::from_slice(line) {
-        Ok(Response::OwnToolAsks { question }) => Some(ForThisDaemon::Asks(question)),
+        Ok(Response::OwnToolAsks { question }) => Some(ForThisDaemon::Asks(Box::new(question))),
         Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
         _ => None,
     }
