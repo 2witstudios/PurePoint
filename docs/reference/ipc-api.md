@@ -158,10 +158,11 @@ How much a chat's agent may do with [the apps on this computer](computer-trust.m
 
 **Request**: `{"type": "conversation_computer", "agent_id": "ag-1", "after": "…"}`
 
-**Response**: `{"type": "conversation_computer", "revision": "…", "level": {"trust": "ask", "computer": "full", "role": "app-release"}, "using": [{"app": "Safari", "machine": "studio"}]}`
+**Response**: `{"type": "conversation_computer", "revision": "…", "level": {"trust": "ask", "computer": "full", "role": "app-release"}, "using": [{"app": "Safari", "machine": "studio"}], "never_ask": false}`
 
 - `level.trust` is what comes out, and `computer` what this computer allows. `role` is the one that allows less, if one does. Without `level`, none can be promised: there is no tool that uses the apps, or [one can't be held to a level](computer-trust.md#2-which-tools-it-is-about), or the agent isn't running.
 - `using` has the apps of the calls that run now, the newest first, as the agent named them. `machine` is another one of the mesh whose app it is.
+- `never_ask`: nothing that a tool asks on this computer reaches the person. It is told whatever the level.
 - With `after`, the `revision` of an earlier answer, it answers once that has changed, or after 20 seconds.
 
 Who may read it is the same as for `computer_trust`: this computer, and a phone or tablet that may answer questions in every project, on a connection of its own.
@@ -203,14 +204,15 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 
 An entry that uses the apps on the computer has `computer`, the most agents may do with them. An agent's call at `off` is refused with `COMPUTER_OFF`.
 
-### ComputerTrust / ComputerTrustSet / ComputerRuleAdd / ComputerRuleRemove
+### ComputerTrust / ComputerTrustSet / NeverAskSet / ComputerRuleAdd / ComputerRuleRemove
 
 What agents may do with [the apps on this computer](computer-trust.md): the level (`off`, `ask` or `full`), and the rules kept here.
 
 | Request | Response |
 |---|---|
-| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}]}` |
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}], "never_ask": false}` |
 | `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
+| `{"type": "never_ask_set", "on": true}` | the same. [What it does](person-only-questions.md#a-person-who-doesnt-want-to-be-asked) |
 | `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
 | `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `NOT_FOUND` if there is none |
 
@@ -218,7 +220,7 @@ Each of `rules` has the rule as it is `kept`, and in words for people: what it i
 
 `tools` are the person's tools that use the apps here, but for those switched off. `held` says whether one [can be held to the level](computer-trust.md#2-which-tools-it-is-about); it is left out until the tool has been started once. While one can't be held, an app must not offer Ask me first or Full: they would promise what nothing keeps.
 
-Changing it is local. Reading it is too, but for a phone or tablet that may answer questions (`conversation_respond`, in every project) on a connection of its own; anyone else gets `not_granted`. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+Changing it is local. Reading it is too, but for a phone or tablet that may answer questions (`conversation_respond`, in every project) on a connection of its own, which may also send `never_ask_set`; anyone else gets `not_granted`. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
 
 ### Within
 
@@ -229,7 +231,7 @@ How a daemon sends another machine a request of an agent with a role, one that n
 Two more say what only that daemon can know, and are left out when false:
 
 - `"person": true`: the person there sends this themselves. It comes with an answer to a question that only they can answer (`conversation_respond` with a `request_id` that begins with `person:`), which is refused without it (`PERSON_ONLY`).
-- `"asks": true`: with every `own_tool_call` of an agent. When the tool asks what only the person can answer, the answer to the call streams `{"type": "own_tool_asks", "question": {"id": "pq-…", "entry": "…", "says": "…", "app": "…", "for_job": true}}`. The daemon there asks its person and sends one line back on the same channel: `{"person_question": "pq-…", "answer": "once"}`, or `job`, `no`, `timeout`, `withdrawn` or `nobody`. It passes on nothing that the agent sends after its call. The answer to a call that names an app also streams `{"type": "own_tool_uses", "app": "Safari"}`, for the chat's header there; the agent doesn't see that line.
+- `"asks": true`: with every `own_tool_call` of an agent. When the tool asks what only the person can answer, the answer to the call streams `{"type": "own_tool_asks", "question": {"id": "pq-…", "entry": "…", "says": "…", "app": "…", "for_job": true}}`. The daemon there asks its person and sends one line back on the same channel: `{"person_question": "pq-…", "answer": "once"}`, or `job`, `no`, `timeout`, `withdrawn` or `nobody`. If the question no longer waits for an answer, because the person has chosen never to be asked, `{"type": "own_tool_asked", "person_question": "pq-…"}` withdraws it, and the call goes on. It passes on nothing that the agent sends after its call. The answer to a call that names an app also streams `{"type": "own_tool_uses", "app": "Safari"}`, for the chat's header there; the agent doesn't see that line.
 
 ### MachineStats / SubscribeMachineStats
 

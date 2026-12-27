@@ -135,12 +135,11 @@ struct AddComputerRuleSheet: View {
     let add: (NewComputerRule) async -> String?
 
     private enum Place: CaseIterable {
-        case anywhere, app, site
+        case anywhere, app
         var title: String {
             switch self {
             case .anywhere: "Everywhere"
             case .app: "One app"
-            case .site: "One website"
             }
         }
     }
@@ -150,7 +149,6 @@ struct AddComputerRuleSheet: View {
     @State private var place = Place.anywhere
     @State private var what: NewComputerRule.Step? = .send
     @State private var app: (id: String, name: String)?
-    @State private var site = ""
     @State private var failure: String?
     @State private var isSaving = false
 
@@ -159,39 +157,34 @@ struct AddComputerRuleSheet: View {
         switch place {
         case .anywhere: what.map { NewComputerRule(answer: answer, what: $0, place: .anywhere) }
         case .app: app.map { NewComputerRule(answer: answer, what: what, place: .app(id: $0.id, name: $0.name)) }
-        case .site:
-            site.trimmingCharacters(in: .whitespaces).isEmpty
-                ? nil : NewComputerRule(answer: answer, what: what, place: .site(NewComputerRule.site(site)))
         }
     }
 
     var body: some View {
         SettingsSheet(title: "Add a rule for every agent") {
-            Picker("Rule", selection: $answer) {
-                ForEach(NewComputerRule.Answer.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented).accessibilityIdentifier("computer-rule-answer")
-            Picker("Where", selection: $place) {
-                ForEach(Place.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .accessibilityIdentifier("computer-rule-place")
-            switch place {
-            case .anywhere: EmptyView()
-            case .app:
-                LabeledContent("App") {
-                    Text(verbatim: app?.name ?? "None chosen").foregroundStyle(app == nil ? .secondary : .primary)
-                    Button("Choose…", action: chooseApp).buttonStyle(SettingsButtonStyle())
-                        .accessibilityIdentifier("computer-rule-app")
+            Form {
+                Picker("Rule", selection: $answer) {
+                    ForEach(NewComputerRule.Answer.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-            case .site:
-                TextField("Website", text: $site, prompt: Text("github.com")).textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("computer-rule-site")
+                .pickerStyle(.segmented).accessibilityIdentifier("computer-rule-answer")
+                Picker("Where", selection: $place) {
+                    ForEach(Place.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("computer-rule-place")
+                if place == .app {
+                    LabeledContent("App") {
+                        Text(verbatim: app?.name ?? "None chosen").foregroundStyle(app == nil ? .secondary : .primary)
+                        Button("Choose…", action: chooseApp).buttonStyle(SettingsButtonStyle())
+                            .accessibilityIdentifier("computer-rule-app")
+                    }
+                }
+                Picker("What", selection: $what) {
+                    if place == .app { Text("Use this app at all").tag(NewComputerRule.Step?.none) }
+                    ForEach(NewComputerRule.Step.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }
+                .accessibilityIdentifier("computer-rule-what")
             }
-            Picker("What", selection: $what) {
-                if place != .anywhere { Text(place == .app ? "Use this app at all" : "Use this website at all").tag(NewComputerRule.Step?.none) }
-                ForEach(NewComputerRule.Step.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-            }
-            .accessibilityIdentifier("computer-rule-what")
+            .formStyle(.columns)
             if let failure {
                 Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("computer-rule-failure")

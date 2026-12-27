@@ -34,24 +34,15 @@ struct ComputerUseTests {
             let type: String
             let rule: Rule
         }
-        let github = NewComputerRule.Place.site(NewComputerRule.site(" https://GitHub.com/pulls "))
         let notes = NewComputerRule.Place.app(id: "com.apple.Notes", name: "Notes")
         for (rule, answer, about) in [
             (NewComputerRule(answer: .ask, what: .send, place: .anywhere), "ask", ["what": "send"]),
-            (NewComputerRule(answer: .ask, what: .signIn, place: github), "ask", ["what": "sign_in", "site": "github.com"]),
+            (NewComputerRule(answer: .ask, what: .signIn, place: notes), "ask", ["what": "sign_in", "app": "com.apple.Notes", "app_name": "Notes"]),
             (NewComputerRule(answer: .never, what: nil, place: notes), "never", ["app": "com.apple.Notes", "app_name": "Notes"]),
         ] {
             let sent = try JSONDecoder().decode(Sent.self, from: JSONEncoder().encode(DaemonRequest.computerRuleAdd(rule)))
             #expect(sent == Sent(type: "computer_rule_add", rule: .init(answer: answer, about: about)))
         }
-    }
-
-    @Test(arguments: [
-        ("github.com", "github.com"), ("*.github.com", "*.github.com"), ("localhost:3000", "localhost:3000"),
-        ("https://example.com:443/a?b", "example.com"), ("müller.de", "xn--mller-kva.de"), ("*", "*"), ("two words", "two words"),
-    ])
-    func aWebsiteIsNamedByItsHost(typed: String, site: String) {
-        #expect(NewComputerRule.site(typed) == site)
     }
 
     @Test func neverAskMeIsReadAndSent() async throws {

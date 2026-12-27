@@ -46,6 +46,8 @@ A rule has `what`, a place, or both, and never `app` and `site` together. With `
 1. Each layer answers from its level and its rules. Of two rules for the same thing in one layer, the stricter counts. The strictest layer counts.
 2. If that is **ask**, and an "Always" of the person covers it, it is allowed, whichever layer asked. A **never** stays never.
 
+3. If the person chose [never to be asked](person-only-questions.md#a-person-who-doesnt-want-to-be-asked) on this machine, PurePoint answers what is left of **ask** with a yes, once each time. The tool is told the layers as they are, and asks as ever.
+
 ### "Always" and "Never"
 
 The person can answer a question [for good](person-only-questions.md#always-and-never). PurePoint keeps that as a rule on the machine whose apps they are.
@@ -168,7 +170,7 @@ A tool only ever talks to the daemon of its own machine, and takes `layers` from
 
 ## 5. Who chooses
 
-A phone or tablet can read the level and the rules, and change neither. It has to be one that may answer questions in every project of this computer, on its own connection to it: a computer that relays for it would read them too. No other computer is told them. The same goes for what a chat's header shows: the level of its agent, and the apps it uses now. One that may start agents or terminals here can still read them that way, like anything else this user can.
+A phone or tablet can read the level and the rules, and change neither. The one thing it can change is **Never ask me**, since it can say yes to each question anyway. It has to be one that may answer questions in every project of this computer, on its own connection to it: a computer that relays for it would read them too. No other computer is told them. The same goes for what a chat's header shows: the level of its agent, and the apps it uses now. One that may start agents or terminals here can still read them that way, like anything else this user can.
 
 The person: the app's Settings › Computer use, and on Windows and Linux also `pu computer` in a terminal outside PurePoint. On a Mac the app [proves](../architecture/daemon-engine.md) that it is the one that asks, and a terminal is refused (`APP_ONLY`): `pu computer` only shows what holds, and makes a rule that says `never` for good, which only takes away. If the app can't prove it, it says so there and on the cards, with the reason, and nothing it is asked to change counts. The app shows the level and the rules, sets the level and takes back a rule. It also lists the roles, with what comes out for each here, and sets a role's level. The command shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
 
@@ -192,7 +194,7 @@ computer:
 
 ## 6. The audit
 
-Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` (the lowest level of the layers), the tool, and the rules it went by (`used=cr-9x4p2c7d:1,release/2:2`, at most 20 of them; with `so-far` at the end, no result has settled it: the call asked something, and the line of the request that ends it says these again). It is there also when the call was refused at `off`. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
+Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` (the lowest level of the layers), the tool, and the rules it went by (`used=cr-9x4p2c7d:1,release/2:2`, at most 20 of them; with `so-far` at the end, no result has settled it: the call asked something, and the line of the request that ends it says these again). It is there also when the call was refused at `off`. What **Never ask me** answered is a line of its own: `op=never_ask`, `on=` the tool, `asked=` its words, `plan=` the lines of a plan, and `outcome=allowed`, or `unanswered` for one that needed the person. These are the only lines that hold a tool's text. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
 
 ## 7. What this can't stop
 

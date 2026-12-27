@@ -383,12 +383,13 @@ nonisolated enum NeverAsk {
     /// `computer`: "this Mac", or a machine's name.
     static func details(on computer: String) -> String {
         "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
-            + "Your “Never” rules and the limits of a role still count. The audit keeps every question it answers."
+            + "Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps every question it answers."
     }
 }
 
 /// A rule that the person writes for every agent, as `computer_rule_add` takes it. "Always" isn't
-/// among them: it comes from a question, where the person sees what it allows.
+/// among them: it comes from a question, where the person sees what it allows. Nor is a website, while
+/// thirdhand can't hold an agent to one (HAND-2.8).
 nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
     enum Answer: String, Encodable, CaseIterable, Sendable {
         case ask, never
@@ -420,7 +421,6 @@ nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
         case anywhere
         /// The system's own name for it, and what people call it.
         case app(id: String, name: String)
-        case site(String)
     }
 
     var answer: Answer
@@ -429,7 +429,7 @@ nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
     var place: Place
 
     private enum CodingKeys: String, CodingKey { case answer, about }
-    private enum AboutKeys: String, CodingKey { case what, app, site, appName = "app_name" }
+    private enum AboutKeys: String, CodingKey { case what, app, appName = "app_name" }
 
     func encode(to encoder: Encoder) throws {
         var rule = encoder.container(keyedBy: CodingKeys.self)
@@ -441,19 +441,7 @@ nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
         case .app(let id, let name):
             try about.encode(id, forKey: .app)
             try about.encode(name, forKey: .appName)
-        case .site(let site): try about.encode(site, forKey: .site)
         }
-    }
-
-    /// The website that `text` names: a host, or an address copied from a browser. What isn't one
-    /// stays as it is, and the daemon says why it can't be used.
-    static func site(_ text: String) -> String {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let address = URLComponents(string: text.contains("://") ? text : "https://\(text)"),
-            let host = address.encodedHost, !host.isEmpty
-        else { return text }
-        let port = address.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
-        return host.lowercased() + port
     }
 }
 

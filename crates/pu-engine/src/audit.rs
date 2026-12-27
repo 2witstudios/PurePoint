@@ -6,7 +6,8 @@
 //! via=<cli|tool> tool=<name> call=<the harness's ID> op=<operation>
 //! project=<ID> agent=<target> … outcome=<…> ms=<n>`, and `trust=<off|ask|full>`
 //! and `used=<rule>:<times>,…` for a tool that uses the apps here. Never its text, paths,
-//! arguments or output. `via`, `tool` and `call` are the caller's own word;
+//! arguments or output, but for a question that the person's "Never ask me"
+//! answered ([`Answers`]). `via`, `tool` and `call` are the caller's own word;
 //! the rest the daemon established.
 
 use std::collections::{HashMap, HashSet};

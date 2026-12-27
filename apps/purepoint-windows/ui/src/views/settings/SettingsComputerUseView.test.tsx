@@ -52,9 +52,6 @@ function renderView(
       if (request.type === 'never_ask_set') now = { ...now, never_ask: request.on };
       if (request.type === 'computer_rule_add') {
         const { rule } = request;
-        if (rule.about.site === 'no site') {
-          return Promise.resolve({ type: 'error', code: 'X', message: '`no site` is no website.' });
-        }
         const added = { kept: { id: 'cr-9', rule }, about: 'the new one', whose: 'every agent' };
         now = { ...now, rules: [...now.rules, added] };
       }
@@ -199,26 +196,20 @@ describe('Settings › Computer use', () => {
   });
 
   it('should add a rule that asks first, and keep the form when it can’t be added', async () => {
-    const { sent } = renderView('full');
+    const { sent, daemon } = renderView('full');
     fireEvent.click(await screen.findByRole('button', { name: 'Add a rule…' }));
     fireEvent.change(screen.getByRole('combobox', { name: 'What' }), { target: { value: 'pay' } });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Where' }), {
-      target: { value: 'site' },
-    });
-    const add = screen.getByRole('button', { name: 'Add Rule' });
-    expect(add).toBeDisabled();
-    const site = screen.getByRole('textbox', { name: 'Website' });
-    fireEvent.change(site, { target: { value: 'no site' } });
-    fireEvent.click(add);
-    expect(await screen.findByRole('alert')).toHaveTextContent('`no site` is no website.');
+    daemon.refuses = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Add Rule' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The disk is full.');
 
-    fireEvent.change(site, { target: { value: 'https://Example.com/cart' } });
-    fireEvent.click(add);
+    daemon.refuses = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Add Rule' }));
     expect(await screen.findByText('The new one')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(sent.at(-1)).toEqual({
       type: 'computer_rule_add',
-      rule: { answer: 'ask', about: { what: 'pay', site: 'example.com' } },
+      rule: { answer: 'ask', about: { what: 'pay' } },
     });
   });
 
@@ -231,6 +222,7 @@ describe('Settings › Computer use', () => {
     });
     fireEvent.change(screen.getByRole('combobox', { name: 'Where' }), { target: { value: 'app' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'What' }), { target: { value: 'use' } });
+    expect(screen.getByRole('button', { name: 'Add Rule' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
     expect(await screen.findByText('Example')).toHaveAttribute('title', PROGRAM);
     fireEvent.click(screen.getByRole('button', { name: 'Add Rule' }));

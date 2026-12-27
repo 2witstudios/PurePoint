@@ -114,6 +114,7 @@ For `input_required`, the same call again, with the same arguments, the `request
 | can't be shown a `plan` where the agent's chat is | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}}` |
 | wasn't asked: the question is wrong | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "invalid", "dev.purepoint/why": "PurePoint doesn't know the field `steps`"}}` |
 | wasn't asked: the call has asked 16 questions | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "limit"}}` |
+| said never to ask, and the question needs them | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "never-ask"}}` |
 | can't be asked: the agent has no chat, as in a terminal | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
 
 **Only `accept` with `"dev.purepoint/answered-by": "person"` is a yes.** PurePoint takes `_meta` out of every answer that comes from an agent, so an agent can't write that line.
@@ -143,6 +144,19 @@ The person: in the PurePoint app here, on their phone, or on another of their ma
 Each refusal is a line in `pu audit`. `pu approve`, `pu deny` and `pu answer` don't answer these questions for anybody.
 
 Nobody but the person can let a phone or a machine into the mesh either, since a phone answers for them: agents and PurePoint's own terminals get `PERSON_ONLY` for `pu mesh create`, `join`, `approve`, `admin add` and `recover`.
+
+### A person who doesn't want to be asked
+
+With **Never ask me** on (Settings › Computer use, or their phone), nobody sees a question on the machine the tool runs on. PurePoint answers at once, with what a yes would be, and the tool can't tell the difference:
+
+- **A marked question** gets `once`, never `job` or `always`, so the tool comes back for the next step and nothing is kept. A plan is one yes for the whole of it. The question still has to be right: a wrong one is refused as ever.
+- **Any other question** gets `accept` if there is nothing to fill in. One that wants text or a choice, or a page to be opened, gets `cancel` with `"never-ask"`, and the agent hears that it needs the person and what it asked, so that it can go on with something else.
+- The limit of 16 questions doesn't count these. One call gets at most 1,000 such answers, so that a tool that asks forever ends.
+- It says yes to nothing that a `never` or a role forbids: that is settled [before anything is asked](computer-trust.md#how-the-layers-combine).
+- It works for an agent in a terminal too, which has no chat to ask in.
+- Each answer is a line in `pu audit` with `op=never_ask`, the question's words and its plan.
+
+Turning it on also answers what is open, and turning it off counts for every answer that the tool hasn't been sent yet: such a question is then asked after all.
 
 ### Across machines
 

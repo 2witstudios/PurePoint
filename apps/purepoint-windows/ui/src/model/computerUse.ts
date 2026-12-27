@@ -44,7 +44,7 @@ export const NEVER_ASK = {
   confirm: 'Never Ask Me',
   /** `computer`: "this PC". */
   details: (computer: string): string =>
-    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. Your “Never” rules and the limits of a role still count. The audit keeps every question it answers.`,
+    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps every question it answers.`,
 } as const;
 
 /**
@@ -130,29 +130,16 @@ export const RULE_STEPS: readonly (readonly [ComputerStep, string])[] = [
 
 /**
  * A rule that the person writes for every agent. "Always" isn't among them: it comes from a
- * question, where the person sees what it allows.
+ * question, where the person sees what it allows. Nor is a website, while thirdhand can't hold an
+ * agent to one (HAND-2.8).
  */
 export interface NewRule {
   readonly answer: 'ask' | 'never';
   /** Null: using the place at all. */
   readonly what: ComputerStep | null;
-  readonly place: 'anywhere' | 'app' | 'site';
+  readonly place: 'anywhere' | 'app';
   /** The path of its program; empty while none is chosen. */
   readonly app: string;
-  readonly site: string;
-}
-
-/**
- * The website that `text` names: a host, or an address copied from a browser. What isn't one stays
- * as it is, and the daemon says why it can't be used.
- */
-export function siteOf(text: string): string {
-  const typed = text.trim();
-  try {
-    return new URL(typed.includes('://') ? typed : `https://${typed}`).host || typed;
-  } catch {
-    return typed;
-  }
 }
 
 /** "Example" of `C:\\Program Files\\Example\\Example.exe`. */
@@ -160,16 +147,10 @@ export const programName = (path: string): string =>
   (path.split(/[\\/]/).at(-1) ?? path).replace(/\.exe$/i, '');
 
 /** As the daemon takes it; null while something is missing. */
-export function newRule({ answer, what, place, app, site }: NewRule): ComputerRule | null {
+export function newRule({ answer, what, place, app }: NewRule): ComputerRule | null {
   const step: ComputerAbout = what === null ? {} : { what };
-  switch (place) {
-    case 'anywhere':
-      return what === null ? null : { answer, about: step };
-    case 'app':
-      return app === '' ? null : { answer, about: { ...step, app, app_name: programName(app) } };
-    case 'site':
-      return site.trim() === '' ? null : { answer, about: { ...step, site: siteOf(site) } };
-  }
+  if (place === 'anywhere') return what === null ? null : { answer, about: step };
+  return app === '' ? null : { answer, about: { ...step, app, app_name: programName(app) } };
 }
 
 export interface RuleWords {

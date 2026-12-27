@@ -10,7 +10,6 @@ import { Dialog, DialogButtons } from './settingsParts.tsx';
 const PLACES: readonly (readonly [NewRule['place'], string])[] = [
   ['anywhere', 'Everywhere'],
   ['app', 'One app'],
-  ['site', 'One website'],
 ];
 const ANSWERS: readonly (readonly [NewRule['answer'], string])[] = [
   ['ask', 'Ask first'],
@@ -64,7 +63,6 @@ export function AddComputerRule({
     what: 'send',
     place: 'anywhere',
     app: '',
-    site: '',
   });
   const [failure, setFailure] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -75,7 +73,6 @@ export function AddComputerRule({
   };
   const steps: (readonly [ComputerStep | typeof AT_ALL, string])[] = [...RULE_STEPS];
   if (draft.place === 'app') steps.unshift([AT_ALL, 'Use this app at all']);
-  if (draft.place === 'site') steps.unshift([AT_ALL, 'Use this website at all']);
   const save = () => {
     if (rule === null || saving) return;
     setSaving(true);
@@ -124,20 +121,6 @@ export function AddComputerRule({
             Choose…
           </button>
         </div>
-      )}
-      {draft.place === 'site' && (
-        <label className="computer-use-field">
-          <span>Website</span>
-          <input
-            type="text"
-            value={draft.site}
-            placeholder="github.com"
-            spellCheck={false}
-            onChange={(event) => {
-              change({ site: event.target.value });
-            }}
-          />
-        </label>
       )}
       <Choice
         label="What"

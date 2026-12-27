@@ -1372,8 +1372,10 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
             assert_eq!(echoed(&result), got, "{speaks}");
         }
         // Also where there is no chat to ask in.
-        let nowhere = world.call_as(&agent("ag-1"), call("only_the_person", json!({})));
-        assert_eq!(echoed(&nowhere.await), json!([yes]), "{speaks}");
+        let nowhere = world
+            .call_as(&agent("ag-1"), call("only_the_person", json!({})))
+            .await;
+        assert_eq!(echoed(&nowhere), json!([yes]), "{speaks}");
         // One that is wrong stays wrong.
         let wrong = json!({"mark": {"dev.purepoint/person-only": {"steps": 1}}});
         let (got, ..) = with_the_person(&world, wrong, &[]).await;
@@ -1480,13 +1482,12 @@ async fn given_a_person_who_never_wants_to_be_asked_should_keep_every_limit() {
     assert_eq!(layers[0]["level"], "ask", "{layers}");
     assert_eq!(layers[0]["rules"][0]["answer"], "never", "{layers}");
     let nobody = nobody();
-    let refused = world.tools.call(
-        &held_to(&[Some(Trust::Off)], ""),
-        call("echo", json!({})),
-        &mut |_: Update| {},
-        &nobody,
-        &Calling::default(),
-    );
+    let (caller, calling) = (held_to(&[Some(Trust::Off)], ""), Calling::default());
+    let mut told = |_: Update| {};
+    let echo = call("echo", json!({}));
+    let refused = world
+        .tools
+        .call(&caller, echo, &mut told, &nobody, &calling);
     assert_eq!(code(&refused.await), "COMPUTER_OFF");
 }
 
@@ -1530,7 +1531,7 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     let world = World::new();
     assert!(matches!(
         world.tools.computer(),
-        Response::ComputerTrust { trust: Trust::Off, rules, tools }
+        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false }
             if rules.is_empty() && tools.is_empty()
     ));
     world.tools.set_computer(Trust::Full);
