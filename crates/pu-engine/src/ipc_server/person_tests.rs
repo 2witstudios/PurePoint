@@ -4,7 +4,7 @@
 use pu_core::conversation::{Decision, Event, ItemBody, RuntimeRequest, Snapshot};
 use pu_core::protocol::own_tools::Secrets;
 use pu_core::protocol::{
-    Lasting, OwnTool, OwnToolCall, PersonAnswer, PersonAnswered, PersonQuestion, Runs,
+    Lasting, OwnTool, OwnToolCall, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, Runs,
 };
 use pu_core::roles::{SaidOf, Who};
 use serde_json::{Value, json};
@@ -305,6 +305,7 @@ async fn given_no_answer_in_ten_minutes_should_be_a_no() {
         for_job: false,
         lasting: None,
         rule: None,
+        texts: Vec::new(),
     };
     tokio::time::pause();
     let started = tokio::time::Instant::now();
@@ -333,6 +334,7 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
         for_job: false,
         lasting: None,
         rule: None,
+        texts: Vec::new(),
     };
     let answered = async |says: &str, machine: &str, option: &str| {
         let answer = async {
@@ -381,6 +383,10 @@ async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
         for_job: false,
         lasting: None,
         rule: None,
+        texts: vec![PlanText {
+            line: 2,
+            text: format!("Whole\n{last}\r"),
+        }],
     };
     let (first, second) = (send("Two"), send("Three"));
     let person = Principal::Local;
@@ -390,18 +396,23 @@ async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
         assert_eq!(options(&asked), ["no"]);
         assert!(asked.detail.contains("up to date"), "{asked:?}");
         let held = format!("{:?}", session.snapshot().await);
-        for part in ["Replace the page?", "Two", "Shop"] {
+        for part in ["Replace the page?", "Two", "Shop", "Whole"] {
             assert!(!held.contains(part), "{part}: {held}");
         }
         let fetch = Request::ConversationPlan {
             agent_id: id.clone(),
             request_id: asked.id.clone(),
         };
-        let Response::ConversationPlan { request, plan } =
-            engine.handle_request_as(&person, fetch).await
+        let Response::ConversationPlan {
+            request,
+            plan,
+            texts,
+        } = engine.handle_request_as(&person, fetch).await
         else {
             panic!("the plan");
         };
+        assert_eq!(texts.len(), 1);
+        assert_eq!((texts[0].line, &*texts[0].text), (2, "Whole\nTwo⟨U+000D⟩"));
         assert_eq!(plan, ["One⟨U+202E⟩", "Two"]);
         assert_eq!(request.id, asked.id);
         assert_eq!(request.title, "Replace the page?");
@@ -427,6 +438,15 @@ async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
         engine.handle_request(answers(&id, &asked.id, "once")).await
     };
     let (got, _) = tokio::join!(session.ask_person(&second, "here"), answer);
+    assert_eq!(got, PersonAnswer::Once);
+    // Nor is one whose lines are the same, with something else behind them.
+    let mut other = send("Two");
+    other.texts[0].text = "Whole\nThree".into();
+    let answer = async {
+        let asked = question(&engine, &id).await;
+        engine.handle_request(answers(&id, &asked.id, "once")).await
+    };
+    let (got, _) = tokio::join!(session.ask_person(&other, "here"), answer);
     assert_eq!(got, PersonAnswer::Once);
     // It is over, so there is nothing to fetch.
     let gone = Request::ConversationPlan {
@@ -491,6 +511,7 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
         for_job: true,
         lasting: Some(for_good()),
         rule: None,
+        texts: Vec::new(),
     };
     for (option, answer, note) in [
         (
@@ -573,6 +594,7 @@ async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() 
         for_job: false,
         lasting: Some(lasting),
         rule: None,
+        texts: Vec::new(),
     };
     let answered = async {
         let asked = question(&engine, &id).await;
@@ -620,6 +642,7 @@ async fn given_a_question_without_an_always_should_offer_the_never_alone() {
         for_job: true,
         lasting: Some(lasting),
         rule: None,
+        texts: Vec::new(),
     };
     let answered = async {
         let asked = question(&engine, &id).await;
@@ -734,6 +757,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         for_job: false,
         lasting: Some(for_good()),
         rule: None,
+        texts: Vec::new(),
     };
     let waits = tokio::spawn(async move { session.ask_person(&asks_there, "there").await });
     let asked = question(&there.engine, &theirs).await;

@@ -9,7 +9,7 @@ use pu_core::conversation::{
     Decision, Event, ItemBody, ItemStatus, NoticeLevel, OptionKind, PERSON_ONLY, PERSON_PLAN,
     RequestKind, RequestOption, RequestStatus, RuntimeRequest, is_person_only, is_person_plan,
 };
-use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
+use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion, PlanText};
 use pu_core::roles::visible;
 use tokio::sync::oneshot;
 
@@ -26,6 +26,7 @@ pub(super) struct Asked {
     /// The question itself, and its plan.
     card: RuntimeRequest,
     plan: Vec<String>,
+    texts: Vec<PlanText>,
     says: String,
     answer: oneshot::Sender<PersonAnswer>,
 }
@@ -40,8 +41,8 @@ pub(super) struct Refused {
     cards: HashMap<Card, PersonAnswer>,
 }
 
-/// The title, the details and the plan.
-type Card = (String, String, Vec<String>);
+/// The title, the details, the plan and the texts behind it.
+type Card = (String, String, Vec<String>, Vec<PlanText>);
 
 /// See [`ChatSession::last_from_person`].
 pub(super) fn last_from(inner: &Inner) -> Option<String> {
@@ -256,7 +257,18 @@ impl ChatSession {
                     ..Refused::default()
                 };
             }
-            let card = (asks.title.clone(), asks.detail.clone(), plan.clone());
+            let texts = question.texts.iter().map(|it| PlanText {
+                line: it.line,
+                text: it
+                    .text
+                    .split('\n')
+                    .map(visible)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            });
+            let texts: Vec<_> = texts.collect();
+            let (title, detail) = (asks.title.clone(), asks.detail.clone());
+            let card = (title, detail, plan.clone(), texts.clone());
             if let Some(answer) = inner.person_refused.cards.get(&card) {
                 return *answer;
             }
@@ -264,6 +276,7 @@ impl ChatSession {
                 request: request.clone(),
                 card: asks,
                 plan,
+                texts,
                 says: question.says.clone(),
                 answer,
             });
@@ -288,12 +301,15 @@ impl ChatSession {
         said.unwrap_or(PersonAnswer::Withdrawn)
     }
 
-    /// The question that `id` stands in for, and its plan.
-    pub(crate) async fn plan(&self, id: &str) -> Result<(RuntimeRequest, Vec<String>), ChatError> {
+    /// The question that `id` stands in for, its plan, and the texts behind it.
+    pub(crate) async fn plan(
+        &self,
+        id: &str,
+    ) -> Result<(RuntimeRequest, Vec<String>, Vec<PlanText>), ChatError> {
         let inner = self.inner.lock().await;
         let mut all = inner.person_questions.iter();
         all.find(|asked| asked.request.id == id && !asked.plan.is_empty())
-            .map(|asked| (asked.card.clone(), asked.plan.clone()))
+            .map(|it| (it.card.clone(), it.plan.clone(), it.texts.clone()))
             .ok_or_else(|| DriverError::UnknownRequest(id.to_owned()).into())
     }
 
@@ -351,7 +367,7 @@ impl ChatSession {
         };
         let request = asked.request.clone();
         let (title, detail) = (asked.card.title.clone(), asked.card.detail.clone());
-        let card = (title, detail, asked.plan.clone());
+        let card = (title, detail, asked.plan.clone(), asked.texts.clone());
         let shown = Effect::event(Event::Request { request });
         let mut effects = vec![shown];
         match answer {

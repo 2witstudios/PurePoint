@@ -1576,11 +1576,15 @@ impl Engine {
             Err(e) => return e,
         };
         match session.plan(request_id).await {
-            Ok((mut request, plan)) => {
+            Ok((mut request, plan, texts)) => {
                 if principal.is_a_computer() {
                     crate::chat::person::shown_elsewhere(&mut request);
                 }
-                Response::ConversationPlan { request, plan }
+                Response::ConversationPlan {
+                    request,
+                    plan,
+                    texts,
+                }
             }
             Err(e) => chat_error(e),
         }

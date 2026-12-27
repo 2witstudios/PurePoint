@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
+use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion, PlanText};
 use pu_core::roles::{About, Answer, EVERY, Rule, SaidOf, hidden, shows};
 use rmcp::model::ElicitResult;
 use serde_json::{Value, json};
@@ -49,6 +49,9 @@ const MOST_LINES: usize = 100;
 const LONGEST_LINE: usize = 300;
 /// All lines of a plan together.
 const LONGEST_PLAN: usize = 8000;
+/// A whole text behind one of them, and all of these together.
+const LONGEST_TEXT: usize = 4000;
+const LONGEST_TEXTS: usize = 100_000;
 
 /// A question on its way to the person.
 #[derive(Debug)]
@@ -110,7 +113,7 @@ fn question(asks: &Value, who: &Asker<'_>) -> Result<PersonQuestion, String> {
     let mark = mark.ok_or_else(|| format!("`{MARK}` belongs in the `_meta` of a question"))?;
     let mark = mark.as_object().ok_or("the mark is an object")?;
     // Shown without it, the person would agree to what they don't know.
-    let known = |field: &&String| ["app", "rule", "plan"].contains(&field.as_str());
+    let known = |field: &&String| ["app", "rule", "plan", "texts"].contains(&field.as_str());
     if let Some(field) = mark.keys().find(|field| !known(field)) {
         return Err(format!("PurePoint doesn't know the field `{field}`"));
     }
@@ -167,6 +170,15 @@ fn question(asks: &Value, who: &Asker<'_>) -> Result<PersonQuestion, String> {
             plan
         }
     };
+    let texts = match mark.get("texts") {
+        None => Vec::new(),
+        Some(texts) => {
+            let texts = serde_json::from_value::<Vec<PlanText>>(texts.clone());
+            let texts = texts.map_err(|error| format!("`texts`: {error}"))?;
+            fit(&texts, plan.len())?;
+            texts
+        }
+    };
     let says = match place {
         // Nothing the tool says of it could be more than this.
         Some(place) => format!("Let {} {}?", named(who.agent), place.says()),
@@ -187,6 +199,7 @@ fn question(asks: &Value, who: &Asker<'_>) -> Result<PersonQuestion, String> {
         says,
         app,
         plan,
+        texts,
         for_job,
         lasting: lasting.map(|(about, said_of)| Lasting {
             about,
@@ -211,6 +224,33 @@ fn fits(plan: &[String]) -> Result<(), String> {
     }
     match plan.iter().map(long).sum::<usize>() > LONGEST_PLAN {
         true => Err(format!("`plan` has more than {LONGEST_PLAN} characters")),
+        false => Ok(()),
+    }
+}
+
+/// Whether a person can be shown all of `texts`, each under its line of a plan
+/// that has `lines`. Nothing of them is cut either.
+fn fit(texts: &[PlanText], lines: usize) -> Result<(), String> {
+    if texts.is_empty() {
+        return Err("`texts` is left out where there are none".into());
+    }
+    let mut before = 0;
+    for (at, PlanText { line, text }) in texts.iter().enumerate() {
+        if *line <= before || *line as usize > lines {
+            return Err(format!(
+                "`texts[{at}]`: `line` is one of the {lines} of `plan`, from 1, and comes after the one before"
+            ));
+        }
+        before = *line;
+        if !shows(text) || text.chars().count() > LONGEST_TEXT {
+            return Err(format!(
+                "`texts[{at}]` is empty or has more than {LONGEST_TEXT} characters"
+            ));
+        }
+    }
+    let all: usize = texts.iter().map(|it| it.text.chars().count()).sum();
+    match all > LONGEST_TEXTS {
+        true => Err(format!("`texts` has more than {LONGEST_TEXTS} characters")),
         false => Ok(()),
     }
 }
@@ -271,6 +311,10 @@ pub(crate) fn checked(asked: PersonQuestion) -> Option<PersonQuestion> {
             Some(app) => Some(plain(&app, LONGEST_APP)?),
         },
         for_job: asked.for_job && asked.plan.is_empty(),
+        texts: match asked.texts.is_empty() || fit(&asked.texts, asked.plan.len()).is_ok() {
+            true => asked.texts,
+            false => return None,
+        },
         plan: match asked.plan.is_empty() || fits(&asked.plan).is_ok() {
             true => asked.plan,
             false => return None,
@@ -700,6 +744,55 @@ mod tests {
             };
             assert!(said.contains(why), "{said}");
         }
+    }
+
+    #[test]
+    fn given_whole_texts_should_take_them_as_they_are_or_none() {
+        let of = |texts: Value| {
+            let mark = json!({"plan": ["One", "Two", "Three"], "texts": texts});
+            asks("Go?", json!(["once"]), json!({MARK: mark}))
+        };
+        let long = "é".repeat(LONGEST_TEXT);
+        let texts = json!([{"line": 1, "text": "a\nb\r"}, {"line": 3, "text": long}]);
+        let Marked::Yes(question) = marked(&of(texts.clone()), &self::of("it")) else {
+            panic!("a question");
+        };
+        assert_eq!(json!(question.texts), texts);
+        assert_eq!(checked((*question).clone()), Some((*question).clone()));
+        let mut other = *question;
+        other.texts[1].line = 4;
+        assert_eq!(checked(other), None);
+
+        let one = |line: u32, text: &str| json!({"line": line, "text": text});
+        for (texts, why) in [
+            (json!([]), "left out"),
+            (json!([one(0, "a")]), "from 1"),
+            (json!([one(4, "a")]), "the 3 of"),
+            (json!([one(2, "a"), one(2, "b")]), "after the one before"),
+            (json!([one(2, "a"), one(1, "b")]), "after the one before"),
+            (json!([one(1, " \n\u{200b}")]), "is empty"),
+            (json!([one(1, &format!("{long}x"))]), "4000"),
+            (json!([{"line": 1, "text": "a", "title": "b"}]), "title"),
+            (json!([{"line": 1}]), "text"),
+            (json!("a"), "`texts`"),
+        ] {
+            let Marked::Wrong(said) = marked(&of(texts.clone()), &self::of("it")) else {
+                panic!("{texts}");
+            };
+            assert!(said.contains(why), "{said}");
+        }
+        // Without a plan there is no line that it could be about.
+        let mark = json!({"texts": [one(1, "a")]});
+        let alone = asks("Go?", json!(["once"]), json!({MARK: mark}));
+        assert!(matches!(marked(&alone, &self::of("it")), Marked::Wrong(_)));
+        // All together.
+        let texts: Vec<_> = (1..=26).map(|line| one(line, &long)).collect();
+        let mark = json!({"plan": vec!["x"; 26], "texts": texts});
+        let much = asks("Go?", json!(["once"]), json!({MARK: mark}));
+        let Marked::Wrong(said) = marked(&much, &self::of("it")) else {
+            panic!("too much");
+        };
+        assert!(said.contains("100000"), "{said}");
     }
 
     #[test]

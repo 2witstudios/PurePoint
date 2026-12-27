@@ -283,6 +283,10 @@ pub struct PersonQuestion {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub plan: Vec<String>,
+    /// What some of its lines stand for, whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub texts: Vec<PlanText>,
     /// Whether it can be allowed for the whole job.
     pub for_job: bool,
     /// What “Always” and “Never” would be about, where the person can say
@@ -294,6 +298,16 @@ pub struct PersonQuestion {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub rule: Option<crate::roles::About>,
+}
+
+/// A long text that one line of a plan is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PlanText {
+    /// From 1.
+    pub line: u32,
+    pub text: String,
 }
 
 /// A rule that the person can make of their answer, and for whom.

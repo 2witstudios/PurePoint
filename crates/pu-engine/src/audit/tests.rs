@@ -384,7 +384,7 @@ async fn given_more_answers_than_a_minute_holds_should_count_the_rest() {
     let audit = audit(&dir);
     let answers = Answers::of(&audit, &Principal::Agent(caller()));
     for at in 0..LINES + 5 {
-        answers.wrote("shop", &format!("Pay {at}?"), &[], "allowed");
+        answers.wrote("shop", &format!("Pay {at}?"), &[], 0, "allowed");
     }
     // Others have a share of their own.
     audit

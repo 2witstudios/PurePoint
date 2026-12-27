@@ -1538,7 +1538,7 @@ impl OwnTools {
                 (person::not_asked(), "unanswered")
             }
         };
-        calling.answers.wrote(&tool.name, says, &[], outcome);
+        calling.answers.wrote(&tool.name, says, &[], 0, outcome);
         said
     }
 }

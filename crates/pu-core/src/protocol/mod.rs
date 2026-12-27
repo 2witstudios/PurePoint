@@ -26,8 +26,8 @@ pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
     AddedBy, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState,
-    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, Runs, Secret, Secrets, SignIn,
-    SignInState,
+    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, Runs, Secret, Secrets,
+    SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -2485,6 +2485,11 @@ pub enum Response {
         request: crate::conversation::RuntimeRequest,
         /// What it will do, in the tool's words: all of it, as plain text.
         plan: Vec<String>,
+        /// The whole text behind some of these lines. Plain text too, and of
+        /// what nobody sees only the line breaks are left as they are.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        texts: Vec<PlanText>,
     },
     /// Bytes of a `fs_read_result`, `git_exec_result` or
     /// `conversation_attachment_data` that follows. The pieces of one part

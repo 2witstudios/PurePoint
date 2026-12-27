@@ -524,11 +524,20 @@ impl Answers {
             PersonAnswer::Never => "never",
             _ => "allowed",
         };
-        self.wrote(&question.entry, &question.says, &question.plan, outcome);
+        let (plan, texts) = (&question.plan, question.texts.len());
+        self.wrote(&question.entry, &question.says, plan, texts, outcome);
     }
 
-    /// `tool` asked what `says` says, with the lines of `plan`.
-    pub(crate) fn wrote(&self, tool: &str, says: &str, plan: &[String], outcome: &str) {
+    /// `tool` asked what `says` says, with the lines of `plan` and as many
+    /// `texts` behind them, which are too long to keep.
+    pub(crate) fn wrote(
+        &self,
+        tool: &str,
+        says: &str,
+        plan: &[String],
+        texts: usize,
+        outcome: &str,
+    ) {
         let Some(By { audit, run, who }) = &self.0 else {
             return;
         };
@@ -549,6 +558,9 @@ impl Answers {
         );
         if !plan.is_empty() {
             let _ = write!(line, " plan={}", field(&plan.join("\n")));
+        }
+        if texts > 0 {
+            let _ = write!(line, " texts={texts}");
         }
         let _ = write!(line, " outcome={}", field(outcome));
         writer.push(now(), line);
