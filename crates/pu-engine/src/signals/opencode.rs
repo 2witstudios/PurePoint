@@ -130,8 +130,8 @@ impl OutcomeFence {
 }
 
 fn client() -> Option<reqwest::Client> {
-    // A no-op when another client got here first. Building one without it panics.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Building one without it panics.
+    crate::push::transport::install_crypto_provider();
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
