@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use pu_core::mesh::machine_address::IdKind;
 use pu_core::protocol::{Request, Response};
 use pu_core::template::{self, Template};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -38,6 +38,9 @@ pub struct Spawn {
     /// What it may do, by a role's name, such as `reviewer`: reads and
     /// comments only. Default: the same as you.
     role: Option<String>,
+    /// Start it in plan mode: it changes nothing until its plan is approved.
+    #[serde(default)]
+    plan_first: bool,
     /// Where it works. `new` (default): a new worktree, under yours if you
     /// are in one. `top_level`: a new worktree under none. `main_checkout`:
     /// no worktree. Or a worktree ID, to join that one.
@@ -405,6 +408,7 @@ async fn prepare(session: &Session, start: &Start) -> Result<(Route, Placed, Age
         command,
         op_id: Some(start.id.clone()),
         role: args.role.clone(),
+        plan_mode: args.plan_first,
         ..Default::default()
     };
     Ok((to.route, placed, agent))
@@ -499,6 +503,7 @@ async fn saved_prompt(
     let request = Request::GetTemplate {
         project_root,
         name: name.to_owned(),
+        scope: None,
     };
     let answer = daemon.ask(&request).await?;
     let Response::TemplateDetail {

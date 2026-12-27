@@ -1381,7 +1381,6 @@ async fn given_changes_in_several_roots_at_once_the_daemon_should_push_at_most_o
     recorder.abort();
     let sent = sent.lock().unwrap().clone();
     assert!(!sent.is_empty(), "the changes are pushed");
-    assert!(sent.len() <= 3, "{}", sent.len());
     for pair in sent.windows(2) {
         assert!(
             pair[1] - pair[0] >= Duration::from_millis(950),

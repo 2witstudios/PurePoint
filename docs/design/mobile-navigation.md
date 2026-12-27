@@ -59,7 +59,7 @@ Rename is the daemon agent name, reflected in inventory across clients. It requi
 
 Delete in this navigator means deleting the phone's shortcut/conversation entry from recents, not killing a process, deleting its native transcript or removing a worktree. The confirmation says exactly that; final native action should be labeled **Remove from recents** for clarity. Unpin it if needed. The agent remains discoverable in Projects, and deliberate reopening restores its recent entry. Private drafts/recovery are retained. Do not hide it permanently across unrelated new agent identities.
 
-Stopping an agent is a distinct project-workspace management action with an explicit confirmation and observed target. Worktree deletion, bulk kill and project removal are not implied by the navigator Delete item and are outside this change.
+Removing an agent (which ends its session) is a distinct project-workspace management action with an explicit confirmation and observed target. Worktree deletion, bulk kill and project removal are not implied by the navigator Delete item and are outside this change.
 
 ## Preserve existing mobile features
 
@@ -117,7 +117,7 @@ These are proposed wire additions, not existing endpoints.
 | Create worktree | CreateWorktree | Validate name/base and target project; return authoritative identity |
 | New terminal | SpawnShell | Resolve approved root/worktree cwd server-side; ensure spawned shell is associated and discoverable |
 | Rename agent | Rename | Resolve exact agent/project; validate bounded name; refresh authoritative inventory |
-| Stop agent | Kill with Agent target only | Explicit confirmation intent; no All/Worktree targets through this endpoint |
+| Remove agent | Kill with Agent target only | Explicit confirmation intent; no All/Worktree targets through this endpoint |
 
 Spawn exposes supported safe fields, not arbitrary command strings, extra arguments, environment, executable paths or raw daemon request JSON. The New agent sheet needs an authenticated allowlisted agent/preset catalog so it cannot advertise unavailable choices. Choose project root, existing worktree or deliberate new worktree explicitly.
 

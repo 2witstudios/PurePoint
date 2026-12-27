@@ -1594,7 +1594,7 @@ fn needs_values(tool: &OwnTool, missing: &[String]) -> String {
 fn why(tool: &OwnTool, failure: &Failure) -> String {
     match failure {
         Failure::SignIn(_) => format!(
-            "The person has to sign in to `{0}` first. Ask them to: in PurePoint under Agents & skills › Tools, or with `pu tool sign-in {0}`.",
+            "The person has to sign in to `{0}` first. Ask them to, in PurePoint under Agents & skills › Tools.",
             tool.name
         ),
         Failure::Other(why) => format!("`{}` can't be used now: {why}", tool.name),

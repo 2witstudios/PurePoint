@@ -52,13 +52,15 @@ extension AppState {
                         admin: admins.contains { $0.memberId == computer.id })
                 },
                 revoked: [], admins: admins)
-        } ?? .none
+        } ?? (deviceMesh.demo == nil ? .none : .demo)
         meshMemberNames = membership?.memberNames ?? [:]
         defer { meshProjectOrder.follow(membership?.hub) }
         let first = !meshRosterLoaded
         meshRosterLoaded = true
         guard first || roster != meshRoster else { return }
+        let joined = !first && membership != nil && meshRoster.thisMember != membership?.memberID
         meshRoster = roster
+        if joined { PushRegistrar.shared.refresh() }
         reloadMachines()
     }
 
@@ -610,3 +612,13 @@ extension AppState {
             entries: meshEntries, addedAdmins: meshRoster.addedAdmins)
     }
 }
+
+#if os(iOS)
+extension MeshRoster {
+    /// The demo's machines, with this iPad as a member: a roster without it lists no computers.
+    static let demo = MeshRoster(
+        thisMember: "demo-ipad",
+        members: DemoContent.machines.map { MeshDeviceCatalog.RosterMember(id: $0.id, kind: "computer", name: $0.name, admin: false) },
+        revoked: [])
+}
+#endif

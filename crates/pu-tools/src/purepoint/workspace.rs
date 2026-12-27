@@ -4,7 +4,7 @@ use pu_core::protocol::{
     BrowserOp, FocusDirection, PaneSide, PaneSnapshot, Request, Response, TabContent, TabSnapshot,
     WorkspaceAnswer, WorkspaceCommand, WorkspaceOutcome,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
