@@ -128,6 +128,7 @@ relaunch. If recovery already ran, you're done.
 - **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key. On Android and iOS, typing into a field that ends up with only part of the text now fails and says so.
 - **`pu mesh grant` and `ungrant` take a machine's name.** With a name instead of an ID they used to say it worked, but changed nothing. A name that no member or more than one member has is now refused.
 - **Adding or trying a tool that doesn't start always says that it failed.** Now and then it said `starting` instead.
+- **Shift+Tab changes a new Claude agent's mode before its first message.** On a model with auto mode, an agent started with bypass permissions answered `auto is not one of the agent's modes`.
 
 ## [0.21.0] — 2026-12-26
 
