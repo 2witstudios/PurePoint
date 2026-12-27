@@ -1358,7 +1358,7 @@ struct AgentScreen: View {
         return layout
     }
     private var compact: Bool {
-        guard UIDevice.current.userInterfaceIdiom == .phone, let target, !target.isMachineHome,
+        guard let target, !target.isMachineHome,
               let agent = model.agent else { return false }
         return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
     }
@@ -1380,7 +1380,7 @@ struct AgentScreen: View {
         VStack(spacing: 0) {
             if compact, let target {
                 compactHeader(target)
-            } else if (UIDevice.current.userInterfaceIdiom != .phone || model.agent?.isChat == false || target?.isMachineHome == true),
+            } else if (model.agent?.isChat == false || target?.isMachineHome == true),
                       siblings.count > 1 || target != nil {
                 tabStrip
             }

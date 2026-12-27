@@ -12,7 +12,6 @@ final class MeshJoinScanTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "The iPhone app's Devices.")
         continueAfterFailure = false
     }
 

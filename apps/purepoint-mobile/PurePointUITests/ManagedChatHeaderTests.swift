@@ -18,7 +18,6 @@ final class ManagedChatHeaderTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         try skipIfQuarantined("MESH-ISSUE.117: these header UI tests failed unrelated PRs at random on CI runners")
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the iPhone managed chat header.")
         continueAfterFailure = false
     }
 
