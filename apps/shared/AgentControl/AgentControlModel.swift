@@ -138,7 +138,10 @@ import UserNotifications
         }).count
     }
     private var lastSignalBadge: Int?
+    /// Whether what needs attention here is counted on the app's icon, which iOS asks permission for.
+    var badgesIcon = true
     func updateSignalBadge() {
+        guard badgesIcon else { return }
         let count = signalAttentionCount
         guard lastSignalBadge != count else { return }
         lastSignalBadge = count
