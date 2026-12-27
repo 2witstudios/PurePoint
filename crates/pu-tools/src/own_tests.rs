@@ -240,7 +240,7 @@ async fn given_a_new_tool_should_tell_of_it_and_have_it() {
 #[tokio::test]
 async fn given_a_silent_daemon_should_have_none_and_not_wait_for_ever() {
     let (_dir, tools) = daemon(|_| Vec::new());
-    let listed = tokio::time::timeout(FIRST * 2, tools.offers(&Caller::default())).await;
+    let listed = tokio::time::timeout(FIRST * 2, tools.offers()).await;
     assert!(listed.unwrap().is_empty());
 }
 

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use pu_core::protocol::own_tools::{SEPARATOR, digest, key};
@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use crate::Error;
 use crate::machines::{Machine, everywhere};
-use crate::purepoint::{Failure, is_sandboxed_chat, lock, sandboxed};
+use crate::purepoint::{Failure, lock};
 use crate::tools::{
     Answer, Call, CallToolResponse, CallToolResult, Caller, Progress, Source, Tool, Update,
     unknown_tool,
@@ -53,7 +53,6 @@ struct Inner {
     folder: String,
     /// Tells this chat from others, for a server that each has a copy of.
     chat: String,
-    agent: OnceLock<String>,
     known: Mutex<Known>,
     /// Counts what [`Known::offers`] has been.
     changed: watch::Sender<u64>,
@@ -69,8 +68,6 @@ struct Known {
     looked: bool,
     machines: Vec<Followed>,
     hub: Option<String>,
-    /// This chat may only look, and so has none.
-    sandboxed: bool,
     offers: Arc<Vec<Offer>>,
 }
 
@@ -115,7 +112,6 @@ impl OwnTools {
             socket,
             folder: folder.to_string_lossy().into_owned(),
             chat: pu_core::id::message_id().replacen("ms-", "chat-", 1),
-            agent: OnceLock::new(),
             known: Mutex::default(),
             changed: watch::channel(0).0,
             heard: watch::channel(0).0,
@@ -125,8 +121,8 @@ impl OwnTools {
 
     /// Every tool that `caller` has here, once all that can be known at once
     /// is.
-    pub async fn offers(&self, caller: &Caller) -> Arc<Vec<Offer>> {
-        self.follow(caller);
+    pub async fn offers(&self) -> Arc<Vec<Offer>> {
+        self.follow();
         let mut heard = self.0.heard.subscribe();
         let started = tokio::time::Instant::now();
         loop {
@@ -153,10 +149,7 @@ impl OwnTools {
     }
 
     /// Start to follow the machines, unless that is done.
-    fn follow(&self, caller: &Caller) {
-        if let Some(agent) = &caller.agent {
-            let _ = self.0.agent.set(agent.clone());
-        }
+    fn follow(&self) {
         lock(&self.0.follows).get_or_insert_with(|| {
             let (me, socket) = (Arc::downgrade(&self.0), self.0.socket.clone());
             Task(tokio::spawn(async move {
@@ -178,18 +171,10 @@ impl OwnTools {
     }
 
     async fn run(&self, call: Call) -> Result<CallToolResponse, ErrorData> {
-        let offers = self.offers(&call.caller).await;
+        let offers = self.offers().await;
         let Some(offer) = offers.iter().find(|offer| offer.tool.name == call.name) else {
             return Err(unknown_tool(&call.name));
         };
-        // Asked again each time: the person can change it at any turn.
-        if let Some(agent) = &call.caller.agent {
-            match is_sandboxed_chat(&self.0.socket, agent).await {
-                Ok(false) => {}
-                Ok(true) => return Ok(sandboxed().result().into()),
-                Err(error) => return Ok(Failure::from(error).result().into()),
-            }
-        }
         Ok(match self.ask(offer, call).await {
             Ok(answer) => answer,
             Err(error) => failure(&offer.machine, error).result().into(),
@@ -273,9 +258,9 @@ fn failure(machine: &Machine, error: Error) -> Failure {
 }
 
 impl Source for OwnTools {
-    fn tools<'a>(&'a self, caller: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
+    fn tools<'a>(&'a self, _: &'a Caller) -> Answer<'a, Result<Vec<Tool>, Error>> {
         Box::pin(async {
-            let offers = self.offers(caller).await;
+            let offers = self.offers().await;
             Ok(offers.iter().map(|offer| offer.tool.clone()).collect())
         })
     }
@@ -337,10 +322,7 @@ impl Inner {
     fn settle(&self) {
         let is_other = {
             let mut known = lock(&self.known);
-            let offers = match known.sandboxed {
-                true => Vec::new(),
-                false => offers(&known.machines, known.hub.as_deref()),
-            };
+            let offers = offers(&known.machines, known.hub.as_deref());
             let tools = |offers: &[Offer]| -> Vec<_> {
                 let one = |it: &Offer| (it.tool.clone(), it.machine.member_id.clone());
                 offers.iter().map(one).collect()
@@ -360,16 +342,6 @@ impl Inner {
 async fn listen(of: Weak<Inner>, machine: Machine) {
     let mut after = None;
     loop {
-        if machine.local {
-            let agent = of.upgrade().and_then(|it| it.agent.get().cloned());
-            if let Some(agent) = agent
-                && let Ok(sandboxed) = is_sandboxed_chat(machine.daemon.socket(), &agent).await
-                && let Some(of) = of.upgrade()
-            {
-                lock(&of.known).sandboxed = sandboxed;
-                of.settle();
-            }
-        }
         let request = Request::OwnToolCatalog {
             after: after.clone(),
         };

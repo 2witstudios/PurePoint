@@ -20,11 +20,10 @@ mod wait;
 mod workspace;
 mod worktree;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use pu_core::conversation::SessionInfo;
 use pu_core::mesh::machine_address::{self, IdKind};
 use pu_core::protocol::{KillTarget, Permission, Picture, Request, Response};
 use rmcp::ErrorData;
@@ -121,7 +120,6 @@ impl Source for PurePoint {
             }
             let session = Session {
                 shared: self.0.clone(),
-                acts: *needs != Permission::Read,
                 caller: call.caller,
                 progress: call.progress,
                 notes: Arc::default(),
@@ -195,8 +193,9 @@ pub const INSTRUCTIONS: &str = "PurePoint runs coding agents side by side, each 
 - A tool named `<name>__<tool>` is the person's own, added for every agent. tool_list says what each is.
 - An ID like `studio:ag-1a2b3c4d` is on another of the person's machines. Pass IDs exactly as you got them.";
 
-/// Each with the permission it takes. Only those that take `Read` work in a
-/// sandboxed chat, whatever their hints say.
+/// Each with the permission it takes. Codex asks the person before one that is
+/// destructive or open to the world, so the hints decide what a sandboxed chat
+/// does unasked.
 static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
     let reads = || ToolAnnotations::new().read_only(true).open_world(false);
     let acts = || {
@@ -809,8 +808,6 @@ type Outcome = Result<Value, Failure>;
 #[derive(Clone)]
 struct Session {
     shared: Arc<Shared>,
-    /// The tool called changes something.
-    acts: bool,
     caller: Caller,
     progress: Progress,
     notes: Arc<Mutex<Vec<String>>>,
@@ -882,25 +879,7 @@ impl Session {
     }
 
     async fn ready(&self) -> Result<(), Failure> {
-        self.start_daemon().await?;
-        if self.acts {
-            self.may_act().await
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Codex's sandbox keeps the agent's commands away from the daemon, and
-    /// this server runs outside it. So a sandboxed chat only looks here. It
-    /// is asked each time: the person can change the sandbox at any turn.
-    async fn may_act(&self) -> Result<(), Failure> {
-        let Some(agent) = self.agent() else {
-            return Ok(());
-        };
-        match is_sandboxed_chat(&self.shared.socket, agent).await? {
-            true => Err(sandboxed()),
-            false => Ok(()),
-        }
+        self.start_daemon().await
     }
 
     async fn start_daemon(&self) -> Result<(), Failure> {
@@ -1059,36 +1038,6 @@ impl Session {
 
 pub(crate) fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Whether the chat of `agent` is kept from everything but looking.
-pub(crate) async fn is_sandboxed_chat(socket: &Path, agent: &str) -> Result<bool, Error> {
-    let daemon = Route::here(socket).daemon();
-    match read::snapshot(&daemon, agent, 1).await {
-        Ok(chat) => Ok(chat.is_some_and(|chat| is_sandboxed(&chat.session))),
-        // Another daemon's agent, as when PurePoint's own tests run in one.
-        Err(Error::DaemonError { code, .. }) if code == "AGENT_NOT_FOUND" => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-pub(crate) fn sandboxed() -> Failure {
-    Failure::new(
-        "SANDBOXED",
-        "this chat's sandbox keeps it from everything but listing and reading with these tools",
-        "Run the same thing with the `pu` command in your shell and ask for it to be approved, or ask the person to set this chat's sandbox to full access.",
-    )
-}
-
-/// Only Codex has a sandbox to report. One it doesn't name counts as one.
-fn is_sandboxed(session: &SessionInfo) -> bool {
-    let mut settings = session.settings.iter();
-    settings.any(|setting| {
-        setting.id == "sandbox"
-            && (setting.current.as_deref() != Some("danger-full-access")
-                // Read-only, whatever the setting says.
-                || session.current_mode.as_deref() == Some("plan"))
-    })
 }
 
 /// Take terminal control codes out of every text.

@@ -31,7 +31,7 @@ pub struct List {
 }
 
 pub async fn list(session: Session, args: List) -> Outcome {
-    let offers = session.shared.own.offers(&session.caller).await;
+    let offers = session.shared.own.offers().await;
     let (tools, unanswered) = own::list(&session.shared.socket, &Reach::Every).await?;
     let mut value = match &args.name {
         Some(name) => {
@@ -276,7 +276,7 @@ async fn tried(machine: &Machine, info: OwnToolInfo) -> Result<OwnToolInfo, Erro
 /// What to tell of a change that was made. The chat's list of tools follows
 /// by itself.
 async fn said(session: &Session, machine: &Machine, info: &OwnToolInfo) -> Value {
-    let offers = session.shared.own.offers(&session.caller).await;
+    let offers = session.shared.own.offers().await;
     let mut row = row(machine, info, &offers);
     if let Some(fields) = row.as_object_mut() {
         fields.remove("not_here");
