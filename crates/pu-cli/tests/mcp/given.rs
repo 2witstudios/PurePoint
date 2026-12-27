@@ -195,7 +195,8 @@ async fn ask_below(dir: &Path, which: &str, command: &str, request: Value) -> Va
     let file = |path: &Path| quoted(path.to_str().unwrap());
     let home = quoted(pu_engine::test_isolation::home().to_str().unwrap());
     let script = format!(
-        "(cat {}; while [ ! -f {} ]; do sleep 0.05; done) | HOME={home} {command} > {} 2> {}\n",
+        "(cat {0}; while [ -f {0} ] && [ ! -f {1} ]; do sleep 0.05; done) | HOME={home} {command} > {2} 2> {3}\n",
+        // Gone with the test's folder, so nothing waits on after the test.
         file(&at("request")),
         file(&over),
         file(&answers),
@@ -318,7 +319,7 @@ mkdir -p "$at"
 if [ "$1" = serve ]; then
   printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$at/config"
   echo $$ > "$at/server"
-  while :; do
+  while kill -0 $$ 2> /dev/null; do
     if [ -f "$at/start.sh" ]; then mv "$at/start.sh" "$at/started.sh"; sh "$at/started.sh"; fi
     sleep 0.05
   done &
