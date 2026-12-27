@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Public-only Engine QA. Reuses the exact local fake-provider class from CLI probes."""
-import argparse, ast, base64, hashlib, http.server, json, os, signal, socket, subprocess, tempfile, threading, time, urllib.request
+import argparse, ast, hashlib, http.server, json, os, signal, subprocess, tempfile, threading, time
 from pathlib import Path
 from signal_probe_support import source_state_sha256, stop_process
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('tool', choices=['claude', 'codex', 'opencode'])
-parser.add_argument('scenario', choices=['question', 'question_idle_hold', 'permission', 'error', 'interrupt', 'permission_deny', 'question_cancel', 'resume', 'resume_pending', 'resume_error', 'resume_live_work', 'session_switch', 'worktree', 'question_hold', 'image'])
+parser.add_argument('scenario', choices=['question', 'question_idle_hold', 'permission', 'error', 'interrupt', 'permission_deny', 'question_cancel', 'resume', 'resume_pending', 'resume_error', 'session_switch', 'worktree', 'question_hold', 'image'])
 parser.add_argument('cli')
 parser.add_argument('--runner', required=True, help='Exact candidate owned-native-signals.rs executable; compile against cargo compiler-artifact paths')
 args = parser.parse_args()
-if args.scenario in ['resume_pending', 'session_switch'] and args.tool != 'codex':
-    parser.error('resume_pending/session_switch check Codex history/ownership regressions')
+if args.scenario == 'resume_pending' and args.tool == 'claude':
+    parser.error('resume_pending checks Codex history and the end of OpenCode\'s own server')
+if args.scenario == 'session_switch' and args.tool != 'codex':
+    parser.error('session_switch checks Codex ownership regressions')
 if args.scenario == 'image' and args.tool == 'opencode':
     parser.error('image checks the Claude/Codex native JSONL record regression')
-if args.scenario == 'resume_live_work' and args.tool != 'opencode':
-    parser.error('resume_live_work checks the existing OpenCode managed-service execution model')
-mode = {'question_idle_hold': 'question', 'resume_live_work': 'permission', 'resume_error': 'error', 'resume_pending': 'permission', 'permission_deny': 'permission', 'question_cancel': 'question', 'question_hold': 'question'}.get(args.scenario, args.scenario)
+mode = {'question_idle_hold': 'question', 'resume_error': 'error', 'resume_pending': 'permission', 'permission_deny': 'permission', 'question_cancel': 'question', 'question_hold': 'question'}.get(args.scenario, args.scenario)
 runner_path = Path(args.runner).resolve()
 provenance = json.loads((runner_path.parent / 'provenance.json').read_text())
 assert provenance['runner_sha256'] == hashlib.sha256(runner_path.read_bytes()).hexdigest(), 'Runner differs from recorded compiler artifacts'
@@ -29,8 +29,6 @@ state = root / 'state'
 data = root / 'data'
 for directory in [home, config, repo, state, data, root / 'tmp', root / 'cache']:
     directory.mkdir()
-if args.scenario == 'resume_live_work':
-    (root / 'hold-native-continuation').write_text('Hold real native model continuation, not an observer signal')
 helper = Path.cwd() / f'crates/pu-engine/verification/check-{args.tool}-signals.py'
 node = next((n for n in ast.parse(helper.read_text()).body if isinstance(n, ast.ClassDef) and n.name == 'Handler'))
 fixture_globals = dict(globals())
@@ -60,13 +58,6 @@ elif args.tool == 'codex':
 else:
     settings = {'model': 'fixture/chat', 'update': 'disable', 'share': 'disabled', 'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}, {'action': 'edit', 'resource': '*', 'effect': 'ask'}], 'providers': {'fixture': {'name': 'Fixture', 'package': '@opencode/ai/providers/openai-compatible', 'settings': {'apiKey': 'sandbox-fixture', 'baseURL': f'http://127.0.0.1:{server.server_port}/v1'}, 'models': {'chat': {'name': 'Native fixture', 'limit': {'context': 32000, 'output': 1000}, 'capabilities': {'tools': True}}}}}}
     env.update({'XDG_STATE_HOME': str(state), 'XDG_CONFIG_HOME': str(config), 'XDG_DATA_HOME': str(data), 'XDG_CACHE_HOME': str(root / 'cache'), 'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1', 'OPENCODE_CONFIG_CONTENT': json.dumps(settings)})
-    with socket.socket() as reservation:
-        reservation.bind(('127.0.0.1', 0))
-        port = reservation.getsockname()[1]
-    (config / 'opencode').mkdir()
-    path = config / 'opencode/service.json'
-    path.write_text(json.dumps({'hostname': '127.0.0.1', 'port': port}))
-    path.chmod(384)
 if args.scenario == 'worktree':
     subprocess.run(['git', 'init', '-q', str(repo)], env=env, check=True)
     (repo / 'fixture.txt').write_text('Isolated native agent worktree proof\n')
@@ -168,17 +159,4 @@ finally:
             stop_process(process)
     finally:
         log.close()
-        try:
-            registration = state / 'opencode/service.json'
-            if args.tool == 'opencode' and registration.exists():
-                try:
-                    record = json.loads(registration.read_text())
-                    header = 'Basic ' + base64.b64encode(('opencode:' + record.get('password', '')).encode()).decode()
-                    request = urllib.request.Request(record['url'].rstrip('/') + '/api/info', headers={'Authorization': header})
-                    health = json.load(urllib.request.urlopen(request, timeout=1))
-                    if health.get('pid') == record['pid'] and health.get('version') == '2.0.28':
-                        os.kill(record['pid'], signal.SIGTERM)
-                except (OSError, ValueError, KeyError):
-                    pass
-        finally:
-            server.shutdown()
+        server.shutdown()

@@ -50,30 +50,38 @@ impl Engine {
         }
     }
 
+    /// The version of an agent about to start in a terminal, where how it is
+    /// started depends on that.
+    pub(super) async fn terminal_version(
+        &self,
+        agent_type: &str,
+        agent_cfg: &pu_core::types::AgentConfig,
+        cwd: &str,
+    ) -> Option<String> {
+        match agent_type {
+            "pi" | "opencode" => self.agent_health(agent_type, agent_cfg, cwd).await.version,
+            _ => None,
+        }
+    }
+
     /// PurePoint's tools for an agent about to start in a terminal, if it can
     /// have them. The note that is written next says which it was.
     pub(super) async fn terminal_tools(
         &self,
         context: &WorkspaceContext,
         agent_type: &str,
-        agent_cfg: &pu_core::types::AgentConfig,
         command: &str,
+        args: &[String],
+        version: Option<&str>,
         env: &mut Vec<(String, String)>,
     ) -> Option<InTerminal> {
         let given = match &self.agent_tools {
             Some(tools) => {
-                let version = match agent_type {
-                    "pi" => {
-                        self.agent_health(agent_type, agent_cfg, &context.cwd)
-                            .await
-                            .version
-                    }
-                    _ => None,
-                };
                 let terminal = Terminal {
                     agent_type,
                     command,
-                    version: version.as_deref(),
+                    args,
+                    version,
                     agent_id: &context.id,
                     project: context.tools_project(),
                     cwd: &context.cwd,

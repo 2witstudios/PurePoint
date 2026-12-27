@@ -8,8 +8,7 @@ The agents you start in PurePoint have the tools already, beside the MCP servers
 
 | | In a chat | In a terminal |
 |---|---|---|
-| Claude Code, Codex, pi, Gemini, Copilot | Yes | Yes |
-| OpenCode | Yes | No: all its terminal sessions share one background service. Use a chat |
+| Claude Code, Codex, pi, OpenCode, Gemini, Copilot | Yes | Yes |
 | Cursor and other ACP agents | Yes | No. Add them in the agent's own settings |
 
 An agent you start yourself, by typing `claude` in a plain terminal, isn't PurePoint's to set up.
@@ -19,6 +18,7 @@ An agent you start yourself, by typing `claude` in a plain terminal, isn't PureP
 - **If you added `pu mcp` yourself**, keep it for use outside PurePoint. For an agent that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.
 - **Claude Code on a computer whose organization sets its MCP servers** (`managed-mcp.json`) takes no others, so it goes without these tools and uses the `pu` commands.
+- **OpenCode in a terminal** needs version 2 or later. PurePoint starts a server for each agent, instead of the background service that all OpenCode terminals would share. If you start OpenCode with `--server` or `--standalone`, PurePoint leaves that as it is, and the agent goes without these tools.
 - **Gemini in a terminal** goes without them if the computer has a `system-defaults.json` for Gemini, which PurePoint leaves alone. Gemini starts no MCP servers in a folder you haven't told it to trust.
 - **An agent whose command you changed to a wrapper** goes without them in a terminal, because the wrapper may not pass them on.
 

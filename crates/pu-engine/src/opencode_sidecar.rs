@@ -10,6 +10,9 @@
 //! process (OpenCode strips it from its own env before running tools).
 //! Lifetime: the server exits when its stdin closes, so a daemon that dies,
 //! even by SIGKILL, leaves no sidecar behind.
+//!
+//! An OpenCode agent in a terminal has a server like it to itself, which does
+//! run its turns (`engine/opencode_server.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -82,9 +85,33 @@ pub fn canonical_dir(path: &Path) -> PathBuf {
     pu_core::canon::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The first OpenCode whose terminal interface shows a server's session. An
+/// older one runs everything itself.
+const SHOWS_SERVERS: u64 = 2;
+
+/// Whether an agent about to start in a terminal is an OpenCode that would
+/// show the server it is told to. A person who chose its server keeps theirs,
+/// and a wrapper or a subcommand may not take one.
+pub(crate) fn terminal_takes_server(
+    agent_type: &str,
+    command: &str,
+    args: &[String],
+    version: Option<&str>,
+) -> bool {
+    let chosen = |arg: &String| matches!(arg.split('=').next(), Some("--server" | "--standalone"));
+    agent_type == "opencode"
+        && Path::new(command).file_stem() == Some(std::ffi::OsStr::new(agent_type))
+        && args.first().is_none_or(|arg| arg.starts_with('-'))
+        && !args.iter().take_while(|arg| *arg != "--").any(chosen)
+        && version
+            .and_then(pu_core::conversation::version_parts)
+            .is_none_or(|parts| parts.first().is_none_or(|major| *major >= SHOWS_SERVERS))
+}
+
 /// One running sidecar.
 pub struct Sidecar {
     base: String,
+    password: String,
     auth: String,
     directory: String,
     pid: Option<u32>,
@@ -191,6 +218,7 @@ impl Sidecar {
         Ok(Arc::new(Self {
             base: url,
             auth: api::basic_auth(&password),
+            password,
             directory: directory.to_string_lossy().into_owned(),
             pid,
             client: http_client(Some(CALL_TIMEOUT))?,
@@ -215,6 +243,29 @@ impl Sidecar {
     /// The loopback URL (for health reporting; carries no secret).
     pub fn url(&self) -> &str {
         &self.base
+    }
+
+    /// For the agent's own interface, which shows this server.
+    pub(crate) fn password(&self) -> &str {
+        &self.password
+    }
+
+    /// Record it as the daemon's, once it leads its own session: the guardian
+    /// kills it with the daemon (C14 Rev 2.2.5).
+    pub(crate) async fn record_in(&self, state: &EngineState) {
+        let Some(pid) = self.pid else {
+            return;
+        };
+        let Some(identity) = ProcessIdentity::capture_leader(pid).await else {
+            return;
+        };
+        match state
+            .record_owned_process("opencode_sidecar", &identity)
+            .await
+        {
+            Ok(key) => *self.owned.lock().unwrap() = Some((state.clone(), key)),
+            Err(error) => tracing::warn!(%error, "could not record the sidecar's process"),
+        }
     }
 
     /// One attempt.
@@ -420,23 +471,6 @@ impl Sidecars {
         let _ = self.owner.set(state);
     }
 
-    /// Record a started sidecar, once it leads its own session.
-    async fn own(&self, sidecar: &Sidecar) {
-        let (Some(state), Some(pid)) = (self.owner.get(), sidecar.pid) else {
-            return;
-        };
-        let Some(identity) = ProcessIdentity::capture_leader(pid).await else {
-            return;
-        };
-        match state
-            .record_owned_process("opencode_sidecar", &identity)
-            .await
-        {
-            Ok(key) => *sidecar.owned.lock().unwrap() = Some((state.clone(), key)),
-            Err(error) => tracing::warn!(%error, "could not record the sidecar's process"),
-        }
-    }
-
     /// Note one more chat using the worktree's sidecar.
     pub fn retain(&self, directory: &Path, disclaim: bool) {
         let key = (canonical_dir(directory), disclaim);
@@ -486,7 +520,9 @@ impl Sidecars {
         }
         match Sidecar::start(&key.0, launch).await {
             Ok(sidecar) => {
-                self.own(&sidecar).await;
+                if let Some(state) = self.owner.get() {
+                    sidecar.record_in(state).await;
+                }
                 *last_error.lock().unwrap() = None;
                 *current = Some(Arc::clone(&sidecar));
                 Ok(sidecar)

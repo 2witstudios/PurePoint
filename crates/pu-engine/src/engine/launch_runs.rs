@@ -456,6 +456,12 @@ impl RunGuard {
         self.callers.given_tools(&self.run_id);
     }
 
+    /// The process `pid`, which the daemon started for the agent beside its
+    /// own, is the agent's too for as long as what this returns is kept.
+    pub(super) fn also(&self, pid: u32) -> Option<crate::callers::Registered> {
+        self.callers.register_for(&self.run_id, pid)
+    }
+
     /// The agent goes without the tools [`Self::credential`] was for.
     pub(crate) fn without_tools(&self) {
         self.callers.forget_credential(&self.run_id);

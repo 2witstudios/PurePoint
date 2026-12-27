@@ -50,6 +50,7 @@ pub(crate) use pty_operations::{
 mod launch;
 mod locations;
 mod mirror;
+mod opencode_server;
 mod read;
 mod session_repair;
 mod skills;
