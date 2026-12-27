@@ -376,3 +376,26 @@ async fn given_an_error_too_long_to_keep_should_still_record_its_code() {
     );
     assert!(lines.next().unwrap().contains(" outcome=ok "), "{log}");
 }
+
+/// One that never stops asking can't push out what is written.
+#[tokio::test]
+async fn given_more_answers_than_a_minute_holds_should_count_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    let answers = Answers::of(&audit, &Principal::Agent(caller()));
+    for at in 0..LINES + 5 {
+        answers.wrote("shop", &format!("Pay {at}?"), &[], "allowed");
+    }
+    // Others have a share of their own.
+    audit
+        .asked(Some(&caller()), status())
+        .answered_with(&Response::Ok);
+    audit.flush(Duration::from_secs(5)).await;
+    let lines = written(&audit, &dir).await;
+    let asked = lines.iter().filter(|line| !get(line, "asked").is_empty());
+    assert_eq!(asked.count(), LINES as usize);
+    let left: Vec<_> = lines.iter().map(|line| get(line, "left_out")).collect();
+    assert_eq!(left.iter().filter(|it| !it.is_empty()).count(), 1);
+    assert!(left.contains(&"5"), "{left:?}");
+    assert_eq!(lines.len(), LINES as usize + 2);
+}

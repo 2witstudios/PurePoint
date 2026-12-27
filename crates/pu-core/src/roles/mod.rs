@@ -17,8 +17,8 @@ use crate::paths;
 use crate::protocol::Permission;
 pub use computer::{
     About, Answer, App, Computer, ComputerTool, EVERY, Every, Ids, KeptRule, Link, Lowered,
-    RoleRule, Rule, SaidOf, ShownRoleRule, ShownRule, Step, System, Trust, Who, hidden, shows,
-    visible,
+    RoleRule, Rule, SaidOf, ShownRoleRule, ShownRule, Step, System, Trust, Who, forbids, hidden,
+    shows, visible,
 };
 pub use level::with_level;
 

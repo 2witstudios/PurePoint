@@ -304,6 +304,7 @@ async fn given_no_answer_in_ten_minutes_should_be_a_no() {
         plan: Vec::new(),
         for_job: false,
         lasting: None,
+        rule: None,
     };
     tokio::time::pause();
     let started = tokio::time::Instant::now();
@@ -331,6 +332,7 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
         plan: Vec::new(),
         for_job: false,
         lasting: None,
+        rule: None,
     };
     let answered = async |says: &str, machine: &str, option: &str| {
         let answer = async {
@@ -378,6 +380,7 @@ async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
         plan: vec!["One\u{202e}".into(), last.into()],
         for_job: false,
         lasting: None,
+        rule: None,
     };
     let (first, second) = (send("Two"), send("Three"));
     let person = Principal::Local;
@@ -487,6 +490,7 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
         plan: Vec::new(),
         for_job: true,
         lasting: Some(for_good()),
+        rule: None,
     };
     for (option, answer, note) in [
         (
@@ -568,6 +572,7 @@ async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() 
         plan: Vec::new(),
         for_job: false,
         lasting: Some(lasting),
+        rule: None,
     };
     let answered = async {
         let asked = question(&engine, &id).await;
@@ -614,6 +619,7 @@ async fn given_a_question_without_an_always_should_offer_the_never_alone() {
         plan: Vec::new(),
         for_job: true,
         lasting: Some(lasting),
+        rule: None,
     };
     let answered = async {
         let asked = question(&engine, &id).await;
@@ -727,6 +733,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         plan: Vec::new(),
         for_job: false,
         lasting: Some(for_good()),
+        rule: None,
     };
     let waits = tokio::spawn(async move { session.ask_person(&asks_there, "there").await });
     let asked = question(&there.engine, &theirs).await;

@@ -1433,6 +1433,69 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
     assert!(said(&result).contains("Which one?"), "{result}");
 }
 
+/// Those stay known, whatever comes after them.
+#[tokio::test]
+async fn given_more_that_needs_the_person_should_tell_the_agent_all_of_it() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    world.tools.set_never_ask(true);
+    let form = |says: &str, fields: Value| {
+        json!({"mode": "form", "message": says, "requestedSchema": {
+            "type": "object", "properties": fields,
+        }})
+    };
+    let tick = form("Go on?", json!({"sure": {"type": "boolean"}}));
+    let result = world.call("ask_plainly", json!({"asks": tick})).await;
+    let yes = json!({"action": "accept", "content": {"sure": true}});
+    assert_eq!(echoed(&result), yes);
+    let two = json!({"sure": {"type": "boolean"}, "name": {"type": "string"}});
+    let result = world
+        .call("ask_plainly", json!({"asks": form("Who?", two)}))
+        .await;
+    assert!(said(&result).contains("Who?"), "{result}");
+
+    let mut heard = person::Heard::default();
+    for at in 0..12 {
+        heard.needs_them("it", &format!("Question {at}?"), "it is a form");
+    }
+    heard.answered("Send it?", PersonAnswer::Once);
+    let all = heard.all();
+    assert!(all.contains("Question 0?") && all.contains("Question 9?"));
+    assert!(!all.contains("Question 10?") && all.contains("2 more of"));
+}
+
+/// The server that uses the apps settles a “never” itself. No other is told
+/// the rules, so a yes for the person has to keep to them.
+#[tokio::test]
+async fn given_a_never_should_not_say_yes_for_them_to_any_tool() {
+    let of_a_role = "computer: {level: ask, rules: [{what: publish, site: x.com, answer: never}]}";
+    let never = |about_: Value| Some(Rule::new(Answer::Never, about(about_)));
+    for speaks in ["new", "old"] {
+        for (rule, more, action) in [
+            (None, "", "accept"),
+            (never(json!({"site": "y.com"})), "", "accept"),
+            (never(json!({"what": "publish"})), "", "decline"),
+            (never(json!({"site": "x.com"})), "", "decline"),
+            (None, of_a_role, "decline"),
+        ] {
+            let world = World::new();
+            world.save(world.tool(speaks));
+            world.tools.set_computer(Trust::Ask);
+            world.tools.set_never_ask(true);
+            if let Some(rule) = rule {
+                world.tools.add_computer_rule(rule);
+            }
+            let caller = held_to(&[None], more);
+            let result = world.call_as(&caller, asks_for_good()).await;
+            let content = result["content"].as_array().unwrap();
+            let got = content.last().unwrap()["text"].as_str().unwrap();
+            assert!(got.contains(action), "{speaks} {more}: {result}");
+            let no = said(&result).contains("says never to that");
+            assert_eq!(no, action == "decline", "{speaks} {more}: {result}");
+        }
+    }
+}
+
 /// Whoever turns it on answers what is open, and off counts for the next.
 #[tokio::test]
 async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_be_asked() {

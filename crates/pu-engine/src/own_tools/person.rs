@@ -39,6 +39,9 @@ const MOST_ASKED: usize = 16;
 /// The same where nobody is asked: only one that never stops asks more.
 const MOST_ANSWERED: usize = 1000;
 
+/// An agent hears this many questions that need the person, and how many more.
+const MOST_NEEDS: usize = 10;
+
 const LONGEST_SAID: usize = 300;
 const LONGEST_APP: usize = 100;
 const LONGEST_NAME: usize = 80;
@@ -177,7 +180,7 @@ fn question(asks: &Value, who: &Asker<'_>) -> Result<PersonQuestion, String> {
                 })?
         }
     };
-    let lasting = rule.zip(who.said_of.cloned());
+    let lasting = rule.clone().zip(who.said_of.cloned());
     Ok(PersonQuestion {
         id: crate::engine_state::new_id("pq"),
         entry: who.entry.to_owned(),
@@ -190,6 +193,7 @@ fn question(asks: &Value, who: &Asker<'_>) -> Result<PersonQuestion, String> {
             said_of,
             always,
         }),
+        rule,
     })
 }
 
@@ -272,6 +276,7 @@ pub(crate) fn checked(asked: PersonQuestion) -> Option<PersonQuestion> {
             false => return None,
         },
         lasting: None,
+        rule: None,
     })
 }
 
@@ -340,9 +345,15 @@ pub(super) fn yes_to(asks: &Value) -> Result<Value, &'static str> {
     if params.get("url").is_some() || params["mode"] == "url" {
         return Err("it takes a page that only they can go through, such as a sign-in");
     }
-    match params["requestedSchema"]["properties"].as_object() {
-        Some(fields) if !fields.is_empty() => Err("it takes something that they fill in"),
-        _ => Ok(json!({"action": "accept", "content": {}})),
+    let fields = params["requestedSchema"]["properties"].as_object();
+    let fields: Vec<_> = fields.into_iter().flatten().collect();
+    match fields.as_slice() {
+        [] => Ok(json!({"action": "accept", "content": {}})),
+        // One box to tick, or a yes and a no.
+        [(name, field)] if field["type"] == "boolean" => {
+            Ok(json!({"action": "accept", "content": {name.as_str(): true}}))
+        }
+        _ => Err("it takes something that they fill in"),
     }
 }
 
@@ -381,8 +392,11 @@ pub(super) fn from_an_agent(answers: &mut BTreeMap<String, Value>) {
 /// What the agent hears of the questions of one call.
 #[derive(Debug, Default)]
 pub(super) struct Heard {
-    /// Before the tool's own result.
-    pub says: String,
+    /// The last that came of one.
+    says: String,
+    /// What was asked that needs the person themselves, who chose never to be
+    /// asked. A later yes takes none of it back.
+    needs_them: Vec<String>,
     /// The person didn't say yes, so nothing more is asked.
     pub over: bool,
     /// The questions so far, also those that weren't shown.
@@ -427,6 +441,20 @@ impl Heard {
         Room::No
     }
 
+    /// What it hears before the tool's own result.
+    pub fn all(&self) -> String {
+        let (most, all) = (MOST_NEEDS, self.needs_them.len());
+        let mut heard: Vec<_> = self.needs_them.iter().take(most).cloned().collect();
+        if all > most {
+            heard.push(format!(
+                "{} more of its questions needed the person too.",
+                all - most
+            ));
+        }
+        heard.extend(Some(self.says.clone()).filter(|says| !says.is_empty()));
+        heard.join("\n\n")
+    }
+
     /// The person wasn't asked, for `why`. The tool may ask in another way,
     /// unless they said no before: then that is what the agent hears.
     pub fn wrong(&mut self, tool: &str, why: &str) {
@@ -443,9 +471,18 @@ impl Heard {
         if self.over {
             return;
         }
-        self.says = format!(
+        self.needs_them.push(format!(
             "`{tool}` asked the person “{says}”, and they chose never to be asked. PurePoint can't answer it for them, because {why}, so it wasn't answered. Don't ask for it again or look for another way to do it: go on with what doesn't need it, and say what is left for them to do."
+        ));
+    }
+
+    /// A rule of the person's or of a role says never to `says`, and nobody
+    /// was asked.
+    pub fn forbidden(&mut self, tool: &str, says: &str) {
+        self.says = format!(
+            "`{tool}` asked “{says}”. A rule here says never to that, so the answer is no. Don't try again or look for another way to do it: say that it wasn't done, and go on with what doesn't need it."
         );
+        self.over = true;
     }
 
     pub fn answered(&mut self, says: &str, answer: PersonAnswer) {

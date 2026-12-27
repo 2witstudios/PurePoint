@@ -357,6 +357,27 @@ impl About {
             && lower(&self.control) == lower(&other.control)
     }
 
+    /// Whether a “never” about this is one about `asked` too: that, or more.
+    /// `*` counts as every app or website here; see [`forbids`].
+    fn covers(&self, asked: &Self) -> bool {
+        let is = |own: &Option<String>, asked: &Option<String>| {
+            let same = |own: &String| asked.as_ref().is_some_and(|it| folded(it) == folded(own));
+            own.as_ref().is_none_or(same)
+        };
+        let site = |own: &String| asked.site.as_ref().is_some_and(|it| is_under(it, own));
+        let every_app = self.app.as_deref() == Some(EVERY) && asked.app.is_some();
+        (self.what.is_none() || self.what == asked.what)
+            && (every_app || is(&self.app, &asked.app))
+            && self.site.as_ref().is_none_or(site)
+            && is(&self.control, &asked.control)
+    }
+
+    fn is_every(&self) -> bool {
+        [&self.app, &self.site]
+            .iter()
+            .any(|it| it.as_deref() == Some(EVERY))
+    }
+
     /// Whether it is about a place, whatever is done there.
     pub fn is_a_place(&self) -> bool {
         self.what.is_none() && self.control.is_none()
@@ -418,6 +439,53 @@ impl About {
             (None, None, _) => "do nothing".into(),
         }
     }
+}
+
+/// `name` as rules compare it.
+fn folded(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Whether `site` is one that a “never” about `rule` holds for: without a
+/// port, on every port.
+fn is_under(site: &str, rule: &str) -> bool {
+    if rule == EVERY {
+        return true;
+    }
+    let parts = |site: &str| match site.split_once(':') {
+        Some((host, port)) => (host.to_owned(), Some(port.to_owned())),
+        None => (site.to_owned(), None),
+    };
+    let ((host, port), (own, on)) = (parts(site), parts(rule));
+    let same = match own.strip_prefix('*') {
+        Some(end) => host.ends_with(end),
+        None => host == own,
+    };
+    same && (on.is_none() || on == port)
+}
+
+/// Whether `rules`, all of one layer, say never to what `asked` is about, as
+/// far as it says so. `*` is every place without a rule of its own about the
+/// same step.
+pub fn forbids(rules: &[Rule], asked: &About) -> bool {
+    let has_its_own = |every: &About| {
+        rules.iter().map(|rule| &rule.about).any(|own| {
+            let place = About {
+                what: None,
+                ..own.clone()
+            };
+            let a_place = own.app.is_some() || own.site.is_some();
+            a_place && !own.is_every() && own.control.is_none() && own.what == every.what && {
+                place.covers(asked)
+            }
+        })
+    };
+    rules.iter().any(|rule| {
+        let about = &rule.about;
+        rule.answer == Answer::Never
+            && about.covers(asked)
+            && !(about.is_every() && has_its_own(about))
+    })
 }
 
 /// One rule, as this computer keeps it and as it goes to the server that uses

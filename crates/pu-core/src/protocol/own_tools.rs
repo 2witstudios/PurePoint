@@ -290,6 +290,10 @@ pub struct PersonQuestion {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub lasting: Option<Lasting>,
+    /// What the tool says it is about, whoever asks. It stays here too.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub rule: Option<crate::roles::About>,
 }
 
 /// A rule that the person can make of their answer, and for whom.

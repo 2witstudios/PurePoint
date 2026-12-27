@@ -1081,7 +1081,7 @@ impl OwnTools {
             }
             result = self.answered(caller, tool, &mut call, report, (person, &mut told)) => result?,
         };
-        Ok(person::with(result, &told.says))
+        Ok(person::with(result, &told.all()))
     }
 
     /// The result of `call`. What the agent has to hear about the person's
@@ -1240,11 +1240,15 @@ impl OwnTools {
                     match marked {
                         person::Marked::No => {}
                         person::Marked::Yes(question) => {
-                            let said = tokio::select! {
-                                (said, _) = self.put(person, calling, &question, told) => said,
+                            let put = self.put(person, (caller, calling), &question, told);
+                            let (said, by_setting) = tokio::select! {
+                                said = put => said,
                                 // The server doesn't want to know any more.
                                 () = answer.closed() => continue,
                             };
+                            if by_setting {
+                                calling.answers.write(&question, said);
+                            }
                             let _ = answer.send(person::result(person::answer(said)));
                             continue;
                         }
@@ -1368,26 +1372,31 @@ impl OwnTools {
                                 }
                             };
                             let gone = running.server().gone();
-                            let put = self.put(person, calling, &question, told);
+                            let put = self.put(person, (caller, calling), &question, told);
                             let Some((said, by_setting)) = unless(gone, put).await else {
                                 let lost = lost(tool, running.server());
                                 return Ok(clean::failed(&self.public(tool, &lost)));
                             };
                             answers.insert(name.clone(), person::answer(said));
-                            if by_setting {
+                            if by_setting && said == PersonAnswer::Once {
                                 for_them.push((name, question));
+                            } else if by_setting {
+                                calling.answers.write(&question, said);
                             }
                         }
                         // They may want to be asked again before anything of it
                         // is sent.
                         while let Some((name, question)) = for_them.pop_if(|_| !self.never_asks()) {
                             let gone = running.server().gone();
-                            let put = self.put(person, calling, &question, told);
+                            let put = self.put(person, (caller, calling), &question, told);
                             let Some((said, _)) = unless(gone, put).await else {
                                 let lost = lost(tool, running.server());
                                 return Ok(clean::failed(&self.public(tool, &lost)));
                             };
                             answers.insert(name, person::answer(said));
+                        }
+                        for (_, question) in &for_them {
+                            calling.answers.write(question, PersonAnswer::Once);
                         }
                         let mut params = CallToolRequestParams::new(call.tool.clone())
                             .with_arguments(arguments.clone());
@@ -1473,12 +1482,14 @@ impl OwnTools {
     }
 
     /// The person's answer to `question`, which is kept if they said it for
-    /// good, and whether their setting gave it. After one that isn't a yes,
+    /// good, and whether their setting gave it: once the tool gets it, that is
+    /// for the audit. The setting is no yes to what a rule for `caller` says
+    /// never to, also where the tool isn't one that is told the rules. After one that isn't a yes,
     /// nothing more is asked in the same call: `told` says so already.
     async fn put(
         &self,
         person: &person::Asks,
-        calling: &Calling,
+        (caller, calling): (&Principal, &Calling),
         question: &PersonQuestion,
         told: &mut person::Heard,
     ) -> (PersonAnswer, bool) {
@@ -1497,11 +1508,10 @@ impl OwnTools {
             };
         }
         let for_them = answer.is_none();
-        if for_them {
-            let (says, plan) = (&question.says, &question.plan);
-            calling
-                .answers
-                .write(&question.entry, says, plan, "allowed");
+        let rule = question.rule.as_ref().filter(|_| for_them);
+        if rule.is_some_and(|rule| self.forbids(caller, &calling.machine, rule)) {
+            told.forbidden(&question.entry, &question.says);
+            return (PersonAnswer::Never, true);
         }
         let answer = answer.unwrap_or(PersonAnswer::Once);
         told.answered(&question.says, answer);
@@ -1525,7 +1535,7 @@ impl OwnTools {
                 (person::not_asked(), "unanswered")
             }
         };
-        calling.answers.write(&tool.name, says, &[], outcome);
+        calling.answers.wrote(&tool.name, says, &[], outcome);
         said
     }
 }

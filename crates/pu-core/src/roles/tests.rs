@@ -828,3 +828,56 @@ fn given_a_role_at_off_should_keep_its_rules() {
     assert_eq!(access.computer(), Trust::Full);
     assert_eq!(access.chain[0].rules.len(), 1);
 }
+
+#[test]
+fn given_a_never_should_hold_for_that_and_what_is_under_it_and_nothing_else() {
+    let about = |text: &str| serde_json::from_str::<About>(text).unwrap();
+    let in_app = r#"{"what":"send","app":"com.a","app_name":"A"}"#;
+    let on_site = r#"{"what":"pay","site":"shop.x.com"}"#;
+    for (rule, asked, holds) in [
+        (r#"{"what":"send"}"#, in_app, true),
+        (r#"{"what":"pay"}"#, in_app, false),
+        (r#"{"app":"COM.A"}"#, in_app, true),
+        (r#"{"app":"com.b"}"#, in_app, false),
+        (r#"{"app":"com.a","control":" send "}"#, in_app, false),
+        (
+            r#"{"app":"com.a","control":" send "}"#,
+            r#"{"what":"send","app":"com.a","control":"Send"}"#,
+            true,
+        ),
+        (r#"{"app":"*"}"#, in_app, true),
+        (r#"{"app":"*"}"#, on_site, false),
+        (r#"{"app":"*"}"#, r#"{"what":"send"}"#, false),
+        // What isn't said can't be held to.
+        (r#"{"what":"send"}"#, r#"{"app":"com.a"}"#, false),
+        (
+            r#"{"what":"send","app":"com.a"}"#,
+            r#"{"what":"send"}"#,
+            false,
+        ),
+        (r#"{"site":"*"}"#, on_site, true),
+        (r#"{"site":"shop.x.com"}"#, on_site, true),
+        (r#"{"site":"*.x.com"}"#, on_site, true),
+        (r#"{"site":"x.com"}"#, on_site, false),
+        (r#"{"site":"*.shop.x.com"}"#, on_site, false),
+        (r#"{"site":"shop.x.com:80"}"#, on_site, false),
+        (r#"{"site":"*.x.com"}"#, r#"{"site":"a.x.com:80"}"#, true),
+        (r#"{"site":"x.com:80"}"#, r#"{"site":"x.com:80"}"#, true),
+    ] {
+        let never = Rule::new(Answer::Never, about(rule));
+        assert_eq!(forbids(&[never], &about(asked)), holds, "{rule} {asked}");
+        let ask = Rule::new(Answer::Ask, about(rule));
+        assert!(!forbids(&[ask], &about(asked)), "{rule} {asked}");
+    }
+    // `*` is what has no rule of its own about the same.
+    let every = || Rule::new(Answer::Never, about(r#"{"app":"*"}"#));
+    for (own, holds) in [
+        (r#"{"app":"com.a"}"#, false),
+        (r#"{"app":"com.b"}"#, true),
+        (r#"{"what":"send","app":"com.a"}"#, true),
+        (r#"{"what":"send"}"#, true),
+    ] {
+        let rules = [every(), Rule::new(Answer::Ask, about(own))];
+        assert_eq!(forbids(&rules, &about(in_app)), holds, "{own}");
+    }
+}

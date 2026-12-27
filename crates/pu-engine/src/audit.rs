@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use pu_core::audit::{AuditLog, field};
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{PersonAnswer, PersonQuestion, Request, Response};
 use pu_core::roles::Trust;
 
 use crate::principal::{AgentCaller, IN_A_TERMINAL, Principal};
@@ -139,6 +139,8 @@ struct Window {
     /// Those of calls that use the apps here. They have a share of their
     /// own: nothing else a run does can push them out.
     app_lines: u32,
+    /// Those of questions that the person's setting answered: the same.
+    answer_lines: u32,
     /// The reads written, each once.
     read: HashSet<String>,
     /// Who, and how often each operation and outcome was left out, and of
@@ -188,27 +190,7 @@ impl AgentsAudit {
             return;
         }
         let mut runs = self.runs();
-        let window = match runs.get_mut(&entry.run) {
-            Some(window) if window.opened.elapsed() < WINDOW => window,
-            _ => {
-                // Also of the runs that have ended.
-                runs.retain(|_, window| {
-                    let open = window.opened.elapsed() < WINDOW;
-                    if !open {
-                        window.close(writer);
-                    }
-                    open
-                });
-                runs.entry(entry.run.clone()).or_insert_with(|| Window {
-                    opened: Instant::now(),
-                    lines: 0,
-                    app_lines: 0,
-                    read: HashSet::new(),
-                    who: entry.who.clone(),
-                    left_out: HashMap::new(),
-                })
-            }
-        };
+        let window = window(&mut runs, &entry.run, &entry.who, writer);
         let Entry { who, via, call, .. } = entry;
         // Another tool that asks the same is another line, another call isn't.
         let read = reads.then(|| format!("{via} {op} {target} {outcome}"));
@@ -220,12 +202,8 @@ impl AgentsAudit {
             None => &mut window.lines,
         };
         if *lines == LINES {
-            if window.left_out.is_empty() {
-                self.close_later();
-            }
             let what = format!("{op}{}", apps.as_deref().unwrap_or_default());
-            let key = (what, outcome.to_owned());
-            *window.left_out.entry(key).or_default() += 1;
+            self.leave_out(window, what, outcome);
             return;
         }
         *lines += 1;
@@ -240,6 +218,15 @@ impl AgentsAudit {
         let ms = entry.started.elapsed().as_millis();
         let _ = write!(line, " outcome={} ms={ms}", short(outcome));
         writer.push(now(), line);
+    }
+
+    /// Count a line of `what` that `window` has no room for.
+    fn leave_out(self: &Arc<Self>, window: &mut Window, what: String, outcome: &str) {
+        if window.left_out.is_empty() {
+            self.close_later();
+        }
+        let key = (what, outcome.to_owned());
+        *window.left_out.entry(key).or_default() += 1;
     }
 
     /// Write what was left out once its window is over, also when nothing
@@ -285,6 +272,34 @@ impl AgentsAudit {
             writer.flush(within).await;
         }
     }
+}
+
+/// The window of `run` that is open now, or a new one of `who`.
+fn window<'a>(
+    runs: &'a mut HashMap<String, Window>,
+    run: &str,
+    who: &str,
+    writer: &AuditWriter,
+) -> &'a mut Window {
+    if runs.get(run).is_none_or(|it| it.opened.elapsed() >= WINDOW) {
+        // Also of the runs that have ended.
+        runs.retain(|_, window| {
+            let open = window.opened.elapsed() < WINDOW;
+            if !open {
+                window.close(writer);
+            }
+            open
+        });
+    }
+    runs.entry(run.to_owned()).or_insert_with(|| Window {
+        opened: Instant::now(),
+        lines: 0,
+        app_lines: 0,
+        answer_lines: 0,
+        read: HashSet::new(),
+        who: who.to_owned(),
+        left_out: HashMap::new(),
+    })
 }
 
 impl Window {
@@ -468,31 +483,70 @@ pub(crate) fn named(request: &Request) -> Option<String> {
 }
 
 /// Writes what the person's setting said yes to in their place, with all that
-/// they would have been shown. Never counted together with others.
+/// they would have been shown. Past [`LINES`] of one run in a [`WINDOW`] they
+/// are counted, so one that never stops can't push out what is written.
 #[derive(Debug, Clone, Default)]
-pub struct Answers(Option<(Arc<AgentsAudit>, String)>);
+pub struct Answers(Option<By>);
+
+#[derive(Debug, Clone)]
+struct By {
+    audit: Arc<AgentsAudit>,
+    /// Whose window its lines count in.
+    run: String,
+    who: String,
+}
 
 impl Answers {
     /// Those to questions of tools that `principal` calls.
     pub(crate) fn of(audit: &Arc<AgentsAudit>, principal: &Principal) -> Self {
         let mut by = who(principal.agent());
+        let mut run = principal
+            .agent()
+            .map_or_else(|| "-".to_owned(), |agent| agent.run_id.clone());
         if let Principal::Peer(peer) = principal {
             by = match &peer.within.agent {
                 Some(agent) => format!("by={}", field(&agent.agent_id)),
                 None => by,
             };
             let _ = write!(by, " peer={}", field(peer.member_id()));
+            run.clone_from(&by);
         }
-        Self(Some((Arc::clone(audit), by)))
+        Self(Some(By {
+            audit: Arc::clone(audit),
+            run,
+            who: by,
+        }))
+    }
+
+    /// `question` got `answer`, right before its tool hears it.
+    pub(crate) fn write(&self, question: &PersonQuestion, answer: PersonAnswer) {
+        let outcome = match answer {
+            PersonAnswer::Never => "never",
+            _ => "allowed",
+        };
+        self.wrote(&question.entry, &question.says, &question.plan, outcome);
     }
 
     /// `tool` asked what `says` says, with the lines of `plan`.
-    pub(crate) fn write(&self, tool: &str, says: &str, plan: &[String], outcome: &str) {
-        let Some((audit, by)) = &self.0 else { return };
+    pub(crate) fn wrote(&self, tool: &str, says: &str, plan: &[String], outcome: &str) {
+        let Some(By { audit, run, who }) = &self.0 else {
+            return;
+        };
         let Some(writer) = audit.writer.get() else {
             return;
         };
-        let mut line = format!("{by} op=never_ask on={} asked={}", field(tool), field(says));
+        let mut runs = audit.runs();
+        let window = window(&mut runs, run, who, writer);
+        if window.answer_lines == LINES {
+            audit.leave_out(window, format!("never_ask on={}", field(tool)), outcome);
+            return;
+        }
+        window.answer_lines += 1;
+        let mut line = format!(
+            "{who} op=never_ask on={} asked={}",
+            field(tool),
+            field(says)
+        );
         if !plan.is_empty() {
             let _ = write!(line, " plan={}", field(&plan.join("\n")));
         }

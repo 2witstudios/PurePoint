@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use chrono::{DateTime, Utc};
 use pu_core::protocol::{AddedBy, OwnTool, PersonAnswer, PersonQuestion, Response, Runs};
 use pu_core::roles::{
-    Access, Answer, ComputerTool, KeptRule, Link, Rule, SaidOf, ShownRule, System, Trust, Who,
+    About, Access, Answer, ComputerTool, KeptRule, Link, Rule, SaidOf, ShownRule, System, Trust,
+    Who, forbids,
 };
 use serde_json::{Map, Value, json};
 
@@ -247,6 +248,21 @@ fn layers(
     (layers, always.map(send).collect())
 }
 
+/// Whether the rules of one of `layers` say never to what `asked` is about.
+fn says_never(layers: &[Value], asked: &About) -> bool {
+    let read = |rule: &Value| {
+        let mut rule = rule.as_object()?.clone();
+        let answer = serde_json::from_value::<Answer>(rule.remove("answer")?).ok()?;
+        rule.retain(|field, _| !["id", "until", "times"].contains(&field.as_str()));
+        let about = serde_json::from_value(rule.into()).ok()?;
+        Some(Rule::new(answer, about))
+    };
+    layers.iter().any(|layer| {
+        let rules = layer["rules"].as_array().into_iter().flatten();
+        forbids(&rules.filter_map(read).collect::<Vec<_>>(), asked)
+    })
+}
+
 /// Whether `tool` runs that program, by its name, also as an argument
 /// (`env thirdhand mcp`, `sh -c "thirdhand mcp"`).
 pub(super) fn runs_it(tool: &OwnTool) -> bool {
@@ -337,6 +353,18 @@ impl OwnTools {
         // What can't be read allows nothing.
         self.store(|store| store.computer().never_ask)
             .unwrap_or(false)
+    }
+
+    /// Whether a rule that holds for `caller` here says never to what `asked`
+    /// is about. The server that uses the apps settles that itself; any other
+    /// tool isn't told the rules.
+    pub(super) fn forbids(&self, caller: &Principal, machine: &str, asked: &About) -> bool {
+        let at = (Utc::now(), System::here());
+        let never = self.held(&caller.access()).and_then(|access| {
+            self.store(|store| says_never(&layers(store.computer(), machine, &access, at).0, asked))
+        });
+        // What can't be read allows nothing.
+        never.unwrap_or(true)
     }
 
     /// Completes once they have.
