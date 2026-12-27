@@ -185,7 +185,7 @@ impl Client {
 
 fn role(permissions: &str) -> Arc<Access> {
     let role = Role::parse(&format!("permissions: [{permissions}]")).unwrap();
-    Arc::new(role.within("tester", &Access::full()))
+    Arc::new(role.within(pu_core::roles::Who::role_here("tester"), &Access::full()))
 }
 
 fn echo_in(project_root: &str) -> Request {
@@ -827,8 +827,11 @@ async fn given_an_agent_that_starts_one_elsewhere_should_give_it_no_more_than_it
         let told = serde_json::to_string(&told).unwrap();
         assert!(told.contains(r#""role":"tester""#), "{told}");
     }
-    let there = b.engine.roles().of(&agent_id, Some("tester")).unwrap();
-    assert_eq!(there, access);
+    let there = b.engine.roles().of(&agent_id, Some("tester"), &[]).unwrap();
+    // The same, and whose role it is.
+    let mut told = (*access).clone();
+    told.told_by(&a.member_id);
+    assert_eq!(*there, told);
     let end = kill(&project_root, &agent_id);
     let refused = Client::dial(&path).await.ask(&end).await;
     assert_eq!(code(&refused), ROLE_REFUSED);

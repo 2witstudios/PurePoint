@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use pu_core::conversation::{ConversationAction, is_person_only};
 use pu_core::protocol::{BrowserOp, Permission, Request, Response, RoleInfo, operations};
-use pu_core::roles::{self, Access, Found, Role, RolePlace};
+use pu_core::roles::{self, Access, Found, Role, RolePlace, Who};
 use rusqlite::OptionalExtension as _;
 use sha2::{Digest as _, Sha256};
 
@@ -66,13 +66,36 @@ impl Roles {
                 Ok(rows)
             })
             .await?;
-        let read = |(agent, access): (String, String)| {
-            let access = serde_json::from_str(&access).inspect_err(
+        let mut noted = Vec::new();
+        for (agent, access) in rows {
+            let read = serde_json::from_str::<Access>(&access).inspect_err(
                 |error| tracing::error!(%agent, %error, "an agent's role can't be read"),
             );
-            (agent, access.ok().map(Arc::new))
-        };
-        self.limited().extend(rows.into_iter().map(read));
+            let access = read.ok().map(|mut access| {
+                // From before anybody noted who is above an agent.
+                if access.note_who() {
+                    noted.push((agent.clone(), access.clone()));
+                }
+                Arc::new(access)
+            });
+            self.limited().insert(agent, access);
+        }
+        let noted = noted.into_iter().map(|(agent, access)| {
+            let row = serde_json::to_string(&access).map_err(StateError::from)?;
+            Ok((agent, row))
+        });
+        let noted = noted.collect::<Result<Vec<_>, StateError>>()?;
+        if !noted.is_empty() {
+            let save = state.call(move |conn| {
+                let mut save =
+                    conn.prepare("UPDATE agent_access SET access = ?2 WHERE agent_id = ?1")?;
+                for (agent, row) in noted {
+                    save.execute([agent, row])?;
+                }
+                Ok(())
+            });
+            save.await?;
+        }
         let _ = self.state.set(state);
         Ok(())
     }
@@ -104,11 +127,22 @@ impl Roles {
         Ok(())
     }
 
-    /// The access of `agent_id`, whose manifest entry names `role`.
-    pub(crate) fn of(&self, agent_id: &str, role: Option<&str>) -> Result<Arc<Access>, Refusal> {
+    /// The access of `agent_id`, whose manifest entry names `role` and those
+    /// it was `started_by`.
+    pub(crate) fn of(
+        &self,
+        agent_id: &str,
+        role: Option<&str>,
+        started_by: &[String],
+    ) -> Result<Arc<Access>, Refusal> {
         match (self.limited().get(agent_id), role) {
             (Some(Some(access)), _) => Ok(Arc::clone(access)),
-            (None, None) => Ok(Arc::default()),
+            // Whoever started it had everything too.
+            (None, None) => {
+                let phone = |by: &String| pu_core::mesh::is_device(by);
+                let person = started_by.first().is_none_or(phone);
+                Ok(Arc::new(Access::without_a_role(!person)))
+            }
             (Some(None), _) | (None, Some(_)) => Err(Box::new(Response::error(
                 ROLE_INVALID,
                 format!(
@@ -165,12 +199,14 @@ impl Roles {
     /// `request` as another computer has to get it from `caller`: with what
     /// `caller` may do, or the approvals here, when either matters there. A
     /// daemon too old to know roles refuses it, and never starts an agent
-    /// that has more than it should. `job` is the turn that `caller` is in.
+    /// that has more than it should. `job` is the turn that `caller` is in, and
+    /// `here` this computer's ID, whose roles they are.
     pub(crate) async fn sent(
         &self,
         caller: &Principal,
         request: Request,
         job: Option<String>,
+        here: Option<&str>,
     ) -> Result<Request, Response> {
         let access = caller.access();
         let names_roles = match carried(&request) {
@@ -205,8 +241,18 @@ impl Roles {
         if nothing_to_say && agent.is_none() && !person && !asks {
             return Ok(request);
         }
+        // Whose roles they are matters where a rule can be kept for one. What
+        // is there of older daemons takes everything else without it.
+        let matters = access.chain.iter().any(roles::Link::limits)
+            || matches!(carried(&request), Request::OwnToolCall { .. })
+            || operations::operation(&request).needs == Some(Permission::Start);
+        let mut access = (*access).clone();
+        match matters {
+            true => here.into_iter().for_each(|here| access.told_by(here)),
+            false => access.chain.clear(),
+        }
         Ok(Request::Within {
-            access: (*access).clone(),
+            access,
             agent,
             approved,
             person,
@@ -263,10 +309,10 @@ pub(crate) async fn settle(
     by: &Launcher,
     same: bool,
 ) -> Result<Arc<Access>, Response> {
-    let above = &by.access;
+    let above = &*by.above();
     if same {
         return match name {
-            None => Ok(Arc::clone(above)),
+            None => Ok(Arc::clone(&by.access)),
             Some(_) => Err(Response::error(
                 ROLE_INVALID,
                 "a terminal has no role: it is its owner's",
@@ -278,7 +324,7 @@ pub(crate) async fn settle(
         return Err(cannot_start(above, wanted));
     }
     let Some(name) = name else {
-        return Ok(Arc::clone(above));
+        return Ok(Arc::new(above.starts()));
     };
     let role = find(project_root, name).await?;
     let there = by.approved.contains(&digest(&role.content));
@@ -292,7 +338,12 @@ pub(crate) async fn settle(
     }
     let parsed = Role::parse(&role.content)
         .map_err(|error| Response::error(ROLE_INVALID, format!("the role `{name}`: {error}")))?;
-    Ok(Arc::new(parsed.within(name, above)))
+    let who = Who::Role {
+        name: name.to_owned(),
+        project: Some(place(project_root, &role)).filter(|root| !root.is_empty()),
+        machine: None,
+    };
+    Ok(Arc::new(parsed.within(who, above)))
 }
 
 impl Engine {
@@ -470,7 +521,9 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     }
     match carried(request) {
         Request::RoleApprove { .. } => Some(not_the_person()),
-        Request::ComputerTrustSet { .. } => Some(not_the_persons_choice()),
+        Request::ComputerTrustSet { .. }
+        | Request::ComputerRuleAdd { .. }
+        | Request::ComputerRuleRemove { .. } => Some(not_the_persons_choice()),
         // A phone answers for the person, and a machine says that they
         // asked. Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }

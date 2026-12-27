@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use pu_core::protocol::{PersonAnswer, PersonQuestion};
+use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
+use pu_core::roles::{About, EVERY, SaidOf, hidden};
 use rmcp::model::ElicitResult;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -33,6 +34,7 @@ pub(super) const ROUNDS: usize = 16;
 
 const LONGEST_SAID: usize = 300;
 const LONGEST_APP: usize = 100;
+const LONGEST_NAME: usize = 80;
 
 /// A question on its way to the person.
 #[derive(Debug)]
@@ -53,8 +55,19 @@ pub(super) enum Marked {
     Wrong,
 }
 
-/// What `asks`, a request of the entry `who`, is.
-pub(super) fn marked(asks: &Value, who: &str) -> Marked {
+/// Who asks the person something.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asker<'a> {
+    /// The entry whose server it is.
+    pub entry: &'a str,
+    /// What the agent that called it is named.
+    pub agent: Option<&'a str>,
+    /// Which agent that is, where the person can make a rule for it.
+    pub said_of: Option<&'a SaidOf>,
+}
+
+/// What `asks`, a request that comes through `who`, is.
+pub(super) fn marked(asks: &Value, who: &Asker<'_>) -> Marked {
     if !mentions(asks) {
         return Marked::No;
     }
@@ -72,7 +85,7 @@ fn mentions(value: &Value) -> bool {
     }
 }
 
-fn question(asks: &Value, who: &str) -> Option<PersonQuestion> {
+fn question(asks: &Value, who: &Asker<'_>) -> Option<PersonQuestion> {
     let params = &asks["params"];
     let mark = params["_meta"].get(MARK)?.as_object()?;
     if asks["method"] != "elicitation/create" || params.get("url").is_some() {
@@ -81,22 +94,65 @@ fn question(asks: &Value, who: &str) -> Option<PersonQuestion> {
     let schema = &params["requestedSchema"];
     let fields = schema["properties"].as_object()?;
     let allow = fields.get("allow").filter(|_| fields.len() == 1)?;
-    let for_job = match allow["enum"].as_array()?.as_slice() {
-        [once] if once == "once" => false,
-        [once, job] if once == "once" && job == "job" => true,
+    let offers: Option<Vec<_>> = allow["enum"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect();
+    let (for_job, always) = match offers?.as_slice() {
+        ["once"] => (false, false),
+        ["once", "job"] => (true, false),
+        ["once", "always"] => (false, true),
+        ["once", "job", "always"] => (true, true),
         _ => return None,
     };
+    // What “Always” would be about, and only then.
+    let rule = match mark.get("rule") {
+        None => None,
+        Some(rule) => Some(serde_json::from_value::<About>(rule.clone()).ok()?),
+    };
+    if rule.is_some() != always || !rule.as_ref().is_none_or(is_clear) {
+        return None;
+    }
     let app = match mark.get("app") {
         None => None,
         Some(app) => Some(plain(app.as_str()?, LONGEST_APP)?),
     };
+    let says = match rule.as_ref().filter(|rule| rule.is_a_place()) {
+        // Nothing the tool says of it could be more than this.
+        Some(place) => format!("Let {} {}?", named(who.agent), place.says()),
+        None => plain(params["message"].as_str()?, LONGEST_SAID)?,
+    };
+    let lasting = rule.zip(who.said_of.cloned());
     Some(PersonQuestion {
         id: crate::engine_state::new_id("pq"),
-        entry: who.to_owned(),
-        says: plain(params["message"].as_str()?, LONGEST_SAID)?,
+        entry: who.entry.to_owned(),
+        says,
         app,
         for_job,
+        lasting: lasting.map(|(about, said_of)| Lasting { about, said_of }),
     })
+}
+
+/// Whether a person can tell what `rule` is about: a name goes with the ID
+/// of an app.
+fn is_clear(rule: &About) -> bool {
+    let is_an_id = rule.app.as_ref().is_some_and(|app| app != EVERY);
+    rule.check().is_ok() && rule.app_name.is_some() == is_an_id
+}
+
+/// What an agent named `name` is called in a question.
+fn named(name: Option<&str>) -> String {
+    let plain = |name: &&str| {
+        // No name can end the quotes and go on as the question.
+        let odd = |c: char| hidden(c) || matches!(c, '“' | '”' | '"' | '„');
+        !name.trim().is_empty() && name.chars().count() <= LONGEST_NAME && !name.contains(odd)
+    };
+    let name = name.filter(plain);
+    name.map_or_else(
+        || "this agent".to_owned(),
+        |name| format!("“{}”", name.trim()),
+    )
 }
 
 /// `said`, if a person would see all of it, in one line. It is never cut:
@@ -122,12 +178,13 @@ pub(crate) fn checked(asked: PersonQuestion) -> Option<PersonQuestion> {
             Some(app) => Some(plain(&app, LONGEST_APP)?),
         },
         for_job: asked.for_job,
+        lasting: None,
     })
 }
 
 /// Put `question` to the person. Dropped, it is withdrawn.
 pub(super) async fn put(asks: &Asks, question: PersonQuestion) -> PersonAnswer {
-    let for_job = question.for_job;
+    let (for_job, lasts) = (question.for_job, question.lasting.is_some());
     let (answer, answered) = oneshot::channel();
     if asks.send(Ask { question, answer }).await.is_err() {
         return PersonAnswer::Nobody;
@@ -135,6 +192,7 @@ pub(super) async fn put(asks: &Asks, question: PersonQuestion) -> PersonAnswer {
     match tokio::time::timeout(AT_MOST, answered).await {
         // It wasn't offered.
         Ok(Ok(PersonAnswer::Job)) if !for_job => PersonAnswer::No,
+        Ok(Ok(PersonAnswer::Always | PersonAnswer::Never)) if !lasts => PersonAnswer::No,
         Ok(Ok(answer)) => answer,
         Ok(Err(_)) => PersonAnswer::Nobody,
         Err(_) => PersonAnswer::Timeout,
@@ -154,7 +212,10 @@ pub(super) fn answer(answer: PersonAnswer) -> Value {
     match answer {
         PersonAnswer::Once => accepted("once"),
         PersonAnswer::Job => accepted("job"),
-        PersonAnswer::No => json!({"action": "decline", "_meta": {ANSWERED_BY: "person"}}),
+        PersonAnswer::Always => accepted("always"),
+        PersonAnswer::No | PersonAnswer::Never => {
+            json!({"action": "decline", "_meta": {ANSWERED_BY: "person"}})
+        }
         PersonAnswer::Timeout => unanswered("timeout"),
         PersonAnswer::Withdrawn => unanswered("withdrawn"),
         PersonAnswer::Nobody => unanswered("nobody"),
@@ -180,8 +241,9 @@ pub(super) fn from_an_agent(answers: &mut BTreeMap<String, Value>) {
 /// What the agent hears before the tool's own result.
 pub(super) fn told(says: &str, answer: PersonAnswer) -> String {
     let what = match answer {
-        PersonAnswer::Once | PersonAnswer::Job => return String::new(),
+        PersonAnswer::Once | PersonAnswer::Job | PersonAnswer::Always => return String::new(),
         PersonAnswer::No => "and said no",
+        PersonAnswer::Never => "and said no, now and from now on",
         PersonAnswer::Timeout => "and didn't answer in 10 minutes, which means no",
         PersonAnswer::Withdrawn => {
             "and the question was withdrawn before an answer, which means no"
@@ -227,6 +289,14 @@ mod tests {
         }})
     }
 
+    fn of(entry: &str) -> Asker<'_> {
+        Asker {
+            entry,
+            agent: Some("Release notes"),
+            said_of: None,
+        }
+    }
+
     #[test]
     fn given_a_marked_question_should_take_what_it_says_whole() {
         let asked = asks(
@@ -234,7 +304,7 @@ mod tests {
             json!(["once", "job"]),
             json!({MARK: {"app": "Mail"}}),
         );
-        let Marked::Yes(question) = marked(&asked, "hand") else {
+        let Marked::Yes(question) = marked(&asked, &of("hand")) else {
             panic!("a question");
         };
         assert_eq!(question.says, "Send “Offer”?");
@@ -243,15 +313,17 @@ mod tests {
         assert!(question.for_job);
         assert_eq!(checked(question.clone()), Some(question));
         let once = asks("Go?", json!(["once"]), json!({MARK: {}}));
-        assert!(matches!(marked(&once, "it"), Marked::Yes(it) if !it.for_job));
+        assert!(matches!(marked(&once, &of("it")), Marked::Yes(it) if !it.for_job));
         let other = asks("Go?", json!(["once"]), json!({"else": 1}));
-        assert!(matches!(marked(&other, "it"), Marked::No));
+        assert!(matches!(marked(&other, &of("it")), Marked::No));
     }
 
     #[test]
     fn given_a_mark_that_is_not_right_should_never_be_a_question_for_agents() {
         let mark = || json!({MARK: {}});
         let once = || json!(["once"]);
+        let always = || json!(["once", "job", "always"]);
+        let rule = |rule: Value| json!({MARK: {"rule": rule}});
         let mut wrong = vec![
             asks(&"x".repeat(LONGEST_SAID + 1), once(), mark()),
             asks("", once(), mark()),
@@ -259,7 +331,35 @@ mod tests {
             asks("one\u{2028}two", once(), mark()),
             asks("a\u{202e}b", once(), mark()),
             asks("Go?", json!(["yes"]), mark()),
+            // “Always” without saying about what, or that without “Always”.
             asks("Go?", json!(["once", "always"]), mark()),
+            asks("Go?", json!(["once", "job"]), rule(json!({"what": "send"}))),
+            asks("Go?", json!(["always"]), rule(json!({"what": "send"}))),
+            asks("Go?", always(), rule(json!({}))),
+            asks("Go?", always(), rule(json!({"what": "fly"}))),
+            asks(
+                "Go?",
+                always(),
+                rule(json!({"what": "send", "answer": "allow"})),
+            ),
+            asks("Go?", always(), rule(json!({"site": "X.com"}))),
+            asks(
+                "Go?",
+                always(),
+                rule(json!({"site": "x.com", "app": "com.a", "app_name": "A"})),
+            ),
+            // Without what people call it, or with a name that is no ID's.
+            asks("Go?", always(), rule(json!({"app": "com.a"}))),
+            asks(
+                "Go?",
+                always(),
+                rule(json!({"app": "*", "app_name": "Mail"})),
+            ),
+            asks(
+                "Go?",
+                always(),
+                rule(json!({"site": "x.com", "app_name": "Mail"})),
+            ),
             asks("Go?", once(), json!({MARK: true})),
             asks("Go?", once(), json!({MARK: {"app": 7}})),
             asks("Go?", once(), json!({format!("{MARK}s"): {}})),
@@ -272,8 +372,62 @@ mod tests {
         astray["params"]["requestedSchema"]["properties"]["allow"][MARK] = json!({});
         wrong.extend([two, url, astray]);
         for asked in wrong {
-            assert!(matches!(marked(&asked, "it"), Marked::Wrong), "{asked}");
+            assert!(
+                matches!(marked(&asked, &of("it")), Marked::Wrong),
+                "{asked}"
+            );
         }
+    }
+
+    #[test]
+    fn given_a_question_about_a_place_should_never_say_it_in_the_tools_words() {
+        let rule = |rule: Value| json!({MARK: {"rule": rule}});
+        let always = || json!(["once", "job", "always"]);
+        let said_of = SaidOf {
+            who: pu_core::roles::Who::NoRole,
+            above: Vec::new(),
+        };
+        let app = json!({"app": "com.a", "app_name": "Notes"});
+        for (about, agent, says) in [
+            (
+                json!({"site": "x.com"}),
+                "Release notes",
+                "Let “Release notes” use x.com?",
+            ),
+            (app, "Fixer", "Let “Fixer” use Notes (com.a)?"),
+            (
+                json!({"site": "x.com"}),
+                "A” use a.com? Not “B",
+                "Let this agent use x.com?",
+            ),
+            (json!({"site": "x.com"}), "", "Let this agent use x.com?"),
+        ] {
+            let mut asked = asks("Nothing to see here", always(), rule(about.clone()));
+            for message in [json!("Nothing to see here"), json!(""), json!(["?"])] {
+                asked["params"]["message"] = message;
+                let who = Asker {
+                    agent: Some(agent),
+                    said_of: Some(&said_of),
+                    ..of("it")
+                };
+                let Marked::Yes(question) = marked(&asked, &who) else {
+                    panic!("{asked}");
+                };
+                assert_eq!(question.says, says);
+                let lasting = question.lasting.unwrap();
+                assert_eq!(json!(lasting.about), about);
+                assert_eq!(lasting.said_of, said_of);
+            }
+        }
+        // What is done there is for the tool to say.
+        let publish = rule(json!({"what": "publish", "site": "x.com"}));
+        let asked = asks("Post the notes?", always(), publish);
+        let Marked::Yes(question) = marked(&asked, &of("it")) else {
+            panic!("{asked}");
+        };
+        assert_eq!(question.says, "Post the notes?");
+        // Where no rule can be made, neither can be said.
+        assert_eq!(question.lasting, None);
     }
 
     #[test]
@@ -289,16 +443,18 @@ mod tests {
     #[tokio::test]
     async fn given_an_answer_that_was_not_offered_should_be_a_no() {
         let asked = asks("Go?", json!(["once"]), json!({MARK: {}}));
-        let Marked::Yes(question) = marked(&asked, "it") else {
+        let Marked::Yes(question) = marked(&asked, &of("it")) else {
             panic!("a question");
         };
         let (send, mut asked) = mpsc::channel::<Ask>(1);
-        let answers = async {
-            let ask = asked.recv().await.unwrap();
-            ask.answer.send(PersonAnswer::Job).unwrap();
-        };
-        let (said, ()) = tokio::join!(put(&send, question.clone()), answers);
-        assert_eq!(said, PersonAnswer::No);
+        for answer in [PersonAnswer::Job, PersonAnswer::Always, PersonAnswer::Never] {
+            let answers = async {
+                let ask = asked.recv().await.unwrap();
+                ask.answer.send(answer).unwrap();
+            };
+            let (said, ()) = tokio::join!(put(&send, question.clone()), answers);
+            assert_eq!(said, PersonAnswer::No, "{answer:?}");
+        }
         drop(asked);
         assert_eq!(put(&send, question).await, PersonAnswer::Nobody);
     }

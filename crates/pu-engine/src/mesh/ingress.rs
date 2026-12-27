@@ -105,6 +105,7 @@ impl Ingress {
             device: exchange.device.as_deref(),
             on: on.as_deref(),
             trust: exchange.trust,
+            used: &exchange.used,
         });
         self.engine.mesh_audit(line);
     }
@@ -154,6 +155,7 @@ pub(crate) fn audit_request(
         device: None,
         on: None,
         trust: None,
+        used: "",
     });
     engine.mesh_audit(line);
 }
@@ -196,6 +198,8 @@ pub(crate) struct RequestAudit<'a> {
     /// What the agent there may do with the apps here, for one that uses
     /// them.
     pub trust: Option<pu_core::roles::Trust>,
+    /// Which rules that call went by there.
+    pub used: &'a str,
 }
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
@@ -231,6 +235,10 @@ pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
     if let Some(trust) = audit.trust {
         line.push_str(" trust=");
         line.push_str(trust.name());
+    }
+    if !audit.used.is_empty() {
+        line.push_str(" used=");
+        line.push_str(&field(audit.used));
     }
     line
 }
@@ -315,6 +323,7 @@ mod tests {
             device: None,
             on: None,
             trust: None,
+            used: "",
             peer: "m-b\nforged=1",
             session: 7,
             op: "status op=x",

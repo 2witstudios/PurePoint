@@ -280,15 +280,31 @@ pub struct PersonQuestion {
     pub app: Option<String>,
     /// Whether it can be allowed for the whole job.
     pub for_job: bool,
+    /// What “Always” and “Never” would be about, where the person can say
+    /// them. Only at the machine whose apps they are: it never leaves it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub lasting: Option<Lasting>,
 }
 
-/// What came of a [`PersonQuestion`]. All but the first two mean no.
+/// A rule that the person can make of their answer, and for whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lasting {
+    pub about: crate::roles::About,
+    pub said_of: crate::roles::SaidOf,
+}
+
+/// What came of a [`PersonQuestion`]. All but the first three mean no.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonAnswer {
     Once,
     Job,
+    /// Now, and from now on.
+    Always,
     No,
+    /// Not now, and never.
+    Never,
     /// Nobody answered in time.
     Timeout,
     /// The turn it was asked in is over.

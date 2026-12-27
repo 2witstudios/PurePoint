@@ -9,7 +9,7 @@ use pu_core::conversation::{
     Decision, Event, ItemBody, ItemStatus, NoticeLevel, OptionKind, PERSON_ONLY, RequestKind,
     RequestOption, RequestStatus, RuntimeRequest, is_person_only,
 };
-use pu_core::protocol::{PersonAnswer, PersonQuestion};
+use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
 use tokio::sync::oneshot;
 
 use super::{ChatError, ChatSession, DriverError, Effect, Inner};
@@ -23,6 +23,8 @@ pub(super) struct Asked {
     /// As it is shown, to the letter.
     request: RuntimeRequest,
     says: String,
+    /// What “Always” and “Never” are about, if they are offered.
+    lasting: Option<String>,
     answer: oneshot::Sender<PersonAnswer>,
 }
 
@@ -93,10 +95,18 @@ fn request(
             OptionKind::AllowSession,
         ));
     }
+    let lasting = question.lasting.as_ref();
+    if lasting.is_some() {
+        options.push(option(ALWAYS, "Always", OptionKind::AllowSession));
+    }
     options.push(option("no", "Don't allow", OptionKind::Deny));
+    if lasting.is_some() {
+        options.push(option(NEVER, "Never", OptionKind::Deny));
+    }
     let app = question.app.iter().map(|app| format!("App: {app}\n"));
     let detail: String = app
         .chain([format!("Machine: {machine}\nAsked by: {}", question.entry)])
+        .chain(lasting.map(lasts))
         .collect();
     RuntimeRequest {
         id,
@@ -111,6 +121,45 @@ fn request(
         status: RequestStatus::Pending,
         server: None,
         url: None,
+    }
+}
+
+/// The answers that make a rule.
+const ALWAYS: &str = "always";
+const NEVER: &str = "never";
+/// What they mean begins after this. Nothing before it has an empty line.
+const LASTS: &str = "\n\n";
+
+/// What “Always” and “Never” mean, in PurePoint's own words: the tool that
+/// asks says none of it.
+fn lasts(lasting: &Lasting) -> String {
+    let Lasting { about, said_of } = lasting;
+    format!(
+        "{LASTS}“Always” and “Never” are about this: {}.\n“Always” counts for {}.\n“Never” counts for {}, whoever started it, and for each agent it starts.",
+        about.says(),
+        said_of.says(),
+        said_of.who,
+    )
+}
+
+/// Whether `decision` makes a rule, which is made only at the machine it is
+/// for, or on a phone.
+pub(crate) fn is_for_good(request_id: &str, decision: &Decision) -> bool {
+    let chosen = decision.option_id.as_deref();
+    is_person_only(request_id) && matches!(chosen, Some(ALWAYS | NEVER))
+}
+
+/// `request` as another machine of the person's shows it: without what can
+/// only be said here.
+pub(crate) fn shown_elsewhere(request: &mut RuntimeRequest) {
+    if !is_person_only(&request.id) {
+        return;
+    }
+    request
+        .options
+        .retain(|option| ![ALWAYS, NEVER].contains(&option.id.as_str()));
+    if let Some(at) = request.detail.find(LASTS) {
+        request.detail.truncate(at);
     }
 }
 
@@ -155,6 +204,7 @@ impl ChatSession {
             inner.person_questions.push(Asked {
                 request: request.clone(),
                 says: question.says.clone(),
+                lasting: question.lasting.as_ref().map(|it| it.about.says()),
                 answer,
             });
             let shown = Effect::event(Event::Request { request });
@@ -194,7 +244,9 @@ impl ChatSession {
         let answer = match chosen {
             "once" if offered => PersonAnswer::Once,
             "job" if offered => PersonAnswer::Job,
+            ALWAYS if offered => PersonAnswer::Always,
             "no" if offered => PersonAnswer::No,
+            NEVER if offered => PersonAnswer::Never,
             _ => {
                 return Err(ChatError::InvalidState(
                     "Choose one of the answers that this question offers.".into(),
@@ -218,14 +270,23 @@ impl ChatSession {
             return;
         };
         asked.request.status = match answer {
-            PersonAnswer::Once | PersonAnswer::Job | PersonAnswer::No => RequestStatus::Resolved,
-            _ => RequestStatus::Cancelled,
+            PersonAnswer::Once
+            | PersonAnswer::Job
+            | PersonAnswer::Always
+            | PersonAnswer::No
+            | PersonAnswer::Never => RequestStatus::Resolved,
+            PersonAnswer::Timeout | PersonAnswer::Withdrawn | PersonAnswer::Nobody => {
+                RequestStatus::Cancelled
+            }
         };
         let request = asked.request.clone();
         let card = (request.title.clone(), request.detail.clone());
         let shown = Effect::event(Event::Request { request });
         let note = Self::note(asked, answer);
-        if matches!(answer, PersonAnswer::No | PersonAnswer::Timeout) {
+        if matches!(
+            answer,
+            PersonAnswer::No | PersonAnswer::Never | PersonAnswer::Timeout
+        ) {
             inner.person_refused.cards.insert(card, answer);
         }
         self.run(inner, vec![shown, note]);
@@ -243,19 +304,26 @@ impl ChatSession {
         let what = match answer {
             PersonAnswer::Once => "You allowed this once",
             PersonAnswer::Job => "You allowed this for the job",
+            PersonAnswer::Always => "You allowed this from now on",
             PersonAnswer::No => "You didn't allow this",
+            PersonAnswer::Never => "You never allow this from now on",
             PersonAnswer::Timeout => "Nobody answered in 10 minutes, so this wasn't allowed",
             PersonAnswer::Withdrawn | PersonAnswer::Nobody => {
                 "This was withdrawn before you answered, so it wasn't allowed"
             }
         };
+        let about = match answer {
+            PersonAnswer::Always | PersonAnswer::Never => asked.lasting.as_ref(),
+            _ => None,
+        };
+        let about = about.unwrap_or(&asked.says);
         let mut item = pu_core::conversation::Item::new(
             format!("note:{}", asked.request.id),
             asked.request.turn_id.clone(),
             ItemStatus::Completed,
             ItemBody::Notice {
                 level: NoticeLevel::Info,
-                text: format!("{what}: {}", asked.says),
+                text: format!("{what}: {about}"),
             },
         );
         item.ended_at_ms = Some(chrono::Utc::now().timestamp_millis());

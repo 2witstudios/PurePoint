@@ -563,7 +563,10 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
-        let access = match self.roles.of(agent_id, agent_entry.role.as_deref()) {
+        // A terminal of an agent's is that agent.
+        let own = usize::from(launch_type == "terminal" && !agent_entry.started_by.is_empty());
+        let above = &agent_entry.started_by[own..];
+        let access = match self.roles.of(agent_id, agent_entry.role.as_deref(), above) {
             Ok(access) => access,
             Err(error) => return *error,
         };

@@ -5,7 +5,8 @@
 //! - `secrets.json`: their secrets and sign-ins.
 //! - `offers.json`: what each server had when it was last asked, so a chat
 //!   opens without starting any. It can always be asked again.
-//! - `computer.json`: how much agents may do with the apps here.
+//! - `computer.json`: how much agents may do with the apps here, and what the
+//!   person said of single steps, apps and websites.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
 use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
-use pu_core::roles::Trust;
+use pu_core::roles::{Answer, KeptRule, Rule, SaidOf, Trust};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ use super::computer;
 
 /// The most entries kept.
 const MOST: usize = 200;
+/// The most rules kept for the apps here.
+const MOST_RULES: usize = 1000;
 /// The longest a secret may be, in bytes.
 const LONGEST_SECRET: usize = 64 * 1024;
 
@@ -76,6 +79,17 @@ pub(super) struct Offer {
     pub tools: Vec<Value>,
 }
 
+/// What agents may do with the apps here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Computer {
+    /// The most that any agent gets.
+    pub level: Trust,
+    /// Oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<KeptRule>,
+}
+
 /// By [`key`], in every map here.
 #[derive(Debug)]
 pub(super) struct Store {
@@ -84,7 +98,9 @@ pub(super) struct Store {
     kept: BTreeMap<String, Kept>,
     hidden: BTreeMap<String, Hidden>,
     offers: BTreeMap<String, Offer>,
-    computer: Trust,
+    computer: Computer,
+    /// Goes up when agents may do less with the apps here than before.
+    tightened: u64,
 }
 
 fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
@@ -110,7 +126,8 @@ impl Store {
             kept: BTreeMap::new(),
             hidden: BTreeMap::new(),
             offers: BTreeMap::new(),
-            computer: Trust::Off,
+            computer: Computer::default(),
+            tightened: 0,
         }
     }
 
@@ -119,16 +136,18 @@ impl Store {
         let hidden = read(&dir.join("secrets.json"))?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
-        let computer = read_if_there(&dir.join("computer.json"))?;
+        let computer: Option<Computer> = read_if_there(&dir.join("computer.json"))?;
+        let nobody_chose = computer.is_none();
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
         let mut store = Self {
             kept: kept.collect(),
             hidden,
             offers,
             computer: computer.unwrap_or_default(),
+            tightened: 0,
             dir: Some(dir),
         };
-        if computer.is_none() {
+        if nobody_chose {
             // Nobody has chosen yet. Where agents use the apps already, they
             // go on, and ask. Kept at once: a tool that comes later is no
             // reason to switch it on.
@@ -138,15 +157,92 @@ impl Store {
         Ok(store)
     }
 
-    /// The most that agents may do with the apps here.
-    pub fn computer(&self) -> Trust {
-        self.computer
+    /// What agents may do with the apps here.
+    pub fn computer(&self) -> &Computer {
+        &self.computer
     }
 
-    pub fn set_computer(&mut self, trust: Trust) -> io::Result<()> {
-        self.write("computer.json", &trust)?;
-        self.computer = trust;
+    /// Another number once agents may do less with the apps here.
+    pub fn tightened(&self) -> u64 {
+        self.tightened
+    }
+
+    /// Keep `computer`, with which agents may do less than before if it
+    /// `tightens`.
+    fn change_computer(&mut self, computer: Computer, tightens: bool) -> io::Result<()> {
+        self.write("computer.json", &computer)?;
+        self.computer = computer;
+        self.tightened += u64::from(tightens);
         Ok(())
+    }
+
+    pub fn set_computer(&mut self, level: Trust) -> io::Result<()> {
+        let rules = self.computer.rules.clone();
+        self.change_computer(Computer { level, rules }, level < self.computer.level)
+    }
+
+    /// Keep `rule`, for every agent here or, answered on a card, for one role.
+    /// For every agent there is one rule for one thing: the last.
+    pub fn add_rule(&mut self, rule: Rule, said_of: Option<SaidOf>) -> io::Result<()> {
+        rule.check().map_err(io::Error::other)?;
+        let mut computer = self.computer.clone();
+        let now = chrono::Utc::now();
+        computer.rules.retain(|kept| !kept.rule.has_ended(now));
+        let same = |kept: &KeptRule| {
+            let (one, other) = (&kept.rule.about, &rule.about);
+            kept.said_of == said_of
+                && (kept.said_of.is_none() || kept.rule.answer == rule.answer)
+                && (one.what, &one.app, &one.site, &one.control)
+                    == (other.what, &other.app, &other.site, &other.control)
+        };
+        let before = computer.rules.iter().position(same);
+        let before = before.map(|at| computer.rules.remove(at));
+        if computer.rules.len() >= MOST_RULES {
+            return Err(io::Error::other(format!(
+                "there are {MOST_RULES} rules already: take some back with `pu computer remove`"
+            )));
+        }
+        let was_allowed = before.is_some_and(|kept| kept.rule.answer == Answer::Allow);
+        // On a card it was said of a call that goes on, and hears of it.
+        let tightens = said_of.is_none() && (rule.answer != Answer::Allow || was_allowed);
+        let id = loop {
+            let id = pu_core::id::rule_id();
+            if !computer.rules.iter().any(|kept| kept.id == id) {
+                break id;
+            }
+        };
+        computer.rules.push(KeptRule { id, rule, said_of });
+        self.change_computer(computer, tightens)
+    }
+
+    /// Whether there was one called `id`.
+    pub fn remove_rule(&mut self, id: &str) -> io::Result<bool> {
+        let mut computer = self.computer.clone();
+        let mut gone = computer.rules.extract_if(.., |kept| kept.id == id);
+        let Some(rule) = gone.next() else {
+            return Ok(false);
+        };
+        drop(gone);
+        let tightens = rule.rule.answer == Answer::Allow;
+        self.change_computer(computer, tightens)?;
+        Ok(true)
+    }
+
+    /// Count down the rules that were used so often, by their IDs.
+    pub fn used_rules(&mut self, used: &BTreeMap<String, u32>) -> io::Result<()> {
+        let mut computer = self.computer.clone();
+        let mut counted = false;
+        for kept in &mut computer.rules {
+            if let (Some(times), Some(used)) = (&mut kept.rule.times, used.get(&kept.id)) {
+                *times = times.saturating_sub(*used);
+                counted = true;
+            }
+        }
+        if !counted {
+            return Ok(());
+        }
+        computer.rules.retain(|kept| kept.rule.times != Some(0));
+        self.change_computer(computer, false)
     }
 
     /// Whether `tool` uses the apps here.

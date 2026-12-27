@@ -133,6 +133,8 @@ fn admin_samples() -> Vec<Request> {
         // How much agents may do with the apps here (HAND-5.1).
         json!({"type": "computer_trust"}),
         json!({"type": "computer_trust_set", "trust": "ask"}),
+        json!({"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "pay"}}}),
+        json!({"type": "computer_rule_remove", "id": "cr-0001"}),
         // Enrolment (C46, V8): invites and an admin's approvals.
         json!({"type": "mesh_invite", "for": "computer"}),
         json!({"type": "mesh_pending"}),

@@ -631,11 +631,16 @@ pub(super) async fn handle_conversation_stream(
     engine: &Engine,
     agent_id: &str,
     limit: Option<usize>,
+    elsewhere: bool,
 ) -> bool {
     use pu_core::conversation::Event;
+    let shown = Shown {
+        agent_id,
+        elsewhere,
+    };
     // Every change after `sent`, the last revision the client got, is in `rx`.
     let wire = Parts::wire(writer.account());
-    let first = Box::pin(send_snapshot(writer, engine, agent_id, limit, wire)).await;
+    let first = Box::pin(send_snapshot(writer, engine, shown, limit, wire)).await;
     let (mut sent, mut rx) = match first {
         Ok(Ok(snapshot)) => snapshot,
         Ok(Err(refusal)) => return write_response(writer, &refusal).await.is_ok(),
@@ -665,7 +670,7 @@ pub(super) async fn handle_conversation_stream(
             bytes = async { behind.unwrap_or(0) }, if behind.is_some() => {
                 // Until none is missing: what is left out would wait for the
                 // conversation to change once more.
-                match Box::pin(send_missed(writer, engine, agent_id, sent, bytes)).await {
+                match Box::pin(send_missed(writer, engine, shown, sent, bytes)).await {
                     Ok(Some(revision)) => {
                         behind = (revision > sent).then_some(0);
                         sent = revision;
@@ -688,7 +693,7 @@ pub(super) async fn handle_conversation_stream(
                 }
                 Ok(update) => {
                     let revision = update.revision;
-                    let response = conversation_update(agent_id, update);
+                    let response = shown.update(update);
                     match room_now(writer, &response) {
                         Some(_room) => {
                             if write_covered(writer, &response).await.is_err() {
@@ -719,7 +724,7 @@ pub(super) async fn handle_conversation_stream(
         };
         if snapshot {
             let wire = Parts::catching_up(writer.account());
-            match Box::pin(send_snapshot(writer, engine, agent_id, limit, wire)).await {
+            match Box::pin(send_snapshot(writer, engine, shown, limit, wire)).await {
                 Ok(Ok(snapshot)) => (sent, rx) = snapshot,
                 Ok(Err(refusal)) => {
                     let _ = write_response(writer, &refusal).await;
@@ -745,11 +750,27 @@ fn room_now(writer: &IpcWriter, response: &Response) -> Option<Room> {
     Room::now(account.as_ref(), bytes)
 }
 
-fn conversation_update(agent_id: &str, update: crate::chat::Update) -> Response {
-    Response::ConversationUpdate {
-        agent_id: agent_id.to_owned(),
-        revision: update.revision,
-        event: Box::new(update.event),
+/// The chat that a client follows.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    agent_id: &'a str,
+    /// Another computer does.
+    elsewhere: bool,
+}
+
+impl Shown<'_> {
+    fn update(self, update: crate::chat::Update) -> Response {
+        let mut event = update.event;
+        if self.elsewhere
+            && let pu_core::conversation::Event::Request { request } = &mut event
+        {
+            crate::chat::person::shown_elsewhere(request);
+        }
+        Response::ConversationUpdate {
+            agent_id: self.agent_id.to_owned(),
+            revision: update.revision,
+            event: Box::new(event),
+        }
     }
 }
 
@@ -759,7 +780,7 @@ fn conversation_update(agent_id: &str, update: crate::chat::Update) -> Response 
 async fn send_missed(
     writer: &mut IpcWriter,
     engine: &Engine,
-    agent_id: &str,
+    shown: Shown<'_>,
     sent: u64,
     first: usize,
 ) -> std::io::Result<Option<u64>> {
@@ -776,13 +797,17 @@ async fn send_missed(
         None if first <= few => (parts.room(few).await, few),
         None => parts.open(bytes).await,
     };
-    let mut updates = engine.conversation_changes(agent_id, sent, most).await;
+    let mut updates = engine
+        .conversation_changes(shown.agent_id, sent, most)
+        .await;
     if updates.is_none() && most == few {
         // The next one's length isn't known: it may be longer than that.
         drop(room);
         let most;
         (room, most) = parts.open(bytes).await;
-        updates = engine.conversation_changes(agent_id, sent, most).await;
+        updates = engine
+            .conversation_changes(shown.agent_id, sent, most)
+            .await;
     }
     let Some(updates) = updates else {
         return Ok(None);
@@ -791,7 +816,7 @@ async fn send_missed(
     let mut last = sent;
     for update in updates {
         last = update.revision;
-        let response = conversation_update(agent_id, update);
+        let response = shown.update(update);
         super::unless_ended(opening.as_deref(), write_covered(writer, &response)).await?;
     }
     drop(room);
@@ -806,13 +831,21 @@ type Updates = tokio::sync::broadcast::Receiver<crate::chat::Update>;
 async fn send_snapshot(
     writer: &mut IpcWriter,
     engine: &Engine,
-    agent_id: &str,
+    shown: Shown<'_>,
     limit: Option<usize>,
     (parts, mut batches): (Parts, tokio::sync::mpsc::Receiver<crate::parts::Part>),
 ) -> std::io::Result<Result<(u64, Updates), Response>> {
-    let snapshot = engine.subscribe_conversation(agent_id, limit, &parts);
+    let snapshot = engine.subscribe_conversation(shown.agent_id, limit, &parts);
     match write_batches(writer, &parts, &mut batches, snapshot).await? {
-        Ok((closing, updates)) => {
+        Ok((mut closing, updates)) => {
+            if shown.elsewhere
+                && let Response::ConversationSubscribed { snapshot, .. } = &mut closing
+            {
+                let requests = &mut snapshot.requests;
+                requests
+                    .iter_mut()
+                    .for_each(crate::chat::person::shown_elsewhere);
+            }
             write_end(writer, &parts, &closing).await?;
             let revision = match &closing {
                 Response::ConversationSubscribed { snapshot, .. } => snapshot.revision,
@@ -1247,8 +1280,8 @@ pub(super) async fn handle_tool_call(
         });
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
+    let calling = engine.calling(principal).await;
     let result = {
-        let calling = engine.calling(principal).await;
         let tools = engine.own_tools();
         let call = tools.call(principal, call, &mut report, &asks, &calling);
         tokio::pin!(call);
@@ -1303,6 +1336,7 @@ pub(super) async fn handle_tool_call(
             }
         }
     };
+    writer.went_by(calling.used.told());
     let _ = write_response(writer, &result).await;
     false
 }

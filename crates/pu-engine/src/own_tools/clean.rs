@@ -197,6 +197,9 @@ pub(super) fn offered(tools: &[Value]) -> Vec<Offered> {
 
 /// A tool's result as an agent may have it.
 pub(super) fn result(mut result: Value) -> Value {
+    if let Some(meta) = result["_meta"].as_object_mut() {
+        meta.remove(super::computer::USED);
+    }
     if let Some(blocks) = result["content"].as_array_mut() {
         for block in blocks {
             strings(block, LONGEST_TEXT);

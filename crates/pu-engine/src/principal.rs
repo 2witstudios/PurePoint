@@ -169,6 +169,12 @@ impl Principal {
         })
     }
 
+    /// Whether this is another computer of the mesh, and no phone, also not one
+    /// that it passes on.
+    pub fn is_a_computer(&self) -> bool {
+        matches!(self, Self::Peer(peer) if peer.cert.kind == pu_core::mesh::root::MemberKind::Computer)
+    }
+
     /// Whether this is a mesh peer: what it launches runs for another
     /// computer (MESH-BRIDGE).
     pub fn is_peer(&self) -> bool {
@@ -242,6 +248,25 @@ pub struct Launcher {
 }
 
 impl Launcher {
+    /// What an agent that this launches is started by, as far as roles go.
+    /// Another computer says who asked there only where it matters, so what
+    /// it doesn't say counts as an agent's.
+    pub(crate) fn above(&self) -> std::borrow::Cow<'_, Access> {
+        match self.by {
+            pu_core::types::LaunchedBy::Peer { .. }
+                if self.access.chain.is_empty() && !self.is_a_phone() =>
+            {
+                std::borrow::Cow::Owned(self.access.starts())
+            }
+            _ => std::borrow::Cow::Borrowed(&self.access),
+        }
+    }
+
+    fn is_a_phone(&self) -> bool {
+        let first = self.agents.first();
+        first.is_some_and(|member| pu_core::mesh::is_device(member))
+    }
+
     /// Who a command run in `project_root` for this launch acts for.
     pub fn principal(&self, project_root: &str) -> Principal {
         match self.agents.split_first() {
@@ -627,6 +652,8 @@ request_classes! {
         // What agents may do with the apps here, which only its person says.
         ComputerTrust,
         ComputerTrustSet,
+        ComputerRuleAdd,
+        ComputerRuleRemove,
         SaveAgentDef,
         DeleteAgentDef,
         SaveSwarmDef,

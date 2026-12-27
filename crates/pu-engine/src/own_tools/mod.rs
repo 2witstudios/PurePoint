@@ -26,7 +26,7 @@ use pu_core::protocol::{
     AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, PersonAnswer,
     PersonQuestion, Response, Runs, SignIn, SignInState,
 };
-use pu_core::roles::{Access, Trust};
+use pu_core::roles::{Access, SaidOf, Trust};
 use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, ServerResult};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
@@ -40,6 +40,7 @@ use crate::engine::{Engine, LoginEnvironment};
 use crate::principal::Principal;
 pub use computer::Calling;
 pub(crate) use import::Harness;
+use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
 use store::{Kept, Offer, Store};
 
@@ -131,6 +132,8 @@ struct Trouble {
 /// before 2026-07-28) waits.
 struct Waiting {
     call: Call,
+    /// What its server was told of the rules here.
+    sent: Option<computer::Sent>,
     answer: oneshot::Sender<ElicitResult>,
     entry: String,
     chat: String,
@@ -916,7 +919,7 @@ impl OwnTools {
             return refused("TOOL_OFF", format!("`{}` is turned off", kept.tool.name));
         }
         // Before anything is started for it.
-        if let Err(refusal) = self.told_of(&caller.access(), &kept.tool, calling) {
+        if let Err(refusal) = self.may(&caller.access(), &kept.tool) {
             return *refusal;
         }
         let result = match &kept.tool.runs {
@@ -1031,7 +1034,19 @@ impl OwnTools {
             Some(Some(("s:", state))) => (None, Some(state.to_owned())),
             _ => (None, None),
         };
-        let mut running = match id {
+        // For what it is told of the call: a machine's own agents alone get a
+        // rule out of an answer.
+        let access = caller.access();
+        let said_of = match caller {
+            Principal::Agent(_) => SaidOf::of(&access.chain),
+            Principal::Local | Principal::Terminal | Principal::Peer(_) => None,
+        };
+        let asker = Asker {
+            entry: &tool.name,
+            agent: calling.agent.as_ref().map(|agent| agent.name.as_str()),
+            said_of: said_of.as_ref(),
+        };
+        let (mut running, mut sent) = match id {
             Some(id) => {
                 let waiting = {
                     let mut all = lock(&self.waiting);
@@ -1049,7 +1064,7 @@ impl OwnTools {
                 let answer = answer.and_then(|it| serde_json::from_value(it).ok());
                 let answer = answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel));
                 let _ = waiting.answer.send(answer);
-                waiting.call
+                (waiting.call, waiting.sent)
             }
             None => {
                 let server = match self.server(tool, Some((&chat, caller))).await {
@@ -1067,9 +1082,9 @@ impl OwnTools {
                 params.input_responses = call.answers.take().filter(|all| !all.is_empty());
                 params.request_state = state;
                 // Now that it has said what it is.
-                let meta = self.told_of(&caller.access(), tool, calling)?;
+                let (meta, sent) = self.told_of(&access, tool, calling)?.unzip();
                 match server.call(params, meta, limit(tool)).await {
-                    Ok(running) => running,
+                    Ok(running) => (running, sent),
                     Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
                 }
             }
@@ -1086,11 +1101,11 @@ impl OwnTools {
                 }
                 Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
-                    match person::marked(&asks, &tool.name) {
+                    match person::marked(&asks, &asker) {
                         person::Marked::No => {}
                         person::Marked::Yes(question) => {
                             let said = tokio::select! {
-                                said = put(person, question, told) => said,
+                                said = self.put(person, question, told) => said,
                                 // The server doesn't want to know any more.
                                 () = answer.closed() => continue,
                             };
@@ -1110,6 +1125,7 @@ impl OwnTools {
                     let id = crate::engine_state::new_id("q");
                     let waiting = Waiting {
                         call: running,
+                        sent,
                         answer,
                         entry: tool.name.clone(),
                         chat,
@@ -1140,19 +1156,29 @@ impl OwnTools {
                     return Ok(clean::failed(&told));
                 }
             };
+            let mut answered = |result: &Value| {
+                if let Some(sent) = sent.take() {
+                    sent.answered(result, &calling.used);
+                }
+            };
             return Ok(match result {
-                ServerResult::CallToolResult(result) => clean::result(json!(result)),
+                ServerResult::CallToolResult(result) => {
+                    let result = json!(result);
+                    answered(&result);
+                    clean::result(result)
+                }
                 ServerResult::InputRequiredResult(asked) => {
+                    answered(&json!(asked));
                     let state = asked.request_state.as_ref().map(|it| format!("s:{it}"));
                     // Without questions, it only wants to be called again.
                     let asks = asked.input_requests.unwrap_or_default().into_iter();
                     let asks: Vec<_> = asks.map(|(name, asks)| (name, json!(asks))).collect();
-                    let marked =
-                        |(name, asks): &(String, Value)| match person::marked(asks, &tool.name) {
-                            person::Marked::No => None,
-                            person::Marked::Yes(question) => Some(Some((name.clone(), question))),
-                            person::Marked::Wrong => Some(None),
-                        };
+                    let marked = |(name, asks): &(String, Value)| match person::marked(asks, &asker)
+                    {
+                        person::Marked::No => None,
+                        person::Marked::Yes(question) => Some(Some((name.clone(), question))),
+                        person::Marked::Wrong => Some(None),
+                    };
                     let only: Vec<_> = asks.iter().filter_map(marked).collect();
                     if !only.is_empty() {
                         let whole = only.len() == asks.len();
@@ -1174,7 +1200,7 @@ impl OwnTools {
                         let mut answers = BTreeMap::new();
                         for (name, question) in only {
                             let said = tokio::select! {
-                                said = put(person, question, told) => said,
+                                said = self.put(person, question, told) => said,
                                 // There is nothing left that a yes would do.
                                 () = running.server().gone() => {
                                     let lost = lost(tool, running.server());
@@ -1189,7 +1215,8 @@ impl OwnTools {
                         params.request_state = asked.request_state;
                         let server = Arc::clone(running.server());
                         // The person may have changed it meanwhile.
-                        let meta = self.told_of(&caller.access(), tool, calling)?;
+                        let meta;
+                        (meta, sent) = self.told_of(&access, tool, calling)?.unzip();
                         running = match server.call(params, meta, limit(tool)).await {
                             Ok(running) => running,
                             Err(_) => {
@@ -1237,16 +1264,24 @@ struct For<'a> {
     calling: &'a Calling,
 }
 
-/// The person's answer to `question`. After one that isn't a yes, nothing
-/// more is asked in the same call: `told` says so already.
-async fn put(person: &person::Asks, question: PersonQuestion, told: &mut String) -> PersonAnswer {
-    if !told.is_empty() {
-        return PersonAnswer::Withdrawn;
+impl OwnTools {
+    /// The person's answer to `question`, which is kept if they said it for
+    /// good. After one that isn't a yes, nothing more is asked in the same
+    /// call: `told` says so already.
+    async fn put(
+        &self,
+        person: &person::Asks,
+        question: PersonQuestion,
+        told: &mut String,
+    ) -> PersonAnswer {
+        if !told.is_empty() {
+            return PersonAnswer::Withdrawn;
+        }
+        let answer = person::put(person, question.clone()).await;
+        let answer = self.keep(&question, answer);
+        *told = person::told(&question.says, answer);
+        answer
     }
-    let says = question.says.clone();
-    let answer = person::put(person, question).await;
-    *told = person::told(&says, answer);
-    answer
 }
 
 /// What a question of an older server is called, beside those of newer ones.

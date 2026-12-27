@@ -3,7 +3,10 @@
 
 use pu_core::conversation::{Decision, Event, ItemBody, RuntimeRequest, Snapshot};
 use pu_core::protocol::own_tools::Secrets;
-use pu_core::protocol::{OwnTool, OwnToolCall, PersonAnswer, PersonAnswered, PersonQuestion, Runs};
+use pu_core::protocol::{
+    Lasting, OwnTool, OwnToolCall, PersonAnswer, PersonAnswered, PersonQuestion, Runs,
+};
+use pu_core::roles::{SaidOf, Who};
 use serde_json::{Value, json};
 
 use super::*;
@@ -298,6 +301,7 @@ async fn given_no_answer_in_ten_minutes_should_be_a_no() {
         says: "Send it?".into(),
         app: None,
         for_job: false,
+        lasting: None,
     };
     tokio::time::pause();
     let started = tokio::time::Instant::now();
@@ -323,6 +327,7 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
         says: says.into(),
         app: None,
         for_job: false,
+        lasting: None,
     };
     let answered = async |says: &str, machine: &str, option: &str| {
         let answer = async {
@@ -352,6 +357,79 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
     .await;
     let now = answered("Send it?", "here", "once").await;
     assert_eq!(now, PersonAnswer::Once);
+}
+
+fn options(request: &RuntimeRequest) -> Vec<&str> {
+    let options = request.options.iter();
+    options.map(|option| option.id.as_str()).collect()
+}
+
+fn for_good() -> Lasting {
+    let about = json!({"what": "publish", "site": "github.com"});
+    Lasting {
+        about: serde_json::from_value(about).unwrap(),
+        said_of: SaidOf {
+            who: Who::role_here("reviewer"),
+            above: vec![Who::NoRole],
+        },
+    }
+}
+
+#[tokio::test]
+async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let asks = PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Post it? Always and Never are only about this post.".into(),
+        app: Some("Google Chrome".into()),
+        for_job: true,
+        lasting: Some(for_good()),
+    };
+    for (option, answer, note) in [
+        (
+            "always",
+            PersonAnswer::Always,
+            "from now on: publish on github.com",
+        ),
+        (
+            "never",
+            PersonAnswer::Never,
+            "You never allow this from now on: publish on github.com",
+        ),
+    ] {
+        let answered = async {
+            let asked = question(&engine, &id).await;
+            assert_eq!(options(&asked), ["once", "job", "always", "no", "never"]);
+            let labels: Vec<_> = asked.options.iter().map(|it| it.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                [
+                    "Allow once",
+                    "Allow for this job",
+                    "Always",
+                    "Don't allow",
+                    "Never"
+                ]
+            );
+            assert_eq!(
+                asked.detail,
+                "App: Google Chrome\nMachine: here\nAsked by: hand\n\n“Always” and “Never” are about this: publish on github.com.\n“Always” counts for an agent in the role “reviewer” that you or an agent without a role started.\n“Never” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
+            );
+            engine.handle_request(answers(&id, &asked.id, option)).await
+        };
+        let (got, said) = tokio::join!(session.ask_person(&asks, "here"), answered);
+        assert!(matches!(said, Response::Ok), "{said:?}");
+        assert_eq!(got, answer);
+        assert!(says(&session.snapshot().await, note), "{note}");
+    }
+    // A never holds like a no, also once its rule is taken back.
+    let again = session.ask_person(&asks, "here");
+    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert_eq!(again, Ok(PersonAnswer::Never));
 }
 
 /// A tool on one machine, called by an agent on another.
@@ -428,6 +506,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         says: "Delete it?".into(),
         app: None,
         for_job: false,
+        lasting: Some(for_good()),
     };
     let waits = tokio::spawn(async move { session.ask_person(&asks_there, "there").await });
     let asked = question(&there.engine, &theirs).await;
@@ -439,6 +518,31 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     let mut agent = Client::dial(&path).await;
     agent.say(&with_credential(credential)).await;
     assert_eq!(code(&agent.ask(&answer).await), PERSON_ONLY);
+    // What is said for good is about the apps there: no other machine shows
+    // it, and none can say it.
+    let mut following = Client::dial(&path).await;
+    let follow = Request::ConversationSubscribe {
+        agent_id: theirs.clone(),
+        limit: None,
+    };
+    following.say(&follow).await;
+    let shown = loop {
+        match following.next().await {
+            Some(Response::ConversationSubscribed { snapshot, .. }) => break snapshot,
+            Some(_) => {}
+            None => panic!("no snapshot"),
+        }
+    };
+    let here_shown = open(&shown).unwrap();
+    assert_eq!(options(here_shown), ["once", "no"]);
+    assert!(!here_shown.detail.contains("Always"), "{here_shown:?}");
+    assert_eq!(options(&asked), ["once", "always", "no", "never"]);
+    assert!(asked.detail.contains("“Always”"), "{asked:?}");
+    for option in ["always", "never"] {
+        let for_good = answers(&theirs, &asked.id, option);
+        let refused = Client::dial(&path).await.ask(&for_good).await;
+        assert_eq!(code(&refused), PERSON_ONLY, "{option}");
+    }
     let mut shell = Client::dial(&path).await;
     shell.say(&from_shell_of("r-of-another")).await;
     assert_eq!(code(&shell.ask(&answer).await), PERSON_ONLY);

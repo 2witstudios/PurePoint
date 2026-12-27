@@ -34,7 +34,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use crate::chat_revision::RevisionWindow;
 
 #[path = "chat_person.rs"]
-mod person;
+pub(crate) mod person;
 #[path = "chat_sessions.rs"]
 mod sessions;
 #[cfg(all(test, unix))]

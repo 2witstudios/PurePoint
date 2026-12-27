@@ -7,7 +7,11 @@ use super::*;
 const PROJECT: &str = "/work";
 
 fn role(yaml: &str) -> Arc<Access> {
-    Arc::new(Role::parse(yaml).unwrap().within("tester", &Access::full()))
+    Arc::new(
+        Role::parse(yaml)
+            .unwrap()
+            .within(pu_core::roles::Who::role_here("tester"), &Access::full()),
+    )
 }
 
 fn agent(access: &Arc<Access>) -> AgentCaller {
@@ -223,13 +227,13 @@ async fn given_a_daemon_that_starts_again_should_know_what_each_agent_may_do() {
     let kept = Roles::default();
     kept.open(opened).await.unwrap();
 
-    assert_eq!(kept.of("ag-1", Some("tester")).unwrap(), access);
+    assert_eq!(kept.of("ag-1", Some("tester"), &[]).unwrap(), access);
     // Its manifest entry says nothing: what was kept counts.
-    assert_eq!(kept.of("ag-1", None).unwrap(), access);
-    assert!(kept.of("ag-full", None).unwrap().is_full());
+    assert_eq!(kept.of("ag-1", None, &[]).unwrap(), access);
+    assert!(kept.of("ag-full", None, &[]).unwrap().is_full());
     // Nobody knows any more what these may do.
     for (id, role) in [("ag-gone", Some("tester")), ("ag-odd", None)] {
-        let refused = kept.of(id, role).unwrap_err();
+        let refused = kept.of(id, role, &[]).unwrap_err();
         assert!(matches!(*refused, Response::Error { code, .. } if code == ROLE_INVALID));
     }
 }
@@ -301,7 +305,121 @@ async fn given_a_project_role_should_start_agents_only_as_it_was_approved() {
         ..full.clone()
     };
     let access = settle(engine.roles(), root, Some("builder"), &there, false).await;
-    assert!(access.unwrap().allows(Permission::Start));
+    let access = access.unwrap();
+    assert!(access.allows(Permission::Start));
+    // Whose role it is: this project's.
+    let who = Who::Role {
+        name: "builder".into(),
+        project: Some(root.to_owned()),
+        machine: None,
+    };
+    assert_eq!(access.chain.len(), 1);
+    assert_eq!(access.chain[0].who, who);
+}
+
+#[tokio::test]
+async fn given_who_starts_an_agent_should_note_who_is_above_it() {
+    use pu_core::types::LaunchedBy;
+    let kept = Roles::default();
+    let by = |by: LaunchedBy, agents: &[&str], access: Access| Launcher {
+        by,
+        agents: agents.iter().map(|it| (*it).to_owned()).collect(),
+        access: Arc::new(access),
+        ..Launcher::default()
+    };
+    let member = |id: &str| LaunchedBy::Peer { member: id.into() };
+    let agent = Access::without_a_role(false);
+    for (by, above) in [
+        (by(LaunchedBy::Local, &[], Access::full()), false),
+        (by(LaunchedBy::Local, &["ag-1"], agent.clone()), true),
+        // A phone is the person's. Of another machine nobody says who asked.
+        (by(member("d-1"), &["d-1"], Access::full()), false),
+        (by(member("m-1"), &["m-1"], Access::full()), true),
+        (by(member("m-1"), &["m-1"], agent), true),
+    ] {
+        let settled = settle(&kept, PROJECT, None, &by, false).await.unwrap();
+        assert_eq!(*settled, Access::without_a_role(above), "{by:?}");
+        // It has no row of its own, and is the same after a restart.
+        assert_eq!(kept.of("ag-x", None, &by.agents).unwrap(), settled);
+        let reviewer = settle(&kept, PROJECT, Some(roles::REVIEWER), &by, false);
+        let reviewer = reviewer.await.unwrap();
+        let above: Vec<_> = std::iter::repeat_n(Who::NoRole, usize::from(above)).collect();
+        assert_eq!(
+            pu_core::roles::SaidOf::of(&reviewer.chain).unwrap().above,
+            above
+        );
+        // A terminal is its owner's.
+        assert_eq!(
+            settle(&kept, PROJECT, None, &by, true).await.unwrap(),
+            by.access
+        );
+    }
+}
+
+#[tokio::test]
+async fn given_a_role_kept_by_a_daemon_from_before_should_note_once_that_nobody_knows_whose() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut access = (*role("permissions: [read]")).clone();
+    access.chain.clear();
+    let row = serde_json::to_string(&access).unwrap();
+    assert!(!row.contains("chain"), "{row}");
+    let opened = state(dir.path()).await;
+    opened
+        .call(move |conn| {
+            conn.execute("INSERT INTO agent_access VALUES ('ag-old', ?1, 0)", [row])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kept = Roles::default();
+    kept.open(opened.clone()).await.unwrap();
+    let read = kept.of("ag-old", Some("tester"), &[]).unwrap();
+    let name = "tester".to_owned();
+    assert_eq!(read.chain[0].who, Who::Unknown { name });
+    assert_eq!(read.permissions, access.permissions);
+    let row = opened.call(|conn| {
+        let sql = "SELECT access FROM agent_access WHERE agent_id = 'ag-old'";
+        Ok(conn.query_row(sql, [], |row| row.get::<_, String>(0))?)
+    });
+    let row = row.await.unwrap();
+    assert_eq!(serde_json::from_str::<Access>(&row).unwrap(), *read);
+}
+
+#[tokio::test]
+async fn given_a_role_should_tell_another_machine_whose_it_is_only_where_that_matters() {
+    let kept = Roles::default();
+    let send = async |access: &Arc<Access>, what: serde_json::Value| {
+        let caller = Principal::Agent(agent(access));
+        let sent = kept
+            .sent(&caller, request(what), None, Some("m-here"))
+            .await;
+        match sent.unwrap() {
+            Request::Within { access, .. } => Some(access),
+            _ => None,
+        }
+    };
+    let call =
+        json!({"type": "own_tool_call", "call": {"entry": "hand", "tool": "act", "chat": "x"}});
+    let start = json!({"type": "create_worktree", "project_root": "/p"});
+    let look = json!({"type": "status", "project_root": "/p"});
+    let plain = role("permissions: [read, start]");
+    let here = Who::role_here("tester").told_by("m-here");
+    for what in [&call, &start] {
+        let sent = send(&plain, what.clone()).await.unwrap();
+        assert_eq!(sent.chain[0].who, here, "{what}");
+    }
+    assert!(send(&plain, look.clone()).await.unwrap().chain.is_empty());
+    // One that keeps it from something is never left out.
+    let held = role("permissions: [read]\ncomputer: {level: ask}");
+    let sent = send(&held, look.clone()).await.unwrap();
+    assert_eq!(
+        (&sent.chain[0].who, sent.computer()),
+        (&here, roles::Trust::Ask)
+    );
+    // Without a role there is nothing to say of what it only looks at.
+    let any = Arc::new(Access::without_a_role(true));
+    assert_eq!(send(&any, look).await, None);
+    assert_eq!(send(&any, call).await.unwrap(), *any);
 }
 
 #[tokio::test]
@@ -312,7 +430,7 @@ async fn given_an_agent_with_a_role_should_start_no_one_above_it() {
     };
     // Its own role goes on, whole.
     let own = "permissions: [read, start]";
-    assert_eq!(start(own, None).await.unwrap(), role(own));
+    assert_eq!(*start(own, None).await.unwrap(), role(own).starts());
     // Another only if its role says so, and never with more than it has.
     assert_eq!(
         code(&start(own, Some(roles::REVIEWER)).await.unwrap_err()),
@@ -332,16 +450,19 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
     let kept = Roles::default();
     let person = Principal::Local;
     let plain = kept
-        .sent(&person, request(spawn(json!({}))), None)
+        .sent(&person, request(spawn(json!({}))), None, Some("m-here"))
         .await
         .unwrap();
     assert!(matches!(plain, Request::Spawn { .. }));
     let named = request(spawn(json!({"role": "reviewer"})));
-    let sent = kept.sent(&person, named, None).await.unwrap();
+    let sent = kept
+        .sent(&person, named, None, Some("m-here"))
+        .await
+        .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.is_full()));
     let limited = Principal::Agent(agent(&permitted("read, start")));
     let sent = kept
-        .sent(&limited, request(spawn(json!({}))), None)
+        .sent(&limited, request(spawn(json!({}))), None, Some("m-here"))
         .await
         .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.role == "tester"));
@@ -351,12 +472,18 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
         request(json!({"type": "own_tool_save", "tool": {"name": "x", "runs": runs}}))
     };
     let any = Principal::Agent(agent(&Arc::new(Access::full())));
-    let sent = kept.sent(&any, change(), None).await.unwrap();
+    let sent = kept
+        .sent(&any, change(), None, Some("m-here"))
+        .await
+        .unwrap();
     assert!(
         matches!(&sent, Request::Within { agent: Some(agent), .. } if agent.agent_id == "ag-1"),
         "{sent:?}"
     );
-    let sent = kept.sent(&person, change(), None).await.unwrap();
+    let sent = kept
+        .sent(&person, change(), None, Some("m-here"))
+        .await
+        .unwrap();
     assert!(matches!(sent, Request::OwnToolSave { .. }));
 }
 

@@ -48,6 +48,7 @@ pub(crate) struct PeerWriter {
     half: MuxWriter,
     head: Head,
     last: u8,
+    used: String,
 }
 
 /// A request the audit records ([`crate::audit`]).
@@ -215,6 +216,7 @@ impl ConnWriter {
             half,
             head: Head::default(),
             last: b'\n',
+            used: String::new(),
         })
     }
 
@@ -262,6 +264,27 @@ impl ConnWriter {
                     entry,
                 })
             });
+        }
+    }
+
+    /// The call that is answered next went by the rules `used`, for the audit.
+    pub(crate) fn went_by(&mut self, used: String) {
+        match self {
+            Self::Local { asked, .. } => {
+                if let Some(asked) = asked {
+                    asked.entry.went_by(used);
+                }
+            }
+            Self::Peer(writer) => writer.used = used,
+            Self::DeviceChannel { .. } => {}
+        }
+    }
+
+    /// What a peer's call went by.
+    pub(crate) fn used(&self) -> String {
+        match self {
+            Self::Peer(writer) => writer.used.clone(),
+            Self::Local { .. } | Self::DeviceChannel { .. } => String::new(),
         }
     }
 

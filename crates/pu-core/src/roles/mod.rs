@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 use crate::protocol::Permission;
-pub use computer::{Only, Trust};
+pub use computer::{
+    About, Answer, App, Computer, EVERY, Every, Ids, KeptRule, Link, RoleRule, Rule, SaidOf, Step,
+    System, Trust, Who, hidden,
+};
 
 /// Everything, and what an agent has when nothing else is said.
 pub const FULL: &str = "full";
@@ -41,19 +44,11 @@ pub struct Role {
     /// `server/tool`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// The most it may do with the apps on a computer. `None`: what the
-    /// computer allows.
+    /// What it may do with the apps on a computer. `None`: what the computer
+    /// allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub computer: Option<Trust>,
-    /// The only apps it uses there. `None`: any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub apps: Option<Vec<String>>,
-    /// The only websites it uses there. `None`: any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub sites: Option<Vec<String>>,
+    pub computer: Option<Computer>,
     /// The roles it may start agents in. `None`: its own alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -205,9 +200,8 @@ impl Role {
                 return Err(format!("`{tool}` is not a server, or `server/tool`"));
             }
         }
-        self.only().check()?;
-        if self.computer == Some(Trust::Off) && !self.only().is_any() {
-            return Err("`apps` and `sites` say nothing with `computer: off`".into());
+        if let Some(computer) = &self.computer {
+            computer.check()?;
         }
         if self.may_start.is_some() && !has(Permission::Start) {
             return Err("`may_start` needs the permission `start`".into());
@@ -218,22 +212,16 @@ impl Role {
         Ok(())
     }
 
-    fn only(&self) -> Only {
-        Only {
-            apps: self.apps.clone(),
-            sites: self.sites.clone(),
-        }
-    }
-
-    /// The access of an agent in this role, called `name`, that `parent`
+    /// The access of an agent in this role, which is `who`'s, that `parent`
     /// starts.
-    pub fn within(&self, name: &str, parent: &Access) -> Access {
-        if name == FULL {
-            return parent.clone();
-        }
+    pub fn within(&self, who: Who, parent: &Access) -> Access {
+        let name = match who.role() {
+            None | Some(FULL) => return parent.starts(),
+            Some(name) => name.to_owned(),
+        };
         let own = match &self.may_start {
             Some(roles) => roles.clone(),
-            None => BTreeSet::from([name.to_owned()]),
+            None => BTreeSet::from([name.clone()]),
         };
         let may_start = match &parent.may_start {
             None => Some(own),
@@ -250,7 +238,7 @@ impl Role {
             }
         }
         Access {
-            role: name.to_owned(),
+            role: name,
             permissions: self
                 .permissions
                 .intersection(&parent.permissions)
@@ -258,29 +246,9 @@ impl Role {
                 .collect(),
             may_start,
             confines,
-            computer: parent.computer.min(self.computer.unwrap_or(Trust::Full)),
-            computer_only: both(&parent.computer_only, &[self.only()]),
+            chain: computer::chain(Link::new(who, self.computer.as_ref()), &parent.chain),
         }
     }
-}
-
-/// Every list of both, each once.
-fn both(some: &[Only], more: &[Only]) -> Vec<Only> {
-    let mut all = some.to_vec();
-    for only in more {
-        if !only.is_any() && !all.contains(only) {
-            all.push(only.clone());
-        }
-    }
-    all
-}
-
-fn full_trust() -> Trust {
-    Trust::Full
-}
-
-fn is_full_trust(trust: &Trust) -> bool {
-    *trust == Trust::Full
 }
 
 /// Another computer says it, and it goes into files and texts here.
@@ -315,18 +283,11 @@ pub struct Access {
     /// The lists of its role and of those above it. Each has to allow what it
     /// does. With none it is not confined.
     pub confines: Vec<Confine>,
-    /// The most it may do with the apps on a computer, by its role and those
-    /// above it. The computer's own setting counts too, where it is used.
-    /// Left out when it limits nothing: a daemon too old to know it refuses
-    /// only an agent that it couldn't hold to it.
-    #[serde(default = "full_trust", skip_serializing_if = "is_full_trust")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Trust>", optional))]
-    pub computer: Trust,
-    /// The apps and websites of its role and of those above it. Each has to
-    /// allow what it uses.
+    /// Its own role as the apps on a computer go, and those of each agent
+    /// above it, nearest first. Empty for the person alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Only>>", optional))]
-    pub computer_only: Vec<Only>,
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Link>>", optional))]
+    pub chain: Vec<Link>,
 }
 
 /// One role's lists.
@@ -352,13 +313,70 @@ impl Access {
             permissions: Permission::ALL.into_iter().collect(),
             may_start: None,
             confines: Vec::new(),
-            computer: Trust::Full,
-            computer_only: Vec::new(),
+            chain: Vec::new(),
         }
     }
 
+    /// What an agent that this one starts without naming a role may do: the
+    /// same.
+    pub fn starts(&self) -> Self {
+        let own = self.chain.first().cloned().unwrap_or_else(Link::no_role);
+        Self {
+            chain: computer::chain(own, &self.chain),
+            ..self.clone()
+        }
+    }
+
+    /// The person's, whose name for itself is no role: the access of an agent
+    /// that nobody but `above` keeps from anything.
+    pub fn without_a_role(started_by_an_agent: bool) -> Self {
+        let mut access = Self::full().starts();
+        if started_by_an_agent {
+            access = access.starts();
+        }
+        access
+    }
+
+    /// Note whose role it has, where nobody has yet: a daemon from before kept
+    /// or sent it. Whether that changed anything.
+    pub fn note_who(&mut self) -> bool {
+        let missing = self.chain.is_empty() && !self.is_full();
+        if missing {
+            let name = self.role.clone();
+            self.chain = vec![Link::new(Who::Unknown { name }, None)];
+        }
+        missing
+    }
+
+    /// As the computer `there` tells it to another.
+    pub fn told_by(&mut self, there: &str) {
+        for link in &mut self.chain {
+            link.who = link.who.clone().told_by(there);
+        }
+    }
+
+    /// As the computer `here` reads what another told it.
+    pub fn read_by(&mut self, here: Option<&str>) {
+        self.note_who();
+        for link in &mut self.chain {
+            link.who = link.who.clone().read_by(here);
+        }
+    }
+
+    /// Whether nothing is kept from it, whoever started it.
     pub fn is_full(&self) -> bool {
-        *self == Self::full()
+        !self.chain.iter().any(Link::limits)
+            && Self {
+                chain: Vec::new(),
+                ..self.clone()
+            } == Self::full()
+    }
+
+    /// The most it may do with the apps on a computer, by its role and those
+    /// above it. The computer's own setting counts too, where it is used.
+    pub fn computer(&self) -> Trust {
+        let levels = self.chain.iter().map(|link| link.level);
+        levels.min().unwrap_or(Trust::Full)
     }
 
     /// The name of its role, unless that keeps nothing from it.
@@ -385,13 +403,15 @@ impl Access {
 
     /// What both allow: for a copy of an agent that another one makes. It
     /// keeps this one's role, or has the other's if this one has everything.
+    /// Those above either are above it, and so is the other. Where nothing was
+    /// kept from this one, only the other counts.
     pub fn within(&self, other: &Self) -> Self {
-        if self.is_full() {
-            return other.clone();
-        }
-        let mut access = self.clone();
+        let mut access = match self.is_full() {
+            true => other.clone(),
+            false => self.clone(),
+        };
         access.permissions.retain(|p| other.allows(*p));
-        access.may_start = match (&self.may_start, &other.may_start) {
+        access.may_start = match (&access.may_start, &other.may_start) {
             (mine, None) => mine.clone(),
             (None, theirs) => theirs.clone(),
             (Some(mine), Some(theirs)) => Some(mine.intersection(theirs).cloned().collect()),
@@ -401,14 +421,31 @@ impl Access {
                 access.confines.push(confine.clone());
             }
         }
-        access.computer = self.computer.min(other.computer);
-        access.computer_only = both(&self.computer_only, &other.computer_only);
+        let own = access.chain.first().cloned();
+        let own = own.unwrap_or_else(Link::no_role);
+        let above = match self.is_full() {
+            true => &[],
+            false => self.chain.get(1..).unwrap_or_default(),
+        };
+        let above = above.iter().chain(&other.chain);
+        access.chain = computer::chain(own, above);
         access
     }
 
     /// Whether `other` may do all that this one may.
     pub fn is_within(&self, other: &Self) -> bool {
-        self.within(other) == *self
+        // Whose role a limit is of is no limit.
+        let held = |access: &Self| Self {
+            chain: Vec::new(),
+            ..access.clone()
+        };
+        let has = |rules: &[RoleRule]| self.chain.iter().any(|link| link.rules == rules);
+        held(&held(self).within(&held(other))) == held(self)
+            && self.computer() <= other.computer()
+            && other
+                .chain
+                .iter()
+                .all(|link| link.rules.is_empty() || has(&link.rules))
     }
 
     /// Whether it may run the shell line `line` in `cwd`, which is `home` or

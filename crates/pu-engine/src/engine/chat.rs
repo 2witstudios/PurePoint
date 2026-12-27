@@ -332,7 +332,7 @@ impl Engine {
         let agent_type = entry.agent_type.as_str();
         let access = self
             .roles
-            .of(&entry.id, entry.role.as_deref())
+            .of(&entry.id, entry.role.as_deref(), &entry.started_by)
             .map_err(|refused| *refused)?;
         let ChatCommand {
             kind,
@@ -1573,6 +1573,12 @@ impl Engine {
     ) -> Response {
         if pu_core::conversation::is_person_only(request_id) && !principal.is_the_person() {
             return crate::roles::person_only();
+        }
+        if principal.is_a_computer() && crate::chat::person::is_for_good(request_id, decision) {
+            return Response::error(
+                crate::roles::PERSON_ONLY,
+                "“Always” and “Never” are said at the computer whose apps they are about, or on a phone",
+            );
         }
         match self.chat(agent_id).await {
             Ok(session)

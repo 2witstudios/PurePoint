@@ -5,7 +5,7 @@ fn role(content: &str) -> Role {
 }
 
 fn reviewer() -> Access {
-    role(builtin::content(REVIEWER).unwrap()).within(REVIEWER, &Access::full())
+    role(builtin::content(REVIEWER).unwrap()).within(Who::role_here(REVIEWER), &Access::full())
 }
 
 fn try_run(access: &Access, line: &str) -> Result<(), String> {
@@ -20,7 +20,9 @@ fn runs(access: &Access, line: &str) -> bool {
 #[test]
 fn given_the_built_in_roles_should_be_everything_and_only_looking() {
     let full = role(builtin::content(FULL).unwrap());
-    assert_eq!(full.within(FULL, &Access::full()), Access::full());
+    let full = full.within(Who::role_here(FULL), &Access::full());
+    assert_eq!(full, Access::without_a_role(false));
+    assert!(full.is_full());
 
     let reviewer = reviewer();
     assert_eq!(
@@ -169,7 +171,7 @@ commands: [git status, git push]
 tools: [linear, github/list]
 may_start: [reviewer, tester]",
     )
-    .within("lead", &Access::full());
+    .within(Who::role_here("lead"), &Access::full());
     assert!(lead.may_start("tester") && !lead.may_start("lead"));
 
     // More than its parent has.
@@ -179,7 +181,7 @@ commands: [cargo test, git status]
 tools: [linear/create, github]
 may_start: [tester, other]",
     )
-    .within("tester", &lead);
+    .within(Who::role_here("tester"), &lead);
     assert_eq!(
         tester.permissions,
         BTreeSet::from([Permission::Read, Permission::Start])
@@ -191,14 +193,15 @@ may_start: [tester, other]",
     assert!(tester.may_start("tester") && !tester.may_start("other"));
 
     // All of what a limited one has is that and no more.
-    let full = role(builtin::content(FULL).unwrap()).within(FULL, &tester);
-    assert_eq!(full, tester);
+    let full = role(builtin::content(FULL).unwrap()).within(Who::role_here(FULL), &tester);
+    assert_eq!(full, tester.starts());
+    assert!(full.is_within(&tester) && tester.is_within(&full));
 }
 
 #[test]
 fn given_a_copy_made_by_another_should_have_only_what_both_have() {
     let copy = Access::full().within(&reviewer());
-    assert_eq!(copy, reviewer());
+    assert_eq!(copy, reviewer().starts());
     assert!(copy.is_confined() && !copy.allows(Permission::Start));
     assert_eq!(reviewer().within(&Access::full()), reviewer());
 }
@@ -210,6 +213,12 @@ fn given_an_access_should_read_back_as_it_was_written() {
         assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), access);
         let odd = text.replacen(&access.role, "x\\nby=ag-9", 1);
         assert!(serde_json::from_str::<Access>(&odd).is_err());
+    }
+    // Nor can one above it be called that.
+    for who in ["role", "unknown"] {
+        let who = |name: &str| format!(r#"{{"{who}":{{"name":"{name}"}}}}"#);
+        assert!(serde_json::from_str::<Who>(&who("x")).is_ok());
+        assert!(serde_json::from_str::<Who>(&who("x\\nby=ag-9")).is_err());
     }
 }
 
@@ -254,73 +263,282 @@ fn given_roles_in_several_places_should_find_the_nearest_and_never_replace_a_bui
 fn given_levels_for_the_computer_should_keep_the_lowest_of_a_role_and_those_above_it() {
     let at = |level: Option<Trust>| match level {
         None => "permissions: [start]\nmay_start: [b]".to_owned(),
-        Some(level) => format!("permissions: [start]\nmay_start: [b]\ncomputer: {level}"),
+        Some(level) => {
+            format!("permissions: [start]\nmay_start: [b]\ncomputer: {{level: {level}}}")
+        }
     };
     let all = [None, Some(Trust::Off), Some(Trust::Ask), Some(Trust::Full)];
     for parent in all {
         for child in all {
-            let above = role(&at(parent)).within("a", &Access::full());
-            let access = role(&at(child)).within("b", &above);
+            let above = role(&at(parent)).within(Who::role_here("a"), &Access::full());
+            let access = role(&at(child)).within(Who::role_here("b"), &above);
             let lowest = parent.into_iter().chain(child).min();
             let lowest = lowest.unwrap_or(Trust::Full);
-            assert_eq!(access.computer, lowest, "{parent:?} > {child:?}");
-            assert!(access.computer <= above.computer);
+            assert_eq!(access.computer(), lowest, "{parent:?} > {child:?}");
+            assert!(access.is_within(&above));
             // One that is made by another, whichever it is.
-            assert_eq!(above.within(&access).computer, lowest);
-            assert_eq!(access.within(&above).computer, lowest);
+            assert_eq!(above.within(&access).computer(), lowest);
+            assert_eq!(access.within(&above).computer(), lowest);
             assert!(access.is_within(&access.within(&above)));
             // `full` is all that its parent has, and no more.
-            let full = role(builtin::content(FULL).unwrap()).within(FULL, &above);
-            assert_eq!(full.computer, above.computer);
+            let full = role(builtin::content(FULL).unwrap());
+            let full = full.within(Who::role_here(FULL), &above);
+            assert_eq!(full.computer(), above.computer());
+            assert_eq!(full.role, "a");
         }
     }
 }
 
+const RULES: &str = r#"
+permissions: [start]
+may_start: [a, b]
+computer:
+  level: full
+  rules:
+    - {site: "*", answer: never}
+    - {site: "*.github.com", answer: allow}
+    - {what: publish, answer: ask, until: 2027-01-01T00:00:00Z}
+    - {what: send, app: {mac: com.example.chat, windows: "Example!Chat"}, control: Send, answer: allow}
+    - {app: {windows: "Example!Bank"}, answer: never}
+    - {app: "*", answer: ask}
+"#;
+
 #[test]
-fn given_apps_and_sites_should_hold_an_agent_to_every_list_above_it() {
-    let parent = role("permissions: []\ncomputer: ask\napps: [Xcode, Google Chrome]");
-    let parent = parent.within("a", &Access::full());
-    let child = role("permissions: []\nsites: [appstoreconnect.apple.com]");
-    let child = child.within("b", &parent);
-    let only = |apps: &[&str], sites: &[&str]| {
-        let some = |all: &[&str]| all.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>();
-        Only {
-            apps: Some(some(apps)).filter(|all| !all.is_empty()),
-            sites: Some(some(sites)).filter(|all| !all.is_empty()),
-        }
+fn given_a_roles_rules_should_send_those_for_the_system_it_works_on() {
+    let access = role(RULES).within(Who::role_here("a"), &Access::full());
+    let rules = &access.chain[0].rules;
+    let on = |system| {
+        let rules = rules.iter().map(|rule| rule.on(system)).enumerate();
+        let sent = rules.filter_map(|(at, rule)| Some(rule?.sent(&format!("a/{}", at + 1))));
+        sent.collect::<Vec<_>>()
     };
-    let both = [
-        only(&["Xcode", "Google Chrome"], &[]),
-        only(&[], &["appstoreconnect.apple.com"]),
-    ];
-    assert_eq!(child.computer_only, both);
-    // The same list again adds nothing.
-    assert_eq!(parent.within(&parent), parent);
-    assert!(!parent.is_full() && !parent.is_within(&child));
+    let mac = serde_json::json!([
+        {"id": "a/1", "site": "*", "answer": "never"},
+        {"id": "a/2", "site": "*.github.com", "answer": "allow"},
+        {"id": "a/3", "what": "publish", "answer": "ask", "until": "2027-01-01T00:00:00Z"},
+        {"id": "a/4", "what": "send", "app": "com.example.chat", "control": "Send", "answer": "allow"},
+        {"id": "a/6", "app": "*", "answer": "ask"},
+    ]);
+    assert_eq!(serde_json::json!(on(Some(System::Mac))), mac);
+    let windows = on(Some(System::Windows));
+    assert_eq!(windows[3]["app"], "Example!Chat");
+    assert_eq!(windows[4]["app"], "Example!Bank");
+    assert_eq!(on(None).len(), 4);
     // It goes to other computers, and into the database.
-    let text = serde_json::to_string(&child).unwrap();
-    assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), child);
-    // An access from before says nothing of it, nor does one without a limit.
-    let text = serde_json::to_string(&Access::full()).unwrap();
-    assert!(!text.contains("computer"), "{text}");
-    assert_eq!(
-        serde_json::from_str::<Access>(&text).unwrap().computer,
-        Trust::Full
-    );
+    let text = serde_json::to_string(&access).unwrap();
+    assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), access);
 }
 
 #[test]
-fn given_a_level_that_says_nothing_clear_should_refuse_the_role() {
+fn given_rules_above_an_agent_should_hold_it_and_its_copies_to_all_of_them() {
+    let above = role(RULES).within(Who::role_here("a"), &Access::full());
+    let plain = role("permissions: [start]");
+    let below = plain.within(Who::role_here("b"), &above);
+    let whose = |access: &Access| {
+        let who = access.chain.iter().map(|link| link.who.clone());
+        who.collect::<Vec<_>>()
+    };
+    let (a, b) = (Who::role_here("a"), Who::role_here("b"));
+    assert_eq!(whose(&below), [b.clone(), a.clone()]);
+    assert_eq!(below.chain[1].rules, above.chain[0].rules);
+    // Who only passes its own on, however often.
+    let deep = (0..50).fold(below.clone(), |access, _| access.starts());
+    assert_eq!(whose(&deep), [b.clone(), b.clone(), a.clone()]);
+
+    assert!(below.is_within(&above));
+    assert!(!above.is_within(&below) || above.permissions == below.permissions);
+    let free = role("permissions: [start]").within(Who::role_here("b"), &Access::full());
+    assert!(!free.is_within(&above));
+    // A copy that one of them makes has those above both.
+    let copy = free.within(&above);
+    assert_eq!(whose(&copy), [b, a]);
+    assert!(copy.is_within(&above));
+}
+
+#[test]
+fn given_who_started_an_agent_should_tell_the_person_from_an_agent_without_a_role() {
+    let person = Access::full();
+    let first = person.starts();
+    let second = first.starts();
+    assert_eq!(first, Access::without_a_role(false));
+    assert_eq!(second, Access::without_a_role(true));
+    assert_eq!(second.starts(), second);
+    // None is kept from anything, and may do as much as the other.
+    let all = [&person, &first, &second];
+    for one in all {
+        assert!(one.is_full() && one.name().is_none());
+        assert!(all.iter().all(|other| one.is_within(other)));
+    }
+
+    let said = |access: &Access| SaidOf::of(&access.chain);
+    assert_eq!(said(&person), None);
+    let (of_first, of_second) = (said(&first).unwrap(), said(&second).unwrap());
+    assert!(of_first.allows(&first.chain) && !of_first.allows(&second.chain));
+    assert!(of_second.allows(&second.chain) && of_second.allows(&first.chain));
+    assert!(!of_second.allows(&person.chain));
+}
+
+#[test]
+fn given_an_always_should_count_only_for_that_role_and_only_below_who_was_there() {
+    let plain = role("permissions: [start]\nmay_start: [a, b, c]");
+    let as_role = |name: &str, project: &str| Who::Role {
+        name: name.into(),
+        project: Some(project.into()),
+        machine: None,
+    };
+    let of = |who: &[Who]| {
+        let mut access = Access::full();
+        for who in who.iter().rev() {
+            access = match who {
+                Who::NoRole => access.starts(),
+                who => plain.within(who.clone(), &access),
+            };
+        }
+        access
+    };
+    let (a, b, c) = (as_role("a", "/p"), as_role("b", "/p"), as_role("c", "/p"));
+    let said = SaidOf::of(&of(&[a.clone(), b.clone(), Who::NoRole]).chain).unwrap();
+    assert_eq!(
+        said.says(),
+        "an agent in the role “a” of p that you or an agent in the role “b” of p, or an agent without a role started"
+    );
+    for (chain, counts) in [
+        (vec![a.clone()], true),
+        (vec![a.clone(), b.clone()], true),
+        (vec![a.clone(), Who::NoRole, b.clone()], true),
+        (vec![a.clone(), c.clone()], false),
+        (vec![a.clone(), b.clone(), c], false),
+        (vec![a.clone(), a.clone()], false),
+        (vec![b.clone(), Who::NoRole], false),
+        (vec![as_role("a", "/other")], false),
+        (vec![a.clone().told_by("m-1")], false),
+        (vec![Who::role_here("a")], false),
+    ] {
+        assert_eq!(said.allows(&of(&chain).chain), counts, "{chain:?}");
+    }
+    // Whose role it is came from before anybody noted it.
+    let mut old = of(std::slice::from_ref(&a));
+    old.chain[0].who = Who::Unknown { name: "a".into() };
+    assert_eq!(SaidOf::of(&old.chain), None);
+    assert_eq!(SaidOf::of(&plain.within(b, &old).chain), None);
+    assert!(a.covers(&old.chain[0].who) && !old.chain[0].who.covers(&a));
+    // From here to another computer and back it is the same role.
+    let there = a.clone().told_by("m-1");
+    assert_ne!(there, a);
+    assert_eq!(there.clone().read_by(Some("m-2")), there);
+    assert_eq!(there.read_by(Some("m-1")), a);
+}
+
+#[test]
+fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
     for (yaml, why) in [
-        ("computer: some", "unknown variant"),
-        ("apps: []", "names none"),
-        ("sites: []", "names none"),
-        ("computer: off\napps: [Xcode]", "say nothing"),
-        ("apps: [' ']", "can't be one"),
-        ("sites: ['https://x.com/a']", "not a website's name"),
-        ("sites: ['*']", "not a website's name"),
+        // One spelling: not the one from before.
+        ("computer: ask", "invalid type"),
+        ("apps: [Xcode]", "unknown field `apps`"),
+        ("sites: [x.com]", "unknown field `sites`"),
+        ("computer: {level: some}", "unknown variant"),
+        ("computer: {rules: []}", "missing field `level`"),
+        (
+            "computer: {level: off, rules: [{what: pay, answer: ask}]}",
+            "say nothing",
+        ),
     ] {
         let error = Role::parse(&format!("permissions: []\n{yaml}")).unwrap_err();
         assert!(error.contains(why), "{yaml}: {error}");
     }
+    for (rule, why) in [
+        ("{answer: ask}", "needs `what`"),
+        ("{what: pay}", "missing field `answer`"),
+        ("{what: fly, answer: ask}", "unknown variant"),
+        ("{what: pay, answer: off}", "unknown variant"),
+        ("{id: x, what: pay, answer: ask}", "unknown field"),
+        ("{times: 3, what: pay, answer: allow}", "unknown field"),
+        ("{app: com.a, answer: never}", "`app` is"),
+        ("{app: {}, answer: never}", "needs an ID"),
+        ("{app: {linux: x}, answer: never}", "`app` is"),
+        ("{app: {mac: ' '}, answer: never}", "can't be the name"),
+        ("{app: '*', site: x.com, answer: never}", "not both"),
+        (
+            "{what: send, control: Send, answer: never}",
+            "`control` needs",
+        ),
+        (
+            "{site: x.com, control: Send, answer: never}",
+            "`control` needs",
+        ),
+        ("{site: x.com, answer: never, until: soon}", "invalid"),
+        (
+            "{site: 'https://x.com', answer: never}",
+            "not a website's name",
+        ),
+        ("{site: x.com/a, answer: never}", "not a website's name"),
+        ("{site: X.com, answer: never}", "not a website's name"),
+        ("{site: x.com., answer: never}", "not a website's name"),
+        (
+            "{site: 'ex\u{e4}mple.com', answer: never}",
+            "not a website's name",
+        ),
+        ("{site: '*x.com', answer: never}", "not a website's name"),
+        ("{site: 'x.*', answer: never}", "not a website's name"),
+        ("{site: 'x.com:443', answer: never}", "usual port"),
+        ("{site: 'x.com:0', answer: never}", "not a port"),
+        ("{site: 'x.com:080', answer: never}", "not a port"),
+    ] {
+        let yaml = format!("permissions: []\ncomputer: {{level: ask, rules: [{rule}]}}");
+        let error = Role::parse(&yaml).unwrap_err();
+        assert!(error.contains(why), "{rule}: {error}");
+    }
+    for site in [
+        "localhost:3000",
+        "xn--exmple-cua.com",
+        "*.example.com",
+        "127.0.0.1",
+        "*",
+    ] {
+        let yaml = format!(
+            "permissions: []\ncomputer: {{level: ask, rules: [{{site: '{site}', answer: ask}}]}}"
+        );
+        assert!(Role::parse(&yaml).is_ok(), "{site}");
+    }
+}
+
+#[test]
+fn given_a_rule_should_say_it_in_words_with_the_id_of_the_app() {
+    let about = |text: &str| serde_json::from_str::<About>(text).unwrap();
+    for (rule, says) in [
+        (
+            r#"{"what":"publish","site":"github.com"}"#,
+            "publish on github.com",
+        ),
+        (
+            r#"{"site":"*.github.com"}"#,
+            "use every website under github.com",
+        ),
+        (
+            r#"{"site":"*"}"#,
+            "use any website without a rule of its own",
+        ),
+        (r#"{"app":"com.a","app_name":"A"}"#, "use A (com.a)"),
+        (
+            r#"{"what":"send","app":"com.a","app_name":"A","control":"Go"}"#,
+            "send in A (com.a) with the button “Go”",
+        ),
+        (r#"{"what":"pay"}"#, "pay anywhere"),
+    ] {
+        let about = about(rule);
+        assert_eq!(about.check(), Ok(()));
+        assert_eq!(about.says(), says);
+    }
+    for wrong in [
+        r#"{"app":"*","app_name":"All"}"#,
+        r#"{"app_name":"A","what":"send"}"#,
+        r#"{"what":"send","app":"com.a","control":"Se\u202end"}"#,
+    ] {
+        assert!(about(wrong).check().is_err(), "{wrong}");
+    }
+    let limited = Rule {
+        times: Some(1),
+        ..Rule::new(Answer::Never, about(r#"{"what":"pay"}"#))
+    };
+    assert!(limited.check().is_err());
 }

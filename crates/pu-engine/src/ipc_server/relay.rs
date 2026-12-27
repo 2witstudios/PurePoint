@@ -117,7 +117,11 @@ pub(super) async fn relay(
         Request::OwnToolCall { .. } => engine.job_of(caller).await,
         _ => None,
     };
-    let sent = match engine.roles().sent(caller, sent, job).await {
+    let sent = match engine
+        .roles()
+        .sent(caller, sent, job, engine.own_member_id().as_deref())
+        .await
+    {
         Ok(sent) => sent,
         Err(error) => return write_response(writer, &error).await.is_ok(),
     };

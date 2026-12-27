@@ -202,6 +202,8 @@ pub(crate) struct PeerExchange {
     /// What an agent there may do with the apps here, for a call of a tool
     /// that uses them.
     pub trust: Option<pu_core::roles::Trust>,
+    /// Which rules that call went by there.
+    pub used: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -466,7 +468,7 @@ impl IpcServer {
         {
             request = match request {
                 Some(Request::Within {
-                    access,
+                    mut access,
                     agent,
                     approved,
                     person,
@@ -477,6 +479,7 @@ impl IpcServer {
                     let Ok(inner_line) = serde_json::to_string(&inner) else {
                         return PeerExchange::default();
                     };
+                    access.read_by(engine.own_member_id().as_deref());
                     peer.within = crate::principal::Within {
                         access: Arc::new(access),
                         approved: approved.into(),
@@ -586,6 +589,7 @@ impl IpcServer {
                         device: device_id,
                         response: writer.first_line().map(<[u8]>::to_vec),
                         trust: None,
+                        used: String::new(),
                     };
                 }
                 device
@@ -620,6 +624,7 @@ impl IpcServer {
             device: device_id,
             response: writer.first_line().map(<[u8]>::to_vec),
             trust,
+            used: writer.used(),
         }
     }
 
@@ -937,7 +942,13 @@ impl IpcServer {
                     return write_response(writer, &response).await.is_ok();
                 }
                 return Box::pin(streams::handle_conversation_stream(
-                    reader, pending, writer, engine, &agent_id, limit,
+                    reader,
+                    pending,
+                    writer,
+                    engine,
+                    &agent_id,
+                    limit,
+                    principal.is_a_computer(),
                 ))
                 .await;
             }

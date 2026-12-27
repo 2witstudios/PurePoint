@@ -33,7 +33,7 @@ fn set(trust: Trust) -> Request {
 
 async fn trust(engine: &Engine) -> Trust {
     match engine.handle_request(Request::ComputerTrust).await {
-        Response::ComputerTrust { trust } => trust,
+        Response::ComputerTrust { trust, .. } => trust,
         other => panic!("{other:?}"),
     }
 }
@@ -47,7 +47,9 @@ fn echo() -> Request {
 }
 
 fn run_with(engine: &Engine, run: &str, agent_id: &str, access: &str) -> Credential {
-    let access = Role::parse(access).unwrap().within("held", &Access::full());
+    let access = Role::parse(access)
+        .unwrap()
+        .within(pu_core::roles::Who::role_here("held"), &Access::full());
     let subject = Subject {
         agent_id: agent_id.into(),
         project_root: "/work".into(),
@@ -66,16 +68,45 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
     give_the_computer(engine);
     let full = run_of(engine, RUN, "ag-1");
 
-    for trust_to in [Trust::Full, Trust::Ask, Trust::Off] {
+    // Nor what is said of one step.
+    let allow = Request::ComputerRuleAdd {
+        rule: serde_json::from_value(json!({"answer": "allow", "about": {"what": "pay"}})).unwrap(),
+    };
+    let never = serde_json::from_value(json!({"answer": "never", "about": {"what": "pay"}}));
+    let never = Request::ComputerRuleAdd {
+        rule: never.unwrap(),
+    };
+    assert!(matches!(
+        daemon.ask(&never).await,
+        Response::ComputerTrust { .. }
+    ));
+    let kept = async || match engine.handle_request(Request::ComputerTrust).await {
+        Response::ComputerTrust { rules, .. } => rules,
+        other => panic!("{other:?}"),
+    };
+    let before = kept().await;
+    let [rule] = before.as_slice() else {
+        panic!("{before:?}")
+    };
+    let remove = Request::ComputerRuleRemove {
+        id: rule.id.clone(),
+    };
+    for wanted in [
+        set(Trust::Full),
+        set(Trust::Ask),
+        set(Trust::Off),
+        allow,
+        remove,
+    ] {
         let carried = [
-            set(trust_to),
+            wanted.clone(),
             Request::MeshPeerCall {
                 member: "mini".into(),
-                request: Box::new(set(trust_to)),
+                request: Box::new(wanted.clone()),
             },
             Request::AsDevice {
                 device: "d-1".into(),
-                request: Box::new(set(trust_to)),
+                request: Box::new(wanted.clone()),
             },
             Request::Within {
                 access: Access::full(),
@@ -84,7 +115,7 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
                 person: true,
                 asks: false,
                 job: None,
-                request: Box::new(set(trust_to)),
+                request: Box::new(wanted.clone()),
             },
         ];
         for who in [with_credential(full.clone()), from_shell_of("r-of-another")] {
@@ -95,8 +126,11 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
             }
         }
     }
-    let refusal = format!("computer_trust_set error:{PERSON_ONLY}");
-    assert!(daemon.operations().await.contains(&refusal));
+    for op in ["trust_set", "rule_add", "rule_remove"] {
+        let refusal = format!("computer_{op} error:{PERSON_ONLY}");
+        assert!(daemon.operations().await.contains(&refusal), "{op}");
+    }
+    assert_eq!(kept().await, before);
     assert_eq!(trust(engine).await, Trust::Off);
     // Another machine of the person's isn't asked either, whoever is there.
     let mut peer = crate::test_helpers::unchecked_peer("m-other");
@@ -109,13 +143,24 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
     // The person can.
     let chosen = daemon.ask(&set(Trust::Ask)).await;
     assert!(
-        matches!(chosen, Response::ComputerTrust { trust: Trust::Ask }),
+        matches!(
+            chosen,
+            Response::ComputerTrust {
+                trust: Trust::Ask,
+                ..
+            }
+        ),
         "{chosen:?}"
     );
     known(engine).await;
 
     // Each call is written down with what it was allowed.
-    let off = run_with(engine, "r-off", "ag-off", "permissions: []\ncomputer: off");
+    let off = run_with(
+        engine,
+        "r-off",
+        "ag-off",
+        "permissions: []\ncomputer: {level: off}",
+    );
     for (credential, says) in [(full, "ask"), (off, "off")] {
         let mut calling = daemon.dial().await;
         calling.say(&with_credential(credential)).await;
@@ -185,10 +230,30 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
     let named = there.engine.machine_name(Some(&here.member_id));
     for (run, role, setting, settled) in [
         ("r-1", "permissions: []", Trust::Full, "full"),
-        ("r-2", "permissions: []\ncomputer: ask", Trust::Full, "ask"),
-        ("r-3", "permissions: []\ncomputer: full", Trust::Ask, "ask"),
-        ("r-4", "permissions: []\ncomputer: off", Trust::Full, "off"),
-        ("r-5", "permissions: []\ncomputer: full", Trust::Off, "off"),
+        (
+            "r-2",
+            "permissions: []\ncomputer: {level: ask}",
+            Trust::Full,
+            "ask",
+        ),
+        (
+            "r-3",
+            "permissions: []\ncomputer: {level: full}",
+            Trust::Ask,
+            "ask",
+        ),
+        (
+            "r-4",
+            "permissions: []\ncomputer: {level: off}",
+            Trust::Full,
+            "off",
+        ),
+        (
+            "r-5",
+            "permissions: []\ncomputer: {level: full}",
+            Trust::Off,
+            "off",
+        ),
     ] {
         there.engine.handle_request(set(setting)).await;
         let credential = run_with(&here.engine, run, &working, role);
@@ -210,7 +275,15 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
             };
             let said: Value =
                 serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-            assert_eq!(said["caller"]["trust"], settled, "{run}");
+            let layers = said["caller"]["layers"].as_array().unwrap();
+            assert_eq!(layers[0]["level"], setting.name(), "{run}");
+            assert_eq!(layers[1]["name"], "held", "{run}");
+            let levels = layers.iter().map(|it| it["level"].as_str().unwrap());
+            assert_eq!(
+                levels.clone().any(|it| it == "ask"),
+                settled == "ask",
+                "{run}"
+            );
             assert_eq!(said["caller"]["agent"], working.as_str());
             assert_eq!(said["caller"]["machine"], named.as_str());
             let turn = turn.as_ref().unwrap();

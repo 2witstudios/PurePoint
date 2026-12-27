@@ -346,7 +346,9 @@ impl Engine {
             return Ok(());
         }
         let entry = self.chat_entry(project_root, agent_id).await?;
-        let theirs = self.roles().of(agent_id, entry.role.as_deref())?;
+        let theirs = self
+            .roles()
+            .of(agent_id, entry.role.as_deref(), &entry.started_by)?;
         if theirs.is_within(&mine) {
             return Ok(());
         }
@@ -367,7 +369,9 @@ impl Engine {
         specs: &[TriggerSpec],
     ) -> Result<(), Refused> {
         let entry = self.chat_entry(project_root, agent_id).await?;
-        let access = self.roles().of(agent_id, entry.role.as_deref())?;
+        let access = self
+            .roles()
+            .of(agent_id, entry.role.as_deref(), &entry.started_by)?;
         checks_allowed(&access, Path::new(project_root), specs)
     }
 

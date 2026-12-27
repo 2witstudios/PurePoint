@@ -1,5 +1,8 @@
-//! How much an agent may do with the apps on the person's computer (C5).
+//! How much an agent may do with the apps on the person's computer (C5): a
+//! level, and rules for single steps, apps and websites. The contract with the
+//! server that uses the apps is `docs/reference/computer-trust.md`.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// From least to most: the lower of two is what counts.
@@ -38,51 +41,670 @@ impl std::fmt::Display for Trust {
     }
 }
 
-/// The only apps and websites one role may use. `None`: any.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// What a rule says. The stricter of two is what counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "ComputerOnly"))]
-#[serde(deny_unknown_fields)]
-pub struct Only {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub apps: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub sites: Option<Vec<String>>,
+#[cfg_attr(feature = "ts", ts(rename = "ComputerAnswer"))]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Allow,
+    Ask,
+    Never,
 }
 
-impl Only {
-    pub(super) fn check(&self) -> Result<(), String> {
-        for (field, listed) in [("apps", &self.apps), ("sites", &self.sites)] {
-            let Some(listed) = listed else { continue };
-            if listed.is_empty() {
-                return Err(format!(
-                    "`{field}` names none: leave it out for any, or write `computer: off`"
-                ));
-            }
-            let plain = |name: &String| {
-                !name.trim().is_empty()
-                    && name.trim() == name
-                    && name.chars().count() <= 200
-                    && !name.chars().any(char::is_control)
-            };
-            if let Some(name) = listed.iter().find(|name| !plain(name)) {
-                return Err(format!("`{field}` has a name that can't be one: {name:?}"));
-            }
+/// What a step does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerStep"))]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    See,
+    Change,
+    Send,
+    Delete,
+    Pay,
+    Publish,
+    Install,
+    Share,
+    Upload,
+    SignIn,
+    /// It needs the front of the screen.
+    Front,
+    /// Nobody can tell what it does.
+    Unclear,
+}
+
+impl Step {
+    pub const ALL: [Self; 12] = [
+        Self::See,
+        Self::Change,
+        Self::Send,
+        Self::Delete,
+        Self::Pay,
+        Self::Publish,
+        Self::Install,
+        Self::Share,
+        Self::Upload,
+        Self::SignIn,
+        Self::Front,
+        Self::Unclear,
+    ];
+
+    /// As it is written in a rule.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::See => "see",
+            Self::Change => "change",
+            Self::Send => "send",
+            Self::Delete => "delete",
+            Self::Pay => "pay",
+            Self::Publish => "publish",
+            Self::Install => "install",
+            Self::Share => "share",
+            Self::Upload => "upload",
+            Self::SignIn => "sign_in",
+            Self::Front => "front",
+            Self::Unclear => "unclear",
         }
-        // A host, so that nobody takes `example.com/blog` for less than it is.
-        let host = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':');
-        let mut sites = self.sites.iter().flatten();
-        if let Some(site) = sites.find(|site| !site.chars().all(host)) {
-            return Err(format!(
-                "`{site}` is not a website's name, such as `appstoreconnect.apple.com`"
-            ));
+    }
+
+    /// As a sentence says it, before where.
+    fn says(self) -> &'static str {
+        match self {
+            Self::See => "look at things",
+            Self::Change => "change things",
+            Self::SignIn => "sign in",
+            Self::Front => "come to the front of the screen",
+            Self::Unclear => "do what nobody can tell the effect of",
+            other => other.name(),
+        }
+    }
+}
+
+/// Every app or website that has no rule of its own.
+pub const EVERY: &str = "*";
+
+/// The longest name of an app or a button.
+const LONGEST: usize = 200;
+/// The longest host there is.
+const LONGEST_HOST: usize = 253;
+/// The most rules of one role.
+const MOST_RULES: usize = 200;
+
+/// What a rule is about: what a step does, where, or both.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerAbout"))]
+#[serde(deny_unknown_fields)]
+pub struct About {
+    /// `None`: the place itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub what: Option<Step>,
+    /// The system's own name for an app, never the name it shows: any program
+    /// can choose that. Or [`EVERY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub app: Option<String>,
+    /// What people call that app. Only for them to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub app_name: Option<String>,
+    /// A host, `*.` and a host for those under it, or [`EVERY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub site: Option<String>,
+    /// One button, by its whole name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub control: Option<String>,
+}
+
+/// What a reader wouldn't see: control characters, and those that reorder
+/// text or carry it unseen.
+pub fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Whether a person would see all of `name` in one line, and nothing else.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.chars().count() <= LONGEST
+        && !name.chars().any(hidden)
+}
+
+fn check_site(site: &str) -> Result<(), String> {
+    if site == EVERY {
+        return Ok(());
+    }
+    let host = site.strip_prefix("*.").unwrap_or(site);
+    let (host, port) = match host.split_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => (host, Some(port)),
+        _ => (host, None),
+    };
+    let label = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    };
+    if host.len() > LONGEST_HOST || !host.split('.').all(label) {
+        return Err(format!(
+            "`{site}` is not a website's name, such as `github.com`: only its host, in lower case, with other letters as `xn--…`"
+        ));
+    }
+    let Some(port) = port else { return Ok(()) };
+    match port.parse::<u16>() {
+        // One rule, one spelling: a browser leaves these out.
+        Ok(80 | 443) => Err(format!("`{site}`: leave out the usual port")),
+        Ok(number) if number > 0 && number.to_string() == port => Ok(()),
+        _ => Err(format!("`{site}`: `{port}` is not a port")),
+    }
+}
+
+impl About {
+    /// Whether it says something, in the one way to say it.
+    pub fn check(&self) -> Result<(), String> {
+        if self.app.is_some() && self.site.is_some() {
+            return Err("a rule is about an `app` or a `site`, not both".into());
+        }
+        let place = self.app.is_some() || self.site.is_some();
+        if !place && self.what.is_none() {
+            return Err("a rule needs `what`, `app` or `site`".into());
+        }
+        if self.control.is_some() && (!place || self.what.is_none()) {
+            return Err("`control` needs `what`, and `app` or `site`".into());
+        }
+        let names = [&self.app, &self.app_name, &self.control];
+        if let Some(name) = names.into_iter().flatten().find(|name| !is_name(name)) {
+            return Err(format!("{name:?} can't be the name of an app or a button"));
+        }
+        if self.app_name.is_some() && self.app.as_ref().is_none_or(|app| app == EVERY) {
+            return Err("`app_name` goes with the ID of an app".into());
+        }
+        self.site.as_deref().map_or(Ok(()), check_site)
+    }
+
+    /// Whether it is about a place, whatever is done there.
+    pub fn is_a_place(&self) -> bool {
+        self.what.is_none()
+    }
+
+    /// "publish on github.com", for people.
+    pub fn says(&self) -> String {
+        let button = |control: &String| format!(" with the button “{control}”");
+        let control = self.control.as_ref().map_or(String::new(), button);
+        let app = self.app.as_deref().map(|app| match &self.app_name {
+            _ if app == EVERY => "any app without a rule of its own".to_owned(),
+            Some(name) => format!("{name} ({app})"),
+            None => app.to_owned(),
+        });
+        let site = self.site.as_deref().map(|site| match site {
+            EVERY => "any website without a rule of its own".to_owned(),
+            site => match site.strip_prefix("*.") {
+                Some(host) => format!("every website under {host}"),
+                None => site.to_owned(),
+            },
+        });
+        match (self.what, app, site) {
+            (None, Some(place), _) | (None, None, Some(place)) => format!("use {place}"),
+            (Some(what), Some(app), _) => format!("{} in {app}{control}", what.says()),
+            (Some(what), None, Some(site)) => format!("{} on {site}{control}", what.says()),
+            (Some(what), None, None) => format!("{} anywhere", what.says()),
+            (None, None, None) => "do nothing".into(),
+        }
+    }
+}
+
+/// One rule, as this computer keeps it and as it goes to the server that uses
+/// the apps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerRule"))]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub answer: Answer,
+    pub about: About,
+    /// When it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub until: Option<DateTime<Utc>>,
+    /// How often it still counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub times: Option<u32>,
+}
+
+impl Rule {
+    pub fn new(answer: Answer, about: About) -> Self {
+        Self {
+            answer,
+            about,
+            until: None,
+            times: None,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        self.about.check()?;
+        match (self.times, self.answer) {
+            (Some(0), _) => Err("`times` is how often it counts: at least once".into()),
+            (Some(_), Answer::Ask | Answer::Never) => {
+                Err("`times` goes with what is allowed: what isn't doesn't wear off".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn has_ended(&self, now: DateTime<Utc>) -> bool {
+        self.until.is_some_and(|until| until <= now) || self.times == Some(0)
+    }
+
+    /// As the server gets it. What people call the app is not for it.
+    pub fn sent(&self, id: &str) -> serde_json::Value {
+        let About {
+            what,
+            app,
+            app_name: _,
+            site,
+            control,
+        } = &self.about;
+        let mut rule = serde_json::json!({"id": id, "answer": self.answer});
+        let mut say = |field: &str, value: Option<serde_json::Value>| {
+            if let Some(value) = value {
+                rule[field] = value;
+            }
+        };
+        say("what", what.map(|what| what.name().into()));
+        say("app", app.clone().map(Into::into));
+        say("site", site.clone().map(Into::into));
+        say("control", control.clone().map(Into::into));
+        let until = |until: DateTime<Utc>| until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        say("until", self.until.map(|it| until(it).into()));
+        say("times", self.times.map(Into::into));
+        rule
+    }
+}
+
+/// The systems whose apps have an ID of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    Mac,
+    Windows,
+}
+
+impl System {
+    /// This computer's.
+    pub fn here() -> Option<Self> {
+        match std::env::consts::OS {
+            "macos" => Some(Self::Mac),
+            "windows" => Some(Self::Windows),
+            _ => None,
+        }
+    }
+}
+
+/// The app of a role's rule, which is read on every system.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerApp"))]
+#[serde(
+    untagged,
+    expecting = "`app` is \"*\", or `{mac: <bundle ID>, windows: <key>}`"
+)]
+pub enum App {
+    Every(Every),
+    Ids(Ids),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerEvery"))]
+pub enum Every {
+    #[serde(rename = "*")]
+    Every,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerIds"))]
+#[serde(deny_unknown_fields)]
+pub struct Ids {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub mac: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub windows: Option<String>,
+}
+
+/// One rule in a role's file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "RoleComputerRule"))]
+#[serde(deny_unknown_fields)]
+pub struct RoleRule {
+    pub answer: Answer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub what: Option<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub app: Option<App>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub until: Option<DateTime<Utc>>,
+}
+
+impl RoleRule {
+    fn with(&self, app: Option<String>) -> Rule {
+        Rule {
+            answer: self.answer,
+            about: About {
+                what: self.what,
+                app,
+                app_name: None,
+                site: self.site.clone(),
+                control: self.control.clone(),
+            },
+            until: self.until,
+            times: None,
+        }
+    }
+
+    /// It on `system`, unless it is only about an app of another one.
+    pub fn on(&self, system: Option<System>) -> Option<Rule> {
+        let app = match (&self.app, system) {
+            (None, _) => None,
+            (Some(App::Every(Every::Every)), _) => Some(EVERY.to_owned()),
+            (Some(App::Ids(ids)), Some(System::Mac)) => Some(ids.mac.clone()?),
+            (Some(App::Ids(ids)), Some(System::Windows)) => Some(ids.windows.clone()?),
+            (Some(App::Ids(_)), None) => return None,
+        };
+        Some(self.with(app))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let ids = match &self.app {
+            Some(App::Ids(ids)) => [&ids.mac, &ids.windows].map(Clone::clone),
+            Some(App::Every(_)) => [Some(EVERY.to_owned()), None],
+            None => return self.with(None).check(),
+        };
+        let mut ids = ids.into_iter().flatten().peekable();
+        if ids.peek().is_none() {
+            return Err("`app` needs an ID: `{mac: <bundle ID>, windows: <key>}`".into());
+        }
+        ids.try_for_each(|id| self.with(Some(id)).check())
+    }
+}
+
+/// What a role says about the apps on a computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "RoleComputer"))]
+#[serde(deny_unknown_fields)]
+pub struct Computer {
+    /// The most it may do.
+    pub level: Trust,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<RoleRule>>", optional))]
+    pub rules: Vec<RoleRule>,
+}
+
+impl Computer {
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.level == Trust::Off && !self.rules.is_empty() {
+            return Err("`rules` say nothing with `level: off`".into());
+        }
+        if self.rules.len() > MOST_RULES {
+            return Err(format!("`rules` are at most {MOST_RULES}"));
+        }
+        let numbered = self.rules.iter().enumerate();
+        for (at, rule) in numbered {
+            rule.check()
+                .map_err(|error| format!("rule {} of `computer`: {error}", at + 1))?;
         }
         Ok(())
     }
+}
 
-    pub(super) fn is_any(&self) -> bool {
-        self.apps.is_none() && self.sites.is_none()
+/// Which role an agent has, as far as what is kept for it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerWho"))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Who {
+    /// It was started without one.
+    NoRole,
+    Role {
+        #[serde(deserialize_with = "super::role_name")]
+        name: String,
+        /// The project its file is in. `None`: it is the machine's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        project: Option<String>,
+        /// The mesh member whose role it is. `None`: this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        machine: Option<String>,
+    },
+    /// A role of this name, from when nobody noted whose it is.
+    Unknown {
+        #[serde(deserialize_with = "super::role_name")]
+        name: String,
+    },
+}
+
+impl Who {
+    /// The role `name` of this machine.
+    pub fn role_here(name: &str) -> Self {
+        Self::Role {
+            name: name.to_owned(),
+            project: None,
+            machine: None,
+        }
+    }
+
+    /// The name of the role, if it has one.
+    pub fn role(&self) -> Option<&str> {
+        match self {
+            Self::NoRole => None,
+            Self::Role { name, .. } | Self::Unknown { name } => Some(name),
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown { .. })
+    }
+
+    /// Whether what is never allowed to `self` counts for `other`. Where it
+    /// isn't known whose role it is, the name is enough.
+    pub fn covers(&self, other: &Self) -> bool {
+        self == other || (!other.is_known() && self.role() == other.role())
+    }
+
+    /// The same, as `there` tells it to another machine.
+    pub fn told_by(self, there: &str) -> Self {
+        match self {
+            Self::Role {
+                name,
+                project,
+                machine: None,
+            } => Self::Role {
+                name,
+                project,
+                machine: Some(there.to_owned()),
+            },
+            other => other,
+        }
+    }
+
+    /// The same, as `here` reads what another machine told.
+    pub fn read_by(self, here: Option<&str>) -> Self {
+        match self {
+            Self::Role {
+                name,
+                project,
+                machine: Some(machine),
+            } if Some(machine.as_str()) == here => Self::Role {
+                name,
+                project,
+                machine: None,
+            },
+            other => other,
+        }
+    }
+}
+
+/// "an agent as “reviewer” (purepoint)".
+impl std::fmt::Display for Who {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, project, machine) = match self {
+            Self::NoRole => return f.write_str("an agent without a role"),
+            Self::Unknown { name } => (name, None, None),
+            Self::Role {
+                name,
+                project,
+                machine,
+            } => (name, project.as_deref(), machine.as_deref()),
+        };
+        write!(f, "an agent in the role “{name}”")?;
+        let folder = |path: &str| {
+            let last = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
+            last.unwrap_or(path).replace(hidden, "")
+        };
+        match (project.map(folder), machine) {
+            (Some(project), Some(_)) => write!(f, " of {project} on another computer"),
+            (Some(project), None) => write!(f, " of {project}"),
+            (None, Some(_)) => f.write_str(" of another computer"),
+            (None, None) => Ok(()),
+        }
+    }
+}
+
+/// What one agent's role says about the apps, and of which role it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerLink"))]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub who: Who,
+    #[serde(default = "full", skip_serializing_if = "is_full")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Trust>", optional))]
+    pub level: Trust,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<RoleRule>>", optional))]
+    pub rules: Vec<RoleRule>,
+}
+
+fn full() -> Trust {
+    Trust::Full
+}
+
+fn is_full(trust: &Trust) -> bool {
+    *trust == Trust::Full
+}
+
+impl Link {
+    pub fn new(who: Who, computer: Option<&Computer>) -> Self {
+        Self {
+            who,
+            level: computer.map_or(Trust::Full, |it| it.level),
+            rules: computer.map_or_else(Vec::new, |it| it.rules.clone()),
+        }
+    }
+
+    pub fn no_role() -> Self {
+        Self::new(Who::NoRole, None)
+    }
+
+    /// Whether it keeps anything from its agent.
+    pub fn limits(&self) -> bool {
+        self.level != Trust::Full || !self.rules.is_empty()
+    }
+}
+
+/// `own`, and then each of `above` once, nearest first.
+pub(super) fn chain<'a>(own: Link, above: impl IntoIterator<Item = &'a Link>) -> Vec<Link> {
+    let mut chain = vec![own];
+    for link in above {
+        if !chain[1..].contains(link) {
+            chain.push(link.clone());
+        }
+    }
+    chain
+}
+
+/// A rule that this computer's daemon keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "KeptComputerRule"))]
+#[serde(deny_unknown_fields)]
+pub struct KeptRule {
+    /// `cr-…`.
+    pub id: String,
+    pub rule: Rule,
+    /// Whom the person said it of, on a card. `None`: every agent here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub said_of: Option<SaidOf>,
+}
+
+/// The agent that the person answered “Always” or “Never” to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerSaidOf"))]
+#[serde(deny_unknown_fields)]
+pub struct SaidOf {
+    pub who: Who,
+    /// Who stood above it then, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Who>>", optional))]
+    pub above: Vec<Who>,
+}
+
+impl SaidOf {
+    /// The agent that has `chain`, if it is known whose roles they are.
+    pub fn of(chain: &[Link]) -> Option<Self> {
+        let (own, links) = chain.split_first()?;
+        let mut above: Vec<Who> = Vec::new();
+        for link in links {
+            if !above.contains(&link.who) {
+                above.push(link.who.clone());
+            }
+        }
+        let known = own.who.is_known() && above.iter().all(Who::is_known);
+        known.then(|| Self {
+            who: own.who.clone(),
+            above,
+        })
+    }
+
+    /// Whether an “Always” said of it counts for the agent that has `chain`:
+    /// the same role, and nobody above that wasn't there then.
+    pub fn allows(&self, chain: &[Link]) -> bool {
+        chain.split_first().is_some_and(|(own, above)| {
+            own.who == self.who && above.iter().all(|link| self.above.contains(&link.who))
+        })
+    }
+
+    /// For whom an “Always” counts, for people.
+    pub fn says(&self) -> String {
+        let above: Vec<_> = self.above.iter().map(ToString::to_string).collect();
+        match above.as_slice() {
+            [] => format!("{} that you started yourself", self.who),
+            above => format!("{} that you or {} started", self.who, above.join(", or ")),
+        }
     }
 }

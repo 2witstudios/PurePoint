@@ -88,13 +88,8 @@ async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Fa
                         let commands = commands.iter().map(ToString::to_string);
                         row["commands"] = commands.collect();
                     }
-                    if let Some(trust) = role.computer {
-                        row["computer"] = json!(trust);
-                    }
-                    for (name, only) in [("apps", &role.apps), ("sites", &role.sites)] {
-                        if let Some(only) = only {
-                            row[name] = json!(only);
-                        }
+                    if let Some(computer) = &role.computer {
+                        row["computer"] = json!(computer);
                     }
                 }
                 if let Some(problem) = &found.problem {

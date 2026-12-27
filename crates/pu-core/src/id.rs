@@ -25,6 +25,11 @@ pub fn trigger_id() -> String {
     random_id("tr-")
 }
 
+/// Names one rule for the apps on this machine. A person types it.
+pub fn rule_id() -> String {
+    random_id("cr-")
+}
+
 /// Names one update of this machine (C51).
 pub fn update_id() -> String {
     random_id("up-")

@@ -350,7 +350,7 @@ impl Engine {
         // What it was made from may do, as far as whoever asks may too.
         let own = self
             .roles
-            .of(agent_id, entry.role.as_deref())
+            .of(agent_id, entry.role.as_deref(), &entry.started_by)
             .map_err(|refused| *refused)?;
         let cfg = pu_core::config::load_config_strict(Path::new(&project_root)).map_err(|e| {
             Response::Error {
@@ -416,7 +416,7 @@ impl Engine {
                 placement: None,
                 origin: Some(origin),
                 current_mode,
-                access: Arc::new(own.within(&launched_by.access)),
+                access: Arc::new(own.within(&launched_by.above())),
                 launched_by: Launcher {
                     by: entry.launched_by.and(&launched_by),
                     ..launched_by
@@ -1013,7 +1013,8 @@ done
 
     fn limited(pr: &str, yaml: &str) -> (Principal, Arc<Access>) {
         let role = pu_core::roles::Role::parse(yaml).unwrap();
-        let access = Arc::new(role.within("tester", &Access::full()));
+        let access =
+            Arc::new(role.within(pu_core::roles::Who::role_here("tester"), &Access::full()));
         let Principal::Agent(mut agent) = crate::test_helpers::agent_caller("ag-by", pr) else {
             unreachable!()
         };

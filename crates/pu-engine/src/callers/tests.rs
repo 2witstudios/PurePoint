@@ -346,7 +346,10 @@ async fn given_a_run_that_left_something_should_know_that_alone() {
 
 fn limited() -> Arc<pu_core::roles::Access> {
     let role = pu_core::roles::Role::parse("permissions: [read]").unwrap();
-    Arc::new(role.within("tester", &Default::default()))
+    Arc::new(role.within(
+        pu_core::roles::Who::role_here("tester"),
+        &Default::default(),
+    ))
 }
 
 /// Its member speaks for the person there, and not for their agents.

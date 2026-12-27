@@ -13,3 +13,8 @@ pub mod reach;
 pub mod root;
 pub mod store;
 pub mod wake;
+
+/// Whether the member ID `member` is a phone's or a tablet's.
+pub fn is_device(member: &str) -> bool {
+    member.starts_with("d-")
+}

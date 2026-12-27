@@ -1954,6 +1954,14 @@ impl Engine {
                 true => self.own_tools().set_computer(trust),
                 false => crate::roles::not_the_persons_choice(),
             },
+            Request::ComputerRuleAdd { rule } => match principal.is_the_person() {
+                true => self.own_tools().add_computer_rule(rule),
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::ComputerRuleRemove { id } => match principal.is_the_person() {
+                true => self.own_tools().remove_computer_rule(&id),
+                false => crate::roles::not_the_persons_choice(),
+            },
             Request::RoleApprove {
                 project_root,
                 name,

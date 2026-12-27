@@ -97,7 +97,9 @@ class Chat:
                 "key": options.key,
                 "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
-            return text(json.dumps(said))
+            # `used` is what it says of the rules it was told.
+            meta = {"_meta": {"dev.purepoint/used": arguments["used"], "else": 1}} if "used" in arguments else {}
+            return text(json.dumps(said)) | meta
         if name == "ask":
             question = {
                 "mode": "form",

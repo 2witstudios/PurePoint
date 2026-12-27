@@ -86,6 +86,7 @@ impl Engine {
             agent: super::own_tools::added_by(principal).await,
             machine: self.machine_name(machine),
             job,
+            used: Default::default(),
         }
     }
 
@@ -130,14 +131,18 @@ impl Engine {
         }
     }
 
+    /// This machine's ID in the mesh, if it is in one.
+    pub(crate) fn own_member_id(&self) -> Option<String> {
+        let store = self.mesh_store_if_any()?;
+        let me = store.own_member(crate::audit::now()).ok().flatten()?;
+        Some(me.member_id)
+    }
+
     /// What the mesh member `member`, or this machine, is called.
     pub(crate) fn machine_name(&self, member: Option<&str>) -> String {
         let id = match member {
             Some(member) => self.resolve_member(member).ok(),
-            None => self
-                .mesh_store_if_any()
-                .and_then(|store| store.own_member(crate::audit::now()).ok().flatten())
-                .map(|me| me.member_id),
+            None => self.own_member_id(),
         };
         let policy = self.mesh_policy();
         let named = id

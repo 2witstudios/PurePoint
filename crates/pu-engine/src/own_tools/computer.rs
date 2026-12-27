@@ -2,21 +2,32 @@
 //! setting, which entries it is about, and what their servers are told of
 //! each call. The contract is `docs/reference/computer-trust.md`.
 //!
-//! Three things count, and the lowest of them wins: the setting here, the
-//! agent's role, and the roles of those above it. Settled anew for each call,
-//! so a setting that is lowered counts at once.
+//! Three things count: the setting here, the agent's role, and the roles of
+//! those above it. Each is a layer, a level with rules, and the server that
+//! uses the apps takes the strictest. Settled anew for each call, so what the
+//! person changes counts at once.
 
-use pu_core::protocol::{AddedBy, OwnTool, Response, Runs};
-use pu_core::roles::{Access, Trust};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
+
+use chrono::{DateTime, Utc};
+use pu_core::protocol::{AddedBy, OwnTool, PersonAnswer, PersonQuestion, Response, Runs};
+use pu_core::roles::{Access, Answer, KeptRule, Link, Rule, SaidOf, System, Trust, Who};
 use serde_json::{Map, Value, json};
 
-use super::{OwnTools, Refusal, refused};
+use super::store::{Computer, Store};
+use super::{OwnTools, Refusal, lock, refused};
 
 /// What a server says it can do that uses the apps here, and is to be told
 /// who calls.
 pub(super) const USES: &str = "dev.purepoint/computer-use";
 /// In the `_meta` of each call to one.
 const CALLER: &str = "dev.purepoint/caller";
+/// In the `_meta` of a result: which rules it went by, and how often. Not for
+/// agents.
+pub(super) const USED: &str = "dev.purepoint/used";
+/// The most rules that one line of the audit names.
+const MOST_TOLD: usize = 20;
 /// The program that does it.
 const PROGRAM: &str = "thirdhand";
 
@@ -24,7 +35,7 @@ const PROGRAM: &str = "thirdhand";
 pub const OFF: &str = "COMPUTER_OFF";
 
 /// What the agent hears of a call that was under way.
-pub(super) const LOWERED: &str = "The person lowered what agents may do with the apps on this computer just now, so PurePoint ended this. A part of it may have been done: say so, and don't look for another way.";
+pub(super) const LOWERED: &str = "The person limited what agents may do with the apps on this computer just now, so PurePoint ended this. A part of it may have been done: say so, and don't look for another way.";
 
 /// Who calls, as far as the daemon knows. Nothing of it is the caller's word.
 #[derive(Debug, Clone, Default)]
@@ -35,6 +46,124 @@ pub struct Calling {
     pub machine: String,
     /// What the person asked for that it is at: the turn of its chat.
     pub job: Option<String>,
+    /// What the server says it went by, for the audit.
+    pub used: Used,
+}
+
+/// Which rules a call went by, and how often.
+#[derive(Debug, Clone, Default)]
+pub struct Used(Arc<Mutex<BTreeMap<String, u32>>>);
+
+impl Used {
+    /// `cr-7k2m:1,release/1:2`, for the audit.
+    pub fn told(&self) -> String {
+        let used = lock(&self.0);
+        let told = used.iter().map(|(id, times)| format!("{id}:{times}"));
+        let mut told: Vec<_> = told.take(MOST_TOLD).collect();
+        if used.len() > MOST_TOLD {
+            told.push(format!("{} more", used.len() - MOST_TOLD));
+        }
+        told.join(",")
+    }
+}
+
+/// What a server was sent of the rules in one request. Dropped before its
+/// result, each rule that counts down counts as used once: it may have been.
+pub(super) struct Sent {
+    ids: Vec<String>,
+    counted: Vec<String>,
+    tools: Weak<OwnTools>,
+}
+
+impl Sent {
+    /// The result of that request is `result`.
+    pub fn answered(mut self, result: &Value, used: &Used) {
+        self.counted.clear();
+        let said = result["_meta"][USED].as_object();
+        let said = said.into_iter().flatten().filter_map(|(id, times)| {
+            let times = u32::try_from(times.as_u64()?).unwrap_or(u32::MAX);
+            // It can only have gone by what it was sent.
+            (times > 0 && self.ids.contains(id)).then(|| (id.clone(), times))
+        });
+        let said: BTreeMap<_, _> = said.collect();
+        for (id, times) in &said {
+            let mut used = lock(&used.0);
+            let sum = used.entry(id.clone()).or_default();
+            *sum = sum.saturating_add(*times);
+        }
+        self.count(&said);
+    }
+
+    fn count(&self, used: &BTreeMap<String, u32>) {
+        let Some(tools) = self.tools.upgrade().filter(|_| !used.is_empty()) else {
+            return;
+        };
+        let counted = tools.store(|store| store.used_rules(used));
+        if !matches!(counted, Ok(Ok(()))) {
+            tracing::warn!(?counted, "could not count down a rule for the apps here");
+        }
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let once = std::mem::take(&mut self.counted).into_iter();
+        self.count(&once.map(|id| (id, 1)).collect());
+    }
+}
+
+/// The layers that hold for an agent with `access`, and the “Always” that
+/// count for it.
+fn layers(
+    computer: &Computer,
+    machine: &str,
+    access: &Access,
+    (now, system): (DateTime<Utc>, Option<System>),
+) -> (Vec<Value>, Vec<Value>) {
+    let kept = || computer.rules.iter().filter(|it| !it.rule.has_ended(now));
+    let send = |kept: &KeptRule| kept.rule.sent(&kept.id);
+    // What was never allowed to `who`, or to who is above.
+    let never = |who: &Who| {
+        let of = |said: &SaidOf| said.who.covers(who);
+        let never = kept().filter(|it| it.rule.answer != Answer::Allow);
+        let never = never.filter(|it| it.said_of.as_ref().is_some_and(of));
+        never.map(send).collect::<Vec<_>>()
+    };
+    let chain = &access.chain;
+    let mut rules: Vec<_> = kept().filter(|it| it.said_of.is_none()).map(send).collect();
+    if chain.is_empty() || chain.iter().any(|link| link.who == Who::NoRole) {
+        rules.extend(never(&Who::NoRole));
+    }
+    let mut layers = vec![json!({
+        "who": "machine", "name": machine, "level": computer.level, "rules": rules,
+    })];
+    let mut done: Vec<&Link> = Vec::new();
+    for link in chain {
+        let Some(name) = link.who.role().filter(|_| !done.contains(&link)) else {
+            continue;
+        };
+        // Two roles of one name, of two projects, or from before a change.
+        let named = done.iter().filter(|it| it.who.role() == Some(name));
+        let named = match named.count() {
+            0 => name.to_owned(),
+            before => format!("{name}({})", before + 1),
+        };
+        let rules = link.rules.iter().enumerate().filter_map(|(at, rule)| {
+            let rule = rule.on(system).filter(|rule| !rule.has_ended(now))?;
+            Some(rule.sent(&format!("{named}/{}", at + 1)))
+        });
+        let mut rules: Vec<_> = rules.collect();
+        if !done.iter().any(|it| it.who == link.who) {
+            rules.extend(never(&link.who));
+        }
+        done.push(link);
+        layers.push(json!({
+            "who": "role", "name": name, "level": link.level, "rules": rules,
+        }));
+    }
+    let always = kept().filter(|it| it.rule.answer == Answer::Allow);
+    let always = always.filter(|it| it.said_of.as_ref().is_some_and(|said| said.allows(chain)));
+    (layers, always.map(send).collect())
 }
 
 /// Whether `tool` runs that program, by its name, also as an argument
@@ -65,10 +194,16 @@ fn off() -> Refusal {
 }
 
 impl OwnTools {
-    /// This machine's setting: the most that any agent gets.
+    /// What this machine allows any agent, and the rules it keeps.
     pub fn computer(&self) -> Response {
-        match self.store(|store| store.computer()) {
-            Ok(trust) => Response::ComputerTrust { trust },
+        let now = Utc::now();
+        let read = self.store(|store| {
+            let Computer { level, rules } = store.computer().clone();
+            let rules = rules.into_iter().filter(|kept| !kept.rule.has_ended(now));
+            (level, rules.collect())
+        });
+        match read {
+            Ok((trust, rules)) => Response::ComputerTrust { trust, rules },
             Err(refusal) => *refusal,
         }
     }
@@ -76,28 +211,95 @@ impl OwnTools {
     /// The person chose `trust`. Whoever calls this made sure that it was
     /// them.
     pub fn set_computer(&self, trust: Trust) -> Response {
-        let set = self.store(|store| {
-            let before = store.computer();
-            store.set_computer(trust)?;
+        self.change_computer(|store| store.set_computer(trust).map(|()| true))
+    }
+
+    /// The person made `rule` for every agent. Whoever calls this made sure
+    /// that it was them.
+    pub fn add_computer_rule(&self, rule: Rule) -> Response {
+        if let Err(why) = rule.check() {
+            return refused("RULE_INVALID", why);
+        }
+        self.change_computer(|store| store.add_rule(rule, None).map(|()| true))
+    }
+
+    /// The person took back the rule `id`. Whoever calls this made sure that
+    /// it was them.
+    pub fn remove_computer_rule(&self, id: &str) -> Response {
+        let mut there = false;
+        let changed = self.change_computer(|store| {
+            there = store.remove_rule(id)?;
+            Ok(there)
+        });
+        if !there && matches!(changed, Response::ComputerTrust { .. }) {
+            return refused(
+                "NOT_FOUND",
+                format!("there is no rule `{id}` here: `pu computer` shows them"),
+            );
+        }
+        changed
+    }
+
+    /// Do `change`, which says whether it did anything, and have it count for
+    /// what is under way.
+    fn change_computer(
+        &self,
+        change: impl FnOnce(&mut Store) -> std::io::Result<bool>,
+    ) -> Response {
+        let changed = self.store(|store| {
+            let before = store.tightened();
+            if !change(store)? {
+                return Ok(None);
+            }
             let about = store.all().filter(|kept| store.uses_computer(&kept.tool));
             let about: Vec<_> = about.map(|kept| kept.tool.name.clone()).collect();
-            Ok::<_, std::io::Error>((before, about))
+            Ok::<_, std::io::Error>(Some((store.tightened() > before, about)))
         });
-        let (before, about) = match set {
-            Ok(Ok(set)) => set,
+        let (tighter, about) = match changed {
+            Ok(Ok(Some(changed))) => changed,
+            Ok(Ok(None)) => return self.computer(),
             Ok(Err(error)) => return super::failed(error),
             Err(refusal) => return *refusal,
         };
-        tracing::info!(%before, %trust, "the person chose what agents may do with the apps here");
+        tracing::info!(
+            tighter,
+            "the person chose what agents may do with the apps here"
+        );
         for name in about {
-            if trust < before {
+            if tighter {
                 // What is under way was started with more.
                 self.end(&name);
             }
             self.look_in_background(&name);
         }
         self.tell();
-        Response::ComputerTrust { trust }
+        self.computer()
+    }
+
+    /// Keep what the person said to `question` from now on, if it lasts. That
+    /// is `answer`, or what it comes to when it can't be kept.
+    pub(super) fn keep(&self, question: &PersonQuestion, answer: PersonAnswer) -> PersonAnswer {
+        let (says, instead) = match answer {
+            PersonAnswer::Always => (Answer::Allow, PersonAnswer::Once),
+            PersonAnswer::Never => (Answer::Never, PersonAnswer::No),
+            _ => return answer,
+        };
+        let Some(lasting) = &question.lasting else {
+            return instead;
+        };
+        let mut said_of = lasting.said_of.clone();
+        if says == Answer::Never {
+            // It counts whoever started it.
+            said_of.above.clear();
+        }
+        let rule = Rule::new(says, lasting.about.clone());
+        match self.store(|store| store.add_rule(rule, Some(said_of))) {
+            Ok(Ok(())) => answer,
+            kept => {
+                tracing::error!(?kept, "could not keep what the person said for good");
+                instead
+            }
+        }
     }
 
     /// What an agent with `access` may do through `tool`, or `None` if that
@@ -107,22 +309,22 @@ impl OwnTools {
             store.uses_computer(tool).then(|| match tool.runs {
                 // It can't be told who calls, nor held to anything.
                 Runs::Program { .. } => Trust::Off,
-                _ => store.computer().min(access.computer),
+                _ => store.computer().level.min(access.computer()),
             })
         })
     }
 
-    /// Completes when the person lowers the setting, if `tool` uses the apps
-    /// here.
+    /// Completes when the person allows less than before, if `tool` uses the
+    /// apps here.
     pub(super) async fn lowered(&self, tool: &OwnTool) {
         let mut changed = self.changed.subscribe();
-        let read = || self.store(|store| (store.computer(), store.uses_computer(tool)));
+        let read = || self.store(|store| (store.tightened(), store.uses_computer(tool)));
         let Ok((mut had, _)) = read() else {
             return std::future::pending().await;
         };
         while changed.changed().await.is_ok() {
             let Ok((now, uses)) = read() else { continue };
-            if uses && now < had {
+            if uses && now > had {
                 return;
             }
             had = now;
@@ -136,21 +338,38 @@ impl OwnTools {
         self.trust(access, &kept.tool).ok().flatten()
     }
 
-    /// What the server of `tool` is told of a call of `calling`, if anything,
-    /// or why it isn't made.
+    /// Whether `tool` uses the apps here, or why `access` may not.
+    pub(super) fn may(&self, access: &Access, tool: &OwnTool) -> Result<bool, Refusal> {
+        match self.trust(access, tool)? {
+            Some(Trust::Off) => Err(off()),
+            trust => Ok(trust.is_some()),
+        }
+    }
+
+    /// What the server of `tool` is told with one request of a call of
+    /// `calling`, if anything, or why it isn't made.
     pub(super) fn told_of(
         &self,
         access: &Access,
         tool: &OwnTool,
         calling: &Calling,
-    ) -> Result<Option<Map<String, Value>>, Refusal> {
-        let Some(trust) = self.trust(access, tool)? else {
+    ) -> Result<Option<(Map<String, Value>, Sent)>, Refusal> {
+        if !self.may(access, tool)? {
             return Ok(None);
-        };
-        if trust == Trust::Off {
-            return Err(off());
         }
-        let mut caller = json!({"trust": trust, "machine": calling.machine});
+        let at = (Utc::now(), System::here());
+        let (layers, kept) =
+            self.store(|store| layers(store.computer(), &calling.machine, access, at))?;
+        let rules = layers.iter().filter_map(|layer| layer["rules"].as_array());
+        let rules: Vec<_> = rules.flatten().chain(&kept).collect();
+        let id = |rule: &&Value| rule["id"].as_str().map(str::to_owned);
+        let limited = rules.iter().filter(|rule| rule.get("times").is_some());
+        let sent = Sent {
+            ids: rules.iter().filter_map(id).collect(),
+            counted: limited.filter_map(id).collect(),
+            tools: self.me.clone(),
+        };
+        let mut caller = json!({"machine": calling.machine, "layers": layers});
         if let Some(agent) = &calling.agent {
             caller["agent"] = json!(agent.agent_id);
             caller["name"] = json!(agent.name);
@@ -158,16 +377,151 @@ impl OwnTools {
         if let Some(job) = &calling.job {
             caller["job"] = json!(job);
         }
-        if !access.computer_only.is_empty() {
-            caller["within"] = json!(access.computer_only);
+        if !kept.is_empty() {
+            caller["kept"] = json!(kept);
         }
-        Ok(Some(Map::from_iter([(CALLER.to_owned(), caller)])))
+        Ok(Some((Map::from_iter([(CALLER.to_owned(), caller)]), sent)))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use pu_core::roles::{About, Role, Step};
+
     use super::*;
+
+    fn kept(id: &str, answer: Answer, site: &str, said_of: Option<SaidOf>) -> KeptRule {
+        let about = About {
+            site: Some(site.to_owned()),
+            ..About::default()
+        };
+        KeptRule {
+            id: id.to_owned(),
+            rule: Rule::new(answer, about),
+            said_of,
+        }
+    }
+
+    fn of(name: &str, project: &str) -> Who {
+        Who::Role {
+            name: name.into(),
+            project: Some(project.into()),
+            machine: None,
+        }
+    }
+
+    /// The IDs of the rules in each layer, and of the “Always”.
+    fn ids(computer: &Computer, access: &Access) -> (Vec<Vec<String>>, Vec<String>) {
+        let at = (Utc::now(), Some(System::Mac));
+        let (layers, always) = layers(computer, "here", access, at);
+        let id = |rule: &Value| rule["id"].as_str().unwrap().to_owned();
+        let rules = |layer: &Value| layer["rules"].as_array().unwrap().iter().map(id).collect();
+        let layers = layers.iter().map(rules).collect();
+        (layers, always.iter().map(id).collect())
+    }
+
+    #[test]
+    fn given_what_was_said_of_a_role_should_put_it_where_it_counts_and_nowhere_else() {
+        let role = Role::parse("permissions: [start]\nmay_start: [a, b]").unwrap();
+        let person = Access::full();
+        let said = |access: &Access| SaidOf::of(&access.chain);
+        let never_of = |who: Who| {
+            Some(SaidOf {
+                who,
+                above: Vec::new(),
+            })
+        };
+        let plain = person.starts();
+        let a = role.within(of("a", "/p"), &person);
+        let a_below_plain = role.within(of("a", "/p"), &plain);
+        let b_below_a = role.within(of("b", "/p"), &a);
+        let elsewhere = role.within(of("a", "/other"), &person);
+        let computer = Computer {
+            level: Trust::Ask,
+            rules: vec![
+                kept("all", Answer::Never, "all.com", None),
+                kept("always-a", Answer::Allow, "x.com", said(&a)),
+                kept("always-below", Answer::Allow, "y.com", said(&a_below_plain)),
+                kept("always-plain", Answer::Allow, "z.com", said(&plain)),
+                kept("never-a", Answer::Never, "x.com", never_of(of("a", "/p"))),
+                kept("never-plain", Answer::Never, "z.com", never_of(Who::NoRole)),
+            ],
+        };
+        for (what, access, layers, always) in [
+            (
+                "the person",
+                &person,
+                vec![vec!["all", "never-plain"]],
+                vec![],
+            ),
+            (
+                "no role",
+                &plain,
+                vec![vec!["all", "never-plain"]],
+                vec!["always-plain"],
+            ),
+            // Nobody without a role stood above it when that was said.
+            (
+                "no role twice",
+                &plain.starts(),
+                vec![vec!["all", "never-plain"]],
+                vec![],
+            ),
+            (
+                "a",
+                &a,
+                vec![vec!["all"], vec!["never-a"]],
+                vec!["always-a", "always-below"],
+            ),
+            (
+                "a below no role",
+                &a_below_plain,
+                vec![vec!["all", "never-plain"], vec!["never-a"]],
+                vec!["always-below"],
+            ),
+            // The Never of who is above holds it, their Always doesn't help.
+            (
+                "b below a",
+                &b_below_a,
+                vec![vec!["all"], vec![], vec!["never-a"]],
+                vec![],
+            ),
+            ("another a", &elsewhere, vec![vec!["all"], vec![]], vec![]),
+        ] {
+            let layers: Vec<Vec<_>> = layers
+                .into_iter()
+                .map(|ids| ids.into_iter().map(str::to_owned).collect())
+                .collect();
+            let always: Vec<_> = always.into_iter().map(str::to_owned).collect();
+            assert_eq!(ids(&computer, access), (layers, always), "{what}");
+        }
+
+        // Of one from before nobody knows whose role it is: only what is
+        // never allowed counts, by the name.
+        let mut old = a.clone();
+        old.chain.clear();
+        old.note_who();
+        let expected = (vec![vec!["all".into()], vec!["never-a".into()]], vec![]);
+        assert_eq!(ids(&computer, &old), expected);
+    }
+
+    #[test]
+    fn given_two_roles_of_one_name_should_name_their_rules_apart() {
+        let parse = |rule: &str| {
+            let yaml = format!("permissions: [start]\ncomputer: {{level: full, rules: [{rule}]}}");
+            Role::parse(&yaml).unwrap()
+        };
+        let there = "{app: {windows: x}, answer: never}, {what: pay, answer: never}";
+        let above = parse(there).within(of("a", "/p"), &Access::full());
+        let below = parse("{what: pay, answer: ask}").within(of("a", "/q"), &above);
+        let (layers, _) = ids(&Computer::default(), &below);
+        // One about another system's app isn't sent, and leaves its number.
+        assert_eq!(
+            layers,
+            [vec![], vec!["a/1".to_owned()], vec!["a(2)/2".to_owned()]]
+        );
+        assert_eq!(below.chain[0].rules[0].what, Some(Step::Pay));
+    }
 
     #[test]
     fn given_an_entry_should_know_whether_it_uses_the_apps_here() {

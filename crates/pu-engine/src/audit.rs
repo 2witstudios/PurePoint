@@ -5,7 +5,7 @@
 //! `by=<agent> run=<run> role=<role> from=<who started it, up to the person>
 //! via=<cli|tool> tool=<name> call=<the harness's ID> op=<operation>
 //! project=<ID> agent=<target> … outcome=<…> ms=<n>`, and `trust=<off|ask|full>`
-//! for a tool that uses the apps here. Never its text, paths,
+//! and `used=<rule>:<times>,…` for a tool that uses the apps here. Never its text, paths,
 //! arguments or output. `via`, `tool` and `call` are the caller's own word;
 //! the rest the daemon established.
 
@@ -165,6 +165,7 @@ impl AgentsAudit {
             via: via(caller),
             call: call(caller),
             asked,
+            used: String::new(),
             started: Instant::now(),
             written: false,
         }
@@ -231,6 +232,9 @@ impl AgentsAudit {
         let mut line = format!("{who}{via}{call} op={op}{target}");
         if let Some(made) = made {
             let _ = write!(line, " made={}", field(made));
+        }
+        if !entry.used.is_empty() {
+            let _ = write!(line, " used={}", field(&entry.used));
         }
         let ms = entry.started.elapsed().as_millis();
         let _ = write!(line, " outcome={} ms={ms}", short(outcome));
@@ -469,11 +473,18 @@ pub(crate) struct Entry {
     via: String,
     call: String,
     asked: Asked,
+    /// Which rules for the apps here it went by.
+    used: String,
     started: Instant,
     written: bool,
 }
 
 impl Entry {
+    /// It went by the rules `used` for the apps here.
+    pub(crate) fn went_by(&mut self, used: String) {
+        self.used = used;
+    }
+
     /// It was answered with `line`, or as much of it as was kept.
     pub(crate) fn answered(self, line: &[u8]) {
         match serde_json::from_slice::<Response>(line) {

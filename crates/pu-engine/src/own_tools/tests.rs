@@ -6,6 +6,8 @@ use pu_core::protocol::own_tools::Secrets;
 use pu_core::protocol::{OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, Response, Runs, Secret};
 use serde_json::{Value, json};
 
+use pu_core::roles::{Answer, Rule};
+
 use super::*;
 use crate::test_helpers::agent_caller;
 
@@ -693,7 +695,10 @@ async fn given_a_role_that_names_tools_should_have_only_those() {
     let Principal::Agent(caller) = &mut held else {
         panic!()
     };
-    caller.access = Arc::new(role.within("held", &pu_core::roles::Access::full()));
+    caller.access = Arc::new(role.within(
+        pu_core::roles::Who::role_here("held"),
+        &pu_core::roles::Access::full(),
+    ));
     let Response::OwnToolCatalog { sets, .. } = world.tools.catalog(&held, None, &[]).await else {
         panic!()
     };
@@ -738,7 +743,10 @@ async fn given_a_role_on_another_computer_should_have_only_its_tools() {
     let Principal::Peer(peer) = &mut from else {
         panic!()
     };
-    peer.within.access = Arc::new(role.within("held", &pu_core::roles::Access::full()));
+    peer.within.access = Arc::new(role.within(
+        pu_core::roles::Who::role_here("held"),
+        &pu_core::roles::Access::full(),
+    ));
     let Response::OwnToolCatalog { sets, .. } = world.tools.catalog(&from, None, &[]).await else {
         panic!()
     };
@@ -1264,9 +1272,13 @@ async fn given_a_no_should_not_ask_again_in_the_same_call() {
 fn held_to(levels: &[Option<Trust>], more: &str) -> Principal {
     let mut access = Access::full();
     for level in levels {
-        let level = level.map_or(String::new(), |level| format!("computer: {level}\n"));
+        let level = level.map_or(String::new(), |level| {
+            format!("computer: {{level: {level}}}\n")
+        });
         let role = pu_core::roles::Role::parse(&format!("permissions: []\n{level}{more}"));
-        access = role.unwrap().within("held", &access);
+        access = role
+            .unwrap()
+            .within(pu_core::roles::Who::role_here("held"), &access);
     }
     let mut principal = agent("ag-1");
     if let Principal::Agent(agent) = &mut principal {
@@ -1296,7 +1308,7 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     let world = World::new();
     assert!(matches!(
         world.tools.computer(),
-        Response::ComputerTrust { trust: Trust::Off }
+        Response::ComputerTrust { trust: Trust::Off, rules } if rules.is_empty()
     ));
     world.tools.set_computer(Trust::Full);
     world.save(uses_the_computer(&world, "new"));
@@ -1328,9 +1340,10 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
                     }),
                     machine: "studio".into(),
                     job: Some("turn-1".into()),
+                    ..Calling::default()
                 };
                 // What it says of itself is only an argument.
-                let forged = json!({"_meta": {"dev.purepoint/caller": {"trust": "full"}}});
+                let forged = json!({"_meta": {"dev.purepoint/caller": {"layers": []}}});
                 let mut report = |_: Update| {};
                 let echo = call("echo", forged);
                 let answer = world
@@ -1344,9 +1357,17 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
                 let Response::OwnToolResult { result } = answer else {
                     panic!("{what}: {answer:?}")
                 };
+                let of = |level: Option<Trust>| {
+                    let level = level.unwrap_or(Trust::Full);
+                    json!({"who": "role", "name": "held", "level": level, "rules": []})
+                };
+                let machine =
+                    json!({"who": "machine", "name": "studio", "level": machine, "rules": []});
+                let mut layers = vec![machine, of(role), of(parent)];
+                layers.dedup();
                 let told = json!({
                     "agent": "ag-1", "name": "Fixer", "machine": "studio",
-                    "job": "turn-1", "trust": settled.name(),
+                    "job": "turn-1", "layers": layers,
                 });
                 assert_eq!(echoed(&result)["caller"], told, "{what}");
             }
@@ -1354,22 +1375,313 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     }
 }
 
+fn about(value: Value) -> pu_core::roles::About {
+    serde_json::from_value(value).unwrap()
+}
+
+fn rules_of(tools: &OwnTools) -> Vec<pu_core::roles::KeptRule> {
+    match tools.computer() {
+        Response::ComputerTrust { rules, .. } => rules,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What a machine's agents without a role are told, first and last.
+async fn told(world: &World, caller: &Principal) -> Value {
+    echoed(&world.call_as(caller, call("echo", json!({}))).await)["caller"].take()
+}
+
 #[tokio::test]
-async fn given_apps_and_sites_should_tell_the_server_which() {
+async fn given_rules_should_tell_the_server_those_of_each_layer() {
     for speaks in ["new", "old"] {
         let world = World::new();
         world.tools.set_computer(Trust::Ask);
         world.save(uses_the_computer(&world, speaks));
-        let caller = held_to(&[None], "apps: [Xcode]\nsites: [x.com]");
-        let caller =
-            echoed(&world.call_as(&caller, call("echo", json!({}))).await)["caller"].take();
-        let within = json!([{"apps": ["Xcode"], "sites": ["x.com"]}]);
+        let never = Rule::new(Answer::Never, about(json!({"site": "bank.example"})));
+        world.tools.add_computer_rule(never);
+        let id = rules_of(&world.tools)[0].id.clone();
+        assert!(id.starts_with("cr-"), "{id}");
+        let more = "computer: {level: full, rules: [{site: '*', answer: never}, {site: x.com, answer: allow}]}";
+        let caller = held_to(&[None], more);
+        let layers = json!([
+            {"who": "machine", "name": "here", "level": "ask", "rules": [
+                {"id": id, "site": "bank.example", "answer": "never"},
+            ]},
+            {"who": "role", "name": "held", "level": "full", "rules": [
+                {"id": "held/1", "site": "*", "answer": "never"},
+                {"id": "held/2", "site": "x.com", "answer": "allow"},
+            ]},
+        ]);
+        let expected = json!({"machine": "here", "layers": layers});
+        assert_eq!(told(&world, &caller).await, expected, "{speaks}");
+    }
+}
+
+/// A question that can be answered for good, about publishing on x.com.
+fn asks_for_good() -> OwnToolCall {
+    let rule = json!({"what": "publish", "site": "x.com"});
+    let arguments = json!({
+        "says": ["Post it?"],
+        "offers": ["once", "job", "always"],
+        "mark": {"dev.purepoint/person-only": {"app": "Browser", "rule": rule}},
+    });
+    call("only_the_person", arguments)
+}
+
+/// `caller` asks, and the person answers `answer`: what the server got.
+async fn answered_for_good(world: &World, caller: &Principal, answer: PersonAnswer) -> Value {
+    let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+    let answers = async {
+        let ask = asked.recv().await.unwrap();
+        ask.answer.send(answer).unwrap();
+    };
+    let call = world.call_with(caller, asks_for_good(), &person);
+    let (result, ()) = tokio::join!(call, answers);
+    let content = result["content"].as_array().unwrap();
+    serde_json::from_str(content.last().unwrap()["text"].as_str().unwrap()).unwrap()
+}
+
+/// What the server was told with the request that brought the last answer.
+fn last_told(world: &World) -> Value {
+    let log = world.log();
+    let mut told = log.iter().filter_map(|line| line.strip_prefix("caller "));
+    serde_json::from_str(told.next_back().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn given_always_and_never_should_keep_a_rule_and_send_it_with_the_answer() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.tools.set_computer(Trust::Ask);
+        world.save(uses_the_computer(&world, speaks));
+        let reviewer = held_to(&[None], "");
+        let other = agent("ag-2");
+
+        for once in [PersonAnswer::Once, PersonAnswer::Job, PersonAnswer::No] {
+            answered_for_good(&world, &reviewer, once).await;
+            assert!(rules_of(&world.tools).is_empty(), "{once:?}");
+        }
+        let got = answered_for_good(&world, &reviewer, PersonAnswer::Always).await;
+        assert_eq!(got[0]["content"], json!({"allow": "always"}));
+        let kept = rules_of(&world.tools);
+        assert_eq!(kept.len(), 1);
+        let rule = json!({
+            "id": kept[0].id, "what": "publish", "site": "x.com", "answer": "allow",
+        });
+        if speaks == "new" {
+            // The same call comes again, and brings it.
+            assert_eq!(last_told(&world)["kept"], json!([rule]));
+        }
+        assert_eq!(told(&world, &reviewer).await["kept"], json!([rule]));
+        assert_eq!(told(&world, &other).await["kept"], Value::Null);
+        // Said again, it is kept once.
+        answered_for_good(&world, &reviewer, PersonAnswer::Always).await;
+        assert_eq!(rules_of(&world.tools).len(), 1);
+
+        let got = answered_for_good(&world, &reviewer, PersonAnswer::Never).await;
+        assert_eq!(got[0]["action"], "decline");
         assert_eq!(
-            caller,
-            json!({"trust": "ask", "machine": "here", "within": within}),
-            "{speaks}"
+            got[0]["_meta"],
+            json!({"dev.purepoint/answered-by": "person"})
+        );
+        let kept = rules_of(&world.tools);
+        let never = json!([{
+            "id": kept[1].id, "what": "publish", "site": "x.com", "answer": "never",
+        }]);
+        if speaks == "new" {
+            assert_eq!(last_told(&world)["layers"][1]["rules"], never);
+        }
+        let layers = &told(&world, &reviewer).await["layers"];
+        assert_eq!(
+            (&layers[0]["rules"], &layers[1]["rules"]),
+            (&json!([]), &never)
+        );
+        assert_eq!(told(&world, &other).await["layers"][0]["rules"], json!([]));
+
+        // Taken back, both are gone.
+        for kept in kept {
+            world.tools.remove_computer_rule(&kept.id);
+        }
+        let told = told(&world, &reviewer).await;
+        assert_eq!(
+            (&told["kept"], &told["layers"][1]["rules"]),
+            (&Value::Null, &json!([]))
+        );
+        assert_eq!(
+            code(&world.tools.remove_computer_rule("cr-gone")),
+            "NOT_FOUND"
         );
     }
+}
+
+#[tokio::test]
+async fn given_nobody_who_could_keep_a_rule_should_offer_none() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let mut unknown = held_to(&[None], "");
+    if let Principal::Agent(agent) = &mut unknown {
+        let mut access = (*agent.access).clone();
+        access.chain.clear();
+        assert!(access.note_who());
+        agent.access = Arc::new(access);
+    }
+    let Principal::Peer(mut there) = crate::test_helpers::unchecked_peer("m-other") else {
+        panic!()
+    };
+    there.within.access = held_to(&[None], "").access();
+    for caller in [unknown, Principal::Peer(there)] {
+        for (says, gets) in [
+            (PersonAnswer::Always, "decline"),
+            (PersonAnswer::Never, "decline"),
+            (PersonAnswer::Once, "accept"),
+        ] {
+            let got = answered_for_good(&world, &caller, says).await;
+            assert_eq!(got[0]["action"], gets, "{says:?}");
+            assert!(rules_of(&world.tools).is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn given_rules_that_count_down_should_count_what_the_server_says_or_once() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let limited = |site: &str, times| Rule {
+        times: Some(times),
+        ..Rule::new(Answer::Allow, about(json!({"site": site})))
+    };
+    world.tools.add_computer_rule(limited("a.com", 9));
+    world.tools.add_computer_rule(limited("b.com", 9));
+    let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
+    world.tools.add_computer_rule(never);
+    let ids: Vec<_> = rules_of(&world.tools).into_iter().map(|it| it.id).collect();
+    let left = || {
+        let rules = rules_of(&world.tools);
+        let times = rules.iter().map(|kept| kept.rule.times);
+        times.collect::<Vec<_>>()
+    };
+    let caller = agent("ag-1");
+    let used = |used: Value| call("echo", json!({"used": used}));
+
+    // A result that names none used none.
+    world.call_as(&caller, call("echo", json!({}))).await;
+    assert_eq!(left(), [Some(9), Some(9), None]);
+    let calling = Calling::default();
+    let mut report = |_: Update| {};
+    let says = json!({&ids[0]: 2, &ids[2]: 1, "cr-other": 5, "x": -1, "y": "z"});
+    let result = world
+        .tools
+        .call(&caller, used(says), &mut report, &nobody(), &calling)
+        .await;
+    let Response::OwnToolResult { result } = result else {
+        panic!("{result:?}")
+    };
+    // The agent doesn't see it, and the audit does.
+    assert_eq!(result["_meta"], json!({"else": 1}));
+    let mut told = [format!("{}:2", ids[0]), format!("{}:1", ids[2])];
+    told.sort();
+    assert_eq!(calling.used.told(), told.join(","));
+    assert_eq!(left(), [Some(7), Some(9), None]);
+
+    // Without a result, what it was sent may have been used.
+    world.call_as(&caller, call("refuse", json!({}))).await;
+    assert_eq!(left(), [Some(6), Some(8), None]);
+    let mut report = |_: Update| {};
+    let (nobody, calling) = (nobody(), Calling::default());
+    let slow = call("slow", json!({}));
+    let slow = world
+        .tools
+        .call(&caller, slow, &mut report, &nobody, &calling);
+    let given_up = tokio::time::timeout(Duration::from_millis(700), slow).await;
+    assert!(given_up.is_err());
+    assert_eq!(left(), [Some(5), Some(7), None]);
+    world.call_as(&caller, call("crash", json!({}))).await;
+    assert_eq!(left(), [Some(4), Some(6), None]);
+
+    // One that is used up is gone.
+    tokio::time::sleep(REST).await;
+    world.call_as(&caller, used(json!({&ids[0]: 7}))).await;
+    assert_eq!(left(), [Some(6), None]);
+}
+
+#[tokio::test]
+async fn given_a_rule_that_ends_should_tell_and_show_it_no_more() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let until = chrono::Utc::now() + chrono::Duration::milliseconds(1500);
+    let rule = Rule {
+        until: Some(until),
+        ..Rule::new(Answer::Allow, about(json!({"site": "x.com"})))
+    };
+    world.tools.add_computer_rule(rule);
+    let caller = agent("ag-1");
+    let rules = || async { told(&world, &caller).await["layers"][0]["rules"].take() };
+    assert_eq!(rules().await[0]["site"], "x.com");
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(rules().await, json!([]));
+    assert!(rules_of(&world.tools).is_empty());
+}
+
+#[tokio::test]
+async fn given_a_rule_that_allows_less_should_end_what_is_under_way() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "new"));
+    let caller = agent("ag-1");
+    let rule = |answer, site: &str| Rule::new(answer, about(json!({"site": site})));
+    let id_of = |site: &str| {
+        let rules = rules_of(&world.tools);
+        let found = rules
+            .iter()
+            .find(|it| it.rule.about.site.as_deref() == Some(site));
+        found.map(|it| it.id.clone()).unwrap_or_default()
+    };
+    type Change<'a> = &'a (dyn Fn(&OwnTools) -> Response + Sync);
+    let changes: [(&str, bool, Change<'_>); 6] = [
+        ("allow", false, &|it| {
+            it.add_computer_rule(rule(Answer::Allow, "a.com"))
+        }),
+        ("never", true, &|it| {
+            it.add_computer_rule(rule(Answer::Never, "b.com"))
+        }),
+        ("ask", true, &|it| {
+            it.add_computer_rule(rule(Answer::Ask, "c.com"))
+        }),
+        ("take back an allow", true, &|it| {
+            it.remove_computer_rule(&id_of("a.com"))
+        }),
+        ("take back a never", false, &|it| {
+            it.remove_computer_rule(&id_of("b.com"))
+        }),
+        ("one that is wrong", false, &|it| {
+            it.add_computer_rule(rule(Answer::Never, "B.com"))
+        }),
+    ];
+    for (what, ends, change) in changes {
+        let mut updates = 0;
+        let mut report = |_: Update| {
+            updates += 1;
+            if updates == 1 {
+                change(&world.tools);
+            }
+        };
+        let (nobody, here) = (nobody(), Calling::default());
+        let slow = call("slow", json!({}));
+        let slow = world.tools.call(&caller, slow, &mut report, &nobody, &here);
+        let slow = tokio::time::timeout(Duration::from_millis(1500), slow).await;
+        assert_eq!(slow.is_ok(), ends, "{what}");
+        if let Ok(Response::OwnToolResult { result }) = slow {
+            assert!(said(&result).contains("person limited"), "{result}");
+        }
+    }
+    // The last word on one thing is the one that counts.
+    world.tools.add_computer_rule(rule(Answer::Allow, "c.com"));
+    let rules = rules_of(&world.tools);
+    let answers: Vec<_> = rules.iter().map(|it| it.rule.answer).collect();
+    assert_eq!(answers, [Answer::Allow]);
 }
 
 #[tokio::test]
@@ -1402,7 +1714,7 @@ async fn given_a_setting_that_is_lowered_should_count_at_once() {
             ask.answer.closed().await;
         };
         let (result, ()) = tokio::join!(world.call_with(caller, ask(), &person), lowers);
-        assert!(said(&result).contains("person lowered"), "{result}");
+        assert!(said(&result).contains("person limited"), "{result}");
         world.tools.set_computer(Trust::Full);
         let mut updates = 0;
         let mut report = |_: Update| {
@@ -1419,12 +1731,12 @@ async fn given_a_setting_that_is_lowered_should_count_at_once() {
         let Response::OwnToolResult { result } = slow.unwrap() else {
             panic!()
         };
-        assert!(said(&result).contains("person lowered"), "{result}");
+        assert!(said(&result).contains("person limited"), "{result}");
     }
     assert!(!world.log().iter().any(|line| line.starts_with("got ")));
     // The next one comes with what it is now.
     let told = echoed(&world.call("echo", json!({})).await);
-    assert_eq!(told["caller"]["trust"], "ask");
+    assert_eq!(told["caller"]["layers"][0]["level"], "ask");
     // Raised, what is under way keeps what it came with.
     let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
     let raises = async {
@@ -1525,7 +1837,7 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     };
     let set = |dir: &Path| std::fs::read_to_string(dir.join("kept/computer.json")).ok();
     let trust = |tools: &OwnTools| match tools.computer() {
-        Response::ComputerTrust { trust } => trust,
+        Response::ComputerTrust { trust, .. } => trust,
         other => panic!("{other:?}"),
     };
     let callers = Arc::<Callers>::default();
@@ -1534,7 +1846,10 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     let new = tempfile::tempdir().unwrap();
     let tools = open(new.path(), &callers);
     assert_eq!(trust(&tools), Trust::Off);
-    assert_eq!(set(new.path()).as_deref(), Some("\"off\""));
+    assert_eq!(
+        set(new.path()).as_deref(),
+        Some("{\n  \"level\": \"off\"\n}")
+    );
     let by = AddedBy {
         agent_id: "ag-1".into(),
         name: "x".into(),
@@ -1548,12 +1863,21 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     assert_eq!(trust(&tools), Trust::Ask);
     // What the person chooses stays, whatever is there.
     tools.set_computer(Trust::Full);
-    assert_eq!(trust(&open(new.path(), &callers)), Trust::Full);
+    let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
+    tools.add_computer_rule(never);
+    let again = open(new.path(), &callers);
+    assert_eq!(trust(&again), Trust::Full);
+    assert_eq!(rules_of(&again), rules_of(&tools));
+    assert_eq!(rules_of(&again).len(), 1);
 
     // One that can't be read counts for nothing, and is not written over.
-    std::fs::write(new.path().join("kept/computer.json"), "\"fullest\"").unwrap();
+    std::fs::write(
+        new.path().join("kept/computer.json"),
+        "{\"level\":\"fullest\"}",
+    )
+    .unwrap();
     let tools = open(new.path(), &callers);
     assert_eq!(code(&tools.computer()), "IO_ERROR");
     assert_eq!(code(&tools.set_computer(Trust::Full)), "IO_ERROR");
-    assert_eq!(set(new.path()).as_deref(), Some("\"fullest\""));
+    assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
 }

@@ -25,8 +25,9 @@ pub use caller::*;
 pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
-    AddedBy, FoundTool, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset,
-    PersonAnswer, PersonAnswered, PersonQuestion, Runs, Secret, Secrets, SignIn, SignInState,
+    AddedBy, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState,
+    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, Runs, Secret, Secrets, SignIn,
+    SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -843,6 +844,17 @@ pub enum Request {
     /// PurePoint's terminals. → `ComputerTrust`
     ComputerTrustSet {
         trust: crate::roles::Trust,
+    },
+    /// The person makes a rule for every agent that uses the apps on this
+    /// computer. No agent may, nor anything run in one of PurePoint's
+    /// terminals. → `ComputerTrust`
+    ComputerRuleAdd {
+        rule: crate::roles::Rule,
+    },
+    /// The person takes back a rule that this computer keeps. No agent may,
+    /// nor anything run in one of PurePoint's terminals. → `ComputerTrust`
+    ComputerRuleRemove {
+        id: String,
     },
     /// The person's own tools on this computer, by name: at once, or once
     /// that is something else than at revision `after`, or after a while.
@@ -2548,6 +2560,9 @@ pub enum Response {
     },
     ComputerTrust {
         trust: crate::roles::Trust,
+        /// What the person said of single steps, apps and websites, oldest
+        /// first.
+        rules: Vec<crate::roles::KeptRule>,
     },
     OwnTools {
         /// Names these contents, for `after`.
