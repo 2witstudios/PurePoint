@@ -2325,8 +2325,10 @@ async fn given_a_question_without_a_state_should_not_send_what_was_lent_again() 
         ..site("b.com")
     });
     let caller = agent("ag-1");
-    let asked = world.call_as(&caller, call("ask_plainly", json!({}))).await;
-    let mut again = call("ask_plainly", json!({}));
+    // It never saw that rule in the second, so it says that it used none.
+    let first = call("ask_plainly", json!({"used": {}}));
+    let mut again = first.clone();
+    let asked = world.call_as(&caller, first).await;
     again.answers = Some([("sure".to_owned(), json!({"action": "accept"}))].into());
     again.state = asked["requestState"].as_str().map(str::to_owned);
     let done = world.call_as(&caller, again).await;
@@ -2389,6 +2391,25 @@ async fn given_a_question_that_comes_as_the_level_is_lowered_should_not_wait() {
     let ended = world.tools.wait_for(id, waiting).unwrap();
     assert!(ended.is_some());
     assert!(lock(&world.tools.waiting).is_empty());
+}
+
+/// It was on its way to its server when the person changed the entry.
+#[tokio::test]
+async fn given_a_call_whose_entry_was_changed_should_not_wait_again() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let caller = agent("ag-1");
+    for (speaks, waits) in [("new", 1), ("old", 0)] {
+        world.call_as(&caller, call("ask", json!({}))).await;
+        let mut all: Vec<_> = lock(&world.tools.waiting).drain().collect();
+        let (id, waiting) = all.pop().unwrap();
+        let changed = uses_the_computer(&world, speaks);
+        let saved = world.tools.save(changed, secrets(), Some("fake"), None);
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+        assert_eq!(world.tools.wait_for(id, waiting).unwrap(), None);
+        assert_eq!(lock(&world.tools.waiting).len(), waits, "{speaks}");
+    }
 }
 
 /// Nobody answers, and the call ends without a result: its time may have been

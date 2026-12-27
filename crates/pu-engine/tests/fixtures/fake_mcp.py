@@ -135,7 +135,7 @@ class Chat:
                 }}
                 return {"resultType": "input_required", "inputRequests": {"sure": asks}}
             log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
-            return text(json.dumps(answers["sure"]))
+            return text(json.dumps(answers["sure"])) | used(arguments)
         if name == "come_back":
             if "inputResponses" in params:
                 raise ValueError("answers to nothing")
