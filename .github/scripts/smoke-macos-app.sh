@@ -15,6 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+"$(dirname "$0")/no-test-switches.sh" "$bin/pu-engine"
 run "$bin/pu" daemon start
 health="$(run "$bin/pu" health --json)"
 echo "$health"

@@ -118,7 +118,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
-- **Your tools' keys are in your system's own store.** That is the login keychain on a Mac, Credential Manager on Windows and your desktop's keyring on Linux, instead of a file of PurePoint's. PurePoint moves the keys and sign-ins you have by itself. **Going back to an older version then means typing them again.** A Linux computer without a keyring, as most servers, still keeps them in a file that only your account can read, and the tool's page says so: see [keys and sign-ins](docs/guide/your-tools.md#keys-and-sign-ins).
+- **Your tools' keys are in your system's own store.** That is the login keychain on a Mac, Credential Manager on Windows and your desktop's keyring on Linux, instead of a file of PurePoint's. PurePoint moves the keys and sign-ins you have by itself. **Going back to an older version then means typing them again.** What PurePoint put into the system's store stays there after that, and you can delete it by hand: it is called “PurePoint” in the login keychain, “PurePoint: a tool's key …” in Credential Manager, and “A key for one of your tools in PurePoint” in a keyring. A Linux computer without a keyring, as most servers, still keeps them in a file that only your account can read, and the tool's page says so: see [keys and sign-ins](docs/guide/your-tools.md#keys-and-sign-ins).
 - **A saved key stays with what its tool runs.** To change what a tool runs while it has a saved key, use the app, or give every value again. In a terminal outside PurePoint on Windows and Linux it works as before, and so does every change of a tool without saved keys. If agents can change what a tool runs, its page says so beside the key.
 
 ## [0.21.1] — 2026-12-27

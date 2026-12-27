@@ -323,8 +323,9 @@ nonisolated extension ListedTool {
                     : "\(name) asks you to sign in. Your browser opens, and agents never see the sign-in.",
                 fix: .signIn)
         case .failed where !info.missing.isEmpty:
+            let have = info.missing.count > 1 ? "have values" : "has a value"
             return .init(
-                text: "Agents can’t use it until \(info.missing.joined(separator: " and ")) has a value.", fix: .value)
+                text: "Agents can’t use it until \(info.missing.joined(separator: " and ")) \(have).", fix: .value)
         case .failed: return .init(text: info.problem ?? "It could not be started.", fix: .retry)
         case .off, .ready, .starting, .running: return nil
         }

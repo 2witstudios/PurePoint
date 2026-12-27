@@ -16,6 +16,7 @@ on:
       - "scripts/windows-smoke.ps1"
       - "scripts/install.sh"
       - ".github/scripts/smoke-linux-archive.sh"
+      - ".github/scripts/no-test-switches.sh"
       - "docs/reference/cli-commands-map.csv"
       # pu-core and pu-engine tests include the cross-client fixtures.
       - "docs/reference/fixtures/**"

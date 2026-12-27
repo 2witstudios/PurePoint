@@ -210,7 +210,7 @@ impl Shut {
         let can_fetch = matches!(what, What::Values(_));
         let (names, many) = match what {
             What::Values(names) | What::OfAnAddress(names) => {
-                (format!("`{}`", names.join("`, `")), names.len() > 1)
+                (names.join(" and "), names.len() > 1)
             }
             What::SignIn => ("the sign-in".to_owned(), false),
         };

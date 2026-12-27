@@ -944,7 +944,7 @@ async fn given_secrets_in_a_file_should_move_them_into_the_store() {
         assert_eq!(info.state, OwnToolState::Failed);
         let problem = info.problem.unwrap();
         assert!(
-            problem.contains(says) && problem.contains("`TOKEN`"),
+            problem.contains(says) && problem.contains("TOKEN "),
             "{problem}"
         );
         assert_eq!(waits(), before);

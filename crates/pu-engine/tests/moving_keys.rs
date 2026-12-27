@@ -242,6 +242,16 @@ async fn killed_after_each_step(keys: &'static str) {
     }
 }
 
+/// `.github/scripts/no-test-switches.sh` looks for these in what people get.
+#[test]
+fn given_a_build_for_tests_should_have_the_switches_that_a_release_must_not() {
+    let program = std::fs::read(env!("CARGO_BIN_EXE_pu-engine")).unwrap();
+    for switch in ["PU_TEST_KEYS", "PU_TEST_DIES_AFTER"] {
+        let has = |part: &[u8]| part == switch.as_bytes();
+        assert!(program.windows(switch.len()).any(has), "{switch}");
+    }
+}
+
 #[tokio::test]
 async fn given_a_daemon_that_is_killed_should_keep_every_key_once_in_the_file() {
     killed_after_each_step("file").await;

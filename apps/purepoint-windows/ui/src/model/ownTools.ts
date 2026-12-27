@@ -96,7 +96,7 @@ export function toolTrouble({
   if (state !== 'failed') return null;
   if (missing.length > 0) {
     return {
-      text: `Agents can’t use it until ${missing.join(' and ')} has a value.`,
+      text: `Agents can’t use it until ${missing.join(' and ')} ${missing.length > 1 ? 'have values' : 'has a value'}.`,
       fix: 'value',
     };
   }

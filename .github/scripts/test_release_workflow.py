@@ -460,6 +460,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('NAME="purepoint-${VERSION}-${TARGET}"', package)
         self.assertIn('SETUP="PurePoint_${VERSION}_${ARCH}-setup.exe"', package)
         self.assertIn("ZipFile]::CreateFromDirectory", package)
+        switches = 'no-test-switches.sh "target/${OUT}/pu-engine.exe"'
+        self.assertLess(package.index("build-release.mjs"), package.index(switches))
+        self.assertLess(package.index(switches), package.index('cp "target/${OUT}/pu.exe"'))
         smoke = next(step for step in steps(build) if "install.ps1" in step.get("run", ""))
         self.assertEqual(smoke["if"], "matrix.arch == 'x64'")
         self.assertIn("-InstallDir $dir", smoke["run"])

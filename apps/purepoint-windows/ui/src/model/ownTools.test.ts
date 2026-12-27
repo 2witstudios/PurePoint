@@ -145,7 +145,7 @@ describe('what is said of one', () => {
     const failed = toolInfo(webTool('x'), { state: 'failed', missing: ['A', 'B'] });
     expect(toolNote(failed)?.text).toBe('Needs a value');
     expect(toolTrouble({ tool: 'x', info: failed })).toEqual({
-      text: 'Agents can’t use it until A and B has a value.',
+      text: 'Agents can’t use it until A and B have values.',
       fix: 'value',
     });
     const ended = toolInfo(webTool('x'), { state: 'needs_sign_in', sign_in: { state: 'expired' } });
