@@ -1,5 +1,5 @@
-//! Keeps tests away from the user's own PurePoint: their worktree homes out
-//! of `~/.pu/worktrees` (#594), and the programs they start out of the
+//! Keeps tests away from the user's own PurePoint: their daemons out of
+//! `~/.pu`, their worktree homes in a folder of their own (#594), and the programs they start out of the
 //! user's home and Git configuration. An integration test starts `git`
 //! with [`git`] and `pu`, `pu-engine` or a shell with [`program`]; a test
 //! below refuses any other way.
@@ -95,10 +95,11 @@ fn is_purepoints(name: &str, ignore_case: bool) -> bool {
     name.starts_with("PU_") && name != "PU_BROWSER"
 }
 
-/// Puts this process's worktree homes in [`worktrees_root`]. `Engine::new`
-/// calls it; a test that works out a worktree path without an engine calls
-/// it first.
-pub(crate) fn isolate_worktrees() {
+/// Puts this process's `~/.pu` in [`home`] and its worktree homes in
+/// [`worktrees_root`]. `Engine::new` calls it; a test that works out a
+/// path without an engine calls it first.
+pub(crate) fn isolate_user_dirs() {
+    pu_core::paths::use_pu_dir_for_tests(home().join(".pu"));
     pu_core::worktree_layout::use_worktrees_root_for_tests(worktrees_root());
 }
 

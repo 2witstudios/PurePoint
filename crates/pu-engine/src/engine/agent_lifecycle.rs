@@ -528,9 +528,15 @@ impl Engine {
         } else {
             None
         };
-        let flags = context
-            .terminal_args(&agent_entry.agent_type, &command, &args, version.as_deref())
+        let tools = self
+            .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
             .await;
+        let mut flags = tools.as_ref().map_or_else(Vec::new, |t| t.args.clone());
+        flags.extend(
+            context
+                .terminal_args(&agent_entry.agent_type, &command, &args, version.as_deref())
+                .await,
+        );
         let index = if agent_entry.agent_type == "codex" {
             args.len() - 2
         } else {
@@ -581,6 +587,9 @@ impl Engine {
         };
         if let Some(run) = &run {
             run.set_env(&mut env);
+            if tools.is_some() {
+                run.with_tools();
+            }
             if let Err(error) = run.starting().await {
                 return error;
             }
@@ -624,6 +633,9 @@ impl Engine {
                 .await
                 .ok();
             return error;
+        }
+        if let Some(tools) = tools {
+            tools.keep_until(handle.exit_rx.clone());
         }
 
         if let Some(observation) = observation {

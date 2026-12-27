@@ -633,7 +633,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             ..
         } => {
             println!("Agent status tracking: {agent_status_tracking}");
-            println!("PurePoint tools in chats: {agent_tools}");
+            println!("PurePoint tools for agents: {agent_tools}");
             for (agent, command) in commands.iter().flatten() {
                 println!("Command for {agent} (all projects): {command}");
             }

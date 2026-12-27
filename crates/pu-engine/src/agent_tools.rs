@@ -1,5 +1,6 @@
-//! PurePoint's own tools in every chat (MCP-2): the daemon tells the agent to
-//! start `pu mcp`, beside whatever servers the person added themselves.
+//! PurePoint's own tools for every agent (MCP-2, MCP-15): the daemon tells the
+//! agent to start `pu mcp`, beside whatever servers the person added
+//! themselves. A chat is told over its protocol; [`terminal`] has the rest.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,6 +8,10 @@ use std::time::Duration;
 use pu_core::config::CREDENTIAL_ENV;
 use pu_core::conversation::{DriverKind, HostMcpServer, McpServers, version_parts};
 use pu_core::protocol::Credential;
+
+mod terminal;
+
+pub(crate) use terminal::{InTerminal, Terminal};
 
 /// The longest `agent_wait` waits, and time to answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60 * 60 + 60);
@@ -25,9 +30,9 @@ const CLAUDE_MANAGED: &str = if cfg!(target_os = "macos") {
     "/etc/claude-code/managed-mcp.json"
 };
 
-/// What it takes to give a chat this daemon's tools.
+/// What it takes to give an agent this daemon's tools.
 #[derive(Debug, Clone)]
-pub struct ChatTools {
+pub struct AgentTools {
     /// The `pu` that belongs to this daemon: never another one on the path,
     /// which may be of another version.
     program: PathBuf,
@@ -37,6 +42,8 @@ pub struct ChatTools {
     dir: PathBuf,
     /// [`CLAUDE_MANAGED`].
     claude_managed: PathBuf,
+    /// [`terminal::GEMINI_DEFAULTS`].
+    gemini_defaults: PathBuf,
 }
 
 /// The servers for one agent process.
@@ -54,12 +61,12 @@ pub(crate) struct ServersFile(PathBuf);
 impl Drop for ServersFile {
     fn drop(&mut self) {
         if let Err(error) = pu_core::fs_retry::remove_file(&self.0) {
-            tracing::warn!(file = %self.0.display(), %error, "could not remove a chat's tools file");
+            tracing::warn!(file = %self.0.display(), %error, "could not remove an agent's tools file");
         }
     }
 }
 
-impl ChatTools {
+impl AgentTools {
     /// For the daemon on `socket`, which is the only one: what an earlier
     /// daemon there left behind is removed.
     pub fn new(socket: &Path, program: PathBuf) -> Self {
@@ -67,13 +74,14 @@ impl ChatTools {
         if let Err(error) = std::fs::remove_dir_all(&dir)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(dir = %dir.display(), %error, "could not remove old chat tools files");
+            tracing::warn!(dir = %dir.display(), %error, "could not remove old agent tools files");
         }
         Self {
             program,
             socket: socket.to_owned(),
             dir,
             claude_managed: CLAUDE_MANAGED.into(),
+            gemini_defaults: terminal::GEMINI_DEFAULTS.into(),
         }
     }
 
@@ -95,6 +103,19 @@ impl ChatTools {
         project: &str,
         credential: Option<Credential>,
     ) -> Result<Option<Given>, String> {
+        self.takes_servers(kind, version)?;
+        let (tools, agent_id, project) = (self.clone(), agent_id.to_owned(), project.to_owned());
+        tokio::task::spawn_blocking(move || {
+            Self::enabled()
+                .then(|| tools.prepare(kind, &agent_id, &project, credential.as_ref()))
+                .transpose()
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Why an agent of `kind` can't be given a server, if it can't.
+    fn takes_servers(&self, kind: DriverKind, version: Option<&str>) -> Result<(), String> {
         if kind == DriverKind::Pi
             && version
                 .and_then(version_parts)
@@ -108,14 +129,7 @@ impl ChatTools {
                 self.claude_managed.display()
             ));
         }
-        let (tools, agent_id, project) = (self.clone(), agent_id.to_owned(), project.to_owned());
-        tokio::task::spawn_blocking(move || {
-            Self::enabled()
-                .then(|| tools.prepare(kind, &agent_id, &project, credential.as_ref()))
-                .transpose()
-        })
-        .await
-        .map_err(|error| error.to_string())?
+        Ok(())
     }
 
     fn prepare(
@@ -125,34 +139,11 @@ impl ChatTools {
         project: &str,
         credential: Option<&Credential>,
     ) -> Result<Given, String> {
-        if !self.program.is_file() {
-            return Err(format!("{} is missing", self.program.display()));
-        }
-        let text = |path: &Path| {
-            path.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{} is not Unicode", path.display()))
-        };
-        let mut env = vec![
-            ("PU_AGENT_ID".into(), agent_id.into()),
-            ("PU_PROJECT_ROOT".into(), project.into()),
-        ];
+        let mut server = self.server(agent_id, project)?;
         if let Some(credential) = credential {
-            env.push((CREDENTIAL_ENV.into(), credential.expose().into()));
+            let secret = (CREDENTIAL_ENV.into(), credential.expose().into());
+            server.env.push(secret);
         }
-        let server = HostMcpServer {
-            name: SERVER.into(),
-            command: text(&self.program)?,
-            args: vec![
-                "--socket".into(),
-                text(&self.socket)?,
-                "mcp".into(),
-                "--for-chat".into(),
-            ],
-            env,
-            start_timeout: None,
-            call_timeout: Some(CALL_TIMEOUT),
-        };
         let servers = McpServers::new(vec![server]).map_err(|error| error.to_string())?;
         let Some(file) = kind.mcp_servers_file(&servers) else {
             return Ok(Given {
@@ -160,19 +151,54 @@ impl ChatTools {
                 file: None,
             });
         };
+        let (file, name) = self.write(file.extension, &file.contents)?;
+        Ok(Given {
+            servers: servers.written_to(name),
+            file: Some(file),
+        })
+    }
+
+    /// `pu mcp` for one agent.
+    fn server(&self, agent_id: &str, project: &str) -> Result<HostMcpServer, String> {
+        if !self.program.is_file() {
+            return Err(format!("{} is missing", self.program.display()));
+        }
+        Ok(HostMcpServer {
+            name: SERVER.into(),
+            command: text(&self.program)?,
+            args: vec![
+                "--socket".into(),
+                text(&self.socket)?,
+                "mcp".into(),
+                "--for-agent".into(),
+            ],
+            env: vec![
+                ("PU_AGENT_ID".into(), agent_id.into()),
+                ("PU_PROJECT_ROOT".into(), project.into()),
+            ],
+            start_timeout: None,
+            call_timeout: Some(CALL_TIMEOUT),
+        })
+    }
+
+    /// A file only this user can read, and its path as text.
+    fn write(&self, extension: &str, contents: &str) -> Result<(ServersFile, String), String> {
         let failed =
             |error: std::io::Error| format!("could not write {}: {error}", self.dir.display());
         let path = self
             .dir
-            .join(format!("{}.{}", pu_core::id::session_id(), file.extension));
+            .join(format!("{}.{extension}", pu_core::id::session_id()));
         let name = text(&path)?;
         pu_core::private_fs::create_private_dir(&self.dir).map_err(failed)?;
-        pu_core::private_fs::write_private_file(&path, file.contents.as_bytes()).map_err(failed)?;
-        Ok(Given {
-            servers: servers.written_to(name),
-            file: Some(ServersFile(path)),
-        })
+        pu_core::private_fs::write_private_file(&path, contents.as_bytes()).map_err(failed)?;
+        Ok((ServersFile(path), name))
     }
+}
+
+fn text(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} is not Unicode", path.display()))
 }
 
 /// The `pu` beside the running daemon.
@@ -185,13 +211,13 @@ pub fn own_cli() -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn tools(dir: &Path) -> ChatTools {
+    fn tools(dir: &Path) -> AgentTools {
         let program = dir.join("pu");
         std::fs::write(&program, "").unwrap();
-        ChatTools::new(&dir.join("daemon.sock"), program)
+        AgentTools::new(&dir.join("daemon.sock"), program)
     }
 
-    fn files(tools: &ChatTools) -> Vec<PathBuf> {
+    fn files(tools: &AgentTools) -> Vec<PathBuf> {
         let entries = std::fs::read_dir(&tools.dir).into_iter().flatten();
         entries.map(|entry| entry.unwrap().path()).collect()
     }
@@ -219,7 +245,7 @@ mod tests {
                 assert_eq!(file.extension().unwrap(), extension);
                 pu_core::private_fs::check_private(file).unwrap();
                 let contents = std::fs::read_to_string(file).unwrap();
-                assert!(contents.contains("ag-1") && contents.contains("--for-chat"));
+                assert!(contents.contains("ag-1") && contents.contains("--for-agent"));
             }
             drop(first);
             assert_eq!(files(&tools).len(), 1);

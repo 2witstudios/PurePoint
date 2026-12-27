@@ -6,6 +6,7 @@ use pu_core::conversation::DriverKind;
 use pu_core::roles::Access;
 
 use super::Engine;
+use crate::agent_tools::{InTerminal, Terminal};
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceContext {
@@ -41,9 +42,56 @@ impl Engine {
             browser: !self.is_machine_home(project) && self.browsers.available(),
             simulator: !self.is_machine_home(project) && self.sims.available(),
             machine_home: self.is_machine_home(project),
-            tools: Arc::default(),
+            tools: Arc::new(AtomicBool::new(self.callers.has_tools(id))),
             access: self.roles().of(id, None).unwrap_or_default(),
         }
+    }
+
+    /// PurePoint's tools for an agent about to start in a terminal, if it can
+    /// have them. The note that is written next says which it was.
+    pub(super) async fn terminal_tools(
+        &self,
+        context: &WorkspaceContext,
+        agent_type: &str,
+        agent_cfg: &pu_core::types::AgentConfig,
+        command: &str,
+        env: &mut Vec<(String, String)>,
+    ) -> Option<InTerminal> {
+        let given = match &self.agent_tools {
+            Some(tools) => {
+                let version = match agent_type {
+                    "pi" => {
+                        self.agent_health(agent_type, agent_cfg, &context.cwd)
+                            .await
+                            .version
+                    }
+                    _ => None,
+                };
+                let terminal = Terminal {
+                    agent_type,
+                    command,
+                    version: version.as_deref(),
+                    agent_id: &context.id,
+                    project: context.tools_project(),
+                    cwd: &context.cwd,
+                    env,
+                };
+                tools
+                    .for_terminal(terminal)
+                    .await
+                    .unwrap_or_else(|reason| {
+                        tracing::warn!(agent = %context.id, %reason, "a terminal agent has no PurePoint tools");
+                        None
+                    })
+            }
+            None => None,
+        };
+        context.set_tools(given.is_some());
+        if let Some((name, value)) = given.as_ref().and_then(|given| given.env.clone()) {
+            env.retain(|(key, _)| *key != name);
+            env.push((name, value));
+        }
+        given
     }
 }
 

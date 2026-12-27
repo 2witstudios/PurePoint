@@ -52,7 +52,7 @@ pub struct CallingAgent {
     pub project_root: String,
     /// The agents between it and the person, nearest first.
     pub started_by: Vec<String>,
-    /// Its chat was given PurePoint's tools.
+    /// It was given PurePoint's tools.
     pub has_tools: bool,
     /// The name of its role.
     pub role: String,

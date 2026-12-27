@@ -451,6 +451,11 @@ impl RunGuard {
         self.callers.credential(&self.run_id)
     }
 
+    /// The agent has PurePoint's tools without a credential.
+    pub(super) fn with_tools(&self) {
+        self.callers.given_tools(&self.run_id);
+    }
+
     /// The agent goes without the tools [`Self::credential`] was for.
     pub(crate) fn without_tools(&self) {
         self.callers.forget_credential(&self.run_id);

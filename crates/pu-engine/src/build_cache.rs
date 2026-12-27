@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn given_project_worktrees_should_list_their_caches() {
         // given
-        crate::test_helpers::isolate_worktrees();
+        crate::test_helpers::isolate_user_dirs();
         let tmp = TempDir::new().unwrap();
         let wt_with_cache =
             pu_core::worktree_layout::new_worktree_path(tmp.path(), "wt-a").unwrap();
