@@ -68,10 +68,11 @@ private final class QuietDaemon: @unchecked Sendable {
     }
 }
 
-@MainActor private func waitUntil(_ condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(20)
-    while !condition(), ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(5))
+/// Until the test's own time limit cancels it. A shorter limit here let a test go on, on a busy
+/// machine, before the daemon had shown its first status.
+@MainActor private func waitUntil(_ condition: () -> Bool) async throws {
+    while !condition() {
+        try await Task.sleep(for: .milliseconds(5))
     }
 }
 
@@ -89,7 +90,7 @@ struct StaleWorktreeTests {
             machine.applyForTesting(.connected(.running))
             return machine
         }
-        await waitUntil { machine.projects.first?.worktrees.count == 2 }
+        try await waitUntil { machine.projects.first?.worktrees.count == 2 }
         return (machine, try #require(machine.projects.first))
     }
 
@@ -98,7 +99,7 @@ struct StaleWorktreeTests {
         let (machine, project) = try await connected(daemon, refreshInterval: .milliseconds(100))
 
         daemon.remove("wt-1")
-        await waitUntil { project.worktrees.map(\.id) == ["wt-2"] }
+        try await waitUntil { project.worktrees.map(\.id) == ["wt-2"] }
 
         #expect(project.worktrees.map(\.id) == ["wt-2"])
         machine.disconnect()
@@ -142,7 +143,7 @@ struct StaleWorktreeTests {
         daemon.refuseRemoval("WORKTREE_NOT_FOUND")
 
         project.deleteWorktree("wt-1", localOnly: true)
-        await waitUntil { daemon.count("status") == 1 && !project.isRefreshing }
+        try await waitUntil { daemon.count("status") == 1 && !project.isRefreshing }
 
         #expect(project.worktrees.map(\.id) == ["wt-2"])
         #expect(daemon.count("status") == 1)
@@ -157,7 +158,7 @@ struct StaleWorktreeTests {
         daemon.refuseRemoval("WORKTREE_BUSY")
 
         project.deleteWorktree("wt-1", localOnly: true)
-        await waitUntil { project.answeredRequests == 1 }
+        try await waitUntil { project.answeredRequests == 1 }
 
         #expect(project.worktrees.map(\.id) == ["wt-1", "wt-2"])
         #expect(app.toast != nil)
