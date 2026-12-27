@@ -4,7 +4,8 @@
 
 use pu_core::conversation::{ActionResult, Conversation, ConversationAction};
 use pu_core::protocol::{
-    BrowserOp, Request, Response, SimOp, SimTarget, TriggerReport, TriggerSwitch, WorkspaceCommand,
+    BrowserDriver, BrowserOp, Request, Response, SimOp, SimTarget, TriggerReport, TriggerSwitch,
+    WorkspaceCommand,
 };
 use rmcp::model::ContentBlock;
 
@@ -1252,4 +1253,172 @@ async fn given_places_should_say_what_there_is_to_work_with() {
     );
     let checks = fake.call("checks_list", json!({})).await;
     assert_eq!(checks["checks"], json!([]), "{checks:#}");
+}
+
+#[tokio::test]
+async fn given_a_page_or_phone_should_hand_it_over_and_take_it_back() {
+    let fake = fake(|request| match request {
+        Request::Browser { op, .. } => match op {
+            BrowserOp::SignIn { done: true, .. } => Some(json!({"type": "ok"})),
+            _ => {
+                let mut tab = json!(a_tab("T1"));
+                tab["driver"] = json!("human");
+                Some(json!({"type": "browser_tab", "tab": tab}))
+            }
+        },
+        _ => None,
+    });
+    let given = json!({"action": "to_person", "tab": "T1"});
+    let given = fake.call("browser_hand_over", given).await;
+    assert_eq!(given["person_driving"], true, "{given:#}");
+    let sign_in = json!({"action": "sign_in", "url": "example.com"});
+    fake.call("browser_hand_over", sign_in).await;
+    fake.call("browser_hand_over", json!({"action": "signed_in"}))
+        .await;
+    let ops = fake.browsed();
+    assert!(
+        matches!(
+            &ops[..],
+            [
+                BrowserOp::Control { driver: BrowserDriver::Human, .. },
+                BrowserOp::SignIn { url: Some(url), done: false, .. },
+                BrowserOp::SignIn { done: true, .. },
+            ] if url == "example.com"
+        ),
+        "{ops:?}"
+    );
+    for unclear in [json!({"action": "take_back"}), json!({"action": "sign_in"})] {
+        let code = fake.refused("browser_hand_over", unclear).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+}
+
+#[tokio::test]
+async fn given_two_skills_with_one_name_should_show_both_and_keep_the_chosen_one() {
+    let copy = |source: &str| {
+        json!({"source": source, "path": format!("/{source}"), "description": "",
+            "modified_ms": 0})
+    };
+    let list = json!({"type": "skill_list", "skills": [], "conflicts": [{
+        "id": "fix", "name": "fix", "current": copy("current"), "parked": [copy("codex")]}]});
+    let fake = fake(move |request| match request {
+        Request::SkillsList { .. } => Some(list.clone()),
+        Request::SkillResolveConflict { .. } => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    let skills = fake
+        .call("definition_list", json!({"kind": "skills"}))
+        .await;
+    assert_eq!(
+        skills["conflicts"][0]["copies"][1]["from"], "codex",
+        "{skills:#}"
+    );
+    let settle = json!({"action": "settle_skill", "name": "fix", "keep": "codex"});
+    let settled = fake.call("definition_change", settle).await;
+    assert_eq!(settled["state"], "settled", "{settled:#}");
+    let asked = fake.asked();
+    assert!(
+        matches!(asked.last(), Some(Request::SkillResolveConflict { id, keep })
+            if id == "fix" && keep == "codex"),
+        "{asked:?}"
+    );
+    // What doesn't belong is refused before anything is changed.
+    for stray in [
+        json!({"action": "delete", "kind": "template", "name": "x", "prompt": "y"}),
+        json!({"action": "save", "kind": "swarm", "name": "x", "prompt": "y"}),
+        json!({"action": "save", "kind": "template", "name": "x", "prompt": "y", "keep": "z"}),
+        json!({"action": "save", "name": "x"}),
+    ] {
+        let code = fake.refused("definition_change", stray).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+    assert!(fake.asked().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_definition_of_the_persons_should_leave_it_unless_it_is_meant() {
+    let fake = fake(|request| match request {
+        Request::GetTemplate { name, .. } => Some(json!({"type": "template_detail",
+            "name": name, "description": "", "agent": "pi", "body": "Hi", "source": "global",
+            "variables": []})),
+        Request::DeleteTemplate { .. } | Request::SaveTemplate { .. } => {
+            Some(json!({"type": "ok"}))
+        }
+        _ => None,
+    });
+    let mut gone = json!({"action": "delete", "kind": "template", "name": "hi"});
+    let code = fake.refused("definition_change", gone.clone()).await;
+    assert_eq!(code, "INVALID_ARGUMENT");
+    gone["all_projects"] = json!(true);
+    fake.call("definition_change", gone).await;
+    // One of the project's own starts from nothing, not from the person's.
+    let mut save = json!({"action": "save", "kind": "template", "name": "hi", "about": "Greet"});
+    assert_eq!(
+        fake.refused("definition_change", save.clone()).await,
+        "INVALID_ARGUMENT"
+    );
+    save["all_projects"] = json!(true);
+    fake.call("definition_change", save).await;
+    let changed: Vec<_> = fake.asked();
+    let changed = changed.iter().filter_map(|one| match one {
+        Request::DeleteTemplate { scope, .. } => Some(format!("delete {scope}")),
+        Request::SaveTemplate {
+            scope, body, agent, ..
+        } => Some(format!("save {scope} {body} {agent}")),
+        _ => None,
+    });
+    assert_eq!(
+        changed.collect::<Vec<_>>(),
+        ["delete global", "save global Hi pi"]
+    );
+}
+
+#[tokio::test]
+async fn given_the_audit_should_say_the_newest_first() {
+    let fake = fake(|request| match request {
+        Request::Audit { about, limit, .. } => {
+            assert_eq!((about.as_deref(), *limit), (Some("ag-1"), 50));
+            Some(json!({"type": "audit", "more": false, "entries": [
+                {"at": 0, "fields": {"by": "ag-1", "op": "kill", "project": "-"}},
+                {"at": 60, "fields": {"by": "ag-1", "op": "spawn", "outcome": "ok"}}]}))
+        }
+        _ => None,
+    });
+    let done = fake.call("audit_read", json!({"about": "ag-1"})).await;
+    let rows = &done["newest_first"];
+    assert_eq!(
+        (&rows[0]["op"], &rows[0]["at"]),
+        (&json!("spawn"), &json!("1970-01-01T00:01:00Z")),
+        "{done:#}"
+    );
+    assert!(rows[1].get("project").is_none());
+}
+
+#[tokio::test]
+async fn given_a_harness_with_servers_should_list_them_and_bring_in_the_one_named() {
+    let fake = fake(|request| match request {
+        Request::OwnToolsFind => Some(json!({"type": "own_tools_found", "found": [
+            {"tool": {"name": "linear", "runs": {"kind": "web", "url": "https://a.com/mcp"}},
+             "from": ["Codex"]}]})),
+        Request::OwnToolsBringIn { names } => {
+            assert_eq!(names, &["linear"]);
+            Some(json!({"type": "own_tools", "revision": "1", "tools": []}))
+        }
+        _ => None,
+    });
+    let found = fake.call("tool_change", json!({"action": "find"})).await;
+    let one = &found["found"][0];
+    assert_eq!(
+        (&one["name"], &one["is"], &one["from"][0]),
+        (&json!("linear"), &json!("web"), &json!("Codex")),
+        "{found:#}"
+    );
+    let import = json!({"action": "import", "name": "linear"});
+    let added = fake.call("tool_change", import).await;
+    assert_eq!(added["state"], "added", "{added:#}");
+    let nameless = json!({"action": "import"});
+    assert_eq!(
+        fake.refused("tool_change", nameless).await,
+        "INVALID_ARGUMENT"
+    );
 }

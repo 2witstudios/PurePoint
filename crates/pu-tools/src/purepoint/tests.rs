@@ -444,6 +444,8 @@ fn given_codex_should_ask_the_person_before_what_deletes_types_or_goes_online() 
             "agent_keys",
             "agent_rewind",
             "worktree_remove",
+            "definition_change",
+            "project_change",
             "trigger_change",
             "browser_open",
             "browser_act",

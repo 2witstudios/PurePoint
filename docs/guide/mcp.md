@@ -14,7 +14,7 @@ The agents you start in PurePoint have the tools already, beside the MCP servers
 An agent you start yourself, by typing `claude` in a plain terminal, isn't PurePoint's to set up.
 
 - **Turn them off** in Settings › Agents, under **PurePoint tools for agents**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time an agent starts. A `pu mcp` you added to an agent yourself stays on: turn that off in the agent's own settings.
-- **A sandboxed Codex has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers or your own tools. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this one's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
+- **A sandboxed Codex has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers, projects, saved prompts and agents, or your own tools. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this one's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
 - **If you added `pu mcp` yourself**, keep it for use outside PurePoint. For an agent that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.
 - **Claude Code on a computer whose organization sets its MCP servers** (`managed-mcp.json`) takes no others, so it goes without these tools and uses the `pu` commands.
@@ -74,13 +74,16 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 
 | Tool | What it does |
 |---|---|
-| `worktree_list` | The project's worktrees and the agents in them |
+| `worktree_list` | The project's worktrees, the agents in them and, if asked, how much changed in each |
 | `worktree_diff` | The files changed in one, uncommitted ones too, or one file's patch |
 | `worktree_remove` | Delete one, once the agent has confirmed what would be lost |
 | `project_list`, `machine_list` | Your projects and machines, and how busy each machine is |
-| `definition_list` | Saved roles, prompt templates, agents and swarms |
+| `project_change` | Add, clone, publish or remove a project, and choose where its new worktrees go |
+| `definition_list` | Saved roles, prompt templates, agents and swarms, and your skills |
+| `definition_change` | Save or delete a template, agent, swarm or trigger preset, and settle two skills with one name |
 | `checks_list` | The project's commit checks |
 | `trigger_list`, `trigger_change`, `trigger_report` | [Triggers](concepts.md#trigger) |
+| `audit_read` | What agents and your other machines did, and what they were refused |
 
 **Checking work and showing it**
 
@@ -88,8 +91,9 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 |---|---|
 | `browser_open`, `browser_tabs`, `browser_close` | Pages in PurePoint's browser |
 | `browser_snapshot`, `browser_act`, `browser_wait` | Read a page as an outline, and click, type and scroll in it |
-| `browser_screenshot`, `browser_console`, `browser_eval` | See it, read its console, run a script in it |
-| `sim_list`, `sim_power` | iOS simulators and Android emulators |
+| `browser_screenshot`, `browser_console`, `browser_eval` | See it or save a picture of it, read its console, run a script in it |
+| `browser_hand_over` | Give a page to you and take it back, or have you sign in to a site |
+| `sim_list`, `sim_power` | iOS simulators and Android emulators: start one, turn it off, or hand it to you |
 | `sim_snapshot`, `sim_act`, `sim_wait` | Read a screen as an outline, and tap, type and swipe on it |
 | `sim_capture`, `sim_logs` | See or film it, and read an app's log |
 | `sim_app`, `sim_set` | Install and run apps, and set up what they should cope with |
@@ -100,7 +104,7 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 | Tool | What it does |
 |---|---|
 | `tool_list` | The tools you added for every agent, and how to use one |
-| `tool_change` | Add, change, test, turn off or remove one. It can't see or set a key |
+| `tool_change` | Add, change, test, turn off or remove one, bring one in from Claude Code, Codex or OpenCode, or have you sign in to one. It can't see or set a key |
 
 [Those tools](your-tools.md) themselves come through the same server, as `<name>__<tool>`.
 

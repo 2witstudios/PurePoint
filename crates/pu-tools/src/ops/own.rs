@@ -5,12 +5,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use pu_core::protocol::own_tools::key;
-use pu_core::protocol::{OwnTool, OwnToolInfo, Request, Response, Runs, Secrets};
+use pu_core::protocol::{
+    FoundTool, OwnTool, OwnToolInfo, Request, Response, Runs, Secret, Secrets,
+};
+use pu_transport::sign_in::Return;
 use rmcp::schemars::JsonSchema;
 
 use super::agent::unexpected;
 use crate::machines::{Machine, Reach, Unanswered, ask_all, covered};
-use crate::{Error, Notes};
+use crate::{Daemon, Error, Notes};
 
 /// How long the other machines have to answer.
 const OTHERS: Duration = Duration::from_secs(5);
@@ -286,6 +289,76 @@ fn not_there(code: &str) -> bool {
         code,
         "not_granted" | "PEER_UNREACHABLE" | "PEER_VERSION" | "PEER_BUSY" | "PARSE_ERROR"
     )
+}
+
+/// What Claude Code, Codex and OpenCode have on `daemon`'s machine.
+pub async fn harnesses_have(daemon: &Daemon) -> Result<Vec<FoundTool>, Error> {
+    match daemon.ask(&Request::OwnToolsFind).await? {
+        Response::OwnToolsFound { found } => Ok(found),
+        other => Err(unexpected("what there is", &other)),
+    }
+}
+
+/// A sign-in that waits for the person.
+pub struct SignIn {
+    /// Where they sign in.
+    pub url: String,
+    back: Return,
+    daemon: Daemon,
+    name: String,
+}
+
+impl SignIn {
+    /// Begin a sign-in to `name`, which `daemon` has. The person's browser
+    /// comes back to this process, which is on their machine.
+    pub async fn begin(daemon: Daemon, name: String) -> Result<Self, Error> {
+        let back = Return::open().await?;
+        let request = Request::OwnToolSignIn {
+            name: name.clone(),
+            return_to: back.address(),
+        };
+        match daemon.ask(&request).await? {
+            Response::OwnToolSignInAt { url } => Ok(Self {
+                url,
+                back,
+                daemon,
+                name,
+            }),
+            other => Err(unexpected("where to sign in", &other)),
+        }
+    }
+
+    /// Open the page in the person's browser. The daemon has checked that it
+    /// is a web address.
+    pub fn show(&self) -> bool {
+        let (program, before): (_, &[&str]) = if cfg!(target_os = "macos") {
+            ("open", &[])
+        } else if cfg!(windows) {
+            // `start` would read the address as a command.
+            ("rundll32", &["url.dll,FileProtocolHandler"])
+        } else {
+            ("xdg-open", &[])
+        };
+        pu_core::process::command(program)
+            .args(before)
+            .arg(&self.url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Wait until they have signed in, and hand that to the daemon.
+    pub async fn done(self) -> Result<(), Error> {
+        let went = self.back.wait().await?;
+        let request = Request::OwnToolSignedIn {
+            name: self.name,
+            address: Secret::new(went),
+        };
+        self.daemon.ask(&request).await?;
+        Ok(())
+    }
 }
 
 /// The tool that an answer is about.

@@ -171,7 +171,7 @@ operations! {
         }
 
         Anyone, App("a client says and learns who it is"): [Identify, WhoAmI, CheckGrant];
-        Anyone, Cli("how the daemon is, for looking after it"): [Health];
+        Anyone, Tool("machine_list"): [Health];
         Anyone, Cli("Git calls these as it commits and pushes"): [EvaluateGate, EvaluateHookGate];
 
         // Seeing.
@@ -187,6 +187,7 @@ operations! {
         Read, Tool("trigger_list"): [AgentTriggersGet, ListTriggerPresets, GetTriggerPreset];
         Read, Tool("definition_list"): [
             RoleList, ListTemplates, GetTemplate, ListAgentDefs, GetAgentDef, ListSwarmDefs, GetSwarmDef,
+            SkillsList, SkillRead,
         ];
         Read, Tool("checks_list"): [CommitChecksGet];
         Read, Tool("project_list"): [SubscribeProjects, ProjectLocations];
@@ -195,8 +196,11 @@ operations! {
             MeshEffectiveGrants,
         ];
         Read, Tool("agent_spawn"): [SuggestCloneDir];
-        Read, Cli("a view for a person in a terminal"): [Logs, Pulse, Attach, Audit];
-        Read, Cli("agents load skills themselves"): [SkillsList, SkillRead];
+        Read, Tool("worktree_list"): [Pulse];
+        Read, Tool("audit_read"): [Audit];
+        Read, Cli("a view for a person in a terminal, where agent_read says the same"): [
+            Logs, Attach,
+        ];
         Read, App("the apps show settings"): [GetGlobalAgentSettings, GetConfig];
         Read, App("agents read files themselves"): [FsList, FsStat, FsRead, SubscribeFs];
         Read, App("the apps' review sheet"): [ConversationReviewSources];
@@ -230,12 +234,7 @@ operations! {
         Anyone, Cli("each is a tool of its own"): [OwnToolCall];
         Read, Tool("tool_list"): [OwnToolList];
         Configure, Tool("tool_change"): [
-            OwnToolSave, OwnToolSwitch, OwnToolRemove, OwnToolTry,
-        ];
-        Configure, Cli("bringing tools in from a harness is the person's to choose"): [
-            OwnToolsFind, OwnToolsBringIn,
-        ];
-        Configure, Cli("the person signs in, in their own browser"): [
+            OwnToolSave, OwnToolSwitch, OwnToolRemove, OwnToolTry, OwnToolsFind, OwnToolsBringIn,
             OwnToolSignIn, OwnToolSignedIn, OwnToolSignOut,
         ];
         Approve, Tool("agent_respond"): [ConversationRespond];
@@ -251,11 +250,11 @@ operations! {
         Files, App("agents write files and run Git themselves"): [FsWrite, FsDelete, GitExec];
 
         // What later runs, also for the person.
-        Configure, Cli("a saved definition also runs for the person"): [
+        Configure, Tool("definition_change"): [
             SaveTemplate, DeleteTemplate, SaveAgentDef, DeleteAgentDef, SaveSwarmDef,
-            DeleteSwarmDef, SaveTriggerPreset, DeleteTriggerPreset, CommitCheckSet,
+            DeleteSwarmDef, SaveTriggerPreset, DeleteTriggerPreset, SkillResolveConflict,
         ];
-        Configure, Cli("agents load skills themselves"): [SkillResolveConflict];
+        Configure, Cli("the person turns a check on or off"): [CommitCheckSet];
         Configure, App("the apps' skills page"): [
             SkillCreate, SkillDuplicate, SkillDelete, SkillImport,
         ];
@@ -267,10 +266,11 @@ operations! {
 
         // The person's.
         Admin, Cli("only the person can say what a role may be"): [RoleApprove];
-        Admin, Cli("setting a project up is the person's"): [
-            Init, AddProject, ReopenProject, RemoveProject, MigrateWorktrees, PublishProject,
-            ProjectSettingsUpdate,
+        Admin, Tool("project_change"): [
+            ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,
         ];
+        Admin, Cli("repairs a project from before worktrees had their own"): [MigrateWorktrees];
+        Admin, App("an app opens a project"): [Init, AddProject];
         Admin, App("the apps' settings and sidebar"): [
             ReorderProjects, UpdateGlobalAgentSettings, UpdateAgentConfig,
         ];
@@ -318,12 +318,11 @@ operations! {
         Browser, Tool("browser_close"): [Close];
         Browser, Tool("browser_snapshot"): [Snapshot];
         Browser, Tool("browser_act"): [Click, Type, Press, Scroll];
-        Browser, Tool("browser_screenshot"): [Picture];
-        Browser, Cli("saves the picture in a file"): [Screenshot];
+        Browser, Tool("browser_screenshot"): [Picture, Screenshot];
         Browser, Tool("browser_console"): [Console];
         Browser, Tool("browser_wait"): [Wait];
         BrowserScript, Tool("browser_eval"): [Eval];
-        Browser, Cli("handing a page to or from the person"): [SignIn, Control];
+        Browser, Tool("browser_hand_over"): [SignIn, Control];
         Browser, App("the pane that shows a page"): [Input, Resize, FrameAck];
     }
 }
@@ -332,16 +331,14 @@ operations! {
     /// What a [`Request::Sim`] does.
     fn sim_operation(SimOp) -> SIM {
         Simulator, Tool("sim_list"): [List, Apps];
-        Simulator, Tool("sim_power"): [Open, Close, Shutdown];
+        Simulator, Tool("sim_power"): [Open, Close, Shutdown, Control];
         Simulator, Tool("sim_snapshot"): [Snapshot];
         Simulator, Tool("sim_act"): [Tap, Type, Swipe, Scroll, Press, Button];
-        Simulator, Tool("sim_capture"): [Picture, Record];
-        Simulator, Cli("saves the picture in a file"): [Screenshot];
+        Simulator, Tool("sim_capture"): [Picture, Record, Screenshot];
         Simulator, Tool("sim_app"): [Install, Launch, Terminate, OpenUrl];
         Simulator, Tool("sim_set"): [Rotate, Appearance, TextSize, Location, Permission, Push];
         Simulator, Tool("sim_logs"): [Logs];
         Simulator, Tool("sim_wait"): [Wait];
-        Simulator, Cli("handing a simulator to or from the person"): [Control];
         Simulator, App("the pane that shows a simulator"): [Pick, Input, Resize, FrameAck];
     }
 }

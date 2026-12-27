@@ -5,13 +5,16 @@
 //! are part of its behaviour: a change to them has to be reviewed
 //! (`tests/tools.json`).
 
+mod audit;
 mod automate;
 mod browser;
 mod chat;
+mod define;
 mod list;
 mod own;
 mod place;
 mod places;
+mod project;
 mod read;
 mod send;
 mod sim;
@@ -145,8 +148,11 @@ impl Source for PurePoint {
                 "worktree_diff" => session.run(call.arguments, worktree::diff).await,
                 "worktree_remove" => session.run(call.arguments, worktree::remove).await,
                 "definition_list" => session.run(call.arguments, places::definitions).await,
+                "definition_change" => session.run(call.arguments, define::change).await,
                 "checks_list" => session.run(call.arguments, places::checks).await,
                 "project_list" => session.run(call.arguments, places::projects).await,
+                "project_change" => session.run(call.arguments, project::change).await,
+                "audit_read" => session.run(call.arguments, audit::read).await,
                 "machine_list" => session.run(call.arguments, places::machines).await,
                 "trigger_list" => session.run(call.arguments, automate::list).await,
                 "trigger_change" => session.run(call.arguments, automate::change).await,
@@ -161,6 +167,7 @@ impl Source for PurePoint {
                 "browser_snapshot" => session.run(call.arguments, browser::snapshot).await,
                 "browser_act" => session.run(call.arguments, browser::act).await,
                 "browser_screenshot" => session.run(call.arguments, browser::screenshot).await,
+                "browser_hand_over" => session.run(call.arguments, browser::hand_over).await,
                 "browser_console" => session.run(call.arguments, browser::console).await,
                 "browser_eval" => session.run(call.arguments, browser::eval).await,
                 "browser_wait" => session.run(call.arguments, browser::wait).await,
@@ -330,8 +337,15 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Read,
             "definition_list",
             "List roles and templates",
-            "List what is saved to start agents from: roles, prompt templates, agents and swarms. With `kind` and `name`, one in full.",
+            "List what is saved to start agents from: roles, prompt templates, agents and swarms, or with `kind` the skills. With `kind` and `name`, one in full.",
             reads(),
+        ),
+        tool::<define::Change>(
+            Permission::Configure,
+            "definition_change",
+            "Save templates and swarms",
+            "Save, change or delete a prompt template, an agent, a swarm or a trigger preset, for later use here or by the person. Do it when the person wants that. trigger_list shows the presets, definition_list the rest.",
+            acts().destructive(true).idempotent(true),
         ),
         tool::<places::Checks>(
             Permission::Read,
@@ -345,6 +359,20 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "project_list",
             "List projects",
             "List PurePoint's projects on all the person's machines, for `project` of other tools.",
+            reads(),
+        ),
+        tool::<project::Change>(
+            Permission::Admin,
+            "project_change",
+            "Change projects",
+            "Add a project to PurePoint, clone or publish one, take one off the list, or choose which machine its new worktrees go to. Do it when the person wants that.",
+            acts().destructive(true).idempotent(true).open_world(true),
+        ),
+        tool::<audit::Read>(
+            Permission::Read,
+            "audit_read",
+            "See what was done",
+            "See what agents and the person's other machines did through PurePoint, and what they were refused. What the person did isn't in it.",
             reads(),
         ),
         tool::<places::Machines>(
@@ -442,8 +470,15 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Browser,
             "browser_screenshot",
             "See a page",
-            "Get a picture of a page, to check how it looks. To read it or act on it, browser_snapshot says more for less.",
+            "Get a picture of a page, to check how it looks, or save one. To read it or act on it, browser_snapshot says more for less.",
             reads(),
+        ),
+        tool::<browser::HandOver>(
+            Permission::Browser,
+            "browser_hand_over",
+            "Hand over a page",
+            "Give a page to the person, as for a step only they can do, or take it back. Or have them sign in to a site, which only they may do.",
+            acts().idempotent(true),
         ),
         tool::<browser::Console>(
             Permission::Browser,
@@ -477,7 +512,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Simulator,
             "sim_power",
             "Turn a simulator on or off",
-            "Start a phone or tablet and take it for yourself, let go of it, or turn it off. The person sees it beside your chat.",
+            "Start a phone or tablet and take it for yourself, let go of it, turn it off, or hand it to the person and back. The person sees it beside your chat.",
             acts().idempotent(true),
         ),
         tool::<sim::Snapshot>(
@@ -540,7 +575,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Configure,
             "tool_change",
             "Change the person's tools",
-            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
+            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Also brings in the servers a harness has, and has the person sign in to one. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
             acts().destructive(true).idempotent(false).open_world(true),
         ),
     ]
@@ -779,6 +814,15 @@ fn next(code: &str) -> &'static str {
         "SIM_NOT_FOUND" | "SIM_AMBIGUOUS" => "sim_list shows the simulators and their IDs.",
         "SIM_IN_USE" | "SIM_NOT_YOURS" => {
             "Another agent uses that one. sim_power without `sim` opens one for you."
+        }
+        "BROWSER_NO_VIEWER" => {
+            "The person has to have the page in front of them first: page_show shows it."
+        }
+        "SIM_NO_VIEWER" => {
+            "The person has to have it in front of them first: sim_power with `open` shows it."
+        }
+        "PROJECT_HAS_LIVE_AGENTS" => {
+            "agent_list shows them. Ask the person before you suspend them with `suspend_agents`."
         }
         "SIM_NOT_READY" | "SIM_BUSY" => "sim_wait waits until it is ready.",
         "SIM_TIMEOUT" => "sim_snapshot shows what is on the screen now.",
