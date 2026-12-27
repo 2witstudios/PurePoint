@@ -12,7 +12,7 @@ type Port = u32;
 
 /// An `audit_token_t`: a process, and which program it runs. Another program
 /// in the same process has another.
-pub(super) type Token = [u8; 32];
+pub(crate) type Token = [u8; 32];
 
 /// `mach_msg_header_t`.
 #[repr(C)]
@@ -193,17 +193,28 @@ pub(super) fn send(service: &str, proof: &Hash) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
-pub(super) fn own_token() -> Token {
+/// The token of the process `pid`, unless it has ended. The ID may be another
+/// process's by then, but for a child that nobody has waited for.
+pub(crate) fn token_of(pid: u32) -> Option<Token> {
     unsafe extern "C" {
         static mach_task_self_: Port;
+        fn task_name_for_pid(own: Port, pid: libc::pid_t, name: *mut Port) -> i32;
         fn task_info(task: Port, flavor: u32, info: *mut Token, count: *mut u32) -> i32;
+        fn mach_port_deallocate(own: Port, name: Port) -> i32;
     }
     /// `TASK_AUDIT_TOKEN`.
     const FLAVOR: u32 = 15;
+    let mut name: Port = 0;
     let (mut token, mut count) = (Token::default(), 8);
-    // SAFETY: the token has room for `count` integers.
-    let status = unsafe { task_info(mach_task_self_, FLAVOR, &mut token, &mut count) };
-    assert_eq!(status, 0);
-    token
+    // SAFETY: the name is written to, the token has room for `count`
+    // integers, and the name is given back once.
+    let status = unsafe {
+        if task_name_for_pid(mach_task_self_, pid as _, &mut name) != 0 {
+            return None;
+        }
+        let status = task_info(name, FLAVOR, &mut token, &mut count);
+        mach_port_deallocate(mach_task_self_, name);
+        status
+    };
+    (status == 0).then_some(token)
 }

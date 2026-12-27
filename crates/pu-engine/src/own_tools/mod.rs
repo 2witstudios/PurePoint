@@ -7,6 +7,8 @@
 //! - What it offers is remembered, so opening a chat starts nothing.
 //! - A call that was cut off is never made again: it may have been done.
 
+#[cfg(target_os = "macos")]
+mod app_store;
 mod clean;
 mod computer;
 mod import;
@@ -637,9 +639,10 @@ impl OwnTools {
         // Of whoever started this daemon.
         env.retain(|(name, _)| !name.to_ascii_uppercase().starts_with("PU_"));
         if let Runs::Server { env: names, .. } | Runs::Program { env: names, .. } = &tool.runs {
+            let elsewhere = takes_a_pipe(&tool.runs);
             for name in names {
                 env.retain(|(other, _)| !same(other, name));
-                if let Some(value) = secrets.get(name) {
+                if let Some(value) = secrets.get(name).filter(|_| !elsewhere) {
                     env.push((name.clone(), value.expose().to_owned()));
                 }
             }
@@ -1633,6 +1636,17 @@ fn expand(path: &str, home: &Path) -> PathBuf {
         Some("") => home.to_owned(),
         Some(rest) if rest.starts_with(['/', std::path::MAIN_SEPARATOR]) => home.join(&rest[1..]),
         _ => home.join(path),
+    }
+}
+
+/// Whether its secrets go into a pipe, and not into its environment.
+fn takes_a_pipe(runs: &Runs) -> bool {
+    #[cfg(target_os = "macos")]
+    return matches!(runs, Runs::Server { command, .. } if command == app_store::PLACE);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = runs;
+        false
     }
 }
 

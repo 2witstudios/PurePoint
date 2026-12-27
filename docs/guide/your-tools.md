@@ -24,7 +24,7 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 
 ## Keys and sign-ins
 
-- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too.
+- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too. On a Mac, thirdhand's `app-store` (`/Applications/thirdhand.app/Contents/Helpers/app-store.app/Contents/MacOS/app-store`) gets its values another way, since its key reaches every app of your team: PurePoint checks that the program that runs is really thirdhand's and only then hands them over, never in its environment, where your other programs could read them.
 - **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
 
 Values and sign-ins stay on the machine that runs the tool, in a file only your user can read. No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files that are shared; it doesn't stop a program that goes looking for them.

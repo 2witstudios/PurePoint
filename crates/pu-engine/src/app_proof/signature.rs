@@ -64,6 +64,12 @@ pub(super) fn is_delivered() -> bool {
     SecCode::for_self(Flags::NONE).is_ok_and(|me| me.check_validity(Flags::NONE, &rule).is_ok())
 }
 
+/// Whether what runs as `token` was delivered by PurePoint's team as
+/// `identifier`, or why not.
+pub(crate) fn is_delivered_as(token: &Token, identifier: &str) -> Result<(), String> {
+    check(token, &delivered_as(identifier))
+}
+
 /// The app that has been looked at last, which is not checked again as long
 /// as it is the same process running the same program.
 #[derive(Default)]
@@ -77,7 +83,7 @@ impl TheApp {
         if self.is.as_ref() == Some(token) && code_of(token).is_ok() {
             return Ok(());
         }
-        check(token, &delivered_as("com.2witstudios.PurePoint"))
+        is_delivered_as(token, "com.2witstudios.PurePoint")
             .inspect_err(|why| tracing::warn!(why, "a proof that doesn't come from the app"))?;
         self.is = Some(*token);
         Ok(())
@@ -152,7 +158,7 @@ mod tests {
 
     #[test]
     fn given_another_program_should_not_take_it_for_the_app() {
-        let me = super::super::mach::own_token();
+        let me = super::super::mach::token_of(std::process::id()).unwrap();
         assert!(code_of(&me).is_ok());
         assert!(TheApp::default().check(&me).is_err());
         // Its signature is whole, but it isn't hardened.

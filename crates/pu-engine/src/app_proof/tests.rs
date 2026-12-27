@@ -174,7 +174,10 @@ async fn given_a_message_should_know_its_sender_by_the_kernels_word() {
         mach::send(&prove.service, &proof).unwrap();
         let taken = ask(&proofs, &mut app, Trust::Full).await;
         assert_eq!(taken.is_ok(), is_the_app);
-        assert_eq!(tokens.try_iter().collect::<Vec<_>>(), [mach::own_token()]);
+        assert_eq!(
+            tokens.try_iter().collect::<Vec<_>>(),
+            [mach::token_of(std::process::id()).unwrap()]
+        );
         // Nobody else can take the name.
         assert!(mach::serve_from(&proofs, |_| Ok(())).is_err());
     }

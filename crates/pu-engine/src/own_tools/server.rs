@@ -234,6 +234,8 @@ impl Server {
                 command,
                 args,
                 folder,
+                #[cfg(target_os = "macos")]
+                env,
                 ..
             } => {
                 let process = Process {
@@ -246,6 +248,12 @@ impl Server {
                         .as_ref()
                         .map(|folder| filled(folder, start.secrets))
                         .transpose()?,
+                    #[cfg(target_os = "macos")]
+                    secrets: super::takes_a_pipe(&start.tool.runs).then(|| {
+                        let its = env.iter().filter_map(|it| start.secrets.get_key_value(it));
+                        let its = its.map(|(name, value)| (name.clone(), value.expose().into()));
+                        serde_json::Value::Object(its.collect()).to_string()
+                    }),
                 };
                 let first = process.serve(start, start.old).await;
                 match first {
@@ -600,6 +608,9 @@ struct Process {
     command: String,
     args: Vec<String>,
     folder: Option<String>,
+    /// What goes into a pipe, for one that takes its secrets there.
+    #[cfg(target_os = "macos")]
+    secrets: Option<String>,
 }
 
 /// A server's process that didn't come to answer.
@@ -619,14 +630,25 @@ impl Process {
             Some(folder) => super::expand(folder, start.home),
             None => start.home.to_owned(),
         };
-        let started = super::spawn(
-            &self.command,
-            &self.args,
-            &start.env,
-            &folder,
-            AgentStream::Piped,
-        );
-        let (mut child, containment) = started.map_err(died)?;
+        let spawn = || {
+            super::spawn(
+                &self.command,
+                &self.args,
+                &start.env,
+                &folder,
+                AgentStream::Piped,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let (started, secretly) = match &self.secrets {
+            Some(secrets) => super::app_store::spawn(&self.args, &start.env, &folder)
+                .map(|(started, pipe)| (started, Some((pipe, secrets.clone())))),
+            None => spawn().map(|started| (started, None)),
+        }
+        .map_err(died)?;
+        #[cfg(not(target_os = "macos"))]
+        let started = spawn().map_err(died)?;
+        let (mut child, containment) = started;
         let pid = child.id().unwrap_or(0);
         let registered = (start.register)(pid);
         let last_words = LastWords::default();
@@ -646,6 +668,19 @@ impl Process {
             listening.abort();
         });
         let end = Ending(Some(ends), start.tasks.clone());
+        #[cfg(target_os = "macos")]
+        if let Some((pipe, secrets)) = secretly
+            && let Err(why) = pipe.give(pid, secrets).await
+        {
+            // What it had to say may come after it ended.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let last = last_words.text();
+            end.now().await;
+            return Err(died(match last.as_str() {
+                "" => format!("it was given no secrets: {why}"),
+                last => format!("it didn't start: {last}"),
+            }));
+        }
         let served =
             serve_client_with_lifecycle(Handler(Arc::clone(&shared)), transport, mode(old)).await;
         match served {

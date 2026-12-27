@@ -123,11 +123,16 @@ pub fn trampoline() -> Option<&'static std::path::Path> {
     TRAMPOLINE.get().map(std::path::PathBuf::as_path)
 }
 
-/// `pu-engine responsible-exec -- program args...`: become `program`, in
-/// place and responsible for itself. Falls back to a plain exec if the
-/// disclaiming spawn is refused. Never returns on success.
+/// `pu-engine responsible-exec [--or-nothing] -- program args...`: become
+/// `program`, in place and responsible for itself. If the disclaiming spawn is
+/// refused, it falls back to a plain exec, or with `--or-nothing` to none.
+/// Never returns on success.
 pub fn responsible_exec(args: &[String]) -> std::io::Error {
     use std::os::unix::process::CommandExt as _;
+    let (or_nothing, args) = match args.first().map(String::as_str) {
+        Some("--or-nothing") => (true, &args[1..]),
+        _ => (false, args),
+    };
     let args = match args.first().map(String::as_str) {
         Some("--") => &args[1..],
         _ => args,
@@ -143,7 +148,13 @@ pub fn responsible_exec(args: &[String]) -> std::io::Error {
         let argv = Argv::new(&c_args);
         // SAFETY: `argv` is null-terminated and its strings outlive the call.
         let error = unsafe { exec.exec(&c_args[0], argv.as_ptr()) };
+        if or_nothing {
+            return std::io::Error::from_raw_os_error(error);
+        }
         eprintln!("pu-engine responsible-exec: disclaiming spawn failed ({error}); exec instead");
+    }
+    if or_nothing {
+        return std::io::Error::other("this macOS can't start a program responsible for itself");
     }
     std::process::Command::new(program).args(rest).exec()
 }
