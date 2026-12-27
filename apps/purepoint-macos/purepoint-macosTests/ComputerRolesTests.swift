@@ -116,6 +116,8 @@ struct ComputerRolesTests {
         #expect(state.roles == nil)
     }
 
+    #if os(macOS)
+    // The sentence is in Settings on the Mac only.
     @Test func givenARoleThatAnAgentApprovedShouldSayWhatThePersonHadSet() throws {
         func says(_ level: String, _ by: String, approved: Bool = true) throws -> String? {
             let json = #"{"name":"up","place":"project","role":{"description":""\#(level)},"approved":\#(approved),"approved_by":{"agent":"ag-1",\#(by)"at":1790000000},"digest":"d","content":"x"}"#
@@ -131,4 +133,5 @@ struct ComputerRolesTests {
         #expect(try says(full, "") == "An agent approved it on \(day), while “Never ask me” was on.")
         #expect(try says(full, "", approved: false) == nil)
     }
+    #endif
 }
