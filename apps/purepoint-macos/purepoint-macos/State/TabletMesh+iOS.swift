@@ -10,6 +10,8 @@ import Foundation
     let connection: MeshDeviceConnection
     /// The mesh's machines may have changed: joined, left, or a newer policy.
     var onRoster: () -> Void = {}
+    /// The demo's machines, while the person tries it. Only outside a mesh: a real one ends it.
+    @Published private(set) var demo: DemoMachines?
     /// What this iPad may do somewhere may have changed.
     var onGrants: () -> Void = {}
 
@@ -29,7 +31,15 @@ import Foundation
         connection.onGrants = { [weak self] _ in self?.onGrants() }
         connection.onEnd = { _ in sessions.set(.connecting) }
         keeper.onStatus = { [weak self] in self?.show($0) }
-        keeper.onMembership = { [weak self] in self?.onRoster() }
+        keeper.onMembership = { [weak self] in
+            guard let self else { return }
+            if self.membership.membership != nil {
+                demo = nil
+                // Joined in the background nothing is dialled yet, so nothing else replaces the demo's session.
+                if case .demo = sessions.state { sessions.set(.none) }
+            }
+            onRoster()
+        }
         show(connection.status)
         connection.objectWillChange.merge(with: keeper.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }.store(in: &watches)
@@ -46,13 +56,29 @@ import Foundation
     }
 
     func start() { keeper.start() }
+
+    func startDemo() {
+        guard membership.membership == nil else { return }
+        let machines = DemoMachines()
+        demo = machines
+        sessions.set(.demo(machines))
+        onRoster()
+    }
+
+    func endDemo() {
+        guard demo != nil else { return }
+        demo = nil
+        sessions.set(.none)
+        onRoster()
+    }
+
     func setForeground(_ active: Bool) { keeper.setForeground(active) }
     func retry(byPerson: Bool = false) { keeper.retry(byPerson: byPerson) }
     func reach(_ member: String) { keeper.reach(member) }
 
     private func show(_ status: MeshDeviceConnection.Status) {
         switch status {
-        case .idle: sessions.set(.none)
+        case .idle: sessions.set(demo.map { .demo($0) } ?? .none)
         // A later round doesn't hide why the last one failed.
         case .connecting: sessions.set(keeper.failure.map { .failed($0) } ?? .connecting)
         case .connected: break

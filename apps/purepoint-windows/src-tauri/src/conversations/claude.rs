@@ -47,7 +47,7 @@ pub fn load_sessions(base: &Path, limit: Option<usize>) -> std::io::Result<Vec<C
     let mut conversations = load_indexed_sessions(base)?;
     let excluded: HashSet<String> = conversations.iter().map(|c| c.session_id.clone()).collect();
     conversations.extend(load_loose_sessions(base, &excluded)?);
-    conversations.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    conversations.sort_by_key(|one| std::cmp::Reverse(one.modified_at));
     if let Some(limit) = limit {
         conversations.truncate(limit);
     }
@@ -148,7 +148,7 @@ fn transcript_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
         })
         .map(|path| (file_mtime_ms(&path).unwrap_or(DISTANT_PAST_MS), path))
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|file| std::cmp::Reverse(file.0));
     Ok(files.into_iter().map(|(_, path)| path).collect())
 }
 

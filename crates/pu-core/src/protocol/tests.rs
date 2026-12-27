@@ -1275,6 +1275,7 @@ fn given_delete_worktree_request_should_round_trip() {
     let req = Request::DeleteWorktree {
         project_root: "/test".into(),
         worktree_id: "wt-abc".into(),
+        agreed: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Request = serde_json::from_str(&json).unwrap();
@@ -1282,6 +1283,7 @@ fn given_delete_worktree_request_should_round_trip() {
         Request::DeleteWorktree {
             project_root,
             worktree_id,
+            agreed: None,
         } => {
             assert_eq!(project_root, "/test");
             assert_eq!(worktree_id, "wt-abc");
@@ -1504,6 +1506,7 @@ fn given_get_template_request_should_round_trip() {
     let req = Request::GetTemplate {
         project_root: "/test".into(),
         name: "review".into(),
+        scope: Some("global".into()),
     };
 
     // when
@@ -1512,7 +1515,12 @@ fn given_get_template_request_should_round_trip() {
 
     // then
     match parsed {
-        Request::GetTemplate { project_root, name } => {
+        Request::GetTemplate {
+            project_root,
+            name,
+            scope,
+        } => {
+            assert_eq!(scope.as_deref(), Some("global"));
             assert_eq!(project_root, "/test");
             assert_eq!(name, "review");
         }

@@ -59,13 +59,16 @@ impl Engine {
         &self,
         project_root: &str,
         name: &str,
+        scope: Option<String>,
     ) -> Response {
         let (root, name) = (project_root.to_owned(), name.to_owned());
         preset_task(move || {
-            Ok(trigger_preset::find(Path::new(&root), &name).map_or_else(
-                || no_such_preset(&name),
-                |preset| Response::TriggerPreset { preset },
-            ))
+            Ok(
+                trigger_preset::find_in(Path::new(&root), &name, scope.as_deref()).map_or_else(
+                    || no_such_preset(&name),
+                    |preset| Response::TriggerPreset { preset },
+                ),
+            )
         })
         .await
     }
