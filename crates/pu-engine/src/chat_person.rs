@@ -411,6 +411,17 @@ impl ChatSession {
         self.run(&mut inner, vec![note]);
     }
 
+    /// A call ended because the person allows less by now. Said once in a turn.
+    pub(crate) async fn note_stopped(&self, why: &str) {
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        let turn = turn.map(|turn| turn.id.clone());
+        let of = turn.clone().unwrap_or_else(pu_core::id::session_id);
+        let note = Self::notice(&format!("{of}:{why}"), turn, why.to_owned());
+        self.run(&mut inner, vec![note]);
+    }
+
     /// What stays in the chat of a question.
     fn note(asked: &Asked, answer: PersonAnswer) -> Effect {
         let what = match answer {

@@ -1043,7 +1043,10 @@ impl OwnTools {
         let result = tokio::select! {
             biased;
             // Dropped, the call is cancelled and its question withdrawn.
-            () = self.lowered(&access, tool) => return Ok(clean::failed(computer::LOWERED)),
+            why = self.lowered(&access, tool) => {
+                let _ = person.calling.stopped.set(why);
+                return Ok(clean::failed(computer::LOWERED));
+            }
             result = self.answered(caller, tool, &mut call, report, (person, &mut told)) => result?,
         };
         Ok(person::with(result, &told.says))
