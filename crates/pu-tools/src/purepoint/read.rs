@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use pu_core::conversation::{ItemBody, RuntimeRequest, Snapshot, is_person_only};
 use pu_core::protocol::{Request, Response};
 use pu_core::read::{ReadRecord, RecordKind, SourceKind};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

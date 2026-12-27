@@ -666,11 +666,7 @@ impl Protocol {
                         self.mode = 6;
                     }
                 }
-                4 => {
-                    if b == 0x1b {
-                        self.mode = 5;
-                    }
-                }
+                4 => self.mode = if b == 0x1b { 5 } else { 4 },
                 5 => self.mode = if b == b'\\' { 0 } else { 4 },
                 6 => match b {
                     7 => self.mode = 0,

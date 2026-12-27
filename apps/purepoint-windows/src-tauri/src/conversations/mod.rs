@@ -188,7 +188,7 @@ pub fn list(
     if let Some(filter) = project_path {
         sessions.retain(|session| matches_project(session, filter));
     }
-    sessions.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    sessions.sort_by_key(|one| std::cmp::Reverse(one.modified_at));
     Ok(sessions)
 }
 

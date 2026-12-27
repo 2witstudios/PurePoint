@@ -57,7 +57,7 @@ fn has_ours(stages: &[String]) -> bool {
         entry
             .split('\t')
             .next()
-            .and_then(|meta| meta.split(' ').filter(|p| !p.is_empty()).next_back())
+            .and_then(|meta| meta.split(' ').rfind(|p| !p.is_empty()))
             == Some("2")
     })
 }

@@ -760,6 +760,9 @@ pub enum Request {
     DeleteWorktree {
         project_root: String,
         worktree_id: String,
+        /// As in `DeleteWorktreeLocal`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agreed: Option<AgreedLoss>,
     },
     /// Separate wire operation so earlier daemons cannot run remote deletion.
     DeleteWorktreeLocal {
@@ -777,6 +780,11 @@ pub enum Request {
     GetTemplate {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveTemplate {
         project_root: String,
@@ -800,6 +808,11 @@ pub enum Request {
     GetAgentDef {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveAgentDef {
         project_root: String,
@@ -935,6 +948,11 @@ pub enum Request {
     GetSwarmDef {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveSwarmDef {
         project_root: String,
@@ -1084,6 +1102,11 @@ pub enum Request {
     GetTriggerPreset {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveTriggerPreset {
         project_root: String,
@@ -1562,6 +1585,11 @@ pub enum Request {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         file: Option<String>,
+    },
+    /// A worktree's branch on the git host, asked there. → `HostBranch`
+    HostBranch {
+        project_root: String,
+        worktree_id: String,
     },
     Pulse {
         project_root: String,
@@ -2668,6 +2696,9 @@ pub enum Response {
     WorktreeChanges {
         changes: WorktreeChanges,
     },
+    HostBranch {
+        branch: HostBranch,
+    },
     PulseReport {
         worktrees: Vec<WorktreePulseEntry>,
         root_agents: Vec<AgentPulseEntry>,
@@ -3137,6 +3168,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::WorktreeChanges {
+                project_root: $root,
+                ..
+            }
+            | Self::HostBranch {
                 project_root: $root,
                 ..
             }

@@ -58,12 +58,16 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentControl/MeshAgentControl.swift` | 85 | — | — | excluded | The phone's and tablet's mesh (`DeviceMesh`): a `pu-device/3` session driving the shared agent model. Windows is a machine in the mesh, not a device (C45). |
 | `apps/shared/AgentControl/MeshSessionKeeper.swift` | 136 | — | — | excluded | Keeps the phone's or tablet's one `pu-device/3` session open and moves it between machines. Windows is a machine in the mesh, not a device (C45). |
 | `apps/shared/AgentControl/PhoneConversation.swift` | 534 | — | — | excluded | The iPhone's and iPad's agent model over their `pu-device/3` session; Windows drives agents through its own daemon client. |
+| `apps/shared/AgentControl/ScriptedDaemon.swift` | 97 | — | — | excluded | A made-up daemon for the iPhone's and iPad's demo and tests. Windows always has its own daemon. |
 | `apps/shared/AgentControl/WorkspaceLayoutFile.swift` | 285 | — | — | excluded | Reads and changes a machine's saved workspaces from an iPhone or iPad. Windows owns the file itself (`ui/src/model/workspaceLayout.ts`). |
 | `apps/shared/Browser/BrowserCanvas+iOS.swift` | 268 | — | — | excluded | `+iOS` file (iPad and iPhone touch and UIKit input). |
 | `apps/shared/Browser/BrowserInput.swift` | 89 | `ui/src/model/browser.ts`, `ui/src/protocol/generated/` | WIN-5.2 | ported | Browser tab info and input events, moved from `Services/DaemonProtocol+Browser.swift`. |
 | `apps/shared/ChatMarkdown/ChatMarkdown.swift` | 336 | `ui/src/model/chatMarkdown.ts` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/ChatMarkdownView.swift` | 280 | `ui/src/views/chat/ChatMarkdown.tsx` | WIN-9.6 | ported | — |
 | `apps/shared/ChatMarkdown/RenderPreview.swift` | 53 | — | — | excluded | Apple-only standalone SwiftUI/AppKit preview harness. |
+| `apps/shared/Demo/DemoContent.swift` | 262 | — | — | excluded | The iPhone's and iPad's demo, for when no computer is connected. Windows always has its own daemon. |
+| `apps/shared/Demo/DemoMachines.swift` | 559 | — | — | excluded | The iPhone's and iPad's demo, for when no computer is connected. Windows always has its own daemon. |
+| `apps/shared/Demo/DemoViews+iOS.swift` | 57 | — | — | excluded | `+iOS` file: the demo bar the iPhone and iPad share. |
 | `apps/shared/Notifications/NotificationService.swift` | 43 | — | — | excluded | iOS Notification Service Extension entry point. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/PushDevice.swift` | 143 | — | — | excluded | Push registration, settings and relay client. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/PushKeys.swift` | 52 | — | — | excluded | Preview key in the Apple Keychain. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
@@ -259,6 +263,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Browser/BrowserPaneView.swift` | 234 | `ui/src/views/browser/BrowserPaneView.tsx`, `ui/src/views/browser/browser.css` | WIN-7.4 | ported | — |
 | `Views/Chat/AgentChatPane.swift` | 262 | — | — | excluded | CHAT-3.1: the Mac/iPad host of the shared `apps/shared/AgentChat/AgentChatView.swift`; Windows has its own port, `ui/src/views/chat/AgentChatView.tsx`, under the CHAT epic (CHAT-4.x), not a WIN leaf |
 | `Views/Mesh/MeshMembershipViews+iOS.swift` | 212 | — | — | excluded | `+iOS` file (iPhone and iPad builds only) |
+| `Views/Mesh/TabletDemoViews+iOS.swift` | 43 | — | — | excluded | `+iOS` file: the iPad's demo buttons and bar. |
 | `Views/CommandPalette/CommandPalettePanel+iOS.swift` | 195 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel+iOSContent.swift` | 809 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPalettePanel.swift` | 887 | `ui/src/views/palette/CommandPalettePanel.tsx`, `ui/src/views/palette/paletteStore.ts`, `ui/src/views/palette/paletteFilter.ts`, `ui/src/views/palette/openPalette.ts` (in-window overlay; entry points from AppCommands, SidebarFooter, sidebar callbacks and EmptyTabView) | WIN-7.5 | ported | — |
