@@ -477,6 +477,14 @@ final class PhoneConversation: AgentConversationControls {
             fallback: { nil })
     }
 
+    /// What the agent may do with the apps on its machine, and which it uses now; nil when the
+    /// machine doesn't tell this phone.
+    func computer(after: String?) async throws -> ChatComputerAnswer? {
+        guard case let .conversationComputer(reply) = try await answer(
+            .conversationComputer(agentId: scope.agent, after: after)) else { return nil }
+        return reply
+    }
+
     /// The files in the agent's folder, read once. Empty when they can't be, which hides the `@` menu.
     func listFiles() async -> [ConversationFileEntry] {
         guard canAct, let cwd else { return [] }

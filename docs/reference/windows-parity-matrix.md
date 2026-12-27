@@ -25,6 +25,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/AgentChat/AgentChatApprovalModel.swift` | 492 | `ui/src/views/chat/AgentChatApprovals.tsx`, `ui/src/model/conversation.ts` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatComposerBox.swift` | 426 | `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatComposerModel.swift` | 277 | `ui/src/model/agentChatComposer.ts`, `ui/src/views/chat/AgentChatComposer.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatComputer.swift` | 115 | `ui/src/state/chatComputer.ts`, `ui/src/model/computerUse.ts` | WIN-8.16 | ported | HAND-5.7 |
 | `apps/shared/AgentChat/AgentChatHeaderBar.swift` | 585 | `ui/src/views/chat/AgentChatHeader.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatHeaderModel.swift` | 225 | `ui/src/model/agentChatSession.ts`, `ui/src/views/chat/AgentChatHeader.tsx` | WIN-8.16 | ported | — |
 | `apps/shared/AgentChat/AgentChatReviewModel.swift` | 339 | `ui/src/model/agentChatReview.ts` | WIN-8.16 | ported | — |
@@ -412,6 +413,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `SimulatorPaneTests.swift` | all | `ui/src/state/simSession.test.ts`, `ui/src/views/sim/SimPaneView.test.tsx`, `src-tauri/src/sim/session_tests.rs` | WIN-7.4 | ported | — |
 | `apps/shared/AgentChat/AgentChatControlsTests.swift` | all | `ui/src/model/agentChatComposer.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows chat control and composer behavior. |
 | `apps/shared/AgentChat/AgentChatTriggersTests.swift` | all | `ui/src/model/agentChatTriggers.test.ts`, `ui/src/model/triggerFixtures.test.ts`, `ui/src/views/chat/AgentChatTriggers.test.tsx` | WIN-8.16 | ported | — |
+| `apps/shared/AgentChat/AgentChatComputerTests.swift` | all | `ui/src/state/chatComputer.test.ts`, `ui/src/views/chat/AgentChatHeader.test.tsx` | WIN-8.16 | ported | HAND-5.7 |
 | `apps/shared/AgentChat/AgentChatTests.swift` | all | `ui/src/state/agentConversation.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows state and chat presentation. |
 | `apps/shared/AgentChat/AgentChatTranscriptTests.swift` | all | `ui/src/model/agentChatTranscript.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows transcript projection, image retrieval and history pagination. |
 | `apps/shared/ChatMarkdown/ChatMarkdownTests.swift` | all | `ui/src/model/chatMarkdown.test.ts`, `ui/src/views/chat/ChatMarkdown.test.tsx` | WIN-9.6 | ported | Windows parser and renderer. The shared suite runs via `check-markdown.py` and includes render-script fixtures. |

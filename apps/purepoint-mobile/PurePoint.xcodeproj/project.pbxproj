@@ -25,6 +25,7 @@
 		C3B600000000000000007A02 /* AgentChatTriggersModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000007A01 /* AgentChatTriggersModel.swift */; };
 		C3B600000000000000007F02 /* TriggerTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000007F01 /* TriggerTypes.swift */; };
 		C3B600000000000000007B02 /* AgentChatTriggers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000007B01 /* AgentChatTriggers.swift */; };
+		C3B600000000000000008B02 /* AgentChatComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000008B01 /* AgentChatComputer.swift */; };
 		C3B600000000000000007C02 /* AgentChatTriggersViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000007C01 /* AgentChatTriggersViews.swift */; };
 		C3B600000000000000007D02 /* CommitChecksModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000007D01 /* CommitChecksModel.swift */; };
 		C3B600000000000000000502 /* AgentChatApprovalCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000501 /* AgentChatApprovalCards.swift */; };
@@ -48,6 +49,7 @@
 		BB11223344556677889900A8 /* AgentChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A8 /* AgentChatTests.swift */; };
 		C3A2B0C1000000000000F041 /* AgentChatTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */; };
 		C3B600000000000000007E01 /* AgentChatTriggersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000007E00 /* AgentChatTriggersTests.swift */; };
+		C3B600000000000000008E01 /* AgentChatComputerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000008E00 /* AgentChatComputerTests.swift */; };
 		C3B600000000000000000902 /* AgentChatControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000901 /* AgentChatControlsTests.swift */; };
 		CC0A00000000000000000101 /* PointGuardCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0A00000000000000000001 /* PointGuardCleanup.swift */; };
 		1642213AB225045F66717EA3 /* PurePointApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7EDD619AA16E0B012865022 /* PurePointApp.swift */; };
@@ -209,6 +211,7 @@
 		C3B600000000000000007A01 /* AgentChatTriggersModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTriggersModel.swift; path = ../shared/AgentChat/AgentChatTriggersModel.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000007F01 /* TriggerTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TriggerTypes.swift; path = ../shared/AgentChat/TriggerTypes.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000007B01 /* AgentChatTriggers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTriggers.swift; path = ../shared/AgentChat/AgentChatTriggers.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000008B01 /* AgentChatComputer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatComputer.swift; path = ../shared/AgentChat/AgentChatComputer.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000007C01 /* AgentChatTriggersViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTriggersViews.swift; path = ../shared/AgentChat/AgentChatTriggersViews.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000007D01 /* CommitChecksModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CommitChecksModel.swift; path = ../shared/AgentChat/CommitChecksModel.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000501 /* AgentChatApprovalCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatApprovalCards.swift; path = ../shared/AgentChat/AgentChatApprovalCards.swift; sourceTree = SOURCE_ROOT; };
@@ -227,6 +230,7 @@
 		AA11223344556677889900A8 /* AgentChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTests.swift; path = ../shared/AgentChat/AgentChatTests.swift; sourceTree = SOURCE_ROOT; };
 		C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptTests.swift; path = ../shared/AgentChat/AgentChatTranscriptTests.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000007E00 /* AgentChatTriggersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTriggersTests.swift; path = ../shared/AgentChat/AgentChatTriggersTests.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000008E00 /* AgentChatComputerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatComputerTests.swift; path = ../shared/AgentChat/AgentChatComputerTests.swift; sourceTree = SOURCE_ROOT; };
 		C3B600000000000000000901 /* AgentChatControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatControlsTests.swift; path = ../shared/AgentChat/AgentChatControlsTests.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A9 /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Conversation.swift; path = "../purepoint-macos/purepoint-macos/Models/Conversation.swift"; sourceTree = SOURCE_ROOT; };
 		CC0710000000000000000001 /* AgentSignalSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentSignalSnapshot.swift; path = "../purepoint-macos/purepoint-macos/Models/AgentSignalSnapshot.swift"; sourceTree = SOURCE_ROOT; };
@@ -415,6 +419,7 @@
 				C3B600000000000000007A01 /* AgentChatTriggersModel.swift */,
 				C3B600000000000000007F01 /* TriggerTypes.swift */,
 				C3B600000000000000007B01 /* AgentChatTriggers.swift */,
+				C3B600000000000000008B01 /* AgentChatComputer.swift */,
 				C3B600000000000000007C01 /* AgentChatTriggersViews.swift */,
 				C3B600000000000000007D01 /* CommitChecksModel.swift */,
 				C3B600000000000000000501 /* AgentChatApprovalCards.swift */,
@@ -433,6 +438,7 @@
 				AA11223344556677889900A8 /* AgentChatTests.swift */,
 				C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */,
 				C3B600000000000000007E00 /* AgentChatTriggersTests.swift */,
+				C3B600000000000000008E00 /* AgentChatComputerTests.swift */,
 				C3B600000000000000000901 /* AgentChatControlsTests.swift */,
 				AA11223344556677889900A9 /* Conversation.swift */,
 				CC0700000000000000000001 /* MeshErrors.swift */,
@@ -787,6 +793,7 @@
 				C3B600000000000000007A02 /* AgentChatTriggersModel.swift in Sources */,
 				C3B600000000000000007F02 /* TriggerTypes.swift in Sources */,
 				C3B600000000000000007B02 /* AgentChatTriggers.swift in Sources */,
+				C3B600000000000000008B02 /* AgentChatComputer.swift in Sources */,
 				C3B600000000000000007C02 /* AgentChatTriggersViews.swift in Sources */,
 				C3B600000000000000007D02 /* CommitChecksModel.swift in Sources */,
 				C3B600000000000000000502 /* AgentChatApprovalCards.swift in Sources */,
@@ -862,6 +869,7 @@
 				BB11223344556677889900A8 /* AgentChatTests.swift in Sources */,
 				C3A2B0C1000000000000F041 /* AgentChatTranscriptTests.swift in Sources */,
 				C3B600000000000000007E01 /* AgentChatTriggersTests.swift in Sources */,
+				C3B600000000000000008E01 /* AgentChatComputerTests.swift in Sources */,
 				C3B600000000000000000902 /* AgentChatControlsTests.swift in Sources */,
 				CC0A00000000000000000102 /* PointGuardCleanupTests.swift in Sources */,
 				AD0A00000000000000000102 /* MeshAddressRuleTests.swift in Sources */,

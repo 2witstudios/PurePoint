@@ -71,6 +71,8 @@ pu computer off              # agents don't have the tool
 
 It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, and only on that computer. A [role](roles.md#the-apps-on-your-computer) can allow less; you choose its level on the same page. An agent never gets more than the one that started it.
 
+A chat shows the level of its agent beside its status; click it to read what it means and why the agent has it. While the agent uses an app, a line under the header says which one and on which computer. You see both on the computer the agent runs on, and on a phone or tablet that may answer your agents' questions.
+
 At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. You get these two buttons in the app on the computer that has the apps, and on your phone.
 
 You can also make rules yourself, for every agent on that computer:

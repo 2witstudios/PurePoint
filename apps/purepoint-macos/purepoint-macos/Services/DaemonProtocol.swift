@@ -210,6 +210,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case conversationPlan(agentId: String, requestId: String)
     /// What Review… can target in the agent's folder (protocol 20).
     case conversationReviewSources(agentId: String)
+    /// How much the agent may do with the apps on its computer, and which it uses now. With
+    /// `after`, the answer comes once that is no longer the revision, or after 20 seconds.
+    case conversationComputer(agentId: String, after: String?)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
@@ -593,6 +596,10 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .conversationReviewSources(let agentId):
             try container.encode("conversation_review_sources", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationComputer(let agentId, let after):
+            try container.encode("conversation_computer", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encodeIfPresent(after, forKey: .key("after"))
         case .conversationPlan(let agentId, let requestId):
             try container.encode("conversation_plan", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -1215,6 +1222,7 @@ nonisolated enum DaemonResponse: Decodable {
     /// Part of an answer sent in batches; only `DaemonReplyBatches` sees one.
     case batch(DaemonReplyBatch)
     case conversationReviewSources(AgentChatReviewSourcesReply)
+    case conversationComputer(ChatComputerAnswer)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
@@ -1469,6 +1477,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .batch(.inventory(try InventoryReportPayload(from: decoder)))
         case "conversation_review_sources":
             self = .conversationReviewSources(try AgentChatReviewSourcesReply(from: decoder))
+        case "conversation_computer":
+            self = .conversationComputer(try ChatComputerAnswer(from: decoder))
         case "conversation":
             let p = try ConversationSnapshotPayload(from: decoder)
             self = p.firstItemId.map { .batch(.conversation(p.snapshot, first: $0, subscribed: false)) } ?? .conversation(p.snapshot)

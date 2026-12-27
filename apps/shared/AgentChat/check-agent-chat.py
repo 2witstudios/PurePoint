@@ -27,6 +27,7 @@ SOURCES = [
     root / 'TriggerTypes.swift',
     root / 'AgentChatTriggersModel.swift',
     root / 'AgentChatTriggers.swift',
+    root / 'AgentChatComputer.swift',
     root / 'CommitChecksModel.swift',
     root / 'AgentChatApprovalModel.swift',
     root / 'AgentChatHeaderModel.swift',
@@ -43,7 +44,8 @@ VIEWS = [
     root / 'AgentChatComposerBox.swift', root / 'AgentChatReviewViews.swift',
     root / 'AgentChatTriggersViews.swift', root / 'AgentChatScreen.swift',
 ]
-TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift', 'AgentChatTriggersTests.swift']
+TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift', 'AgentChatTriggersTests.swift',
+         'AgentChatComputerTests.swift']
 env = dict(os.environ)
 # The tests run from a copy: this is where the shared fixtures are.
 env['PU_REPO_ROOT'] = str(root.parents[2])

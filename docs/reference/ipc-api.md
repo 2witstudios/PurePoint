@@ -146,6 +146,20 @@ What agents and other machines did here.
 
 **Response**: `{"type": "audit", "entries": [{"at": 1766000000, "fields": {"by": "ag-…", "op": "kill", "outcome": "ok"}}], "more": false}`, oldest first. `more` says older ones were left out.
 
+### ConversationComputer
+
+How much a chat's agent may do with [the apps on this computer](computer-trust.md), and which it is using now, for the chat's header.
+
+**Request**: `{"type": "conversation_computer", "agent_id": "ag-1", "after": "…"}`
+
+**Response**: `{"type": "conversation_computer", "revision": "…", "level": {"trust": "ask", "computer": "full", "role": "app-release"}, "using": [{"app": "Safari", "machine": "studio"}]}`
+
+- `level.trust` is what comes out, and `computer` what this computer allows. `role` is the one that allows less, if one does. Without `level`, none can be promised: there is no tool that uses the apps, or [one can't be held to a level](computer-trust.md#2-which-tools-it-is-about), or the agent isn't running.
+- `using` has the apps of the calls that run now, the newest first, as the agent named them. `machine` is another one of the mesh whose app it is.
+- With `after`, the `revision` of an earlier answer, it answers once that has changed, or after 20 seconds.
+
+Who may read it is the same as for `computer_trust`: this computer, and a phone or tablet that may answer questions in every project, on a connection of its own.
+
 ### RoleList, RoleApprove, RoleTrustSet
 
 The [roles](../guide/roles.md) an agent can be started in.
@@ -209,7 +223,7 @@ How a daemon sends another machine a request of an agent with a role, one that n
 Two more say what only that daemon can know, and are left out when false:
 
 - `"person": true`: the person there sends this themselves. It comes with an answer to a question that only they can answer (`conversation_respond` with a `request_id` that begins with `person:`), which is refused without it (`PERSON_ONLY`).
-- `"asks": true`: with every `own_tool_call` of an agent. When the tool asks what only the person can answer, the answer to the call streams `{"type": "own_tool_asks", "question": {"id": "pq-…", "entry": "…", "says": "…", "app": "…", "for_job": true}}`. The daemon there asks its person and sends one line back on the same channel: `{"person_question": "pq-…", "answer": "once"}`, or `job`, `no`, `timeout`, `withdrawn` or `nobody`. It passes on nothing that the agent sends after its call.
+- `"asks": true`: with every `own_tool_call` of an agent. When the tool asks what only the person can answer, the answer to the call streams `{"type": "own_tool_asks", "question": {"id": "pq-…", "entry": "…", "says": "…", "app": "…", "for_job": true}}`. The daemon there asks its person and sends one line back on the same channel: `{"person_question": "pq-…", "answer": "once"}`, or `job`, `no`, `timeout`, `withdrawn` or `nobody`. It passes on nothing that the agent sends after its call. The answer to a call that names an app also streams `{"type": "own_tool_uses", "app": "Safari"}`, for the chat's header there; the agent doesn't see that line.
 
 ### MachineStats / SubscribeMachineStats
 

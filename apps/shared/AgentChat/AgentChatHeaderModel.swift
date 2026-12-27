@@ -861,7 +861,7 @@ nonisolated struct AgentChatContextLine: Equatable, Sendable {
 
 /// What the ⋯ menu adds at the tight width, for the items the row no longer has room for.
 nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
-    nonisolated enum Kind: String, Equatable, Sendable { case usage, triggers, plan, shells }
+    nonisolated enum Kind: String, Equatable, Sendable { case computer, usage, triggers, plan, shells }
 
     nonisolated struct Item: Equatable, Sendable, Identifiable {
         let kind: Kind
@@ -876,13 +876,16 @@ nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
 
     init(
         tier: AgentChatHeaderTier, context: AgentChatContextUsage?, cost: String?, plan: AgentChatPlanProgress?,
-        shells: AgentChatShells?, triggers: TriggersChip? = nil
+        shells: AgentChatShells?, triggers: TriggersChip? = nil, computer: (name: String, trust: ComputerTrust)? = nil
     ) {
         guard !tier.showsSecondaryChips else {
             items = []
             return
         }
         var items = [Item]()
+        if let computer {
+            items.append(Item(kind: .computer, title: "Apps on \(computer.name)", detail: computer.trust.title))
+        }
         let usage = [context?.percent.map { "\($0)%" }, cost].compactMap { $0 }.joined(separator: " · ")
         items.append(Item(kind: .usage, title: "Usage…", detail: usage.isEmpty ? nil : usage))
         if let triggers { items.append(Item(kind: .triggers, title: "Triggers", detail: triggers.detail)) }

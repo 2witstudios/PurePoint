@@ -580,6 +580,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct AgentChatComputerKey: EnvironmentKey {
+    static let defaultValue: AgentChatComputer? = nil
+}
+
+extension EnvironmentValues {
+    /// What the chat's agent may do with the apps on its computer; nil where nothing tells it.
+    var agentChatComputer: AgentChatComputer? {
+        get { self[AgentChatComputerKey.self] }
+        set { self[AgentChatComputerKey.self] = newValue }
+    }
+}
+
 private struct AgentChatIsCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }

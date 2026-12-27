@@ -357,8 +357,9 @@ struct Questions<'a> {
 
 impl Questions<'_> {
     /// Pass on every line of `from` but the app that the call uses, which is
-    /// for the chat here, and the questions, whose answers go to `answers`. One that is open when `from` ends is withdrawn, and so is
-    /// one that another follows.
+    /// for the chat here, and the questions, whose answers go to `answers`.
+    /// One that is open when `from` ends is withdrawn, and so is one that
+    /// another follows.
     async fn pass(
         &self,
         from: impl tokio::io::AsyncRead + Unpin,
