@@ -29,7 +29,11 @@ pub fn run() {
 #[cfg(unix)]
 pub fn run() {
     unsafe {
-        if libc::signal(libc::SIGALRM, deadline_exit as libc::sighandler_t) == libc::SIG_ERR {
+        if libc::signal(
+            libc::SIGALRM,
+            deadline_exit as *const () as libc::sighandler_t,
+        ) == libc::SIG_ERR
+        {
             return;
         }
         let timer = libc::itimerval {

@@ -360,9 +360,7 @@ pub(crate) async fn settle(
     if !there && kept.approved(project_root, &role).await?.as_ref() != Some(&role.content) {
         return Err(Response::error(
             ROLE_NOT_APPROVED,
-            format!(
-                "the person has not approved the role `{name}` as its file is now. They can with `pu role approve {name}`"
-            ),
+            format!("the person has not approved the role `{name}` as its file is now"),
         ));
     }
     let parsed = Role::parse(&role.content)
@@ -630,8 +628,8 @@ async fn find(project_root: &str, name: &str) -> Result<Found, Response> {
     match found.await {
         Ok(Ok(Some(found))) => Ok(found),
         Ok(Ok(None)) => Err(Response::error(
-            "NOT_FOUND",
-            format!("there is no role `{name}`: `pu role list` shows them"),
+            "ROLE_NOT_FOUND",
+            format!("there is no role `{name}`"),
         )),
         Ok(Err(error)) => Err(Response::error(ROLE_INVALID, error)),
         Err(error) => Err(Response::error("INTERNAL_ERROR", error.to_string())),

@@ -85,9 +85,14 @@ actor MeshMachineConnection {
     /// Reports the machine's state and says how long until the next look; nil waits for a change.
     private func check(generation: Int) async -> TimeInterval? {
         let state = sessions.state
-        if case .none = state {} else if !NetworkPathStatus.shared.isSatisfied {
-            report(.waitingForNetwork)
-            return 1
+        switch state {
+        // The demo needs no network.
+        case .none, .demo: break
+        case .connecting, .open, .failed:
+            if !NetworkPathStatus.shared.isSatisfied {
+                report(.waitingForNetwork)
+                return 1
+            }
         }
         switch state {
         case .none, .connecting:
@@ -98,11 +103,11 @@ actor MeshMachineConnection {
             track = MeshProbe.Track()
             report(.offline(reason, title: Self.noSession))
             return nil
-        case .open:
+        case .open, .demo:
             let outcome = await probe()
             guard isCurrent(generation) else { return nil }
             // A session that ended under the probe says nothing about the machine.
-            guard case .open = sessions.state else { return 0 }
+            guard sessions.state.isOpen else { return 0 }
             return record(outcome)
         }
     }

@@ -261,7 +261,10 @@ async fn given_a_machine_the_project_is_not_on_should_say_so() {
 async fn given_a_busy_daemon_should_start_when_repeated() {
     let full = Arc::new(Mutex::new(true));
     let still = full.clone();
-    let (_dir, tools) = daemon(move |_| {
+    let (_dir, tools) = daemon(move |request| {
+        if request["type"] == "spawn" {
+            assert_eq!(request["plan_mode"], true, "{request:#}");
+        }
         Some(if *still.lock().unwrap() {
             refusal("BUSY")
         } else {
@@ -269,7 +272,8 @@ async fn given_a_busy_daemon_should_start_when_repeated() {
                    "status": "running"})
         })
     });
-    let mut start = json!({"name": "one", "prompt": "go", "worktree": "main_checkout"});
+    let mut start = json!({"name": "one", "prompt": "go", "worktree": "main_checkout",
+        "plan_first": true});
     let error = call(&tools, "agent_spawn", start.clone()).await["error"].clone();
     assert_eq!(error["code"], "BUSY", "{error:#}");
     *full.lock().unwrap() = false;
@@ -444,6 +448,11 @@ fn given_codex_should_ask_the_person_before_what_deletes_types_or_goes_online() 
             "agent_keys",
             "agent_rewind",
             "worktree_remove",
+            "definition_change",
+            "checks_change",
+            "project_change",
+            "mesh_change",
+            "machine_change",
             "trigger_change",
             "browser_open",
             "browser_act",

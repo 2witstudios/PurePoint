@@ -567,7 +567,7 @@ async fn grant_v017_view(admin: &MeshComputer) {
         .engine
         .handle_request(Request::MeshGrant {
             grant: pu_core::mesh::policy::Grant {
-                from: "d-phone".into(),
+                from: "*devices".into(),
                 to: admin.member_id.clone(),
                 ops: v017_view(),
                 projects: None,
@@ -601,7 +601,10 @@ async fn two_admins_with_a_v017_grant() -> (MeshComputer, MeshComputer, MeshComp
 /// today's (`Some(true)`).
 fn upgraded(computer: &MeshComputer) -> Option<bool> {
     let policy = computer.engine.mesh_policy().unwrap();
-    let grant = policy.grants.iter().find(|grant| grant.from == "d-phone")?;
+    let grant = policy
+        .grants
+        .iter()
+        .find(|grant| grant.from == "*devices")?;
     if grant.ops == v017_view() {
         return Some(false);
     }
