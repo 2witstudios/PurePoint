@@ -228,7 +228,7 @@ async fn given_a_server_to_sign_in_to_should_open_it_for_the_person_and_go_on() 
     let project = Project::new().await;
     let base = project.socket.parent().unwrap();
     let port = base.join("port");
-    let _server =
+    let mut server =
         tokio::process::Command::from(pu_engine::test_isolation::program("python3", base))
             .args([FAKE_SERVER, "--auth", "--http"])
             .arg(&port)
@@ -248,12 +248,18 @@ async fn given_a_server_to_sign_in_to_should_open_it_for_the_person_and_go_on() 
     let mcp = Mcp::open(command, NEWEST).await;
 
     let wait = std::time::Duration::from_millis(50);
-    let port = loop {
-        match std::fs::read_to_string(&port) {
-            Ok(port) => break port,
-            Err(_) => tokio::time::sleep(wait).await,
+    let ready = async {
+        loop {
+            if let Ok(port) = std::fs::read_to_string(&port) {
+                break port;
+            }
+            let ended = server.try_wait().unwrap();
+            assert!(ended.is_none(), "the server ended: {ended:?}");
+            tokio::time::sleep(wait).await;
         }
     };
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(30), ready);
+    let port = ready.await.expect("the server starts");
     let new = json!({"action": "add", "name": "web", "is": "web",
         "url": format!("http://127.0.0.1:{port}/mcp")});
     let added = mcp.call("tool_change", new).await;

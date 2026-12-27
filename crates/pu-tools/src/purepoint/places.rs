@@ -193,9 +193,21 @@ async fn one(place: &Place, kind: Kind, name: &str) -> Outcome {
                 )
             });
         }
-        Kind::Templates => Request::GetTemplate { project_root, name },
-        Kind::Agents => Request::GetAgentDef { project_root, name },
-        Kind::Swarms => Request::GetSwarmDef { project_root, name },
+        Kind::Templates => Request::GetTemplate {
+            project_root,
+            name,
+            scope: None,
+        },
+        Kind::Agents => Request::GetAgentDef {
+            project_root,
+            name,
+            scope: None,
+        },
+        Kind::Swarms => Request::GetSwarmDef {
+            project_root,
+            name,
+            scope: None,
+        },
         Kind::Skills => Request::SkillRead {
             name,
             project_root: Some(project_root),

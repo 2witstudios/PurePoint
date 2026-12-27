@@ -72,6 +72,74 @@ async fn given_a_definition_should_save_change_and_delete_it() {
     }
 }
 
+/// A project's own hides the person's of that name, which is still changed from
+/// what it was and deleted on its own.
+#[tokio::test]
+async fn given_one_of_the_projects_and_one_of_the_persons_should_keep_them_apart() {
+    let project = Project::new().await;
+    let mcp = project.mcp(NEWEST).await;
+    let kinds = [
+        (
+            "template",
+            json!({"prompt": "Hi", "about": "theirs", "agent": "codex"}),
+            json!({"prompt": "Hello"}),
+        ),
+        (
+            "agent",
+            json!({"agent": "codex", "prompt": "Hi", "tags": ["theirs"]}),
+            json!({"prompt": "Hello"}),
+        ),
+        (
+            "swarm",
+            json!({"agents": [{"agent": "x"}], "worktree_name": "theirs"}),
+            json!({"worktrees": 2}),
+        ),
+        (
+            "trigger_preset",
+            json!({"about": "theirs", "triggers": [{"on": "turn_finished", "send": "Hi"}]}),
+            json!({"triggers": [{"on": "turn_finished", "send": "Hello"}]}),
+        ),
+    ];
+    for (kind, new, part) in kinds {
+        let call = async |action: &str, all: bool, more: &serde_json::Value| {
+            let mut whole = json!({"action": action, "kind": kind, "name": "one",
+                "all_projects": all});
+            let fields = more.as_object().unwrap().clone();
+            whole.as_object_mut().unwrap().extend(fields);
+            mcp.call("definition_change", whole).await["state"].clone()
+        };
+        assert_eq!(call("save", true, &new).await, "added", "{kind}");
+        let mut own = new.clone();
+        let mark = own.as_object_mut().unwrap();
+        for (field, value) in [
+            ("about", json!("own")),
+            ("tags", json!(["own"])),
+            ("worktree_name", json!("own")),
+        ] {
+            if mark.contains_key(field) {
+                mark.insert(field.into(), value);
+            }
+        }
+        assert_eq!(call("save", false, &own).await, "added", "{kind}");
+        assert_eq!(call("save", true, &part).await, "changed", "{kind}");
+        assert_eq!(call("delete", false, &json!({})).await, "deleted", "{kind}");
+
+        // What is left is the person's: what wasn't given stayed.
+        let left = match kind {
+            "trigger_preset" => mcp.call("trigger_list", json!({"presets": true})).await,
+            _ => {
+                mcp.call(
+                    "definition_list",
+                    json!({"kind": format!("{kind}s"), "name": "one"}),
+                )
+                .await
+            }
+        };
+        assert!(left.to_string().contains("theirs"), "{kind}: {left:#}");
+        assert_eq!(call("delete", true, &json!({})).await, "deleted", "{kind}");
+    }
+}
+
 #[tokio::test]
 async fn given_a_project_should_add_it_list_it_and_take_it_off() {
     let project = Project::new().await;

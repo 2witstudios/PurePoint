@@ -151,23 +151,20 @@ pub async fn change(session: Session, args: Change) -> Outcome {
         Action::Delete => {
             let kind = args.kind.ok_or_else(|| missing("kind"))?;
             let scope = scope(args.all_projects);
-            let before = saved(&place, kind, &name).await?;
-            // The daemon says Ok to deleting one that isn't there. The person's
-            // may be behind one of this project's.
-            let there = scope_of(before.as_ref()) == Some(scope);
-            if !there && (before.is_none() || !args.all_projects) {
-                return Err(not_there(&name, before.is_some()));
+            // The daemon says Ok to deleting one that isn't there.
+            if saved(&place, kind, &name, scope).await?.is_none() {
+                let for_all =
+                    !args.all_projects && saved(&place, kind, &name, "global").await?.is_some();
+                return Err(not_there(&name, for_all));
             }
             (delete(kind, &place, &name, scope), "deleted")
         }
         Action::Save => {
             let kind = args.kind.ok_or_else(|| missing("kind"))?;
-            let before = saved(&place, kind, &name).await?;
-            let same = scope_of(before.as_ref()) == Some(scope(args.all_projects));
-            if args.all_projects && before.is_some() && !same {
+            if args.all_projects && saved(&place, kind, &name, "local").await?.is_some() {
                 session.note("this project has one of its own with that name, which is used here instead of the person's");
             }
-            let before = before.filter(|_| same);
+            let before = saved(&place, kind, &name, scope(args.all_projects)).await?;
             let state = if before.is_some() { "changed" } else { "added" };
             (save(kind, &place, args, before)?, state)
         }
@@ -192,25 +189,57 @@ fn not_there(name: &str, for_all: bool) -> Failure {
     }
 }
 
-/// The one called `name` that agents get here.
-async fn saved(place: &Place, kind: Kind, name: &str) -> Result<Option<Response>, Failure> {
+/// The one called `name` in `scope`, also when the project hides the person's
+/// behind one of its own.
+async fn saved(
+    place: &Place,
+    kind: Kind,
+    name: &str,
+    scope: &str,
+) -> Result<Option<Response>, Failure> {
     let project_root = place.project.clone();
     let name = name.to_owned();
+    let from = Some(scope.to_owned());
     let request = match kind {
-        Kind::Template => Request::GetTemplate { project_root, name },
-        Kind::Agent => Request::GetAgentDef { project_root, name },
-        Kind::Swarm => Request::GetSwarmDef { project_root, name },
-        Kind::TriggerPreset => Request::GetTriggerPreset { project_root, name },
+        Kind::Template => Request::GetTemplate {
+            project_root,
+            name,
+            scope: from,
+        },
+        Kind::Agent => Request::GetAgentDef {
+            project_root,
+            name,
+            scope: from,
+        },
+        Kind::Swarm => Request::GetSwarmDef {
+            project_root,
+            name,
+            scope: from,
+        },
+        Kind::TriggerPreset => Request::GetTriggerPreset {
+            project_root,
+            name,
+            scope: from,
+        },
     };
     match place.daemon().ask(&request).await {
-        Ok(answer) => Ok(Some(answer)),
+        Ok(answer) if scope_of(&answer) == Some(scope) => Ok(Some(answer)),
+        // A daemon from before `scope` gives the one the project uses. The
+        // person's means the project has none; the project's hides whether
+        // the person has one.
+        Ok(_) if scope == "local" => Ok(None),
+        Ok(_) => Err(Failure::new(
+            "NOT_SUPPORTED",
+            "that machine's PurePoint is too old to change one for every project that this project has one of its own of",
+            "Tell the person to update PurePoint there.",
+        )),
         Err(Error::DaemonError { code, .. }) if code.ends_with("NOT_FOUND") => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
 
-fn scope_of(saved: Option<&Response>) -> Option<&str> {
-    match saved? {
+fn scope_of(saved: &Response) -> Option<&str> {
+    match saved {
         Response::TemplateDetail { source, .. } => Some(source),
         Response::AgentDefDetail { scope, .. } | Response::SwarmDefDetail { scope, .. } => {
             Some(scope)
@@ -278,7 +307,8 @@ fn save(
                 name,
                 scope,
                 description: args.about.or(description).unwrap_or_default(),
-                agent: or(args.agent, agent).unwrap_or_else(|| "claude".into()),
+                // A saved one may name none: the project's agent runs it.
+                agent: args.agent.or(agent).unwrap_or_else(|| "claude".into()),
                 body: match command {
                     Some(_) => body.unwrap_or_default(),
                     None => body.ok_or_else(|| missing("prompt"))?,

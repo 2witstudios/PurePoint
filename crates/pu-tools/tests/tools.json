@@ -113,6 +113,11 @@
           "description": "ID of the worktree to put the new one under.",
           "type": "string"
         },
+        "plan_first": {
+          "default": false,
+          "description": "Start it in plan mode: it changes nothing until its plan is approved.",
+          "type": "boolean"
+        },
         "project": {
           "description": "Full path of another project. With `machine`, its path there.",
           "type": "string"

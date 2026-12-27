@@ -776,6 +776,11 @@ pub enum Request {
     GetTemplate {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveTemplate {
         project_root: String,
@@ -799,6 +804,11 @@ pub enum Request {
     GetAgentDef {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveAgentDef {
         project_root: String,
@@ -916,6 +926,11 @@ pub enum Request {
     GetSwarmDef {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveSwarmDef {
         project_root: String,
@@ -1065,6 +1080,11 @@ pub enum Request {
     GetTriggerPreset {
         project_root: String,
         name: String,
+        /// `local` or `global` for only the one kept there. Default: the one
+        /// the project uses.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        scope: Option<String>,
     },
     SaveTriggerPreset {
         project_root: String,

@@ -59,7 +59,15 @@ settings = {'model': 'fixture/chat', 'update': 'disable', 'share': 'disabled', '
 env = {'HOME': str(home), 'XDG_STATE_HOME': str(state), 'XDG_CONFIG_HOME': str(config), 'XDG_DATA_HOME': str(data), 'XDG_CACHE_HOME': str(root / 'cache'), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'TERM': 'xterm-256color', 'SHELL': '/bin/sh', 'LANG': 'en_US.UTF-8', 'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1', 'OPENCODE_CONFIG_CONTENT': json.dumps(settings)}
 env['OPENCODE_PASSWORD'] = uuid.uuid4().hex
 native = subprocess.Popen([args.opencode, 'serve', '--stdio', '--port', '0'], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-url = json.loads(native.stdout.readline())['url']
+# One that never says where it is ends here, and so does the read.
+overdue = threading.Timer(30, native.kill)
+overdue.start()
+ready = native.stdout.readline()
+overdue.cancel()
+if not ready.endswith(b'\n'):
+    native.kill()
+    raise SystemExit('opencode serve did not become ready')
+url = json.loads(ready)['url']
 sid = 'ses_probe_' + uuid.uuid4().hex
 launch = [args.opencode, '--server', url, '--session', sid]
 (a, b) = pty.openpty()

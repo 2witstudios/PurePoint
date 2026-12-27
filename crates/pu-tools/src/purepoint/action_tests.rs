@@ -1338,6 +1338,10 @@ async fn given_two_skills_with_one_name_should_show_both_and_keep_the_chosen_one
 #[tokio::test]
 async fn given_a_definition_of_the_persons_should_leave_it_unless_it_is_meant() {
     let fake = fake(|request| match request {
+        Request::GetTemplate {
+            scope: Some(scope), ..
+        } if scope == "local" => Some(json!({"type": "error", "code": "NOT_FOUND",
+            "message": "no"})),
         Request::GetTemplate { name, .. } => Some(json!({"type": "template_detail",
             "name": name, "description": "", "agent": "pi", "body": "Hi", "source": "global",
             "variables": []})),
@@ -1370,6 +1374,42 @@ async fn given_a_definition_of_the_persons_should_leave_it_unless_it_is_meant() 
     assert_eq!(
         changed.collect::<Vec<_>>(),
         ["delete global", "save global Hi pi"]
+    );
+}
+
+#[tokio::test]
+async fn given_a_project_with_one_of_its_own_should_change_the_persons_from_what_it_was() {
+    // Neither names an agent, which stays so.
+    let fake = fake(|request| match request {
+        Request::GetTemplate { name, scope, .. } => {
+            let scope = scope.as_deref().unwrap_or("local");
+            Some(
+                json!({"type": "template_detail", "name": name, "description": scope,
+                "agent": "", "body": "Hi", "source": scope, "variables": []}),
+            )
+        }
+        Request::SaveTemplate { .. } => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    let save = json!({"action": "save", "kind": "template", "name": "hi", "prompt": "Hello",
+        "all_projects": true});
+    let done = fake.call("definition_change", save).await;
+    assert_eq!(done["state"], "changed", "{done:#}");
+    assert!(done.to_string().contains("one of its own"), "{done:#}");
+    let asked = fake.asked();
+    let Some(Request::SaveTemplate {
+        scope,
+        description,
+        agent,
+        body,
+        ..
+    }) = asked.last()
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        [scope, description, agent, body],
+        ["global", "global", "", "Hello"]
     );
 }
 

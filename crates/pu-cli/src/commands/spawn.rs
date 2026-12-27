@@ -205,6 +205,7 @@ async fn fetch_template(
         &Request::GetTemplate {
             project_root: project_root.to_string(),
             name: name.to_string(),
+            scope: None,
         },
     )
     .await?;

@@ -471,7 +471,16 @@ export type Request =
       agreed?: AgreedLoss | null;
     }
   | { type: 'list_templates'; project_root: string }
-  | { type: 'get_template'; project_root: string; name: string }
+  | {
+      type: 'get_template';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_template';
       project_root: string;
@@ -484,7 +493,16 @@ export type Request =
     }
   | { type: 'delete_template'; project_root: string; name: string; scope: string }
   | { type: 'list_agent_defs'; project_root: string }
-  | { type: 'get_agent_def'; project_root: string; name: string }
+  | {
+      type: 'get_agent_def';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_agent_def';
       project_root: string;
@@ -519,7 +537,16 @@ export type Request =
   | { type: 'own_tool_call'; call: OwnToolCall }
   | { type: 'delete_agent_def'; project_root: string; name: string; scope: string }
   | { type: 'list_swarm_defs'; project_root: string }
-  | { type: 'get_swarm_def'; project_root: string; name: string }
+  | {
+      type: 'get_swarm_def';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_swarm_def';
       project_root: string;
@@ -597,7 +624,16 @@ export type Request =
       remove?: boolean;
     }
   | { type: 'list_trigger_presets'; project_root: string }
-  | { type: 'get_trigger_preset'; project_root: string; name: string }
+  | {
+      type: 'get_trigger_preset';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_trigger_preset';
       project_root: string;

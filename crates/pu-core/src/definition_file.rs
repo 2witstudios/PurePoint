@@ -79,6 +79,22 @@ pub(crate) fn find<T: DefinitionFile>(dir: &Path, name: &str, scope: &str) -> Op
     lookup(dir, name, scope).map(|(_, item)| item)
 }
 
+/// The item of this name that a project uses: its own, else the person's for
+/// every project. With a `scope` only the one kept there.
+pub(crate) fn find_in<T: DefinitionFile>(
+    local: &Path,
+    global: Option<&Path>,
+    name: &str,
+    scope: Option<&str>,
+) -> Option<T> {
+    let wanted = |this: &str| scope.is_none_or(|scope| scope == this);
+    let own = wanted("local").then(|| find(local, name, "local"));
+    own.flatten().or_else(|| {
+        let global = global.filter(|_| wanted("global"))?;
+        find(global, name, "global")
+    })
+}
+
 /// Write the item called `name` to the file that holds it, or to a new one. A
 /// file that holds another item is left alone.
 pub(crate) fn save<T: DefinitionFile>(dir: &Path, name: &str, content: &str) -> io::Result<()> {

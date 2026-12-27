@@ -121,7 +121,12 @@ pub async fn change(session: Session, args: Change) -> Outcome {
         Action::Remove => {
             let project_root = args.project.ok_or_else(|| missing("project"))?;
             let own = session.agent().is_some() && !route.is_remote();
-            if own && session.project().await.is_ok_and(|own| own == project_root) {
+            if own
+                && session
+                    .project()
+                    .await
+                    .is_ok_and(|own| pu_core::canon::same_path(own, &project_root))
+            {
                 return Err(Failure::new(
                     "INVALID_ARGUMENT",
                     "you work in that project yourself",

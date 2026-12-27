@@ -18,7 +18,7 @@ Every task spawned through PurePoint is expected to be completed fully. This is 
 - **NEVER** let agents simplify scope, produce partial work, or suggest "follow-up tasks."
 - If an agent's context window is filling up, that's a signal to decompose — spawn a NEW agent for the next phase, not to abandon the current one.
 - Frame prompts with the full picture: what we're building, why, how this task fits.
-- Use plan mode (a `mode` of `agent_configure`, or `pu spawn --plan-mode`) for complex tasks so agents research before acting.
+- Use plan mode (`plan_first` of `agent_spawn`, or `pu spawn --plan-mode`) for complex tasks so agents research before acting.
 - Think in terms of the complete deliverable, not individual agent lifetimes.
 
 ## Writing Effective Agent Prompts

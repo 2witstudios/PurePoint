@@ -1504,6 +1504,7 @@ fn given_get_template_request_should_round_trip() {
     let req = Request::GetTemplate {
         project_root: "/test".into(),
         name: "review".into(),
+        scope: Some("global".into()),
     };
 
     // when
@@ -1512,7 +1513,12 @@ fn given_get_template_request_should_round_trip() {
 
     // then
     match parsed {
-        Request::GetTemplate { project_root, name } => {
+        Request::GetTemplate {
+            project_root,
+            name,
+            scope,
+        } => {
+            assert_eq!(scope.as_deref(), Some("global"));
             assert_eq!(project_root, "/test");
             assert_eq!(name, "review");
         }

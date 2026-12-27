@@ -173,12 +173,16 @@ fn names() -> impl Iterator<Item = String> {
 }
 
 /// A name that none of `settings` mentions. They may have comments, so they
-/// are not parsed.
+/// are not parsed. `more` is plain JSON, and is read as its names are meant,
+/// whatever they are escaped as.
 fn free_name(settings: &[PathBuf], more: Option<&str>) -> String {
     let texts: Vec<String> = settings
         .iter()
         .filter_map(|file| std::fs::read_to_string(file).ok())
-        .chain(more.map(str::to_owned))
+        .chain(more.map(|text| {
+            let parsed = serde_json::from_str::<Value>(text);
+            parsed.map_or_else(|_| text.to_owned(), |value| value.to_string())
+        }))
         .collect();
     names()
         .find(|name| {
@@ -416,6 +420,13 @@ impl AgentTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_name_written_with_escapes_should_still_count_as_taken() {
+        let theirs = r#"{"mcp": {"servers": {"\u0070urepoint": {}}}}"#;
+        assert_eq!(free_name(&[], Some(theirs)), "purepoint-2");
+        assert_eq!(free_name(&[], Some("{}")), "purepoint");
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,
