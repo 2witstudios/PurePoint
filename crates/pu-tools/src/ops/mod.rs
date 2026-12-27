@@ -7,6 +7,7 @@ pub mod list;
 pub mod mesh;
 pub mod own;
 pub mod project;
+pub mod role;
 pub mod send;
 pub mod spawn;
 pub mod wait;

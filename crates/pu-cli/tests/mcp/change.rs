@@ -247,10 +247,54 @@ async fn given_a_mesh_should_show_it_and_change_it() {
         .refused("mesh_change", json!({"action": "invite"}))
         .await;
     assert_eq!(error["code"], "MESH", "{error:#}");
-    let nobody = json!({"action": "refuse", "member": "m-nobody"});
-    let error = mcp.refused("mesh_change", nobody).await;
-    assert_eq!(error["code"], "MESH", "{error:#}");
+    for action in ["refuse", "approve"] {
+        let nobody = json!({"action": action, "member": "m-nobody"});
+        let error = mcp.refused("mesh_change", nobody).await;
+        assert_eq!(error["code"], "MESH", "{error:#}");
+    }
+    // It is one already, which isn't an error.
+    let admin = change(json!({"action": "add_admin", "member": "studio"})).await;
+    assert_eq!(admin["member"]["name"], "studio", "{admin:#}");
+    assert_eq!(admin["member"]["admin"], true, "{admin:#}");
 
     change(json!({"action": "leave", "forget_key": true})).await;
     assert_eq!(show().await["mesh"], json!(null));
+}
+
+/// The person's own harness here, which nothing of PurePoint started.
+#[tokio::test]
+async fn given_a_role_should_approve_the_file_that_was_shown_and_no_other() {
+    let project = Project::new().await;
+    let roles = project.root.join(".pu/roles");
+    std::fs::create_dir_all(&roles).unwrap();
+    let write = |permissions: &str| {
+        let file = format!("description: Fixes\npermissions: [{permissions}]\n");
+        std::fs::write(roles.join("fixer.yaml"), file).unwrap();
+    };
+    write("read");
+    let mcp = project.mcp(NEWEST).await;
+    let approve = async |confirm: Option<&serde_json::Value>| {
+        let mut arguments = json!({"role": "fixer"});
+        if let Some(confirm) = confirm {
+            arguments["confirm"] = confirm.clone();
+        }
+        mcp.call("role_approve", arguments).await
+    };
+    let first = approve(None).await;
+    assert_eq!(first["state"], "not_approved_yet", "{first:#}");
+    assert!(first["file"].as_str().unwrap().contains("[read]"));
+
+    write("read, start");
+    let changed = approve(Some(&first["confirm"])).await;
+    assert_eq!(changed["state"], "changed_since", "{changed:#}");
+    let done = approve(Some(&changed["confirm"])).await;
+    assert_eq!(done, json!({"role": "fixer", "state": "approved"}));
+
+    write("read");
+    let again = approve(None).await;
+    assert_eq!(
+        again["changed_since_approved"],
+        json!(["- permissions: [read, start]", "+ permissions: [read]"]),
+        "{again:#}"
+    );
 }

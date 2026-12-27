@@ -1520,6 +1520,236 @@ async fn given_a_change_to_the_mesh_should_ask_for_exactly_that() {
     assert_eq!(code, "RECOVERY_KEY_NEEDED");
 }
 
+/// A mesh of here, whose agent let `phone` in and made `box` an admin.
+fn a_mesh_with_guests() -> Value {
+    let mut status = mesh(&json!({"type": "mesh_status"}), &["here"]).unwrap();
+    let members = status["policy"]["members"].as_array_mut().unwrap();
+    for (id, kind, name, admin) in [
+        ("d-phone", "device", "phone", false),
+        ("m-abcdefgh", "computer", "box", true),
+    ] {
+        let mut row = members[0].clone();
+        row["id"] = json!(id);
+        row["kind"] = json!(kind);
+        row["name"] = json!(name);
+        row["admin"] = json!(admin);
+        members.push(row);
+    }
+    status["let_in"] = json!([
+        {"member": "d-phone", "how": "member", "agent": "ag-me", "agent_name": "Build", "at": 60},
+        {"member": "m-abcdefgh", "how": "admin", "agent": "ag-me", "at": 60}]);
+    status
+}
+
+#[tokio::test]
+async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
+    let fake = fake(|request| match request {
+        Request::MeshStatus => Some(a_mesh_with_guests()),
+        Request::MeshPeers => Some(json!({"type": "mesh_peers_result", "peers": []})),
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": [
+            {"member_id": "d-phone", "kind": "device", "fingerprint": "d-ph",
+             "name": "phone", "at": 0, "expires_at": 60, "via": "m-here"},
+            {"member_id": "m-abcdefgh", "kind": "computer", "fingerprint": "m-abcdef",
+             "name": "box", "at": 0, "expires_at": 60, "via": "m-here"}]})),
+        Request::PushDevices => Some(json!({"type": "push_devices", "devices": []})),
+        Request::MeshJoin { .. } => Some(json!({"type": "mesh_join_result", "joining": {
+            "member_id": "m-here", "fingerprint": "m-heregh", "via": "studio",
+            "state": "waiting", "expires_at": 60}})),
+        Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
+            let envelope = json!({"format": 1, "alg": "", "policy": {}, "signer": "m-here",
+                "sig": "", "admins": {"set": {}, "sig": ""}});
+            let mut answer = json!({"type": "mesh_policy_result", "envelope": envelope,
+                "version": 2});
+            if matches!(request, Request::MeshApprove { admin: true, .. }) {
+                answer["admin_error"] = json!({"code": "OP_CONFLICT", "message": "try again"});
+            }
+            Some(answer)
+        }
+        _ => None,
+    });
+    let change = async |arguments| fake.call("mesh_change", arguments).await;
+
+    let joining = change(json!({"action": "join", "code": "PU-CODE"})).await;
+    assert_eq!(joining["code"], "m-heregh", "{joining:#}");
+    assert_eq!(joining["state"], "waiting_for_an_admin", "{joining:#}");
+
+    // By the code it shows. The answer has the name and which agent it was.
+    let phone = json!({"action": "approve", "member": "d-ph", "level": "view", "to": "here"});
+    let phone = change(phone).await;
+    let member = &phone["member"];
+    assert_eq!(
+        [&member["name"], &member["is"]],
+        ["phone", "device"],
+        "{phone:#}"
+    );
+    let by = json!({"name": "Build", "id": "ag-me", "at": "1970-01-01T00:01:00Z"});
+    assert_eq!(member["let_in_by_agent"], by, "{phone:#}");
+
+    // It is in, even though the second step didn't work.
+    let machine = json!({"action": "approve", "member": "m-abcdef", "admin": true});
+    let machine = change(machine).await;
+    assert_eq!(machine["state"], "done", "{machine:#}");
+    let problem = machine["problem"].as_str().unwrap();
+    assert!(problem.contains("try again"), "{machine:#}");
+
+    let add = json!({"action": "add_admin", "member": "box", "anyway": true});
+    let admin = change(add).await;
+    assert_eq!(admin["member"]["admin"], true, "{admin:#}");
+    assert_eq!(admin["member"]["made_admin_by_agent"]["name"], "ag-me");
+
+    let asked = fake.asked();
+    let approved: Vec<_> = (asked.iter())
+        .filter_map(|one| match one {
+            Request::MeshApprove {
+                member,
+                preset,
+                to,
+                admin,
+                ..
+            } => Some((&**member, preset.as_deref(), to.as_deref(), *admin)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        approved,
+        [
+            ("d-phone", Some("view"), Some("here"), false),
+            ("m-abcdefgh", None, None, true)
+        ]
+    );
+    let adds = |one: &Request| matches!(one, Request::MeshAddAdmin { member, anyway: true } if member == "box");
+    assert!(asked.iter().any(adds), "{asked:?}");
+
+    let mesh = fake.call("mesh_show", json!({})).await;
+    assert_eq!(mesh["members"][1]["let_in_by_agent"], by, "{mesh:#}");
+
+    for unclear in [
+        json!({"action": "join"}),
+        json!({"action": "approve"}),
+        json!({"action": "approve", "member": "d-ph", "level": "view", "operations": ["status"]}),
+        json!({"action": "approve", "member": "d-ph", "projects": ["/work"]}),
+        json!({"action": "refuse", "member": "d-ph", "admin": true}),
+    ] {
+        let code = fake.refused("mesh_change", unclear).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+    assert!(!fake.asked().iter().any(|one| matches!(
+        one,
+        Request::MeshApprove { .. } | Request::MeshRefuse { .. } | Request::MeshJoin { .. }
+    )));
+}
+
+/// It hears what the person can do, so that it doesn't try again.
+#[tokio::test]
+async fn given_a_person_who_wants_to_be_asked_should_leave_it_to_them() {
+    let fake = fake(|request| match request {
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": []})),
+        Request::MeshJoin { .. } | Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
+            no("PERSON_ONLY")
+        }
+        Request::RoleList { .. } => Some(json!({"type": "role_list", "roles": [
+            {"name": "fixer", "place": "project", "approved": false, "digest": "d1",
+             "content": "permissions: [read]"}]})),
+        Request::RoleApprove { .. } => no("ROLE_REFUSED"),
+        _ => None,
+    });
+    for (tool, arguments) in [
+        ("mesh_change", json!({"action": "join", "code": "PU-CODE"})),
+        (
+            "mesh_change",
+            json!({"action": "approve", "member": "d-ph"}),
+        ),
+        (
+            "mesh_change",
+            json!({"action": "add_admin", "member": "box"}),
+        ),
+        ("role_approve", json!({"role": "fixer", "confirm": "d1"})),
+    ] {
+        let answer = fake.call(tool, arguments).await;
+        let next = answer["error"]["next"].as_str().unwrap();
+        assert!(next.contains("tell the person"), "{answer:#}");
+        assert!(next.contains("in PurePoint"), "{answer:#}");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("it said"), "{answer:#}");
+    }
+}
+
+#[tokio::test]
+async fn given_a_role_should_show_what_it_allows_before_it_approves_that() {
+    let approved = Arc::new(Mutex::new(None::<String>));
+    let keep = approved.clone();
+    let fake = fake(move |request| match request {
+        Request::RoleList { .. } => {
+            let done = lock(&keep).is_some();
+            let mut role = json!({"name": "fixer", "place": "project", "approved": done,
+                "digest": "d2", "content": "permissions: [read, start]\ndescription: a\u{202e}b"});
+            match done {
+                true => {
+                    role["approved_by"] = json!({"agent": "ag-me", "agent_name": "Build",
+                        "at": 60, "raised_from": "ask"});
+                }
+                false => {
+                    role["approved_before"] = json!("permissions: [read]\ndescription: a\u{202e}b")
+                }
+            }
+            let broken = json!({"name": "broken", "place": "project", "approved": false,
+                "digest": "d3", "content": "x", "problem": "it has no permissions"});
+            Some(json!({"type": "role_list", "roles": [role, broken]}))
+        }
+        Request::RoleApprove { name, digest, .. } => {
+            assert_eq!((&**name, &**digest), ("fixer", "d2"));
+            *lock(&keep) = Some(name.clone());
+            Some(json!({"type": "ok"}))
+        }
+        _ => None,
+    });
+    let approve = async |arguments| fake.call("role_approve", arguments).await;
+
+    for (confirm, state) in [
+        (json!(null), "not_approved_yet"),
+        (json!("d1"), "changed_since"),
+    ] {
+        let mut arguments = json!({"role": "fixer"});
+        if !confirm.is_null() {
+            arguments["confirm"] = confirm;
+        }
+        let first = approve(arguments).await;
+        assert_eq!(first["state"], state, "{first:#}");
+        assert_eq!(
+            first["changed_since_approved"],
+            json!(["- permissions: [read]", "+ permissions: [read, start]"])
+        );
+        // Nothing in it is hidden from who approves it.
+        let file = first["file"].as_str().unwrap();
+        assert!(file.contains("a\\u{202e}b"), "{file}");
+        assert!(lock(&approved).is_none());
+    }
+
+    let done = approve(json!({"role": "fixer", "confirm": "d2"})).await;
+    assert_eq!(done["state"], "approved", "{done:#}");
+    assert_eq!(done["approved_by_agent"]["name"], "Build", "{done:#}");
+    assert_eq!(done["computer_level_the_person_had_set"], "ask");
+    let listed = json!({"kind": "roles", "name": "fixer"});
+    let listed = fake.call("definition_list", listed).await;
+    assert_eq!(listed["approved_by_agent"]["id"], "ag-me", "{listed:#}");
+
+    // Again changes nothing.
+    fake.asked();
+    let again = approve(json!({"role": "fixer"})).await;
+    assert_eq!(again["state"], "approved", "{again:#}");
+    let approves = |one: &Request| matches!(one, Request::RoleApprove { .. });
+    assert!(!fake.asked().iter().any(approves));
+
+    let broken = fake
+        .refused("role_approve", json!({"role": "broken"}))
+        .await;
+    assert_eq!(broken, "ROLE_INVALID");
+    let missing = fake
+        .refused("role_approve", json!({"role": "nobody"}))
+        .await;
+    assert_eq!(missing, "ROLE_NOT_FOUND");
+}
+
 #[tokio::test]
 async fn given_a_machine_a_phone_or_a_check_should_ask_for_what_it_needs() {
     let fake = fake(|request| match request {

@@ -17,6 +17,7 @@ mod place;
 mod places;
 mod project;
 mod read;
+mod role;
 mod send;
 mod sim;
 mod spawn;
@@ -57,6 +58,8 @@ const READ_SIZE: usize = 20 * 1024;
 
 /// What the daemon says when a role keeps something from its agent.
 const ROLE_REFUSED: &str = "ROLE_REFUSED";
+/// What an agent hears that asks for what only the person may.
+const PERSON_ONLY: &str = "PERSON_ONLY";
 
 /// Makes sure this machine's daemon is running.
 pub type StartDaemon = Arc<dyn Fn() -> Answer<'static, Result<(), Error>> + Send + Sync>;
@@ -150,6 +153,7 @@ impl Source for PurePoint {
                 "worktree_remove" => session.run(call.arguments, worktree::remove).await,
                 "definition_list" => session.run(call.arguments, places::definitions).await,
                 "definition_change" => session.run(call.arguments, define::change).await,
+                "role_approve" => session.run(call.arguments, role::approve).await,
                 "checks_list" => session.run(call.arguments, places::checks).await,
                 "checks_change" => session.run(call.arguments, places::change_check).await,
                 "project_list" => session.run(call.arguments, places::projects).await,
@@ -352,6 +356,13 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "Save, change or delete a prompt template, an agent, a swarm or a trigger preset, for later use here or by the person. Do it when the person wants that. trigger_list shows the presets, definition_list the rest.",
             acts().destructive(true).idempotent(true),
         ),
+        tool::<role::Approve>(
+            Permission::Admin,
+            "role_approve",
+            "Approve a role",
+            "Let agents start in a role as its file is now. Refused to you unless the person chose never to be asked. The first call only shows the file and returns `confirm` for the second.",
+            acts().idempotent(true),
+        ),
         tool::<places::Checks>(
             Permission::Read,
             "checks_list",
@@ -405,7 +416,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Admin,
             "mesh_change",
             "Change the mesh",
-            "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
+            "Change which machines and phones belong together and what they may do. Do it when the person wants that. `join`, `approve` and `add_admin` are refused to you unless they chose never to be asked.",
             acts().destructive(true),
         ),
         tool::<mesh::Machine>(
@@ -782,14 +793,14 @@ fn next(code: &str) -> &'static str {
         ROLE_REFUSED => {
             "Your role keeps you from this, and no other way round it is meant to work. Ask the agent or person who gave you the task to do it."
         }
-        "PERSON_ONLY" | "APP_ONLY" => {
+        PERSON_ONLY | "APP_ONLY" => {
             "Leave it to the person: they see it in PurePoint. Don't look for another way."
         }
         "COMPUTER_OFF" => {
             "Only the person can switch it on. Say what you would have done, and don't look for another way."
         }
         "ROLE_NOT_APPROVED" => {
-            "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
+            "Ask the person to approve it, and tell them its name. If they chose never to be asked, role_approve does it. Until then leave out `role`, or use a built-in one."
         }
         "RECOVERY_KEY_NEEDED" => {
             "Only the person has the recovery key, which has no place in a chat. Ask them to do this themselves, with `pu mesh revoke` in a terminal."
@@ -894,6 +905,12 @@ fn next(code: &str) -> &'static str {
 }
 
 type Outcome = Result<Value, Failure>;
+
+/// A time in Unix seconds, as every tool writes one.
+fn iso(at: i64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(at, 0)?;
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
 
 /// One call: who makes it, and what it was told along the way.
 #[derive(Clone)]

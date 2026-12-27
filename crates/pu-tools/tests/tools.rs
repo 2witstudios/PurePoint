@@ -13,7 +13,7 @@ use pu_tools::tools::{Caller, Tool};
 
 /// Every chat pays for the list in every turn, except where the agent keeps
 /// tools behind a search, as Claude does. It is about 12,000 tokens.
-const MOST_BYTES: usize = 52 * 1024;
+const MOST_BYTES: usize = 53 * 1024;
 
 async fn tools() -> Vec<Tool> {
     let here = Here {

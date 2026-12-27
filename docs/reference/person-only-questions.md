@@ -167,7 +167,7 @@ Turning it on also answers a marked question that is open. Any other that is ope
 
 ### What an agent may do then
 
-While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). It has to have no role, and neither may any agent above it. An agent on another machine can't, nor can anything typed into a PurePoint terminal.
+While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). The tools for it are `mesh_change` and `role_approve`. It has to have no role, and neither may any agent above it. An agent on another machine can't, nor can anything typed into a PurePoint terminal.
 
 These stay with the person, always:
 
