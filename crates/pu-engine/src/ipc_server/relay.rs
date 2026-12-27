@@ -102,7 +102,7 @@ pub(super) async fn relay(
     }
     // Whatever socket it came by.
     if let Some(agent) = caller.agent()
-        && let Err(refusal) = crate::roles::check(agent, request)
+        && let Err(refusal) = crate::roles::check(agent, request, false)
     {
         return write_response(writer, &refusal).await.is_ok();
     }
@@ -497,7 +497,7 @@ impl<'a> Overheard<'a> {
                 continue;
             };
             let checked = match agent.agent() {
-                Some(agent) if held => crate::roles::check(agent, &request),
+                Some(agent) if held => crate::roles::check(agent, &request, false),
                 _ => Ok(()),
             };
             if checked.is_ok() {

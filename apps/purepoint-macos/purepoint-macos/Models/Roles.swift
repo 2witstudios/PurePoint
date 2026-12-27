@@ -377,13 +377,15 @@ nonisolated enum NeverAsk {
     static let title = "Never ask me"
     /// Beside the level, in a chat's header.
     static let chip = "Never asks"
-    static let means = "Agents send, pay, publish and submit without asking you."
+    static let means = "Agents send, pay, publish and submit without asking you. "
+        + "They also let in machines, phones and admins, and approve roles."
     static let confirm = "Never Ask Me"
 
     /// `computer`: "this Mac", or a machine's name.
     static func details(on computer: String) -> String {
         "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
-            + "Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
+            + "What agents let in stays when you turn this off: Settings › Machines & devices there shows it. "
+            + "An agent with a role lets nobody in. Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
     }
 }
 

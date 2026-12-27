@@ -46,6 +46,7 @@ struct MachineDetail: View {
                 actions.disabled(page.working)
                 MachineMenu { menu }.disabled(page.working)
             }
+            LetInNotices(member: item.id)
             MachineUpdateCard(item: item, canUpdate: allowed.contains(.update), update: confirmUpdate)
             MachineConnectionCard(item: item, mayUpdate: mayUpdate)
             SettingsCard(title: "What this machine can do") {
@@ -254,6 +255,7 @@ struct ThisMachineDetail: View {
                         .accessibilityIdentifier("machines-rename-this")
                 }
             }
+            LetInNotices(member: item.id)
             ForEach(roster.unboundSocketWarnings, id: \.self) { SettingsNotice(title: $0, tone: .warn) }
             reachableCard
             meshCard
@@ -395,6 +397,18 @@ private struct RoleRow: View {
     }
 }
 
+/// That an agent of this Mac let `member` in, while nobody was asked (HAND-5.12).
+private struct LetInNotices: View {
+    let member: String
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        ForEach(appState.meshRoster.letInByAgents(member), id: \.self) {
+            SettingsNotice(title: MachinesPage.Words.letInBadge, text: $0, tone: .warn)
+        }
+    }
+}
+
 // MARK: - Phones and tablets
 
 /// A phone or tablet: what it may do, on which machines, as an admin chooses it.
@@ -427,6 +441,7 @@ struct DeviceDetail: View {
                     .disabled(page.working)
                 }
             }
+            LetInNotices(member: item.id)
             SettingsCard(title: MachinesPage.Words.deviceAccessTitle) {
                 if isAdmin {
                     Button("Customize…") { page.sheet = .customize(item) }

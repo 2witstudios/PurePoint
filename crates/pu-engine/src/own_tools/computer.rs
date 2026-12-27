@@ -349,7 +349,7 @@ impl OwnTools {
     }
 
     /// Whether the person said yes to whatever is asked here.
-    pub(super) fn never_asks(&self) -> bool {
+    pub(crate) fn never_asks(&self) -> bool {
         // What can't be read allows nothing.
         self.store(|store| store.computer().never_ask)
             .unwrap_or(false)

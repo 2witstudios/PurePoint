@@ -32,6 +32,7 @@ import type { FoundTool } from './FoundTool';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
+import type { LetIn } from './LetIn';
 import type { MachineStats } from './MachineStats';
 import type { MeshAdmin } from './MeshAdmin';
 import type { MeshAdminError } from './MeshAdminError';
@@ -737,6 +738,11 @@ export type Response =
        * A24).
        */
       admins?: Array<MeshAdmin>;
+      /**
+       * Who is in by an agent of this computer, for a person who chose
+       * never to be asked (`MeshStatus` only, HAND-5.12).
+       */
+      let_in?: Array<LetIn>;
     }
   | { type: 'mesh_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_pending_result'; pending: Array<PendingMember> }

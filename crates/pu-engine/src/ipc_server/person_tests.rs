@@ -868,6 +868,7 @@ async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
         json!({"type": "mesh_approve", "member": "d-abc123"}),
         json!({"type": "mesh_add_admin", "member": "m-abc123"}),
         json!({"type": "mesh_recover", "recovery_key": "x"}),
+        json!({"type": "mesh_revoke", "member": "m-abc123", "recovery_key": "x"}),
     ] {
         let ask: Request = serde_json::from_value(lets_in.clone()).unwrap();
         assert_eq!(code(&agent.ask(&ask).await), PERSON_ONLY, "{lets_in}");

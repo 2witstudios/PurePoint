@@ -2053,6 +2053,31 @@ pub struct PendingMember {
     pub needs_update: Option<bool>,
 }
 
+/// That an agent let a member into the mesh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LetIn {
+    pub member: String,
+    pub how: LetInAs,
+    pub agent: String,
+    /// What it was called then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_name: Option<String>,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LetInAs {
+    Member,
+    Admin,
+    /// This computer, which joined a mesh.
+    Here,
+}
+
 /// Where this machine's own join stands (V8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -2861,6 +2886,11 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
+        /// Who is in by an agent of this computer, for a person who chose
+        /// never to be asked (`MeshStatus` only, HAND-5.12).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        let_in: Vec<LetIn>,
     },
     /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
     /// compact JSON.

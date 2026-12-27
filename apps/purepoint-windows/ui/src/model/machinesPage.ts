@@ -5,7 +5,13 @@
 
 import type { Grant, Request } from '../protocol';
 import type { MeshComputerRow } from './meshDeviceCatalog.ts';
-import { meshAgo, meshRowProblem, meshRowState, skipReasonWords } from './meshDeviceText.ts';
+import {
+  meshAgo,
+  meshDay,
+  meshRowProblem,
+  meshRowState,
+  skipReasonWords,
+} from './meshDeviceText.ts';
 import {
   MESH_PRESETS,
   type MeshPolicyGrant,
@@ -16,6 +22,7 @@ import {
   meshMemberGrants,
   sameOps,
 } from './meshGrants.ts';
+import type { MeshRoster } from './meshMachines.ts';
 
 // MARK: - Machines
 
@@ -370,6 +377,15 @@ export const PAGE_WORDS = {
   roleFounding: 'Admin, can only be removed with the recovery key',
   roleNone: 'Not an admin',
   adminBadge: 'Admin',
+  letInBadge: 'By an agent',
+  letInAgent: 'The agent “<name>”',
+  letInSomeAgent: 'An agent',
+  letInMember:
+    "<agent> let <name> in on <time>, while “Never ask me” was on. If you don't want it there, remove it from the mesh.",
+  letInAdmin:
+    "<agent> made <name> an admin on <time>, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh.",
+  letInHere:
+    "<agent> had <here> join this mesh on <time>, while “Never ask me” was on. If you don't want that, leave the mesh.",
   adminListAdded: '<name> (added by <admin>)',
   adminMake: 'Make Admin…',
   adminMakeTitle: 'Make <name> an admin?',
@@ -552,6 +568,31 @@ export const PRESET_HELP: Readonly<Record<MeshPreset, string>> = {
 export function pageWords(text: string, values: Readonly<Record<string, string>> = {}): string {
   const all: Readonly<Record<string, string>> = { this: 'This PC', here: 'this PC', ...values };
   return text.replace(/<(\w+)>/g, (placeholder, key: string) => all[key] ?? placeholder);
+}
+
+/** What an agent did so that `member` is in, a sentence for each. */
+export function letInByAgents(
+  roster: Pick<MeshRoster, 'letIn' | 'members'>,
+  member: string,
+): string[] {
+  const name = roster.members.find(({ id }) => id === member)?.name ?? member;
+  const words = {
+    member: PAGE_WORDS.letInMember,
+    admin: PAGE_WORDS.letInAdmin,
+    here: PAGE_WORDS.letInHere,
+  };
+  return roster.letIn
+    .filter((entry) => entry.member === member)
+    .map(({ how, agent_name: agent, at }) =>
+      pageWords(words[how], {
+        name,
+        time: meshDay(at),
+        agent:
+          agent === undefined
+            ? PAGE_WORDS.letInSomeAgent
+            : pageWords(PAGE_WORDS.letInAgent, { name: agent }),
+      }),
+    );
 }
 
 /** What leaving does here: more when it is the hub, or the only admin; alone, the mesh ends. */

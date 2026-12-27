@@ -38,6 +38,7 @@ import {
   updateNotAllowed,
   machineHelp,
   machineStatus,
+  letInByAgents,
   pageWords,
   policyLine,
   reachableAddresses,
@@ -125,6 +126,17 @@ function MoreMenu({ actions, name }: { actions: readonly DetailAction[]; name: s
       )}
     </div>
   );
+}
+
+/** That an agent of this PC let `member` in, while nobody was asked (HAND-5.12). */
+function LetInNotices({ roster, member }: { roster: MeshRoster; member: string }) {
+  return letInByAgents(roster, member).map((sentence) => (
+    <div key={sentence} className="machines-notice" role="note" data-testid="machines-let-in">
+      <p>
+        <strong>{PAGE_WORDS.letInBadge}.</strong> {sentence}
+      </p>
+    </div>
+  ));
 }
 
 function DetailHeader({
@@ -369,6 +381,7 @@ export function MachineDetail({
         ])}
       />
       <div className="machines-cards">
+        <LetInNotices roster={roster} member={row.id} />
         {update !== null && (
           <div
             className="machines-notice"
@@ -552,6 +565,7 @@ export function DeviceDetail({
         }
       />
       <div className="machines-cards">
+        <LetInNotices roster={roster} member={row.id} />
         <Card
           title={PAGE_WORDS.deviceAccessTitle}
           testId="machines-access"
@@ -696,6 +710,7 @@ export function ThisPcDetail({
         menu={[]}
       />
       <div className="machines-cards">
+        <LetInNotices roster={roster} member={row.id} />
         <Card title="Reachable at" testId="machines-reachable">
           {addresses.length === 0 && (
             <p className="machines-text">

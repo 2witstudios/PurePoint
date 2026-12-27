@@ -88,6 +88,8 @@ struct MachinesListRow: View {
     var tone: MachinesPage.Tone?
     var isYou = false
     var isAdmin = false
+    /// An agent let it in.
+    var byAnAgent = false
     let selected: Bool
     let select: () -> Void
 
@@ -100,6 +102,7 @@ struct MachinesListRow: View {
                     Text(line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if byAnAgent { badge(MachinesPage.Words.letInBadge) }
                 if isAdmin { badge(MachinesPage.Words.adminBadge) }
                 if isYou { badge("You") }
             }

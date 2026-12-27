@@ -150,7 +150,7 @@ The person: in the PurePoint app here, on their phone, or on another of their ma
 
 Each refusal is a line in `pu audit`. `pu approve`, `pu deny` and `pu answer` don't answer these questions for anybody.
 
-Nobody but the person can let a phone or a machine into the mesh either, since a phone answers for them: agents and PurePoint's own terminals get `PERSON_ONLY` for `pu mesh create`, `join`, `approve`, `admin add` and `recover`.
+Nobody but the person can let a phone or a machine into the mesh either, since a phone answers for them: agents and PurePoint's own terminals get `PERSON_ONLY` for `pu mesh create`, `join`, `approve`, `admin add` and `recover`. [Below](#what-an-agent-may-do-then) is the one case where an agent may.
 
 ### A person who doesn't want to be asked
 
@@ -164,6 +164,19 @@ With **Never ask me** on (Settings › Computer use, or their phone), nobody see
 - Each answer is a line in `pu audit` with `op=never_ask`, the question's words and its plan. Past 300 of one agent in a minute, the rest are counted instead.
 
 Turning it on also answers a marked question that is open. Any other that is open already waits in the agent's chat, and stays there for the person. Turning it off counts for every answer that the tool hasn't been sent yet: such a question is then asked after all.
+
+### What an agent may do then
+
+While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). It has to have no role, and neither may any agent above it. An agent on another machine can't, nor can anything typed into a PurePoint terminal.
+
+These stay with the person, always:
+
+- whatever shows or takes the mesh's recovery key: `mesh_create`, `mesh_recover`, and `mesh_revoke` with the key;
+- the limits themselves: the level, taking back a rule, and **Never ask me**.
+
+An approved role can carry a higher `computer:` level than before. The machine's own level and the person's "Never" still hold above it.
+
+What is let in stays after it is turned off. So the daemon writes down who did it before it does it (`let-in.json` in the mesh's folder), and lets nobody in when it can't. `mesh_status` has it as `let_in` on that machine, until the member is out: Settings › Machines & devices and `pu mesh status` show it. Each step is also a line in `pu audit`, with the member's ID or the role's name.
 
 ### Across machines
 

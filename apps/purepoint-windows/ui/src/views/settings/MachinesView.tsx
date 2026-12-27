@@ -838,6 +838,8 @@ export function MachinesView({
     />
   );
 
+  const isLetIn = (id: string) => roster.letIn.some(({ member }) => member === id);
+
   return (
     <div className="settings-section" data-testid="settings-machines">
       <div className="settings-header">
@@ -880,6 +882,7 @@ export function MachinesView({
                 line={roster.hub?.isHub === true ? 'This PC · hub' : 'This PC'}
                 you
                 admin={thisPc.admin}
+                byAnAgent={isLetIn(thisPc.id)}
                 selected={device === undefined && machine === undefined}
                 onSelect={select}
               />
@@ -893,6 +896,7 @@ export function MachinesView({
                 name={row.name}
                 line={machineLine(row, isDisconnected(row), nowSeconds)}
                 admin={row.admin}
+                byAnAgent={isLetIn(row.id)}
                 selected={row === machine}
                 onSelect={select}
               />
@@ -907,6 +911,7 @@ export function MachinesView({
                 tone={isActive(row) ? 'ok' : 'off'}
                 name={row.name}
                 line={deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row))}
+                byAnAgent={isLetIn(row.id)}
                 selected={row === device}
                 onSelect={select}
               />
@@ -991,6 +996,7 @@ function ListRow({
   line,
   you = false,
   admin = false,
+  byAnAgent = false,
   selected,
   onSelect,
 }: {
@@ -1001,6 +1007,8 @@ function ListRow({
   line: string;
   you?: boolean;
   admin?: boolean;
+  /** An agent let it in. */
+  byAnAgent?: boolean;
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -1022,6 +1030,7 @@ function ListRow({
         <span className="machines-row-name">{name}</span>
         <small>{line}</small>
       </span>
+      {byAnAgent && <span className="machines-you">{PAGE_WORDS.letInBadge}</span>}
       {admin && <span className="machines-you">{PAGE_WORDS.adminBadge}</span>}
       {you && <span className="machines-you">You</span>}
     </button>

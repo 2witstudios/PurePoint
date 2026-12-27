@@ -31,7 +31,7 @@ fn request(value: serde_json::Value) -> Request {
 
 /// What `access` is told of `value`, or nothing when it may.
 fn told(access: &Arc<Access>, value: serde_json::Value) -> Option<String> {
-    let refused = check(&agent(access), &request(value)).err()?;
+    let refused = check(&agent(access), &request(value), false).err()?;
     match *refused {
         Response::Error { code, message, .. } => {
             assert_eq!(code, ROLE_REFUSED);

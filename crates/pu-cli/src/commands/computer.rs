@@ -156,7 +156,7 @@ pub fn print(response: &Response) {
     println!("{trust}: {means}.\nA role can say less (`computer:`), never more.");
     if *never_ask {
         println!(
-            "\nNever ask me is on: agents send, pay, publish and submit without asking you, with every tool. Where that or a rule says “ask”, the answer is yes. What is “never” stays so, and `pu audit` has the questions.\n`pu computer never-ask off` has them ask you again."
+            "\nNever ask me is on: agents send, pay, publish and submit without asking you, with every tool. They also let in machines, phones and admins, and approve roles; `pu mesh status` shows whom they let in, and that stays when you turn this off. Where that or a rule says “ask”, the answer is yes. What is “never” stays so, and `pu audit` has the questions.\n`pu computer never-ask off` has them ask you again."
         );
     }
     if *trust != Trust::Off {

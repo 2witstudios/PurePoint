@@ -476,7 +476,11 @@ pub(crate) fn named(request: &Request) -> Option<String> {
         | Request::OwnToolTry { name }
         | Request::OwnToolSignIn { name, .. }
         | Request::OwnToolSignedIn { name, .. }
-        | Request::OwnToolSignOut { name } => Some(name.as_str()),
+        | Request::OwnToolSignOut { name }
+        | Request::RoleApprove { name, .. } => Some(name.as_str()),
+        Request::MeshApprove { member, .. }
+        | Request::MeshAddAdmin { member, .. }
+        | Request::MeshRevoke { member, .. } => Some(member.as_str()),
         _ => None,
     };
     name.map(str::to_owned)

@@ -42,6 +42,15 @@ nonisolated enum MachinesPage {
         static let roleFounding = "Admin, can only be removed with the recovery key"
         static let roleNone = "Not an admin"
         static let adminBadge = "Admin"
+        static let letInBadge = "By an agent"
+        static let letInAgent = "The agent “<name>”"
+        static let letInSomeAgent = "An agent"
+        static let letInMember =
+            "<agent> let <name> in on <time>, while “Never ask me” was on. If you don't want it there, remove it from the mesh."
+        static let letInAdmin =
+            "<agent> made <name> an admin on <time>, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh."
+        static let letInHere =
+            "<agent> had <here> join this mesh on <time>, while “Never ask me” was on. If you don't want that, leave the mesh."
         static let adminListAdded = "<name> (added by <admin>)"
         static let adminMake = "Make Admin…"
         static let adminMakeTitle = "Make <name> an admin?"

@@ -1731,7 +1731,7 @@ impl Engine {
     ) -> Result<(), Refusal> {
         let Principal::Peer(peer) = principal else {
             if let Principal::Agent(agent) = principal {
-                crate::roles::check(agent, request)?;
+                crate::roles::check(agent, request, self.own_tools().never_asks())?;
             }
             let none = pu_core::mesh::policy::ProjectScope::None;
             return principal
@@ -2130,6 +2130,7 @@ impl Engine {
                     joining: None,
                     policy_conflict: None,
                     admins: None,
+                    let_in: Vec::new(),
                 }
             }
             Request::MeshStatus => {
@@ -2140,9 +2141,14 @@ impl Engine {
                     })
                     .map_err(mesh_error)?;
                 let policy = store.policy().map_err(mesh_error)?;
+                let let_in = match &mesh {
+                    Some(mesh) => self.whom_agents_let_in(policy.as_ref(), &mesh.member_id),
+                    None => Vec::new(),
+                };
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
+                    let_in,
                     admins: policy.as_ref().map(pu_core::mesh::store::MeshAdmin::all),
                     policy: policy.map(Box::new),
                     sessions: Some(self.mesh_session_list()),
@@ -2223,6 +2229,7 @@ impl Engine {
                     joining: None,
                     policy_conflict: None,
                     admins: None,
+                    let_in: Vec::new(),
                 }
             }
             Request::MeshRename { member, name } => {
@@ -2343,6 +2350,7 @@ impl Engine {
                     joining: None,
                     policy_conflict: None,
                     admins: None,
+                    let_in: Vec::new(),
                 }
             }
             // The CLI reads the mesh store only through these, so it never

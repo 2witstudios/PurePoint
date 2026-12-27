@@ -4,7 +4,7 @@ import { act } from '@testing-library/react';
 import { vi } from 'vitest';
 import type { MeshStreamMessage } from '../model/meshDeviceCatalog.ts';
 import type { MeshPolicyGrant } from '../model/meshGrants.ts';
-import type { MeshAdmin, Response } from '../protocol';
+import type { LetIn, MeshAdmin, Response } from '../protocol';
 import { type MeshAdminRequest, type MeshBackend, MeshFollower } from '../services/meshStream.ts';
 import type { SubscriptionStateEvent } from '../services/subscriptions.ts';
 
@@ -70,6 +70,8 @@ export interface RosterOptions {
   readonly addedBy?: string;
   /** What the daemon says of the policy; without it, whether anyone here was added. */
   readonly addedAdmins?: boolean;
+  /** Whom agents here let in. */
+  readonly letIn?: LetIn[];
   /** Whether this PC can approve joins. */
   readonly rootKey?: boolean;
 }
@@ -89,6 +91,7 @@ export function rosterReply({
   admins = [],
   addedBy,
   addedAdmins = addedBy !== undefined || admins.some(({ added_by }) => added_by !== undefined),
+  letIn = [],
   rootKey = admin,
 }: RosterOptions = {}): Response {
   return {
@@ -105,6 +108,7 @@ export function rosterReply({
       root_key: rootKey,
       added_admins: addedAdmins,
     },
+    let_in: letIn,
     admins: [
       ...(admin
         ? [

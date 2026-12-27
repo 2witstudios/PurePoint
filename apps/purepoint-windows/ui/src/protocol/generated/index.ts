@@ -115,6 +115,8 @@ export type * from './KeptComputerRule';
 export type * from './KillTarget';
 export type * from './LaunchArgs';
 export type * from './LaunchedBy';
+export type * from './LetIn';
+export type * from './LetInAs';
 export type * from './Limited';
 export type * from './LocationOption';
 export type * from './MachineStats';

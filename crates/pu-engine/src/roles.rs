@@ -418,9 +418,15 @@ impl Engine {
         name: &str,
         seen: &str,
     ) -> Response {
-        if !principal.is_the_person() {
-            return not_the_person();
-        }
+        let by = match principal {
+            Principal::Agent(agent)
+                if self.own_tools().never_asks() && stands_in(&agent.access) =>
+            {
+                &*agent.agent_id
+            }
+            principal if principal.is_the_person() => "the person",
+            _ => return not_the_person(),
+        };
         let role = match find(project_root, name).await {
             Ok(role) => role,
             Err(error) => return error,
@@ -436,7 +442,7 @@ impl Engine {
         }
         match self.roles().approve(project_root, &role).await {
             Ok(()) => {
-                tracing::info!(%name, digest = %seen, place = ?role.place, "the person approved a role");
+                tracing::info!(%by, %name, digest = %seen, place = ?role.place, "a role was approved");
                 Response::Ok
             }
             Err(error) => error,
@@ -583,10 +589,17 @@ pub(crate) fn refuse(access: &Access, needs: Permission) -> Response {
 }
 
 /// Whether `agent` may ask for `request` at all, by what the request itself
-/// says. What depends on whom it is about is up to its handler.
-pub(crate) fn check(agent: &AgentCaller, request: &Request) -> Result<(), Refusal> {
+/// says. What depends on whom it is about is up to its handler. `never_asks`:
+/// the person here chose never to be asked, and it is asked here.
+pub(crate) fn check(
+    agent: &AgentCaller,
+    request: &Request,
+    never_asks: bool,
+) -> Result<(), Refusal> {
     let access = &agent.access;
-    if let Some(refusal) = only_the_person(request) {
+    if let Some(refusal) = only_the_person(request)
+        && !(never_asks && is_let_do(request) && stands_in(access))
+    {
         return Err(Box::new(refusal));
     }
     if let Some(needs) = operations::operation(request).needs {
@@ -638,6 +651,27 @@ fn answers_for_the_person(request: &Request) -> bool {
     )
 }
 
+/// Whether an agent may do it for a person who chose never to be asked
+/// (HAND-5.12). Not among it is what the choice itself is about: the level,
+/// the rules and that choice. Nor is what shows or takes the recovery key.
+fn is_let_do(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::RoleApprove { .. }
+            | Request::MeshJoin { .. }
+            | Request::MeshApprove { .. }
+            | Request::MeshAddAdmin { .. }
+    )
+}
+
+/// Whether an agent with `access` does it in the place of the person here:
+/// neither it nor one above it has a role, and nobody on another machine is
+/// behind it.
+fn stands_in(access: &Access) -> bool {
+    let here = |link: &pu_core::roles::Link| link.who == pu_core::roles::Who::NoRole;
+    access.is_full() && access.chain.iter().all(here)
+}
+
 /// Why nobody but the person can ask for `request`, if that is so.
 pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     if answers_for_the_person(request) {
@@ -651,12 +685,17 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
         | Request::ComputerRuleAdd { .. }
         | Request::ComputerRuleRemove { .. } => Some(not_the_persons_choice()),
         // A phone answers for the person, and a machine says that they
-        // asked. Whoever makes a mesh is handed its recovery key.
+        // asked.
+        Request::MeshJoin { .. } | Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
+            Some(not_theirs_to_let_in())
+        }
+        // Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }
-        | Request::MeshJoin { .. }
-        | Request::MeshApprove { .. }
-        | Request::MeshAddAdmin { .. }
-        | Request::MeshRecover { .. } => Some(not_theirs_to_let_in()),
+        | Request::MeshRecover { .. }
+        | Request::MeshRevoke {
+            recovery_key: Some(_),
+            ..
+        } => Some(not_theirs_to_see()),
         _ => None,
     }
 }
@@ -705,6 +744,15 @@ fn not_theirs_to_let_in() -> Response {
     Response::error(
         PERSON_ONLY,
         "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app, or in a terminal outside PurePoint",
+    )
+}
+
+/// What shows or takes the mesh's recovery key, asked from where an agent
+/// could be asking.
+fn not_theirs_to_see() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "only the person can do this: it shows or takes the mesh's recovery key, which nobody else should see, and in PurePoint's own terminals an agent could read it. They do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint",
     )
 }
 

@@ -399,3 +399,23 @@ async fn given_more_answers_than_a_minute_holds_should_count_the_rest() {
     assert!(left.contains(&"5"), "{left:?}");
     assert_eq!(lines.len(), LINES as usize + 2);
 }
+
+#[test]
+fn given_who_is_let_in_or_which_role_is_approved_should_name_it_but_no_code() {
+    for (request, name) in [
+        (r#"{"type": "mesh_approve", "member": "d-1"}"#, Some("d-1")),
+        (
+            r#"{"type": "mesh_add_admin", "member": "m-1"}"#,
+            Some("m-1"),
+        ),
+        (r#"{"type": "mesh_revoke", "member": "m-1"}"#, Some("m-1")),
+        (
+            r#"{"type": "role_approve", "project_root": "/work", "name": "fixer", "digest": "x"}"#,
+            Some("fixer"),
+        ),
+        (r#"{"type": "mesh_join", "code": "pu-secret"}"#, None),
+    ] {
+        let request: Request = serde_json::from_str(request).unwrap();
+        assert_eq!(named(&request).as_deref(), name, "{request:?}");
+    }
+}

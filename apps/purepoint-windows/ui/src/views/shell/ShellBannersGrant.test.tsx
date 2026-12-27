@@ -38,6 +38,7 @@ function roster(admin: boolean): MeshRoster {
     rivalAdmins: [],
     addedAdmins: false,
     admins: [],
+    letIn: [],
     founding: false,
     rootKey: false,
     grants: [],

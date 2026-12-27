@@ -19,6 +19,7 @@ mod guardian_link;
 mod helpers;
 mod inventory;
 mod launch_runs;
+mod let_in;
 pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
@@ -182,6 +183,8 @@ pub struct Engine {
     /// Set once the app has to prove what only the person may ask.
     #[cfg(any(target_os = "macos", test))]
     app_proofs: std::sync::OnceLock<Arc<crate::app_proof::AppProofs>>,
+    /// Whom agents let into the mesh.
+    let_in_notes: let_in::Notes,
     /// What each agent may do.
     roles: crate::roles::Roles,
     /// Revoked mesh members' principal keys (C20).
@@ -660,6 +663,7 @@ impl Engine {
             agents_audit: Arc::default(),
             #[cfg(any(target_os = "macos", test))]
             app_proofs: std::sync::OnceLock::new(),
+            let_in_notes: Default::default(),
             roles: Default::default(),
             mesh_wake: Default::default(),
             restart: Default::default(),
@@ -1386,10 +1390,12 @@ impl Engine {
                     .await
             }
             Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
-            Request::MeshJoin { code } => self.mesh_join(code).await,
-            request @ (Request::MeshCreate { .. }
-            | Request::MeshStatus
-            | Request::MeshLeave { .. }
+            request @ (Request::MeshJoin { .. }
+            | Request::MeshApprove { .. }
+            | Request::MeshAddAdmin { .. }
+            | Request::MeshCreate { .. }
+            | Request::MeshLeave { .. }) => self.let_in(principal, request).await,
+            request @ (Request::MeshStatus
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
@@ -1412,12 +1418,11 @@ impl Engine {
             | Request::ReportAppUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
-            request @ (Request::MeshAddAdmin { .. }
-            | Request::MeshAdminCheck
-            | Request::MeshRootKeyGet) => self.handle_mesh_role(principal, request).await,
+            request @ (Request::MeshAdminCheck | Request::MeshRootKeyGet) => {
+                self.handle_mesh_role(principal, request).await
+            }
             request @ (Request::MeshInvite { .. }
             | Request::MeshPending
-            | Request::MeshApprove { .. }
             | Request::MeshRefuse { .. }
             | Request::MeshJoinAnnounce { .. }
             | Request::MeshJoinClaim { .. }

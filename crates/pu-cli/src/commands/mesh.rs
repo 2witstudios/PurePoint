@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::Subcommand;
 use pu_core::mesh::policy::Grant;
 use pu_core::mesh::store::MeshSummary;
-use pu_core::protocol::{Request, Response, UpdatePhase, UpdateState};
+use pu_core::protocol::{LetIn, LetInAs, Request, Response, UpdatePhase, UpdateState};
 
 use crate::client;
 use crate::daemon_ctrl;
@@ -515,6 +515,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                     hub,
                     policy_conflict,
                     admins,
+                    let_in,
                     ..
                 } => {
                     print_summary(mesh);
@@ -530,6 +531,9 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                                 member.name,
                                 admin_role(admins.as_deref(), policy, &member.id)
                             );
+                            by_an_agent(let_in, &member.id)
+                                .iter()
+                                .for_each(|line| println!("{line}"));
                         }
                     }
                     match listening.as_deref() {
@@ -1041,6 +1045,24 @@ fn admin_role(
             format!("  admin (added by {name})")
         }
     }
+}
+
+/// What agents did so that `member` is in, for the lines under its own in
+/// `pu mesh status`.
+fn by_an_agent(let_in: &[LetIn], member: &str) -> Vec<String> {
+    let its = let_in.iter().filter(|entry| entry.member == member);
+    its.map(|entry| {
+        let did = match entry.how {
+            LetInAs::Member => "let in",
+            LetInAs::Admin => "made an admin",
+            LetInAs::Here => "joined this mesh",
+        };
+        let agent = entry.agent_name.as_deref().unwrap_or(&entry.agent);
+        // An agent can name itself, so nothing the terminal would obey.
+        let agent = pu_core::mesh::store::printable(agent);
+        format!("    {did} by the agent {agent}, while “Never ask me” was on")
+    })
+    .collect()
 }
 
 fn print_summary(mesh: &MeshSummary) {
@@ -1730,6 +1752,31 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("d-abcdefghijklmnop"), "{line}");
+    }
+
+    #[test]
+    fn given_whom_an_agent_let_in_should_say_it_under_their_line() {
+        use pu_core::protocol::{LetIn, LetInAs};
+        let entry = |how, name: Option<&str>| LetIn {
+            member: "m-b".into(),
+            how,
+            agent: "ag-1".into(),
+            agent_name: name.map(Into::into),
+            at: 0,
+        };
+        let let_in = [
+            entry(LetInAs::Member, Some("Bu\u{1b}[2Jild")),
+            entry(LetInAs::Admin, None),
+        ];
+        let lines = super::by_an_agent(&let_in, "m-b");
+        assert_eq!(
+            lines,
+            [
+                "    let in by the agent Bu[2Jild, while “Never ask me” was on",
+                "    made an admin by the agent ag-1, while “Never ask me” was on"
+            ]
+        );
+        assert!(super::by_an_agent(&let_in, "m-a").is_empty());
     }
 
     /// Plan A28: the status says how each admin became one.

@@ -56,8 +56,12 @@ nonisolated enum MeshDeviceText {
     /// "Valid until Dec 15, 2028", or that it expired.
     static func certificate(_ notAfter: Int64, now: Date = Date()) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(notAfter))
-        let day = date.formatted(.dateTime.year().month(.abbreviated).day())
-        return date < now ? "Expired \(day)" : "Valid until \(day)"
+        return date < now ? "Expired \(day(notAfter))" : "Valid until \(day(notAfter))"
+    }
+
+    /// "Dec 15, 2028".
+    static func day(_ unix: Int64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(unix)).formatted(.dateTime.year().month(.abbreviated).day())
     }
 
     /// Seconds since `unix`, in words.

@@ -113,6 +113,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var conflict: PolicyConflict? = nil
     /// The admins in force, in roster order, with everything held beside the policy counted.
     var admins: [MeshAdmin] = []
+    /// Whom agents of this computer let in, while the person chose never to be asked (HAND-5.12).
+    var letIn: [LetIn] = []
     /// The policy names an added admin, or one whose role ended: a machine too old to read that misses
     /// every change. Only the daemon can tell, not the list of admins.
     var addedAdmins = false
@@ -130,6 +132,39 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             case linked
             case memberId = "member_id"
             case isHub = "is_hub"
+        }
+    }
+
+    struct LetIn: Equatable, Sendable, Decodable {
+        enum How: String, Decodable, Sendable {
+            case member, admin
+            /// This computer, which joined the mesh.
+            case here
+        }
+        let member: String
+        let how: How
+        /// What the agent was called then.
+        let agentName: String?
+        let at: Int64
+        private enum CodingKeys: String, CodingKey {
+            case member, how, at
+            case agentName = "agent_name"
+        }
+    }
+
+    /// What an agent did so that `member` is in, a sentence for each.
+    func letInByAgents(_ member: String) -> [String] {
+        typealias Words = MachinesPage.Words
+        return letIn.filter { $0.member == member }.map { entry in
+            let words =
+                switch entry.how {
+                case .member: Words.letInMember
+                case .admin: Words.letInAdmin
+                case .here: Words.letInHere
+                }
+            let agent = entry.agentName.map { Words.text(Words.letInAgent, name: $0) } ?? Words.letInSomeAgent
+            return Words.text(words, name: name(of: member), time: MeshDeviceText.day(entry.at))
+                .replacingOccurrences(of: "<agent>", with: agent)
         }
     }
 
@@ -238,6 +273,7 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             grants: (policy?.grants ?? []).compactMap(\.value),
             deviceAccess: reply.devices?.value, meshName: mesh.name, listening: reply.listening ?? [],
             hub: reply.hub, conflict: reply.policyConflict, admins: admins,
+            letIn: (reply.letIn ?? []).compactMap(\.value),
             addedAdmins: mesh.addedAdmins ?? false, founding: mesh.founding ?? false, rootKey: mesh.rootKey ?? false)
     }
 
@@ -251,10 +287,12 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let hub: Hub?
         let policyConflict: PolicyConflict?
         let admins: [Lossy<MeshAdmin>]?
+        let letIn: [Lossy<LetIn>]?
         private enum CodingKeys: String, CodingKey {
             case type, mesh, policy, devices, listening, hub, admins
             case unboundMachineSockets = "unbound_machine_sockets"
             case policyConflict = "policy_conflict"
+            case letIn = "let_in"
         }
     }
 

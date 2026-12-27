@@ -83,6 +83,31 @@ struct MeshAdminsTests {
         #expect(!(try self.roster(me: "m-den").isAdmin))
     }
 
+    @Test func givenWhomAnAgentLetInShouldSayItOnTheirPageOnly() throws {
+        let at: Int64 = 1_790_000_000
+        let reply = #"""
+            {"type":"mesh_result","mesh":{"member_id":"m-attic","policy_version":3},
+             "policy":{"members":[{"id":"m-attic","kind":"computer","name":"attic","admin":true},
+               {"id":"m-den","kind":"computer","name":"den"},{"id":"d-phone","kind":"device","name":"phone"}]},
+             "let_in":[{"member":"m-den","how":"member","agent":"ag-1","agent_name":"Build","at":\#(at)},
+               {"member":"m-den","how":"admin","agent":"ag-2","at":\#(at)},
+               {"member":"m-attic","how":"here","agent":"ag-1","agent_name":"Build","at":\#(at)},
+               {"member":"d-phone","how":"later","agent":"ag-1","at":\#(at)}]}
+            """#
+        let roster = try #require(MeshRoster.decode(Data(reply.utf8)))
+        let day = MeshDeviceText.day(at)
+        #expect(roster.letInByAgents("m-den") == [
+            "The agent “Build” let den in on \(day), while “Never ask me” was on. If you don't want it there, remove it from the mesh.",
+            "An agent made den an admin on \(day), while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh.",
+        ])
+        #expect(roster.letInByAgents("m-attic") == [
+            "The agent “Build” had this Mac join this mesh on \(day), while “Never ask me” was on. If you don't want that, leave the mesh."
+        ])
+        // What this build can't read is left out alone.
+        #expect(roster.letInByAgents("d-phone").isEmpty)
+        #expect(try self.roster().letIn.isEmpty)
+    }
+
     @Test func givenEachMachineShouldSayItsRoleAndWhoMadeIt() throws {
         let roster = try roster(me: "m-studio")
         #expect(roster.roleLine("m-attic") == Words.roleFounding)

@@ -36,6 +36,7 @@ function roster(thisMember: string, names: Record<string, string>): MeshRoster {
     rivalAdmins: [],
     addedAdmins: false,
     admins: [],
+    letIn: [],
     founding: false,
     rootKey: false,
   };

@@ -107,7 +107,8 @@ struct MachinesView: View {
         ForEach(machines) { item in
             MachinesListRow(
                 name: item.name, line: item.line, symbol: "desktopcomputer", color: appState.machineColor(item.name),
-                tone: item.status.tone, isYou: item.isThis, isAdmin: item.row?.admin == true, selected: item.id == selected
+                tone: item.status.tone, isYou: item.isThis, isAdmin: item.row?.admin == true,
+                byAnAgent: isLetIn(item.id), selected: item.id == selected
             ) { page.select(item.id) }
                 .accessibilityIdentifier("machines-row-\(item.id)")
         }
@@ -121,10 +122,14 @@ struct MachinesView: View {
         ForEach(devices) { item in
             MachinesListRow(
                 name: item.name, line: item.line, symbol: "iphone", color: Color(nsColor: Theme.brandAccent),
-                tone: item.sessions.isEmpty ? nil : .ok, selected: item.id == selected
+                tone: item.sessions.isEmpty ? nil : .ok, byAnAgent: isLetIn(item.id), selected: item.id == selected
             ) { page.select(item.id) }
                 .accessibilityIdentifier("machines-row-\(item.id)")
         }
+    }
+
+    private func isLetIn(_ member: String) -> Bool {
+        appState.meshRoster.letIn.contains { $0.member == member }
     }
 
     /// What is selected, while it is still listed; else this Mac.
