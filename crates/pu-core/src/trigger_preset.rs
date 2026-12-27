@@ -266,9 +266,17 @@ pub fn list(project_root: &Path) -> Vec<TriggerPreset> {
 }
 
 pub fn find(project_root: &Path, name: &str) -> Option<TriggerPreset> {
-    list(project_root)
-        .into_iter()
-        .find(|preset| preset.name == name)
+    find_in(project_root, name, None)
+}
+
+/// As [`find`], or only the one kept in `scope`: `local` or `global`.
+pub fn find_in(project_root: &Path, name: &str, scope: Option<&str>) -> Option<TriggerPreset> {
+    let presets = match scope {
+        Some("global") => scan(&paths::global_triggers_dir().ok()?, "global"),
+        Some(_) => scan(&paths::triggers_dir(project_root), "local"),
+        None => list(project_root),
+    };
+    presets.into_iter().find(|preset| preset.name == name)
 }
 
 /// Save a preset in `dir`, replacing one of the same name.

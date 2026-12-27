@@ -122,19 +122,14 @@ pub fn list_templates(project_root: &Path) -> Vec<Template> {
 
 /// Find a template by name. Checks local first, then global.
 pub fn find_template(project_root: &Path, name: &str) -> Option<Template> {
-    let local_dir = paths::templates_dir(project_root);
-    if local_dir.is_dir()
-        && let Some(tpl) = definition_file::find(&local_dir, name, "local")
-    {
-        return Some(tpl);
-    }
-    if let Ok(global_dir) = paths::global_templates_dir()
-        && global_dir.is_dir()
-        && let Some(tpl) = definition_file::find(&global_dir, name, "global")
-    {
-        return Some(tpl);
-    }
-    None
+    find_template_in(project_root, name, None)
+}
+
+/// As [`find_template`], or only the one kept in `scope`: `local` or `global`.
+pub fn find_template_in(project_root: &Path, name: &str, scope: Option<&str>) -> Option<Template> {
+    let global = paths::global_templates_dir().ok();
+    let local = paths::templates_dir(project_root);
+    definition_file::find_in(&local, global.as_deref(), name, scope)
 }
 
 /// Replace `{{VAR}}` placeholders in `text` using the provided variable map.

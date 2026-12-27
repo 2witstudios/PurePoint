@@ -81,7 +81,7 @@ impl Engine {
                 code: "NO_ANSWER".into(),
                 message: format!(
                     "The PurePoint app did not answer within {}s; the workspace may or may not \
-                     have changed. Run `pu workspace` to see it.",
+                     have changed. Look at it before you try again.",
                     WORKSPACE_ANSWER_TIMEOUT.as_secs()
                 ),
                 detail: None,

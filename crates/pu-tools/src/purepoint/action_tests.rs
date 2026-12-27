@@ -4,7 +4,8 @@
 
 use pu_core::conversation::{ActionResult, Conversation, ConversationAction};
 use pu_core::protocol::{
-    BrowserOp, Request, Response, SimOp, SimTarget, TriggerReport, TriggerSwitch, WorkspaceCommand,
+    BrowserDriver, BrowserOp, Request, Response, SimOp, SimTarget, TriggerReport, TriggerSwitch,
+    WorkspaceCommand,
 };
 use rmcp::model::ContentBlock;
 
@@ -446,7 +447,15 @@ async fn given_a_rewind_should_leave_files_alone_unless_asked() {
 // Worktrees
 
 fn with_worktree(commits_only_here: Arc<Mutex<u32>>, inside: &'static str) -> Fake {
+    // Someone pushes to its branch after the first look at the git host.
+    let looks = std::sync::atomic::AtomicU32::new(0);
     fake(move |request| match request {
+        Request::HostBranch { .. } => {
+            let look = looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let tip = if look == 0 { "tip-1" } else { "tip-2" };
+            Some(json!({"type": "host_branch",
+                "branch": {"tip": tip, "commits_only_there": 3}}))
+        }
         Request::Inventory { .. } => {
             let mut answer = mesh(&json!({"type": "inventory"}), &["here"]).unwrap();
             answer["agents"] = json!([]);
@@ -483,6 +492,18 @@ fn with_worktree(commits_only_here: Arc<Mutex<u32>>, inside: &'static str) -> Fa
             directory_removed: true,
             error: None,
         }),
+        Request::DeleteWorktree { agreed, .. } => {
+            let tip = agreed.as_ref().unwrap().host_branch.as_deref();
+            assert_eq!(tip, Some("tip-2"));
+            json_of(Response::DeleteWorktreeResult {
+                worktree_id: "wt-one".into(),
+                killed_agents: Vec::new(),
+                branch_deleted: true,
+                remote_deleted: true,
+                directory_removed: true,
+                error: None,
+            })
+        }
         _ => None,
     })
 }
@@ -550,6 +571,25 @@ async fn given_a_removal_should_say_first_what_would_be_lost() {
         _ => None,
     });
     assert_eq!(agreed.unwrap().state.as_deref(), Some("s-3"));
+
+    // What was agreed to for this machine isn't agreed to for the git host.
+    let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
+        "confirm": changed["confirm"]});
+    let more = fake.call("worktree_remove", everywhere).await;
+    assert_eq!(more["state"], "changed_since", "{more:#}");
+    let there = &more["would_be_lost"]["branch_on_git_host"];
+    assert_eq!(
+        *there,
+        json!({"at": "tip-1", "commits_on_no_other_branch": 3})
+    );
+    let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
+        "confirm": more["confirm"]});
+    let more = fake.call("worktree_remove", everywhere).await;
+    assert_eq!(more["state"], "changed_since", "{more:#}");
+    let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
+        "confirm": more["confirm"]});
+    let removed = fake.call("worktree_remove", everywhere).await;
+    assert_eq!(removed["branch_on_git_host_deleted"], true, "{removed:#}");
 
     let own = with_worktree(commits, "ag-me");
     let mine = json!({"worktree": "wt-one"});
@@ -1252,4 +1292,323 @@ async fn given_places_should_say_what_there_is_to_work_with() {
     );
     let checks = fake.call("checks_list", json!({})).await;
     assert_eq!(checks["checks"], json!([]), "{checks:#}");
+}
+
+#[tokio::test]
+async fn given_a_page_or_phone_should_hand_it_over_and_take_it_back() {
+    let fake = fake(|request| match request {
+        Request::Browser { op, .. } => match op {
+            BrowserOp::SignIn { done: true, .. } => Some(json!({"type": "ok"})),
+            _ => {
+                let mut tab = json!(a_tab("T1"));
+                tab["driver"] = json!("human");
+                Some(json!({"type": "browser_tab", "tab": tab}))
+            }
+        },
+        _ => None,
+    });
+    let given = json!({"action": "to_person", "tab": "T1"});
+    let given = fake.call("browser_hand_over", given).await;
+    assert_eq!(given["person_driving"], true, "{given:#}");
+    let sign_in = json!({"action": "sign_in", "url": "example.com"});
+    fake.call("browser_hand_over", sign_in).await;
+    fake.call("browser_hand_over", json!({"action": "signed_in"}))
+        .await;
+    let ops = fake.browsed();
+    assert!(
+        matches!(
+            &ops[..],
+            [
+                BrowserOp::Control { driver: BrowserDriver::Human, .. },
+                BrowserOp::SignIn { url: Some(url), done: false, .. },
+                BrowserOp::SignIn { done: true, .. },
+            ] if url == "example.com"
+        ),
+        "{ops:?}"
+    );
+    for unclear in [json!({"action": "take_back"}), json!({"action": "sign_in"})] {
+        let code = fake.refused("browser_hand_over", unclear).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+}
+
+#[tokio::test]
+async fn given_two_skills_with_one_name_should_show_both_and_keep_the_chosen_one() {
+    let copy = |source: &str| {
+        json!({"source": source, "path": format!("/{source}"), "description": "",
+            "modified_ms": 0})
+    };
+    let list = json!({"type": "skill_list", "skills": [], "conflicts": [{
+        "id": "fix", "name": "fix", "current": copy("current"), "parked": [copy("codex")]}]});
+    let fake = fake(move |request| match request {
+        Request::SkillsList { .. } => Some(list.clone()),
+        Request::SkillResolveConflict { .. } => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    let skills = fake
+        .call("definition_list", json!({"kind": "skills"}))
+        .await;
+    assert_eq!(
+        skills["conflicts"][0]["copies"][1]["from"], "codex",
+        "{skills:#}"
+    );
+    let settle = json!({"action": "settle_skill", "name": "fix", "keep": "codex"});
+    let settled = fake.call("definition_change", settle).await;
+    assert_eq!(settled["state"], "settled", "{settled:#}");
+    let asked = fake.asked();
+    assert!(
+        matches!(asked.last(), Some(Request::SkillResolveConflict { id, keep })
+            if id == "fix" && keep == "codex"),
+        "{asked:?}"
+    );
+    // What doesn't belong is refused before anything is changed.
+    for stray in [
+        json!({"action": "delete", "kind": "template", "name": "x", "prompt": "y"}),
+        json!({"action": "save", "kind": "swarm", "name": "x", "prompt": "y"}),
+        json!({"action": "save", "kind": "template", "name": "x", "prompt": "y", "keep": "z"}),
+        json!({"action": "save", "name": "x"}),
+    ] {
+        let code = fake.refused("definition_change", stray).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+    assert!(fake.asked().is_empty());
+}
+
+#[tokio::test]
+async fn given_a_definition_of_the_persons_should_leave_it_unless_it_is_meant() {
+    let fake = fake(|request| match request {
+        Request::GetTemplate {
+            scope: Some(scope), ..
+        } if scope == "local" => Some(json!({"type": "error", "code": "NOT_FOUND",
+            "message": "no"})),
+        Request::GetTemplate { name, .. } => Some(json!({"type": "template_detail",
+            "name": name, "description": "", "agent": "pi", "body": "Hi", "source": "global",
+            "variables": []})),
+        Request::DeleteTemplate { .. } | Request::SaveTemplate { .. } => {
+            Some(json!({"type": "ok"}))
+        }
+        _ => None,
+    });
+    let mut gone = json!({"action": "delete", "kind": "template", "name": "hi"});
+    let code = fake.refused("definition_change", gone.clone()).await;
+    assert_eq!(code, "INVALID_ARGUMENT");
+    gone["all_projects"] = json!(true);
+    fake.call("definition_change", gone).await;
+    // One of the project's own starts from nothing, not from the person's.
+    let mut save = json!({"action": "save", "kind": "template", "name": "hi", "about": "Greet"});
+    assert_eq!(
+        fake.refused("definition_change", save.clone()).await,
+        "INVALID_ARGUMENT"
+    );
+    save["all_projects"] = json!(true);
+    fake.call("definition_change", save).await;
+    let changed: Vec<_> = fake.asked();
+    let changed = changed.iter().filter_map(|one| match one {
+        Request::DeleteTemplate { scope, .. } => Some(format!("delete {scope}")),
+        Request::SaveTemplate {
+            scope, body, agent, ..
+        } => Some(format!("save {scope} {body} {agent}")),
+        _ => None,
+    });
+    assert_eq!(
+        changed.collect::<Vec<_>>(),
+        ["delete global", "save global Hi pi"]
+    );
+}
+
+#[tokio::test]
+async fn given_a_project_with_one_of_its_own_should_change_the_persons_from_what_it_was() {
+    // Neither names an agent, which stays so.
+    let fake = fake(|request| match request {
+        Request::GetTemplate { name, scope, .. } => {
+            let scope = scope.as_deref().unwrap_or("local");
+            Some(
+                json!({"type": "template_detail", "name": name, "description": scope,
+                "agent": "", "body": "Hi", "source": scope, "variables": []}),
+            )
+        }
+        Request::SaveTemplate { .. } => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    let save = json!({"action": "save", "kind": "template", "name": "hi", "prompt": "Hello",
+        "all_projects": true});
+    let done = fake.call("definition_change", save).await;
+    assert_eq!(done["state"], "changed", "{done:#}");
+    assert!(done.to_string().contains("one of its own"), "{done:#}");
+    let asked = fake.asked();
+    let Some(Request::SaveTemplate {
+        scope,
+        description,
+        agent,
+        body,
+        ..
+    }) = asked.last()
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(
+        [scope, description, agent, body],
+        ["global", "global", "", "Hello"]
+    );
+}
+
+#[tokio::test]
+async fn given_a_change_to_the_mesh_should_ask_for_exactly_that() {
+    let fake = fake(|request| match request {
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": [
+            {"member_id": "m-abcdefgh", "kind": "computer", "fingerprint": "m-abcdef",
+             "name": "box", "at": 0, "expires_at": 60, "via": "m-here"}]})),
+        Request::MeshPeers => Some(json!({"type": "mesh_peers_result", "peers": [
+            {"member_id": "m-studio", "addresses": ["10.0.0.2:47950"]}]})),
+        Request::PushDevices => Some(json!({"type": "push_devices", "devices": []})),
+        Request::MeshRevoke { .. } => Some(json!({"type": "error",
+            "code": "RECOVERY_KEY_NEEDED", "message": "it is a founding admin"})),
+        Request::MeshInvite { r#for } => {
+            assert_eq!(*r#for, pu_core::mesh::root::MemberKind::Device);
+            Some(json!({"type": "mesh_invite_result", "payload": "PU-CODE", "expires_at": 60}))
+        }
+        Request::MeshGrant { .. } | Request::MeshRefuse { .. } => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    let mesh = fake.call("mesh_show", json!({})).await;
+    assert_eq!(mesh["members"][0]["this_machine"], true, "{mesh:#}");
+    assert_eq!(mesh["members"][1]["addresses"][0], "10.0.0.2:47950");
+    assert_eq!(
+        mesh["waiting_to_join"][0]["until"], "1970-01-01T00:01:00Z",
+        "{mesh:#}"
+    );
+
+    // By the code it shows, and with a level's operations.
+    let change = async |arguments| fake.call("mesh_change", arguments).await;
+    change(json!({"action": "refuse", "member": "m-abcdef"})).await;
+    change(
+        json!({"action": "grant", "from": "phone", "to": "studio", "level": "manage",
+        "projects": ["/work"]}),
+    )
+    .await;
+    let asked = fake.asked();
+    assert!(
+        (asked.iter()).any(|one| matches!(one, Request::MeshRefuse { member }
+            if member == "m-abcdefgh")),
+        "{asked:?}"
+    );
+    let grants: Vec<_> = (asked.iter())
+        .filter_map(|one| match one {
+            Request::MeshGrant { grant } => Some((grant.projects.is_some(), grant.ops.len())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(grants[..], [(true, many), (false, 3)] if many > 20),
+        "{grants:?}"
+    );
+
+    let invite = change(json!({"action": "invite", "phone": true})).await;
+    assert_eq!(invite["code"], "PU-CODE", "{invite:#}");
+
+    // What is left unsaid could make it wider than was meant.
+    for unclear in [
+        json!({"action": "grant", "from": "phone", "to": "studio"}),
+        json!({"action": "ungrant", "from": "phone", "to": "studio", "level": "view"}),
+        json!({"action": "remove"}),
+    ] {
+        let code = fake.refused("mesh_change", unclear).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+    let remove = json!({"action": "remove", "member": "studio"});
+    let code = fake.refused("mesh_change", remove).await;
+    assert_eq!(code, "RECOVERY_KEY_NEEDED");
+}
+
+#[tokio::test]
+async fn given_a_machine_a_phone_or_a_check_should_ask_for_what_it_needs() {
+    let fake = fake(|request| match request {
+        Request::MeshUpdate { .. } => Some(json!({"type": "update_status", "member": "m-studio",
+            "update": {"id": "up-1", "phase": "downloading", "from_version": "0.20.0",
+                "to_version": null, "message": null, "started_at": 0, "updated_at": 0}})),
+        Request::MeshRestart { .. } => Some(json!({"type": "mesh_admin_result",
+            "op": "daemon_restart", "member": "m-studio"})),
+        Request::PushUnregister { .. } => Some(json!({"type": "push_devices", "devices": []})),
+        Request::PushTest { .. } => Some(json!({"type": "push_test_result", "result": "gone"})),
+        Request::CommitCheckSet { enabled, .. } => {
+            assert!(!enabled);
+            Some(json!({"type": "commit_checks", "hooks": "installed", "checks": []}))
+        }
+        _ => None,
+    });
+    let care = async |arguments| fake.call("machine_change", arguments).await["state"].clone();
+    assert_eq!(
+        care(json!({"action": "update", "machine": "studio"})).await,
+        "downloading"
+    );
+    assert_eq!(
+        care(json!({"action": "restart", "machine": "studio"})).await,
+        "restarting"
+    );
+    assert_eq!(
+        care(json!({"action": "test_phone", "phone": "p-1"})).await,
+        "gone"
+    );
+    let remove = json!({"action": "remove_phone", "phone": "p-1"});
+    assert_eq!(care(remove).await, "done");
+    for stray in [
+        json!({"action": "restart", "phone": "p-1"}),
+        json!({"action": "restart", "machine": "studio", "version": "0.20.0"}),
+    ] {
+        let code = fake.refused("machine_change", stray).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+    let off = json!({"when": "before_push", "command": "cargo test", "on": false});
+    let checks = fake.call("checks_change", off).await;
+    assert_eq!(checks["hooks"], "installed", "{checks:#}");
+}
+
+#[tokio::test]
+async fn given_the_audit_should_say_the_newest_first() {
+    let fake = fake(|request| match request {
+        Request::Audit { about, limit, .. } => {
+            assert_eq!((about.as_deref(), *limit), (Some("ag-1"), 50));
+            Some(json!({"type": "audit", "more": false, "entries": [
+                {"at": 0, "fields": {"by": "ag-1", "op": "kill", "project": "-"}},
+                {"at": 60, "fields": {"by": "ag-1", "op": "spawn", "outcome": "ok"}}]}))
+        }
+        _ => None,
+    });
+    let done = fake.call("audit_read", json!({"about": "ag-1"})).await;
+    let rows = &done["newest_first"];
+    assert_eq!(
+        (&rows[0]["op"], &rows[0]["at"]),
+        (&json!("spawn"), &json!("1970-01-01T00:01:00Z")),
+        "{done:#}"
+    );
+    assert!(rows[1].get("project").is_none());
+}
+
+#[tokio::test]
+async fn given_a_harness_with_servers_should_list_them_and_bring_in_the_one_named() {
+    let fake = fake(|request| match request {
+        Request::OwnToolsFind => Some(json!({"type": "own_tools_found", "found": [
+            {"tool": {"name": "linear", "runs": {"kind": "web", "url": "https://a.com/mcp"}},
+             "from": ["Codex"]}]})),
+        Request::OwnToolsBringIn { names } => {
+            assert_eq!(names, &["linear"]);
+            Some(json!({"type": "own_tools", "revision": "1", "tools": []}))
+        }
+        _ => None,
+    });
+    let found = fake.call("tool_change", json!({"action": "find"})).await;
+    let one = &found["found"][0];
+    assert_eq!(
+        (&one["name"], &one["is"], &one["from"][0]),
+        (&json!("linear"), &json!("web"), &json!("Codex")),
+        "{found:#}"
+    );
+    let import = json!({"action": "import", "name": "linear"});
+    let added = fake.call("tool_change", import).await;
+    assert_eq!(added["state"], "added", "{added:#}");
+    let nameless = json!({"action": "import"});
+    assert_eq!(
+        fake.refused("tool_change", nameless).await,
+        "INVALID_ARGUMENT"
+    );
 }

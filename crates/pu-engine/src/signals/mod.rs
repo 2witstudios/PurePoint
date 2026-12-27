@@ -43,13 +43,11 @@ pub(crate) type CodexKey = (u32, String, Option<PathBuf>);
 /// Read-only samplers live with this Engine, never in a global/service singleton.
 pub(crate) struct NativeSources {
     codex: Arc<batch::Sampler<CodexKey, crate::read_source::CodexCandidate>>,
-    opencode: opencode::Services,
 }
 impl Default for NativeSources {
     fn default() -> Self {
         Self {
             codex: Arc::new(batch::Sampler::new(Duration::from_secs(2))),
-            opencode: opencode::Services::default(),
         }
     }
 }
@@ -368,7 +366,7 @@ pub(crate) fn strip_inherited(env: &mut Vec<(String, String)>) {
 }
 
 /// Add launch-only observation artifacts. Failure never prevents the native launch.
-/// OpenCode observes its existing service without changing launch options.
+/// OpenCode is observed at the server its launch names.
 /// Claude reads its native interactive registry and transcript.
 /// Codex reads the existing PTY protocol and its exact owned rollout.
 /// Gemini/Cursor still require production source connections.
@@ -569,14 +567,9 @@ impl Prepared {
         let project = project.to_string();
         if let Some(observer) = self.observer {
             match observer {
-                NativeObserver::OpenCode(observer) => observer.activate(
-                    weak,
-                    project,
-                    cwd.to_owned(),
-                    exit,
-                    channels,
-                    &sources.opencode,
-                ),
+                NativeObserver::OpenCode(observer) => {
+                    observer.activate(weak, project, cwd.to_owned(), exit, channels)
+                }
                 NativeObserver::Codex(observer) => {
                     if let Some(output) = self.output {
                         observer.activate(

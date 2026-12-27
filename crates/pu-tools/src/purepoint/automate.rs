@@ -6,7 +6,7 @@ use pu_core::protocol::{AgentTriggers, Request, Response, TriggerReport, Trigger
 use pu_core::types::{
     MessageDraft, Trigger, TriggerAction, TriggerDraft, TriggerEvent, TriggerRepeat,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -138,6 +138,21 @@ pub async fn list(session: Session, args: List) -> Outcome {
     Ok(shown(&found, &triggers(&found, &project_root).await?))
 }
 
+// One trigger as it is asked for.
+#[derive(Default, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    /// As in trigger_change, like all of these.
+    pub on: Option<On>,
+    pub send: Option<String>,
+    pub run: Option<String>,
+    pub send_on_failure: Option<String>,
+    pub repeat: Option<Repeat>,
+    pub limit: Option<u32>,
+    pub timeout_seconds: Option<u64>,
+}
+
 /// Change an agent's triggers.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -208,10 +223,18 @@ pub enum Repeat {
     UntilDone,
 }
 
-pub async fn change(session: Session, args: Change) -> Outcome {
+pub async fn change(session: Session, mut args: Change) -> Outcome {
     // What is wrong with it is said before anything is looked up.
     let draft = match (args.action, &args.preset) {
-        (Action::Add, None) => Some(draft(&args)?),
+        (Action::Add, None) => Some(draft(Wanted {
+            on: args.on,
+            send: args.send.take(),
+            run: args.run.take(),
+            send_on_failure: args.send_on_failure.take(),
+            repeat: args.repeat,
+            limit: args.limit,
+            timeout_seconds: args.timeout_seconds,
+        })?),
         _ => None,
     };
     let trigger = || {
@@ -297,7 +320,7 @@ async fn triggers(found: &Found, project_root: &str) -> Result<AgentTriggers, Fa
     asked(found, request).await
 }
 
-fn draft(args: &Change) -> Result<TriggerDraft, Failure> {
+pub(super) fn draft(args: Wanted) -> Result<TriggerDraft, Failure> {
     let text = |text: &String| MessageDraft::Text {
         text: text.clone(),
         prompt: None,
@@ -454,13 +477,13 @@ mod tests {
     use super::*;
 
     fn change(value: Value) -> Result<TriggerDraft, Failure> {
-        draft(&serde_json::from_value(value).unwrap())
+        draft(serde_json::from_value(value).unwrap())
     }
 
     #[test]
     fn given_a_trigger_should_be_what_was_asked_for_or_say_what_is_missing() {
         let checks = change(json!({
-            "action": "add", "on": "turn_finished", "run": "cargo test",
+            "on": "turn_finished", "run": "cargo test",
             "send_on_failure": "Fix this", "repeat": "until_passes", "limit": 5,
         }));
         let checks = checks.unwrap();
@@ -472,10 +495,10 @@ mod tests {
         assert_eq!(shown["limit"], 5);
 
         for unclear in [
-            json!({"action": "add", "send": "hi"}),
-            json!({"action": "add", "on": "review"}),
-            json!({"action": "add", "on": "review", "send": "hi", "run": "ls"}),
-            json!({"action": "add", "on": "review", "send": "hi", "timeout_seconds": 5}),
+            json!({"send": "hi"}),
+            json!({"on": "review"}),
+            json!({"on": "review", "send": "hi", "run": "ls"}),
+            json!({"on": "review", "send": "hi", "timeout_seconds": 5}),
         ] {
             assert_eq!(change(unclear).unwrap_err().code, "INVALID_ARGUMENT");
         }

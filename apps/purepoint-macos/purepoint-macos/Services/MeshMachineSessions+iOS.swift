@@ -13,6 +13,16 @@ nonisolated final class MeshMachineSessions: @unchecked Sendable {
         case open(MeshDeviceSession)
         /// No machine of the mesh took one, and why the last didn't.
         case failed(String)
+        /// Outside a mesh, trying the demo: its machines answer in memory.
+        case demo(DemoMachines)
+
+        /// Whether machines can be asked now.
+        var isOpen: Bool {
+            switch self {
+            case .open, .demo: true
+            case .none, .connecting, .failed: false
+            }
+        }
     }
 
     private let lock = NSLock()
@@ -54,10 +64,12 @@ nonisolated struct MeshMachineTransport: DaemonTransport {
     }
 
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
-        guard case .open(let session) = sessions.state, let member = MeshMachines.memberId(for: machineId) else {
-            throw DaemonClientError.notRunning
+        guard let member = MeshMachines.memberId(for: machineId) else { throw DaemonClientError.notRunning }
+        switch sessions.state {
+        case .open(let session): return try await session.client(for: member).transport.openStream(cancellable: cancellable)
+        case .demo(let machines): return try await machines.transport(for: member).openStream(cancellable: cancellable)
+        case .none, .connecting, .failed: throw DaemonClientError.notRunning
         }
-        return try await session.client(for: member).transport.openStream(cancellable: cancellable)
     }
 }
 #endif
