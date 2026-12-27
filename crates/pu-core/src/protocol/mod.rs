@@ -1028,7 +1028,7 @@ pub enum Request {
     UpdateGlobalAgentSettings {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_status_tracking: Option<bool>,
-        /// Whether chats get PurePoint's own tools.
+        /// Whether agents get PurePoint's own tools.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         agent_tools: Option<bool>,

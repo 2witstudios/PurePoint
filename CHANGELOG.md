@@ -112,14 +112,16 @@ relaunch. If recovery already ran, you're done.
 
 - **Questions that only you can answer.** A tool of yours can ask you before it does something risky, and no agent can say yes for you. The card in the chat says what will happen, in which app and on which machine, and you choose **Allow once**, **Allow for this job** or **Don't allow**. No answer in 10 minutes is a no. It also works when the tool is on another of your machines. For whoever writes such a tool: [how it asks](docs/reference/person-only-questions.md).
 - **You choose how much agents may do with the apps on your computer.** `pu computer` sets it for each computer: `off`, `ask` (agents ask you before they send, delete, pay, publish or install) or `full`. It is off until you switch it on, and `ask` where you had such a tool already. A [role](docs/guide/roles.md) can allow less with `computer:`, `apps:` and `sites:`, and an agent never gets more than the one that started it. Only you can change it. See [apps on your computer](docs/guide/your-tools.md#apps-on-your-computer).
+- **Agents in a terminal have PurePoint's tools too, and your own.** Claude Code, Codex, pi, Gemini and Copilot now get them in their own terminal interface as they do in a chat, for that launch only: none of your settings files change. OpenCode and Cursor can't take them in a terminal and keep to the `pu` commands. The switch in Settings › Agents is now called **PurePoint tools for agents** and covers both. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
 
 ### Changed
 
-- **A sandboxed Codex chat can use all of PurePoint's tools, and your own.** Until now it could only list and read. Codex asks you first before a call that can delete something, type into a terminal or use the browser. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoints-chats).
+- **A sandboxed Codex chat can use all of PurePoint's tools, and your own.** Until now it could only list and read. Codex asks you first before a call that can delete something, type into a terminal or use the browser. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
 
 ### Fixed
 
 - **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key. On Android and iOS, typing into a field that ends up with only part of the text now fails and says so.
+- **Adding or trying a tool that doesn't start always says that it failed.** Now and then it said `starting` instead.
 
 ## [0.21.0] — 2026-12-26
 

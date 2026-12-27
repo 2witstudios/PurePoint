@@ -120,6 +120,17 @@ struct Copy {
     server: Arc<tokio::sync::Mutex<Option<Arc<Server>>>>,
     /// The chat it is for, which it stands for too.
     of: Option<Principal>,
+    /// What to say of it. That `server` is held doesn't tell: whoever wants
+    /// it holds it for a moment.
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+enum Now {
+    #[default]
+    Nothing,
+    Starts,
+    Runs(Weak<Server>),
 }
 
 struct Trouble {
@@ -263,9 +274,12 @@ impl OwnTools {
         let (mut runs, mut starts) = (false, false);
         for ((entry, _), copy) in lock(&self.copies).iter() {
             if *entry == of {
-                match copy.server.try_lock() {
-                    Ok(server) => runs |= server.as_ref().is_some_and(|it| !it.has_ended()),
-                    Err(_) => starts = true,
+                match &*lock(&copy.now) {
+                    Now::Nothing => {}
+                    Now::Starts => starts = true,
+                    Now::Runs(server) => {
+                        runs |= server.upgrade().is_some_and(|it| !it.has_ended());
+                    }
                 }
             }
         }
@@ -590,6 +604,7 @@ impl OwnTools {
             Arc::new(Copy {
                 server: Arc::default(),
                 of: chat.map(|(_, principal)| principal.clone()),
+                now: Mutex::default(),
             })
         }));
         let held = Arc::clone(&copy.server).lock_owned().await;
@@ -622,6 +637,7 @@ impl OwnTools {
         {
             return Err(trouble.failure.clone());
         }
+        *lock(&copy.now) = Now::Starts;
         let started = self.start(tool, copy.of.as_ref()).await;
         let before = match &started {
             Ok(server) => {
@@ -647,6 +663,10 @@ impl OwnTools {
                     .flatten()
                     .map(|it| it.failure)
             }
+        };
+        *lock(&copy.now) = match &started {
+            Ok(server) => Now::Runs(Arc::downgrade(server)),
+            Err(_) => Now::Nothing,
         };
         if started.as_ref().err() != before.as_ref() {
             self.tell();

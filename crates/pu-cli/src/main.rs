@@ -49,9 +49,9 @@ enum Commands {
   OpenCode:     opencode mcp add --global purepoint -- pu mcp
   Codex:        see https://purepoint.dev/docs/guide/mcp")]
     Mcp {
-        /// How the daemon starts it for a chat of its own
+        /// How the daemon starts it for an agent of its own
         #[arg(long, hide = true)]
-        for_chat: bool,
+        for_agent: bool,
     },
     /// Spawn an agent (chat by default when supported)
     Spawn {
@@ -1338,13 +1338,13 @@ async fn async_main() {
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
-        Commands::Mcp { for_chat } => {
+        Commands::Mcp { for_agent } => {
             let served = if address::is_remote() {
                 Err(error::CliError::Other(
                     "`pu mcp` runs on this machine; its tools take a `machine`".into(),
                 ))
             } else {
-                commands::mcp::run(&socket, for_chat).await
+                commands::mcp::run(&socket, for_agent).await
             };
             // Not a return: that would wait for one more line from stdin.
             if let Err(error) = &served {

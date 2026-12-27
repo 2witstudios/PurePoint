@@ -1969,7 +1969,7 @@ mod tests {
         .await
         .unwrap();
 
-        crate::test_helpers::isolate_worktrees();
+        crate::test_helpers::isolate_user_dirs();
         let wt_path =
             pu_core::worktree_layout::new_worktree_path(tmp.path(), &"w".repeat(40)).unwrap();
         let checked_out = wt_path.join(&nested).join(file.file_name().unwrap());
