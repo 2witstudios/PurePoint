@@ -177,6 +177,7 @@
 		51A10000000000000000AC10 /* SimSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000AC0F /* SimSelectionView.swift */; };
 		51A10000000000000000AB10 /* SimPick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000AB0F /* SimPick.swift */; };
 		51A10000000000000000A910 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A90F /* SimView.swift */; };
+		CC10000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CC10000000000000000000F1 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -348,6 +349,7 @@
 		51A10000000000000000AC0F /* SimSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimSelectionView.swift"; path = "../shared/Simulator/SimSelectionView.swift"; sourceTree = SOURCE_ROOT; };
 		51A10000000000000000AB0F /* SimPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimPick.swift"; path = "../shared/Simulator/SimPick.swift"; sourceTree = SOURCE_ROOT; };
 		51A10000000000000000A90F /* SimView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimView.swift"; path = "../shared/Simulator/SimView.swift"; sourceTree = SOURCE_ROOT; };
+		CC10000000000000000000F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = ../shared/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -483,6 +485,7 @@
 			isa = PBXGroup;
 			children = (
 				CC100000000000000000002C /* DemoContent.swift */,
+				CC10000000000000000000F1 /* PrivacyInfo.xcprivacy */,
 				CC100000000000000000002D /* DemoMachines.swift */,
 				CC100000000000000000002E /* DemoViews+iOS.swift */,
 				CC100000000000000000002F /* DemoView.swift */,
@@ -730,6 +733,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC10000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */,
 				DC70FFF4E06BDA5237F8DE31 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -168,6 +168,7 @@
 		51A00000000000000000AB11 /* SimPick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000AB0F /* SimPick.swift */; };
 		51A00000000000000000A910 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A90F /* SimView.swift */; };
 		51A00000000000000000A911 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A90F /* SimView.swift */; };
+		DD09000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -265,6 +266,7 @@
 		51A00000000000000000AC0F /* SimSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimSelectionView.swift"; path = "../shared/Simulator/SimSelectionView.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000AB0F /* SimPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimPick.swift"; path = "../shared/Simulator/SimPick.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000A90F /* SimView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimView.swift"; path = "../shared/Simulator/SimView.swift"; sourceTree = SOURCE_ROOT; };
+		DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = ../shared/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -519,6 +521,7 @@
 			children = (
 				DD0900000000000000000031 /* ScriptedDaemon.swift */,
 				DD0900000000000000000032 /* DemoContent.swift */,
+				DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */,
 				DD0900000000000000000033 /* DemoMachines.swift */,
 				DD0900000000000000000034 /* DemoViews+iOS.swift */,
 				DD0900000000000000000013 /* AgentStateMigration.swift */,
@@ -784,6 +787,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD09000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
