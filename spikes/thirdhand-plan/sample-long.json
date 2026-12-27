@@ -1,0 +1,89 @@
+{
+  "method": "elicitation/create",
+  "params": {
+    "_meta": {
+      "dev.purepoint/person-only": {
+        "app": "App Store",
+        "plan": [
+          "2 new texts are shortened here to their beginning and their end. Read all of them in \"brief.toml\".",
+          "Release it by itself on 10 January 2027, 09:00 UTC, or once Apple approves it if that is later.",
+          "Updates reach people in steps over several days; anyone can update by hand at once.",
+          "Give build 57 to TestFlight group \"Friends\": its testers get it at once.",
+          "Tell Apple that build 57 uses no encryption that needs export papers: a legal statement, for good, and the first about this build.",
+          "Give App Review the demo account.",
+          "Tell App Review that the app asks to sign in.",
+          "Age rating: infrequent mature or suggestive themes.",
+          "Age rating: no advertising.",
+          "Age rating: no age assurance.",
+          "Age rating: no alcohol, tobacco or drug use or references.",
+          "Age rating: no contests.",
+          "Age rating: no dating or relationships.",
+          "Age rating: no simulated gambling.",
+          "Age rating: no guns or other weapons.",
+          "Age rating: no health or wellness topics.",
+          "Age rating: no horror or fear themes.",
+          "Age rating: no loot boxes.",
+          "Age rating: no medical or treatment information.",
+          "Age rating: no messaging or chat.",
+          "Age rating: no parental controls.",
+          "Age rating: no profanity or crude humor.",
+          "Age rating: no graphic sexual content or nudity.",
+          "Age rating: no sexual content or nudity.",
+          "Age rating: no location sharing.",
+          "Age rating: no social media.",
+          "Age rating: no age-restricted social media.",
+          "Age rating: no unrestricted web access.",
+          "Age rating: no user-generated content.",
+          "Age rating: no cartoon or fantasy violence.",
+          "Age rating: no realistic violence.",
+          "Age rating: no realistic violence that is prolonged, graphic or sadistic.",
+          "Replace the description, de-DE, with 1013 characters from \"brief.toml\", which begin \"Notizen bewahrt, was du schreibst, und findet es wieder, wenn du es brauchst.⏎⏎Schreib unt…\", \"…erwegs eine Zeile, ordne sie am Abend in eine Liste und hake sie am Tag danach ab. Schreib…\".",
+          "Replace the description, de-DE, with 1013 characters from \"brief.toml\", which begin \"… unterwegs eine Zeil…\". They end \"…am Tag danach ab. Schreib unterwegs eine Zeile, ordne sie am Abend in eine Liste und hake …\".",
+          "They end \"…sie am Tag danach ab. ⏎⏎Notizen geht auch ohne Netz. Du brauchst kein Konto, und nichts ve…\", \"…rlässt dein Telefon.\".",
+          "Replace the keywords, de-DE, with \"notizen,schreiben,papier\".",
+          "Replace the description, en-US, with 980 characters from \"brief.toml\", which begin \"Notes keeps what you write, and finds it again when you need it.⏎⏎Write a line on the way,…\", \"… sort it into a list in the evening, and tick it off the next day. Write a line on the way…\", \"…, sort it into a lis…\".",
+          "They end \"…the next day. Write a line on the way, sort it into a list in the evening, and tick it off…\", \"… the next day. ⏎⏎Notes works without a connection. There is no account to make, and nothin…\", \"…g leaves your phone.\".",
+          "Replace the keywords, en-US, with \"notes,write,paper\".",
+          "Replace the name, de-DE, with \"Notizen\".",
+          "Replace the primary category with \"PRODUCTIVITY\".",
+          "A copy of what is replaced is saved on this computer first.",
+          "Create version 1.1 with the texts and pictures of the last one.",
+          "Put build 57 into the version.",
+          "Fill the empty copyright with \"2026 Example Ltd\".",
+          "Fill the empty promotional text, de-DE, with \"Jetzt schneller\".",
+          "Fill the empty What's New, de-DE, with \"Schnellere Suche.\".",
+          "Fill the empty What's New, en-US, with \"Search finds words inside your lists.⏎⏎Lists can be sorted by date, by name or by hand.⏎…\", \"…⏎The app starts faster on older phones, and it no longer forgets where you were in a long …\", \"…note.\".",
+          "Fill the empty review first name with \"Ada\".",
+          "Fill the empty review last name with \"Example\".",
+          "Fill the empty review email with \"review@example.com\".",
+          "Fill the empty review phone with \"+1 202 555 0100\".",
+          "Fill the empty review notes with \"Sign in with the demo account.\".",
+          "Fill the empty subtitle, de-DE, with \"Schreib es auf\".",
+          "Fill the empty privacy policy URL, de-DE, with \"https://example.com/privacy\".",
+          "Fill the empty subtitle, en-US, with \"Write it down\".",
+          "Fill the empty privacy policy URL, en-US, with \"https://example.com/privacy\".",
+          "Fill the empty secondary category with \"UTILITIES\".",
+          "Add 2 screenshots for iPhone dynamic island large, de-DE.",
+          "Add 2 screenshots for iPhone dynamic island large, en-US.",
+          "Add 1 video for iPhone dynamic island large, en-US."
+        ]
+      }
+    },
+    "message": "Fill in \"Notes\" (com.example.notes) 1.1 for iOS?",
+    "mode": "form",
+    "requestedSchema": {
+      "properties": {
+        "allow": {
+          "enum": [
+            "once"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "allow"
+      ],
+      "type": "object"
+    }
+  }
+}
