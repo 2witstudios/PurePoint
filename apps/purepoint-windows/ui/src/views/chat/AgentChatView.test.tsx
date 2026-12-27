@@ -1129,11 +1129,7 @@ describe('AgentChatView: approvals', () => {
       );
       renderChat(client);
       const list = await screen.findByRole('region', { name: /What it will do/ });
-      act(() => {
-        seen.forEach((see) => {
-          see();
-        });
-      });
+      await scrollsToTheEnd();
       const allow = screen.getByRole('button', { name: 'Allow once' });
       expect(allow).toBeEnabled();
       expect(list).not.toHaveTextContent('Second line');
