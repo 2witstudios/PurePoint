@@ -3,4 +3,4 @@
 /**
  * From least to most: the lower of two is what counts.
  */
-export type ComputerTrust = 'off' | 'ask' | 'full';
+export type ComputerTrust = "off" | "ask" | "full";

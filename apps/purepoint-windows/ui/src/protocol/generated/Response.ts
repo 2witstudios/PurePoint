@@ -29,6 +29,7 @@ import type { FoundTool } from './FoundTool';
 import type { FsEntry } from './FsEntry';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
+import type { KeptComputerRule } from './KeptComputerRule';
 import type { MachineStats } from './MachineStats';
 import type { MeshAdmin } from './MeshAdmin';
 import type { MeshAdminError } from './MeshAdminError';
@@ -514,7 +515,15 @@ export type Response =
       role?: string;
     }
   | { type: 'role_list'; roles: Array<RoleInfo> }
-  | { type: 'computer_trust'; trust: ComputerTrust }
+  | {
+      type: 'computer_trust';
+      trust: ComputerTrust;
+      /**
+       * What the person said of single steps, apps and websites, oldest
+       * first.
+       */
+      rules: Array<KeptComputerRule>;
+    }
   | {
       type: 'own_tools';
       /**

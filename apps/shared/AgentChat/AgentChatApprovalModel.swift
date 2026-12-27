@@ -15,7 +15,8 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         case primary
         /// An outlined button.
         case secondary
-        /// "Deny" (or "Keep planning"): always present, plain.
+        /// "Deny" (or "Keep planning"): always present, plain. PurePoint's own question can have
+        /// two: "Don't allow" and "Never".
         case deny
     }
 
@@ -104,15 +105,10 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             title = request.title.hasSuffix("?") ? request.title : request.title + "?"
             body = .other(detail: request.detail)
         }
-        let buttons = Self.buttons(for: request.options, kind: request.kind)
-        guard request.isPersonOnly else {
-            self.buttons = buttons
-            return
-        }
-        self.buttons = buttons.map { button in
-            let label = request.options.first { $0.id == button.optionId }?.label
-            return Button(optionId: button.optionId, label: label ?? button.label, role: button.role)
-        }
+        buttons =
+            request.isPersonOnly
+            ? Self.ownButtons(for: request.options)
+            : Self.buttons(for: request.options, kind: request.kind)
     }
 
     /// The agent's reason for asking, from the request's own field; blank means none. The title
@@ -139,6 +135,15 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             result.append(Button(optionId: option.id, label: kind == "plan" ? "Keep planning" : "Deny", role: .deny))
         }
         return result
+    }
+
+    /// Every answer PurePoint offers to its own question, in its own words: the allows, the first
+    /// of them primary, then each way to say no ("Don't allow" for now, "Never" for good).
+    static func ownButtons(for options: [ConversationRequestOption]) -> [Button] {
+        let allows = options.filter(\.isAllow)
+        return allows.enumerated().map { index, option in
+            Button(optionId: option.id, label: option.label, role: index == 0 ? .primary : .secondary)
+        } + options.filter { !$0.isAllow }.map { Button(optionId: $0.id, label: $0.label, role: .deny) }
     }
 
     static func label(for option: ConversationRequestOption, requestKind: String) -> String {

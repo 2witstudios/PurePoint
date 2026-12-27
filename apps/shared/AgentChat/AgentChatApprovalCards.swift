@@ -80,7 +80,8 @@ struct AgentChatRequestCard: View {
                 if !detail.isEmpty {
                     Text(detail)
                         .font(AgentChatControlsStyle.monoSmallFont).foregroundStyle(AgentChatControlsStyle.codeText)
-                        .textSelection(.enabled).lineLimit(12)
+                        // What the person agrees to is never cut.
+                        .textSelection(.enabled).lineLimit(request.isPersonOnly ? nil : 12)
                         .padding(.horizontal, 14).padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
@@ -136,16 +137,16 @@ struct AgentChatRequestCard: View {
     @ViewBuilder
     private func buttonRow(_ buttons: [AgentChatApproval.Button], denyAtEnd: Bool = true) -> some View {
         let actions = buttons.filter { $0.role != .deny }
-        let deny = buttons.first { $0.role == .deny }
+        let denies = buttons.filter { $0.role == .deny }
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 ForEach(actions) { button($0) }
                 if denyAtEnd { Spacer(minLength: 0) }
-                if let deny { button(deny) }
+                ForEach(denies) { button($0) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(actions) { button($0) }
-                if let deny { button(deny) }
+                ForEach(denies) { button($0) }
             }
         }
     }

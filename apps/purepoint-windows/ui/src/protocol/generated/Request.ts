@@ -7,6 +7,7 @@ import type { AgreedLoss } from './AgreedLoss';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { CommitCheckPhase } from './CommitCheckPhase';
+import type { ComputerRule } from './ComputerRule';
 import type { ComputerTrust } from './ComputerTrust';
 import type { ConversationAction } from './ConversationAction';
 import type { Credential } from './Credential';
@@ -508,6 +509,8 @@ export type Request =
   | { type: 'role_approve'; project_root: string; name: string; digest: string }
   | { type: 'computer_trust' }
   | { type: 'computer_trust_set'; trust: ComputerTrust }
+  | { type: 'computer_rule_add'; rule: ComputerRule }
+  | { type: 'computer_rule_remove'; id: string }
   | { type: 'own_tool_list'; after?: string }
   | { type: 'own_tool_save'; tool: OwnTool; secrets: { [key in string]: Secret }; change?: string }
   | { type: 'own_tool_switch'; name: string; on: boolean }

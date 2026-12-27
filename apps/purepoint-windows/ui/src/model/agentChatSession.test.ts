@@ -493,6 +493,31 @@ describe('approvalCard', () => {
     ]);
   });
 
+  it('given a question that can be answered for good should show Always and Never too', () => {
+    const card = approvalCard(
+      request({
+        id: 'person:rq-2',
+        kind: 'tool',
+        title: 'Press “Send” in Mail',
+        detail: 'App: Mail',
+        options: [
+          { id: 'once', label: 'Allow once', kind: 'allow_once' },
+          { id: 'job', label: 'Allow for this job', kind: 'allow_session' },
+          { id: 'always', label: 'Always', kind: 'allow_session' },
+          { id: 'no', label: "Don't allow", kind: 'deny' },
+          { id: 'never', label: 'Never', kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.buttons.map((b) => [b.option.id, b.label, b.role])).toEqual([
+      ['once', 'Allow once', 'primary'],
+      ['job', 'Allow for this job', 'secondary'],
+      ['always', 'Always', 'secondary'],
+      ['no', "Don't allow", 'deny'],
+      ['never', 'Never', 'deny'],
+    ]);
+  });
+
   it('given an edit approval should offer Apply, Apply all edits this session and Deny', () => {
     const card = approvalCard(
       request({
