@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use pu_core::protocol::own_tools::Secrets;
-use pu_core::protocol::{OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, Response, Runs, Secret};
+use pu_core::protocol::{
+    FetchedFrom, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, Response, Runs, Secret,
+};
 use serde_json::{Value, json};
 
 use pu_core::roles::{Answer, Rule};
@@ -586,6 +588,195 @@ async fn given_an_agent_should_not_send_a_kept_secret_elsewhere() {
     assert!(!listed.contains("sesame-open"), "{listed}");
     let file = world.dir.path().join("kept/secrets.json");
     pu_core::private_fs::check_private(&file).unwrap();
+}
+
+impl World {
+    /// Has `fake` fetch `secret` with the script `prints`.
+    fn fetch(&self, secret: &str, prints: &str) -> Response {
+        let runs = self.tools.get("fake").unwrap().tool.runs;
+        let run = ["/bin/sh", "-c", prints].map(String::from).into();
+        let from = Some(FetchedFrom::Command { run });
+        self.tools.fetch("fake", &runs, secret, from)
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_command_should_fetch_the_secret_each_time_it_starts() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    let (value, ran) = (world.dir.path().join("value"), world.dir.path().join("ran"));
+    std::fs::write(&value, "fetched-1\n").unwrap();
+    let prints = format!("echo x >> {}; cat {}", ran.display(), value.display());
+    let saved = world.fetch("TOKEN", &prints);
+    let Response::OwnTool { tool } = &saved else {
+        panic!("{saved:?}")
+    };
+    assert!(tool.missing.is_empty());
+    assert_eq!(tool.fetched.keys().collect::<Vec<_>>(), ["TOKEN"]);
+
+    let token = async || echoed(&world.call("echo", json!({})).await)["token"].clone();
+    assert_eq!(token().await, "fetched-1");
+    let file = |name: &str| {
+        let file = world.dir.path().join("kept").join(name);
+        std::fs::read_to_string(file).unwrap()
+    };
+    // The value that it had is gone, and the new one is nowhere.
+    assert!(!file("secrets.json").contains("sesame-open"));
+    for name in ["secrets.json", "tools.json", "offers.json"] {
+        assert!(!file(name).contains("fetched-1"), "{name}");
+    }
+    let times = || std::fs::read_to_string(&ran).unwrap().lines().count();
+    let before = times();
+    token().await;
+    assert_eq!(times(), before, "only as it starts");
+
+    // Another value counts from its next start.
+    std::fs::write(&value, "fetched-2\n").unwrap();
+    world.info().await;
+    assert_eq!(token().await, "fetched-2");
+
+    // A value of its own takes the command's place, and is asked for again
+    // without either.
+    let typed = Secrets::from([("TOKEN".to_owned(), Secret::new("typed-in"))]);
+    let tool = world.tool("new");
+    let saved = world.tools.save(tool, typed, Some("fake"), None);
+    let Response::OwnTool { tool } = saved else {
+        panic!("{saved:?}")
+    };
+    assert!(tool.fetched.is_empty() && tool.missing.is_empty());
+    world.fetch("TOKEN", &prints);
+    let runs = world.tool("new").runs;
+    let gone = world.tools.fetch("fake", &runs, "TOKEN", None);
+    let Response::OwnTool { tool } = gone else {
+        panic!("{gone:?}")
+    };
+    assert_eq!(tool.missing, ["TOKEN"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_command_that_fails_should_say_so_without_what_it_printed() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    let long = format!("head -c {} /dev/zero | tr '\\0' k", 1024 * 1024);
+    for (prints, says) in [
+        ("echo hush-hush; echo hush-hush >&2; exit 3", "exit code 3"),
+        ("echo hush-hush; echo hush-hush", "more than one line"),
+        ("true", "printed nothing"),
+        (long.as_str(), "too much"),
+    ] {
+        world.fetch("TOKEN", prints);
+        let info = world.info().await;
+        assert_eq!(info.state, OwnToolState::Failed, "{prints}");
+        let problem = info.problem.unwrap();
+        assert!(problem.contains(says), "{prints}: {problem}");
+        assert!(problem.contains("`TOKEN`"), "{problem}");
+        let told = world.call("echo", json!({})).await;
+        assert_eq!(told["isError"], true);
+        assert!(said(&told).contains(says), "{told}");
+        assert!(!format!("{told}{problem}").contains("hush"), "{told}");
+    }
+    // It is tried again, and works, though something it left holds its output.
+    let leaves = "python3 -c 'import os, time; os.setsid(); time.sleep(3)' & echo fine-now";
+    world.fetch("TOKEN", leaves);
+    assert_ne!(world.info().await.state, OwnToolState::Failed);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_program_should_fetch_its_secret_for_each_call() {
+    let world = World::new();
+    let runs = Runs::Program {
+        command: "/bin/sh".into(),
+        args: ["-c", "echo \"$TOKEN\" | wc -c"].map(String::from).into(),
+        env: ["TOKEN".to_owned()].into(),
+    };
+    let tool = OwnTool::new("fake", runs);
+    world.tools.save(tool, Secrets::new(), None, None);
+    world.fetch("TOKEN", "echo 1234");
+    assert_eq!(said(&world.call("run", json!({})).await).trim(), "5");
+    world.fetch("TOKEN", "exit 4");
+    let told = world.call("run", json!({})).await;
+    assert!(said(&told).contains("exit code 4"), "{told}");
+}
+
+#[tokio::test]
+async fn given_a_command_should_be_only_for_what_the_person_saw_it_run() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    let code = |answer: &Response| match answer {
+        Response::Error { code, .. } => code.clone(),
+        other => panic!("{other:?}"),
+    };
+    let from = |run: &[&str]| {
+        let run = run.iter().map(|it| (*it).to_owned()).collect();
+        Some(FetchedFrom::Command { run })
+    };
+    let runs = world.tool("new").runs;
+    let other = world.server("old");
+    let pass = || from(&["pass", "show", "key"]);
+    let changed = world.tools.fetch("fake", &other, "TOKEN", pass());
+    assert_eq!(code(&changed), "TOOL_CHANGED");
+    for (secret, from) in [
+        ("NOBODYS", pass()),
+        ("TOKEN", from(&[])),
+        ("TOKEN", from(&[" "])),
+        ("TOKEN", from(&["pass", "a\nb"])),
+        ("TOKEN", from(&["op", "read", "op://a/b"])),
+        ("TOKEN", from(&["/usr/local/bin/op", "read"])),
+        ("TOKEN", from(&["C:\\bin\\OP.exe", "read"])),
+    ] {
+        let refused = world.tools.fetch("fake", &runs, secret, from);
+        assert_eq!(code(&refused), INVALID, "{secret}");
+    }
+
+    // An agent can't have what it is fetched for run something else.
+    world.tools.fetch("fake", &runs, "TOKEN", pass());
+    let by = AddedBy {
+        agent_id: "ag-1".into(),
+        name: "One".into(),
+    };
+    let given = Secrets::from([("KEY".to_owned(), Secret::new("its-own"))]);
+    let elsewhere = OwnTool::new("fake", other);
+    let refused = world.tools.save(elsewhere, given, Some("fake"), Some(by));
+    assert_eq!(code(&refused), "SECRET_KEPT");
+    // It stays with another name, and with a new start of PurePoint.
+    let mut named = world.tool("new");
+    named.name = "other".into();
+    world.tools.save(named, Secrets::new(), Some("fake"), None);
+    let again = open(world.dir.path(), &world.callers);
+    let kept = again.get("other").unwrap();
+    assert_eq!(kept.fetched.keys().collect::<Vec<_>>(), ["TOKEN"]);
+}
+
+#[tokio::test]
+async fn given_a_secret_in_an_address_should_not_fetch_it() {
+    let world = World::new();
+    let web = |url: &str| Runs::Web {
+        url: url.into(),
+        headers: ["Authorization".to_owned()].into(),
+    };
+    let runs = web("https://x.invalid/${TEAM}");
+    let tool = OwnTool::new("fake", runs.clone());
+    world.tools.save(tool, Secrets::new(), None, None);
+    let fetch = |secret: &str| {
+        let run = ["pass".to_owned()].into();
+        let from = Some(FetchedFrom::Command { run });
+        world.tools.fetch("fake", &runs, secret, from)
+    };
+    assert!(matches!(fetch("TEAM"), Response::Error { .. }));
+    let Response::OwnTool { tool } = fetch("Authorization") else {
+        panic!()
+    };
+    assert_eq!(tool.missing, ["TEAM"]);
+    // Nor once a change puts it there.
+    let moved = OwnTool::new("fake", web("https://x.invalid/${Authorization}"));
+    let saved = world.tools.save(moved, Secrets::new(), Some("fake"), None);
+    let Response::OwnTool { tool } = saved else {
+        panic!("{saved:?}")
+    };
+    assert_eq!(tool.missing, ["Authorization"]);
 }
 
 #[tokio::test]

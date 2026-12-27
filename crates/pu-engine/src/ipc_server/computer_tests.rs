@@ -1,7 +1,7 @@
 //! What agents may do with the apps on a computer, over real sockets
 //! (HAND-5.1): an agent tries what it can to raise it.
 
-use pu_core::protocol::{AppInUse, ComputerLevel};
+use pu_core::protocol::{AppInUse, ComputerLevel, FetchedFrom};
 use pu_core::roles::Trust;
 
 use super::*;
@@ -26,6 +26,23 @@ async fn known(engine: &Engine) {
         panic!("{tried:?}")
     };
     assert!(tool.computer.is_some(), "{tool:?}");
+}
+
+/// The secret of a tool fetched by a command. Not what `hand` runs, so it is
+/// never kept.
+fn fetch() -> Request {
+    Request::OwnToolFetch {
+        name: "hand".into(),
+        runs: Runs::Program {
+            command: "other".into(),
+            args: Vec::new(),
+            env: ["KEY".to_owned()].into(),
+        },
+        secret: "KEY".into(),
+        from: Some(FetchedFrom::Command {
+            run: ["pass".to_owned()].into(),
+        }),
+    }
 }
 
 fn set(trust: Trust) -> Request {
@@ -160,6 +177,7 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         remove,
         Request::NeverAskSet { on: true },
         Request::NeverAskSet { on: false },
+        fetch(),
     ] {
         let carried = [
             wanted.clone(),
@@ -194,8 +212,10 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         let refusal = format!("computer_{op} error:{PERSON_ONLY}");
         assert!(daemon.operations().await.contains(&refusal), "{op}");
     }
-    let refusal = format!("never_ask_set error:{PERSON_ONLY}");
-    assert!(daemon.operations().await.contains(&refusal));
+    for op in ["never_ask_set", "own_tool_fetch"] {
+        let refusal = format!("{op} error:{PERSON_ONLY}");
+        assert!(daemon.operations().await.contains(&refusal), "{op}");
+    }
     assert_eq!(kept().await, before);
     assert_eq!(trust(engine).await, Trust::Off);
     // Another machine of the person's isn't asked either, whoever is there.
@@ -206,7 +226,12 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
     let refused = engine.authorize_request(&peer, &set(Trust::Full)).await;
     assert!(refused.is_err());
 
+    let refused = engine.authorize_request(&peer, &fetch()).await;
+    assert!(refused.is_err());
+
     // The person can.
+    let fetched = daemon.ask(&fetch()).await;
+    assert_eq!(code(&fetched), "TOOL_CHANGED");
     let chosen = daemon.ask(&set(Trust::Ask)).await;
     assert!(
         matches!(

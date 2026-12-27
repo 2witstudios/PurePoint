@@ -342,3 +342,83 @@ describe('new ones', () => {
     ]);
   });
 });
+
+describe('a secret that a command fetches', () => {
+  const mail = {
+    name: 'mail',
+    runs: { kind: 'program', command: 'mail', args: ['--as=${WHO}'], env: ['KEY'] },
+  } as const;
+  const listed = () =>
+    toolInfo({ ...mail, runs: { ...mail.runs, args: [...mail.runs.args], env: ['KEY'] } });
+
+  it('should be said by its command, sent as words, and be stopped again', async () => {
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = () => within(screen.getByRole('dialog', { name: 'Fetch KEY with a command' }));
+    fireEvent.change(sheet().getByLabelText('Command'), {
+      target: { value: `pass show "my mail/key"` },
+    });
+    fireEvent.click(sheet().getByRole('button', { name: 'Use this command' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(here.of('own_tool_fetch')).toEqual([
+      {
+        type: 'own_tool_fetch',
+        name: 'mail',
+        runs: mail.runs,
+        secret: 'KEY',
+        from: { from: 'command', run: ['pass', 'show', 'my mail/key'] },
+      },
+    ]);
+    expect(detail().getByLabelText('Value of KEY')).toHaveAttribute(
+      'placeholder',
+      'Fetched with pass show "my mail/key"',
+    );
+    // The part of a longer text can be fetched too.
+    expect(detail().getByRole('button', { name: 'Fetch WHO with a command' })).toBeInTheDocument();
+
+    fireEvent.click(detail().getByRole('button', { name: 'Change the command for KEY' }));
+    expect(sheet().getByLabelText('Command')).toHaveValue('pass show "my mail/key"');
+    fireEvent.click(sheet().getByRole('button', { name: 'Stop fetching it' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(here.of('own_tool_fetch')[1]).not.toHaveProperty('from');
+  });
+
+  it('should keep the sheet open with what is wrong', async () => {
+    const { here } = await open({ here: [listed()] });
+    here.intercept = (request) =>
+      request.type === 'own_tool_fetch'
+        ? { type: 'error', code: 'TOOL_INVALID', message: 'not that one' }
+        : undefined;
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = within(screen.getByRole('dialog'));
+    fireEvent.change(sheet.getByLabelText('Command'), { target: { value: 'op read x' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'Use this command' }));
+    expect(await sheet.findByText(/not that one/)).toBeInTheDocument();
+  });
+
+  it('should be offered only here, and only for what is saved', async () => {
+    await open({
+      here: [listed()],
+      hub: [
+        toolInfo(
+          webTool('far', {
+            runs: { kind: 'web', url: 'https://x.app', headers: ['Authorization'] },
+          }),
+        ),
+      ],
+      places: [HERE, HUB],
+    });
+    fireEvent.click(row('far'));
+    expect(detail().queryByRole('button', { name: /with a command/ })).toBeNull();
+    fireEvent.click(row('mail'));
+    expect(detail().getByRole('button', { name: 'Fetch KEY with a command' })).toBeInTheDocument();
+    type('Command', 'other');
+    expect(detail().queryByRole('button', { name: /with a command/ })).toBeNull();
+  });
+});

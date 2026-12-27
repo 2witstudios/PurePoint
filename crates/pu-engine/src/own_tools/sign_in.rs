@@ -234,7 +234,8 @@ impl OwnTools {
             );
         }
         let secrets = self.store(|store| store.secrets_for(&tool));
-        let secrets = secrets.ok().flatten().unwrap_or_default();
+        // Those that are fetched are never part of an address.
+        let (secrets, _) = secrets.ok().flatten().unwrap_or_default();
         let url = match address(&tool, &secrets) {
             Ok(url) => url,
             Err(why) => return refused(INVALID, why),

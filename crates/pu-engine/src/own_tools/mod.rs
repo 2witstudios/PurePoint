@@ -11,6 +11,7 @@
 mod app_store;
 mod clean;
 mod computer;
+mod fetch;
 mod import;
 pub(crate) mod person;
 mod program;
@@ -42,6 +43,7 @@ use crate::chat::{AgentChild, AgentStream, Containment, agent_command, spawn_con
 use crate::engine::{Engine, LoginEnvironment};
 use crate::principal::Principal;
 pub use computer::Calling;
+use fetch::Without;
 pub(crate) use import::Harness;
 use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
@@ -364,6 +366,7 @@ impl OwnTools {
                 _ => None,
             },
             missing,
+            fetched: kept.fetched.clone(),
             offers,
             sign_in,
             computer,
@@ -421,7 +424,8 @@ impl OwnTools {
                 && (before.tool.runs != tool.runs || !secrets.is_empty())
             {
                 let had = store.secrets(&before.tool.name);
-                let kept = uses.iter().find(|name| had.contains_key(*name) && !secrets.contains_key(*name));
+                let has = |name: &String| had.contains_key(name) || before.fetched.contains_key(name);
+                let kept = uses.iter().find(|name| has(name) && !secrets.contains_key(*name));
                 if let Some(secret) = kept {
                     return Err(Box::new(refused(
                         "SECRET_KEPT",
@@ -433,7 +437,7 @@ impl OwnTools {
                 }
             }
             let kept = match before {
-                Some(before) => Kept::new(tool, before.added_by, before.added_at),
+                Some(before) => Kept { tool, ..before },
                 None => Kept::new(tool, by, chrono::Utc::now().timestamp()),
             };
             store.save(kept, secrets, change).map_err(|error| Box::new(failed(error)))
@@ -737,15 +741,18 @@ impl OwnTools {
     }
 
     async fn start(&self, tool: &OwnTool, of: Option<&Principal>) -> Result<Arc<Server>, Failure> {
-        let unreadable = |_| Failure::Other("its settings can't be read".into());
-        let (secrets, missing, old) = self
-            .store(|store| {
-                let old = store.offer(tool).is_some_and(|offer| offer.old);
-                (store.secrets_for(tool), store.missing(tool), old)
+        let secrets = self.given(tool).await.map_err(|without| {
+            Failure::Other(match without {
+                Without::Changed => CHANGED.into(),
+                Without::Missing(missing) => {
+                    format!("`{}` has no value yet", missing.join("`, `"))
+                }
+                Without::Failed(why) => why,
             })
-            .map_err(unreadable)?;
-        let secrets = secrets.ok_or_else(|| Failure::Other(CHANGED.into()))?;
-        let started = self.start_with(tool, of, &secrets, missing, old).await;
+        })?;
+        let old = self.store(|store| store.offer(tool).is_some_and(|offer| offer.old));
+        let old = old.unwrap_or_default();
+        let started = self.start_with(tool, of, &secrets, old).await;
         started.map_err(|failure| match failure {
             Failure::Other(why) => Failure::Other(store::without(&secrets, &why)),
             failure => failure,
@@ -757,15 +764,8 @@ impl OwnTools {
         tool: &OwnTool,
         of: Option<&Principal>,
         secrets: &Secrets,
-        missing: Vec<String>,
         old: bool,
     ) -> Result<Arc<Server>, Failure> {
-        if !missing.is_empty() {
-            return Err(Failure::Other(format!(
-                "`{}` has no value yet",
-                missing.join("`, `")
-            )));
-        }
         let auth = self.auth(tool, secrets).await?;
         let register = |pid| self.register(pid, of);
         let start = |old| Start {
@@ -1035,16 +1035,23 @@ impl OwnTools {
         if self.tasks.closing.is_cancelled() {
             return Ok(clean::failed("PurePoint is closing."));
         }
-        let Some(secrets) = self.store(|store| store.secrets_for(tool))? else {
-            return Ok(clean::failed(&format!("`{}`: {CHANGED}.", tool.name)));
+        let secrets = match self.given(tool).await {
+            Ok(secrets) => secrets,
+            Err(without) => {
+                return Ok(clean::failed(&match without {
+                    Without::Changed => format!("`{}`: {CHANGED}.", tool.name),
+                    Without::Missing(missing) => needs_values(tool, &missing),
+                    Without::Failed(why) => format!("`{}` can't run: {why}", tool.name),
+                }));
+            }
         };
         let filled = std::iter::once(command)
             .chain(args)
             .map(|text| fill(text, &secrets))
             .collect::<Result<Vec<_>, _>>();
-        let missing = self.store(|store| store.missing(tool))?;
-        let (Ok(mut words), []) = (filled, missing.as_slice()) else {
-            return Ok(clean::failed(&needs_values(tool, &missing)));
+        let mut words = match filled {
+            Ok(words) => words,
+            Err(missing) => return Ok(clean::failed(&needs_values(tool, &[missing]))),
         };
         let command = words.remove(0);
         words.extend(more);
@@ -1058,12 +1065,6 @@ impl OwnTools {
         // It works for whoever calls it, and may do no more than they may.
         let register = |pid| self.register(pid, Some(caller));
         Ok(program::run(run, limit(tool), &self.tasks, register).await)
-    }
-
-    /// `text` without the secrets of `tool`, which it was given.
-    fn public(&self, tool: &OwnTool, text: &str) -> String {
-        let secrets = self.store(|store| store.secrets(&tool.name));
-        store::without(&secrets.unwrap_or_default(), text)
     }
 
     async fn ask(
@@ -1213,7 +1214,7 @@ impl OwnTools {
                 let (meta, sent) = told.unzip();
                 match server.call(params, meta, limit(tool)).await {
                     Ok(running) => (running, sent),
-                    Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
+                    Err(_) => return Ok(clean::failed(&server.public(&lost(tool, &server)))),
                 }
             }
         };
@@ -1221,7 +1222,7 @@ impl OwnTools {
             let result = match running.next(report).await {
                 Next::Answered(result) => result,
                 Next::Refused(error) => {
-                    let said = self.public(tool, &clean::text(&error.message, 4000));
+                    let said = running.server().public(&clean::text(&error.message, 4000));
                     return Ok(clean::failed(&format!(
                         "`{}` refused the call: {said}",
                         tool.name
@@ -1302,7 +1303,7 @@ impl OwnTools {
                     )));
                 }
                 Next::Lost => {
-                    let told = self.public(tool, &lost(tool, running.server()));
+                    let told = running.server().public(&lost(tool, running.server()));
                     return Ok(clean::failed(&told));
                 }
             };
@@ -1379,7 +1380,7 @@ impl OwnTools {
                             let put = self.put(person, (caller, calling), &question, told);
                             let Some((said, by_setting)) = unless(gone, put).await else {
                                 let lost = lost(tool, running.server());
-                                return Ok(clean::failed(&self.public(tool, &lost)));
+                                return Ok(clean::failed(&running.server().public(&lost)));
                             };
                             answers.insert(name.clone(), person::answer(said));
                             if by_setting && said == PersonAnswer::Once {
@@ -1395,7 +1396,7 @@ impl OwnTools {
                             let put = self.put(person, (caller, calling), &question, told);
                             let Some((said, _)) = unless(gone, put).await else {
                                 let lost = lost(tool, running.server());
-                                return Ok(clean::failed(&self.public(tool, &lost)));
+                                return Ok(clean::failed(&running.server().public(&lost)));
                             };
                             answers.insert(name, person::answer(said));
                         }
@@ -1416,7 +1417,7 @@ impl OwnTools {
                         running = match server.call(params, meta, limit(tool)).await {
                             Ok(running) => running,
                             Err(_) => {
-                                return Ok(clean::failed(&self.public(tool, &lost(tool, &server))));
+                                return Ok(clean::failed(&server.public(&lost(tool, &server))));
                             }
                         };
                         continue;

@@ -27,6 +27,13 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 - **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too. On a Mac, thirdhand's `app-store` (`/Applications/thirdhand.app/Contents/Helpers/app-store.app/Contents/MacOS/app-store`) gets its values another way, since its key reaches every app of your team: PurePoint checks that the program that runs is really thirdhand's and only then hands them over, never in its environment, where your other programs could read them.
 - **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
 
+- **Keys from a password manager.** On the tool's page, **Use a command…** beside a saved key has PurePoint run a command each time the tool starts, and use the one line that it prints: `pass show mail/key`, or `cat` and the path of a file that only you can read. PurePoint then keeps no value of that key, and deletes the one it had. In a terminal it is `pu tool fetch mail API_KEY -- pass show mail/key`, and that is the way on a Linux server; on a Mac only the app can do it. Some rules:
+  - Only you can choose the command, on the machine that runs the tool, and it belongs to what the tool runs now: an agent can't point the key elsewhere.
+  - No shell reads it, it has 30 seconds, and it can't ask you anything in a terminal. If it fails, the tool doesn't start and says so. It doesn't say what the command printed.
+  - A key that is part of a web address needs a value of its own.
+  - 1Password's `op` isn't taken yet: we don't know whether your yes to PurePoint would also count for agents.
+  - It keeps the key out of PurePoint's files, not from your agents: one that may run commands on that machine can run this one too.
+
 Values and sign-ins stay on the machine that runs the tool, in a file only your user can read. No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files that are shared; it doesn't stop a program that goes looking for them.
 
 ## Where it runs
@@ -120,7 +127,8 @@ pu tool call linear__search_issues '{"query": "login"}'
 ## When something is wrong
 
 - **Not working.** The tool's page and `pu tool try <name>` give the reason, with the last lines a server printed. A command is looked up as your login shell would, so one that works only in a terminal with extra set-up needs its full path.
-- **Needs a value.** A key has no value yet.
+- **Needs a value.** A key has no value yet, and no command that fetches it.
+- **A key couldn't be fetched.** Run its command in a terminal on that machine: it has to print the key and nothing else. Then **Check again**.
 - **Can't sign in.** Some services only let apps in that were registered with them beforehand. Use a header with a key or token of yours there.
 - **An older server** that only speaks HTTP with SSE (an address that often ends in `/sse`) isn't supported. Most services have a newer address beside it.
 - **An agent doesn't have a tool that uses your apps.** See `pu computer`.

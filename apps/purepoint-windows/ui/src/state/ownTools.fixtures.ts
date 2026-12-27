@@ -54,6 +54,13 @@ export function ownToolsDaemon(tools: OwnToolInfo[] = []): OwnToolsDaemon {
         });
       case 'own_tool_save':
         return put(toolInfo(request.tool), request.change);
+      case 'own_tool_fetch':
+        return named(request.name, ({ fetched, ...info }) => {
+          const { from, secret } = request;
+          const others = Object.entries(fetched ?? {}).filter(([name]) => name !== secret);
+          const now = from === undefined ? others : [...others, [secret, from] as const];
+          return { ...info, fetched: Object.fromEntries(now) };
+        });
       case 'own_tool_switch':
         return named(request.name, (info) => {
           const tool = { ...info.tool, off: true };

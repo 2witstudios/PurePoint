@@ -3,12 +3,14 @@
 import { useEffect, useState } from 'react';
 import type { FoundTool, Runs } from '../../protocol';
 import {
+  fetchCommand,
   foundNote,
   isSamePlace,
   newTool,
   placeFor,
   suggestedName,
   TOOL_KINDS,
+  type ListedTool,
   type ToolPlace,
 } from '../../model/ownTools.ts';
 import { describeRequestError } from '../../services/daemonConnection.ts';
@@ -114,6 +116,71 @@ export function NewToolSheet({
         Agents on all your computers can use it, wherever it runs. Keys and other secrets come next,
         once it is added.
       </p>
+    </Sheet>
+  );
+}
+
+/** Has a secret fetched by a command, on this PC. */
+export function FetchSecretSheet({
+  library,
+  tool,
+  secret,
+  onDismiss,
+}: {
+  library: LibraryState;
+  tool: ListedTool;
+  secret: string;
+  onDismiss: () => void;
+}) {
+  const now = fetchCommand(tool.info, secret);
+  const [line, setLine] = useState(now ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const { name } = tool.info.tool;
+  const save = (command: string | null) => {
+    setSaving(true);
+    setError(null);
+    library.tools.fetch(tool, secret, command).then(onDismiss, (reason: unknown) => {
+      setSaving(false);
+      setError(describeRequestError(reason));
+    });
+  };
+  return (
+    <Sheet
+      title={`Fetch ${secret} with a command`}
+      canSubmit={line.trim() !== '' && !saving}
+      submitTitle="Use this command"
+      error={error}
+      onCancel={onDismiss}
+      onSubmit={() => {
+        save(line);
+      }}
+    >
+      <TextInput
+        label="Command"
+        placeholder={`gopass show ${name}/key`}
+        value={line}
+        onChange={setLine}
+      />
+      <p>
+        {`PurePoint runs it here each time ${name} starts, and uses the one line it prints. It keeps no value itself. No shell reads the command.`}
+      </p>
+      <p>
+        This doesn’t keep the value from your agents: one that may run commands here can run this
+        one too.
+      </p>
+      {now !== null && (
+        <button
+          type="button"
+          className="library-link"
+          disabled={saving}
+          onClick={() => {
+            save(null);
+          }}
+        >
+          Stop fetching it
+        </button>
+      )}
     </Sheet>
   );
 }

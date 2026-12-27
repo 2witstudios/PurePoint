@@ -93,6 +93,7 @@ export type * from './Envelope';
 export type * from './ErrorDetail';
 export type * from './Event';
 export type * from './FailureKind';
+export type * from './FetchedFrom';
 export type * from './FileChange';
 export type * from './FileChangeKind';
 export type * from './FocusDirection';

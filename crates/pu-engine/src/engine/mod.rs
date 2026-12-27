@@ -1980,6 +1980,15 @@ impl Engine {
                 true => self.own_tools().set_computer(trust),
                 false => crate::roles::not_the_persons_choice(),
             },
+            Request::OwnToolFetch {
+                name,
+                runs,
+                secret,
+                from,
+            } => match principal.is_the_person() {
+                true => self.own_tools().fetch(&name, &runs, &secret, from),
+                false => crate::roles::not_theirs_to_fetch(),
+            },
             Request::NeverAskSet { on } => match principal.is_the_person() {
                 true => self.own_tools().set_never_ask(on),
                 false => crate::roles::not_the_persons_choice(),

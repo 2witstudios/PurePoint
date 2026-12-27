@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use owo_colors::OwoColorize as _;
 use pu_core::protocol::own_tools::{RUN, SEPARATOR};
 use pu_core::protocol::{
-    FoundTool, OwnToolInfo, OwnToolState, Request, Response, Runs, Secret, Secrets,
+    FetchedFrom, FoundTool, OwnToolInfo, OwnToolState, Request, Response, Runs, Secret, Secrets,
 };
 use pu_tools::machines::Machine;
 use pu_tools::ops::own::{self, Is, Setup};
@@ -57,6 +57,28 @@ pub enum Action {
         rename: Option<String>,
         #[command(flatten)]
         setup: Options,
+    },
+    /// Have a secret fetched by a command each time the tool starts, so that
+    /// PurePoint keeps no value of it
+    ///
+    /// From a password manager:           pu tool fetch mail API_KEY -- pass show mail/key
+    /// From a file only you can read:     pu tool fetch mail API_KEY -- cat ~/.mail-key
+    ///
+    /// It has to print the value as one line, within 30 seconds, and not ask
+    /// anything in the terminal. Only on the machine that runs the tool, and on
+    /// a Mac only in the app. It keeps the value out of PurePoint's files. An
+    /// agent that may run commands there can run this one too.
+    #[command(verbatim_doc_comment)]
+    Fetch {
+        name: String,
+        /// The variable or header it is for, such as API_KEY
+        secret: String,
+        /// No longer: it needs a value again
+        #[arg(long, conflicts_with = "command", required_unless_present = "command")]
+        stop: bool,
+        /// The command, after `--`. No shell reads it
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// Turn one on again
     On { name: String },
@@ -223,6 +245,29 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
             println!("Changed {}.", at(&machine, &info));
             settled(&machine, info).await
         }
+        Action::Fetch {
+            name,
+            secret,
+            stop,
+            command,
+        } => {
+            let (machine, info) = find(&name).await?;
+            if !machine.local {
+                return Err(CliError::Other(format!(
+                    "`{}` runs on {}: say it there",
+                    info.tool.name, machine.name
+                )));
+            }
+            let request = Request::OwnToolFetch {
+                name: info.tool.name,
+                runs: info.tool.runs,
+                secret,
+                from: (!stop).then_some(FetchedFrom::Command { run: command }),
+            };
+            let info = own::info(machine.daemon.ask(&request).await?)?;
+            println!("Changed {}.", at(&machine, &info));
+            settled(&machine, info).await
+        }
         Action::On { name } => {
             let (machine, info) = find(&name).await?;
             switch(&machine, info.tool.name, true).await
@@ -351,6 +396,10 @@ fn show(machine: &Machine, info: &OwnToolInfo) {
     if !uses.is_empty() {
         let uses: Vec<_> = uses.iter().map(|name| plain(name)).collect();
         println!("  {secrets}: {}", uses.join(", "));
+    }
+    for (name, FetchedFrom::Command { run }) in &info.fetched {
+        let run = plain(&shell_words::join(run));
+        println!("  {} is fetched each time it starts: {run}", plain(name));
     }
     if let Some(limit) = tool.time_limit {
         println!("  time limit: {limit} s");

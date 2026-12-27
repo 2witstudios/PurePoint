@@ -481,6 +481,7 @@ pub(crate) fn named(request: &Request) -> Option<String> {
         Request::OwnToolSwitch { name, .. }
         | Request::OwnToolRemove { name }
         | Request::OwnToolTry { name }
+        | Request::OwnToolFetch { name, .. }
         | Request::OwnToolSignIn { name, .. }
         | Request::OwnToolSignedIn { name, .. }
         | Request::OwnToolSignOut { name }

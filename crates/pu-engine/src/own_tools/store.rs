@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
+use pu_core::protocol::{AddedBy, FetchedFrom, OwnTool, Runs, Secret};
 use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -28,7 +28,7 @@ const MOST: usize = 200;
 /// The most rules kept for the apps here.
 const MOST_RULES: usize = 1000;
 /// The longest a secret may be, in bytes.
-const LONGEST_SECRET: usize = 64 * 1024;
+pub(super) const LONGEST_SECRET: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Kept {
@@ -36,7 +36,14 @@ pub(super) struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<AddedBy>,
     pub added_at: i64,
+    /// Its secrets that are fetched each time it starts. Only the person ever
+    /// says from where.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fetched: Fetched,
 }
+
+/// Where each secret that isn't kept is fetched from.
+pub(super) type Fetched = BTreeMap<String, FetchedFrom>;
 
 /// The secrets of one entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -407,18 +414,44 @@ impl Store {
         hidden.map(|it| it.values.clone()).unwrap_or_default()
     }
 
-    /// The secrets it uses that have none.
+    /// The secrets it uses that have none, and are fetched from nowhere.
     pub fn missing(&self, tool: &OwnTool) -> Vec<String> {
         let have = self.hidden.get(&key(&tool.name));
-        let has = |name: &String| have.is_some_and(|it| it.values.contains_key(name));
+        let fetched = self.get(&tool.name).map(|it| &it.fetched);
+        let has = |name: &String| {
+            have.is_some_and(|it| it.values.contains_key(name))
+                || fetched.is_some_and(|it| it.contains_key(name))
+        };
         tool.uses().into_iter().filter(|it| !has(it)).collect()
     }
 
-    /// The same, unless the entry is something else than `tool` by now: what
-    /// `tool` runs then has no claim to them.
-    pub fn secrets_for(&self, tool: &OwnTool) -> Option<Secrets> {
-        let still = self.get(&tool.name)?.tool.runs == tool.runs;
-        still.then(|| self.secrets(&tool.name))
+    /// The same and where its others are fetched from, unless the entry is
+    /// something else than `tool` by now: what `tool` runs then has no claim to
+    /// them.
+    pub fn secrets_for(&self, tool: &OwnTool) -> Option<(Secrets, Fetched)> {
+        let kept = self.get(&tool.name)?;
+        (kept.tool.runs == tool.runs).then(|| (self.secrets(&tool.name), kept.fetched.clone()))
+    }
+
+    /// Fetch `secret` of `name` from `from`, or no longer. Whether it was: not
+    /// for what runs anything but `runs`.
+    pub fn set_fetched(
+        &mut self,
+        name: &str,
+        runs: &Runs,
+        secret: &str,
+        from: Option<FetchedFrom>,
+    ) -> io::Result<bool> {
+        let Some(kept) = self.get(name).filter(|kept| kept.tool.runs == *runs) else {
+            return Ok(false);
+        };
+        let mut kept = kept.clone();
+        match from {
+            Some(from) => kept.fetched.insert(secret.to_owned(), from),
+            None => kept.fetched.remove(secret),
+        };
+        self.save(kept, Secrets::new(), Some(name))?;
+        Ok(true)
     }
 
     /// The address of `name` as it is now.
@@ -456,7 +489,12 @@ impl Store {
     }
 
     /// Keep `kept`, in place of `change`.
-    pub fn save(&mut self, kept: Kept, secrets: Secrets, change: Option<&str>) -> io::Result<()> {
+    pub fn save(
+        &mut self,
+        mut kept: Kept,
+        secrets: Secrets,
+        change: Option<&str>,
+    ) -> io::Result<()> {
         let (new, old) = (key(kept.name()), change.map(key));
         if !self.kept.contains_key(&new) && old.is_none() && self.kept.len() >= MOST {
             return Err(io::Error::other(format!("there are {MOST} tools already")));
@@ -470,6 +508,12 @@ impl Store {
         }
         let before = old.as_ref().and_then(|old| self.hidden.get(old));
         let mut now = before.cloned().unwrap_or_default();
+        // A value takes the place of a command, and a command of a value.
+        now.values
+            .retain(|name, _| !kept.fetched.contains_key(name));
+        let tool = &kept.tool;
+        kept.fetched
+            .retain(|name, _| tool.may_fetch(name) && !secrets.contains_key(name));
         now.values.extend(secrets);
         let uses: BTreeSet<String> = kept.tool.uses();
         now.values.retain(|name, _| uses.contains(name));
@@ -532,6 +576,7 @@ impl Kept {
             tool,
             added_by,
             added_at,
+            fetched: Fetched::new(),
         }
     }
 

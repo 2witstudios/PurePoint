@@ -205,6 +205,8 @@ pub(super) struct Server {
     stop: Arc<Notify>,
     ended: watch::Receiver<bool>,
     last_words: LastWords,
+    /// What it started with, to blank out in what it says.
+    secrets: Secrets,
 }
 
 struct Used {
@@ -222,10 +224,14 @@ impl Server {
                 START_WITHIN.as_secs()
             )))
         });
-        server.map_err(|failure| match failure {
-            Failure::Other(why) => Failure::Other(without(start.secrets, &why)),
-            failure => failure,
-        })
+        match server {
+            Ok(mut server) => {
+                server.secrets = start.secrets.clone();
+                Ok(server)
+            }
+            Err(Failure::Other(why)) => Err(Failure::Other(without(start.secrets, &why))),
+            Err(failure) => Err(failure),
+        }
     }
 
     async fn connect(start: &Start<'_>) -> Result<Self, Failure> {
@@ -316,7 +322,13 @@ impl Server {
             stop,
             ended,
             last_words,
+            secrets: Secrets::new(),
         }
+    }
+
+    /// `text` without the secrets it was given.
+    pub fn public(&self, text: &str) -> String {
+        without(&self.secrets, text)
     }
 
     pub fn has_ended(&self) -> bool {

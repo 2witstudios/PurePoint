@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnTool } from '../protocol';
 import {
+  commandLine,
   draftSecrets,
   hasSecret,
   newTool,
@@ -149,5 +150,17 @@ describe('what is said of one', () => {
     });
     const ended = toolInfo(webTool('x'), { state: 'needs_sign_in', sign_in: { state: 'expired' } });
     expect(toolTrouble({ tool: 'x', info: ended })?.text).toContain('has ended');
+  });
+});
+
+describe('commandLine', () => {
+  it('should be read back as the same words', () => {
+    for (const parts of [
+      ['pass', 'show', 'mail/key'],
+      ['C:\\Program Files\\pass.exe', ''],
+      ['say', `it's "so"`, '"', "'"],
+    ]) {
+      expect(splitCommand(commandLine(parts))).toEqual(parts);
+    }
   });
 });
