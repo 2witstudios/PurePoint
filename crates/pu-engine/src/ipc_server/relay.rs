@@ -306,13 +306,14 @@ pub(super) async fn relay(
         // The member was told what the agent's role allowed until now. It
         // isn't known here whether that tool uses the apps there, so any ends.
         let lowered = tokio::select! {
-            () = download => false,
-            () = questions => false,
+            () = download => None,
+            () = questions => None,
             // As at the member: whoever hangs up ends the call.
-            () = hang_up => false,
-            () = engine.own_tools().role_lowered(&access) => true,
+            () = hang_up => None,
+            why = engine.own_tools().role_lowered(&access) => Some(why),
         };
-        if lowered {
+        if let Some(why) = lowered {
+            engine.say_stopped(agent, &why).await;
             let _ = write_response(writer, &crate::own_tools::ended_by_the_person()).await;
         }
         let _ = remote_write.shutdown().await;

@@ -356,6 +356,9 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
         panic!("{answer:?}")
     };
     assert!(result.to_string().contains("person limited"), "{result}");
+    // Its chat says why, for the person.
+    let why = "Stopped: the role held may do less now";
+    until(&here.engine, &working, |snapshot| says(snapshot, why)).await;
     // And the next one is refused there.
     let mut calling = Client::dial(&path).await;
     calling.say(&with_credential(credential)).await;

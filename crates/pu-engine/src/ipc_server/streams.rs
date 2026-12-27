@@ -1349,6 +1349,9 @@ pub(super) async fn handle_tool_call(
             }
         }
     };
+    if let (Principal::Agent(agent), Some(why)) = (principal, calling.stopped.get()) {
+        engine.say_stopped(&agent.agent_id, why).await;
+    }
     // Also of a call that nobody waits for any more.
     writer.went_by(calling.used.told());
     if let Some(result) = result {

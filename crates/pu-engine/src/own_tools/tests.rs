@@ -2368,6 +2368,8 @@ async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
         match tokio::time::timeout(Duration::from_millis(1500), slow).await {
             Ok(Response::OwnToolResult { result }) => {
                 assert!(said(&result).contains("person limited"), "{result}");
+                let why = here.stopped.get().map(String::as_str);
+                assert_eq!(why, Some("Stopped: the role held may do less now"));
                 true
             }
             Ok(other) => panic!("{other:?}"),

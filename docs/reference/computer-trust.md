@@ -151,6 +151,8 @@ They lower the level, make a rule with `ask` or `never`, or take back one with `
 
 **A lower level for a role** does the same, but only to what agents in that role do, and those they started. A role goes by its name and the project its file is in, so agents in another project's role of the same name go on. It counts for what they do on this machine, and for what agents of this machine do on others: there it ends any call of theirs to a tool, since this machine can't tell which ones use the apps. **It doesn't reach an agent that runs on another machine**, though its role came from here: that one keeps the level it started with for the apps there. That machine's own level still limits it.
 
+When a call of an agent on this machine ends that way, its chat says why: "Stopped: the role app-release may do less now", or "Stopped: agents may do less with the apps here now" when the machine's level or a rule changed.
+
 **A "Never" pressed on a card is different.** The call that asked hears the no. Other calls that are already running go on with the rules they came with, also those of the same role. The rule holds from the next call on.
 
 For the tool that means:

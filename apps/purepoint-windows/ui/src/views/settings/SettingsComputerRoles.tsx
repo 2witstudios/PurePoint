@@ -221,7 +221,7 @@ export function ComputerRoles({
           </Card>
           {roles.length > 0 && (
             <SettingsCaption>
-              {`The stricter of a role and ${computer} counts, and the rules of both do. Choosing less counts at once. Choosing more counts for agents started from now on.`}
+              {`The stricter of a role and ${computer} counts, and the rules of both do. Choosing less counts at once on ${computer}. An agent that runs on another computer keeps its level there until it is started again. Choosing more counts for agents started from now on.`}
             </SettingsCaption>
           )}
         </>

@@ -8,7 +8,7 @@
 //! person changes counts at once.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use chrono::{DateTime, Utc};
 use pu_core::protocol::{AddedBy, OwnTool, PersonAnswer, PersonQuestion, Response, Runs};
@@ -41,6 +41,26 @@ pub const OFF: &str = "COMPUTER_OFF";
 /// What the agent hears of a call that was under way.
 pub(super) const LOWERED: &str = "The person limited what agents may do with the apps on this computer just now, so PurePoint ended this. A part of it may have been done: say so, and don't look for another way.";
 
+/// What the chat says of a call that ended, so that nobody looks for a fault.
+fn stopped(role: Option<&str>) -> String {
+    match role {
+        Some(role) => format!("Stopped: the role {role} may do less now"),
+        None => "Stopped: agents may do less with the apps here now".into(),
+    }
+}
+
+/// The role in `now` that may do less than it could in `before`: the one that
+/// counts.
+fn lowered_role<'a>(before: &Access, now: &'a Access) -> Option<&'a str> {
+    let links = now.chain.iter().zip(&before.chain);
+    let less = links.filter(|(now, before)| now.level < before.level);
+    let (link, _) = less.min_by_key(|(now, _)| now.level)?;
+    match &link.who {
+        Who::Role { name, .. } | Who::Unknown { name } => Some(name),
+        Who::NoRole | Who::NoRoleOn { .. } => None,
+    }
+}
+
 /// Who calls, as far as the daemon knows. Nothing of it is the caller's word.
 #[derive(Debug, Clone, Default)]
 pub struct Calling {
@@ -52,6 +72,9 @@ pub struct Calling {
     pub job: Option<String>,
     /// What the server says it went by, for the audit.
     pub used: Used,
+    /// Set once the call ended because the person allows less: what the chat
+    /// of the agent says of it.
+    pub stopped: Arc<OnceLock<String>>,
 }
 
 /// Which rules a call went by, and how often.
@@ -345,26 +368,30 @@ impl OwnTools {
     }
 
     /// Completes when the person allows whoever has `access` less than before,
-    /// if `tool` uses the apps here.
-    pub(super) async fn lowered(&self, access: &Access, tool: &OwnTool) {
+    /// if `tool` uses the apps here, with what the chat says of it.
+    pub(super) async fn lowered(&self, access: &Access, tool: &OwnTool) -> String {
         let mut changed = self.changed.subscribe();
         let read = || {
             self.store(|store| {
                 let allows = store.computer().allows(access);
-                (store.tightened(), allows, store.uses_computer(tool))
+                let held = access.held(&store.computer().lowered);
+                (store.tightened(), allows, held, store.uses_computer(tool))
             })
         };
-        let Ok((mut had, mut allowed, _)) = read() else {
+        let Ok((mut had, mut allowed, mut before, _)) = read() else {
             return std::future::pending().await;
         };
         while changed.changed().await.is_ok() {
-            let Ok((now, allows, uses)) = read() else {
+            let Ok((now, allows, held, uses)) = read() else {
                 continue;
             };
-            if uses && (now > had || allows < allowed) {
-                return;
+            if uses && now > had {
+                return stopped(None);
             }
-            (had, allowed) = (now, allows);
+            if uses && allows < allowed {
+                return stopped(lowered_role(&before, &held));
+            }
+            (had, allowed, before) = (now, allows, held);
         }
         std::future::pending().await
     }
@@ -375,16 +402,19 @@ impl OwnTools {
         self.store(|store| access.held(&store.computer().lowered))
     }
 
-    /// Completes when the person lowers the role of whoever has `access`.
-    pub(crate) async fn role_lowered(&self, access: &Access) {
+    /// Completes when the person lowers the role of whoever has `access`, with
+    /// what the chat says of it.
+    pub(crate) async fn role_lowered(&self, access: &Access) -> String {
         let mut changed = self.changed.subscribe();
-        let read = || self.held(access).map(|held| held.computer());
+        let read = || self.held(access);
         let Ok(had) = read() else {
             return std::future::pending().await;
         };
         while changed.changed().await.is_ok() {
-            if read().is_ok_and(|now| now < had) {
-                return;
+            if let Ok(now) = read()
+                && now.computer() < had.computer()
+            {
+                return stopped(lowered_role(&had, &now));
             }
         }
         std::future::pending().await

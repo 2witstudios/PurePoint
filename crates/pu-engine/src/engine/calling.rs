@@ -87,6 +87,14 @@ impl Engine {
             machine: self.machine_name(machine),
             job,
             used: Default::default(),
+            stopped: Default::default(),
+        }
+    }
+
+    /// Say in the chat of `agent_id` why a call of it ended.
+    pub(crate) async fn say_stopped(&self, agent_id: &str, why: &str) {
+        if let Some(chat) = self.live_chat(agent_id) {
+            chat.note_stopped(why).await;
         }
     }
 
