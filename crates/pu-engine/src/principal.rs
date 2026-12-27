@@ -377,7 +377,7 @@ impl PeerContext {
         let denied = grants.is_none_or(|grants| {
             policy::denied_locally(&grants.local, &self.cert, &snake(RULES), EVERY_PROJECT)
         });
-        self.cert.kind == MemberKind::Device
+        self.cert.kind == pu_core::mesh::root::MemberKind::Device
             && self.relay.is_none()
             && self.within == Within::default()
             && !denied
