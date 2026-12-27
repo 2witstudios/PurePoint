@@ -15,8 +15,10 @@ use pu_core::protocol::{AddedBy, OwnTool, PersonAnswer, PersonQuestion, Response
 use pu_core::roles::{Access, Answer, KeptRule, Link, Rule, SaidOf, System, Trust, Who};
 use serde_json::{Map, Value, json};
 
+use super::server::Server;
 use super::store::{Computer, Store};
 use super::{OwnTools, Refusal, lock, refused};
+use crate::principal::Principal;
 
 /// What a server says it can do that uses the apps here, and is to be told
 /// who calls.
@@ -67,18 +69,21 @@ impl Used {
     }
 }
 
-/// What a server was sent of the rules in one request. Dropped before its
-/// result, each rule that counts down counts as used once: it may have been.
+/// What a server was sent of the rules in one request. Each that counts down
+/// was lent to it for one time. Dropped before its result, that is used up: it
+/// may have been.
 pub(super) struct Sent {
     ids: Vec<String>,
-    counted: Vec<String>,
+    lent: Vec<String>,
     tools: Weak<OwnTools>,
 }
+
+/// The `_meta` of one request, and what it says of the rules.
+pub(super) type Told = (Map<String, Value>, Sent);
 
 impl Sent {
     /// The result of that request is `result`.
     pub fn answered(mut self, result: &Value, used: &Used) {
-        self.counted.clear();
         let said = result["_meta"][USED].as_object();
         let said = said.into_iter().flatten().filter_map(|(id, times)| {
             let times = u32::try_from(times.as_u64()?).unwrap_or(u32::MAX);
@@ -91,24 +96,26 @@ impl Sent {
             let sum = used.entry(id.clone()).or_default();
             *sum = sum.saturating_add(*times);
         }
-        self.count(&said);
+        self.settle(|id| said.get(id).copied().unwrap_or_default());
     }
 
-    fn count(&self, used: &BTreeMap<String, u32>) {
+    /// What was lent was used as often as `used` says.
+    fn settle(&mut self, used: impl Fn(&str) -> u32) {
+        let lent = std::mem::take(&mut self.lent).into_iter();
+        let used: Vec<_> = lent.map(|id| (used(&id), id)).collect();
         let Some(tools) = self.tools.upgrade().filter(|_| !used.is_empty()) else {
             return;
         };
-        let counted = tools.store(|store| store.used_rules(used));
-        if !matches!(counted, Ok(Ok(()))) {
-            tracing::warn!(?counted, "could not count down a rule for the apps here");
+        let settled = tools.store(|store| store.settle(&used));
+        if !matches!(settled, Ok(Ok(()))) {
+            tracing::warn!(?settled, "could not count down a rule for the apps here");
         }
     }
 }
 
 impl Drop for Sent {
     fn drop(&mut self) {
-        let once = std::mem::take(&mut self.counted).into_iter();
-        self.count(&once.map(|id| (id, 1)).collect());
+        self.settle(|_| 1);
     }
 }
 
@@ -121,19 +128,27 @@ fn layers(
     (now, system): (DateTime<Utc>, Option<System>),
 ) -> (Vec<Value>, Vec<Value>) {
     let kept = || computer.rules.iter().filter(|it| !it.rule.has_ended(now));
-    let send = |kept: &KeptRule| kept.rule.sent(&kept.id);
-    // What was never allowed to `who`, or to who is above.
-    let never = |who: &Who| {
-        let of = |said: &SaidOf| said.who.covers(who);
+    let send = |kept: &KeptRule| {
+        let mut rule = kept.rule.clone();
+        // One at a time: another request may have the next.
+        rule.times = rule.times.map(|_| 1);
+        rule.sent(&kept.id)
+    };
+    // What was never allowed to one of `these`.
+    let never = |these: &[&Who]| {
+        let of = |said: &SaidOf| these.iter().any(|who| said.who.covers(who));
         let never = kept().filter(|it| it.rule.answer != Answer::Allow);
         let never = never.filter(|it| it.said_of.as_ref().is_some_and(of));
         never.map(send).collect::<Vec<_>>()
     };
     let chain = &access.chain;
     let mut rules: Vec<_> = kept().filter(|it| it.said_of.is_none()).map(send).collect();
-    if chain.is_empty() || chain.iter().any(|link| link.who == Who::NoRole) {
-        rules.extend(never(&Who::NoRole));
+    let without = chain.iter().map(|link| &link.who);
+    let mut without: Vec<_> = without.filter(|who| who.role().is_none()).collect();
+    if chain.is_empty() {
+        without.push(&Who::NoRole);
     }
+    rules.extend(never(&without));
     let mut layers = vec![json!({
         "who": "machine", "name": machine, "level": computer.level, "rules": rules,
     })];
@@ -154,7 +169,7 @@ fn layers(
         });
         let mut rules: Vec<_> = rules.collect();
         if !done.iter().any(|it| it.who == link.who) {
-            rules.extend(never(&link.who));
+            rules.extend(never(&[&link.who]));
         }
         done.push(link);
         layers.push(json!({
@@ -346,27 +361,45 @@ impl OwnTools {
         }
     }
 
-    /// What the server of `tool` is told with one request of a call of
-    /// `calling`, if anything, or why it isn't made.
+    /// What `server`, which `tool` runs, is told with one request of a call
+    /// that `caller` made, if anything, or why it isn't made.
     pub(super) fn told_of(
         &self,
-        access: &Access,
+        caller: &Principal,
         tool: &OwnTool,
+        server: &Server,
         calling: &Calling,
-    ) -> Result<Option<(Map<String, Value>, Sent)>, Refusal> {
-        if !self.may(access, tool)? {
+    ) -> Result<Option<Told>, Refusal> {
+        let access = caller.access();
+        if !self.may(&access, tool)? {
+            if server.uses_computer() {
+                // Held to nothing, it would do as it likes.
+                let changed = format!("`{}`: {}", tool.name, super::CHANGED);
+                return Err(Box::new(refused("TOOL_CHANGED", changed)));
+            }
             return Ok(None);
         }
         let at = (Utc::now(), System::here());
-        let (layers, kept) =
-            self.store(|store| layers(store.computer(), &calling.machine, access, at))?;
-        let rules = layers.iter().filter_map(|layer| layer["rules"].as_array());
-        let rules: Vec<_> = rules.flatten().chain(&kept).collect();
-        let id = |rule: &&Value| rule["id"].as_str().map(str::to_owned);
-        let limited = rules.iter().filter(|rule| rule.get("times").is_some());
+        let told = self.store(|store| {
+            let (layers, mut kept) = layers(store.computer(), &calling.machine, &access, at);
+            if matches!(caller, Principal::Peer(_)) {
+                // Said here, it was said of the agents here.
+                kept.clear();
+            }
+            let rules = layers.iter().filter_map(|layer| layer["rules"].as_array());
+            let rules: Vec<_> = rules.flatten().chain(&kept).collect();
+            let id = |rule: &&Value| rule["id"].as_str().map(str::to_owned);
+            let limited = rules.iter().filter(|rule| rule.get("times").is_some());
+            let ids: Vec<_> = rules.iter().filter_map(id).collect();
+            let lent: Vec<_> = limited.filter_map(id).collect();
+            // Written down before anyone can use it.
+            store.lend(&lent)?;
+            Ok::<_, std::io::Error>((layers, kept, ids, lent))
+        })?;
+        let (layers, kept, ids, lent) = told.map_err(|error| Box::new(super::failed(error)))?;
         let sent = Sent {
-            ids: rules.iter().filter_map(id).collect(),
-            counted: limited.filter_map(id).collect(),
+            ids,
+            lent,
             tools: self.me.clone(),
         };
         let mut caller = json!({"machine": calling.machine, "layers": layers});

@@ -794,6 +794,7 @@ fn next(code: &str) -> &'static str {
         "TOOL_NOT_FOUND" | "TOOL_EXISTS" => "tool_list shows the tools there are.",
         "SEVERAL_MACHINES" => "Call again with `machine` set to one of these.",
         "TOOL_OFF" => "The person turned it off. Ask them before you turn it on with tool_change.",
+        "TOOL_CHANGED" => "Call again.",
         "TOOL_INVALID" => "Correct what the message says and call again.",
         "SECRET_KEPT" => {
             "Ask the person to make this change, in PurePoint under Agents & skills › Tools."

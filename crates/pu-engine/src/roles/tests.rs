@@ -328,22 +328,41 @@ async fn given_who_starts_an_agent_should_note_who_is_above_it() {
         ..Launcher::default()
     };
     let member = |id: &str| LaunchedBy::Peer { member: id.into() };
-    let agent = Access::without_a_role(false);
+    let agent = Access::without_a_role(None);
+    let there = Who::NoRoleOn {
+        machine: "m-1".into(),
+    };
+    let of_there = Access::full().asked_by(there.clone());
     for (by, above) in [
-        (by(LaunchedBy::Local, &[], Access::full()), false),
-        (by(LaunchedBy::Local, &["ag-1"], agent.clone()), true),
+        (by(LaunchedBy::Local, &[], Access::full()), None),
+        (by(LaunchedBy::Local, &["ag-1"], agent), Some(Who::NoRole)),
+        // An agent can type in a terminal of the person's.
+        (
+            by(LaunchedBy::Local, &["terminal"], Access::full()),
+            Some(Who::NoRole),
+        ),
         // A phone is the person's. Of another machine nobody says who asked.
-        (by(member("d-1"), &["d-1"], Access::full()), false),
-        (by(member("m-1"), &["m-1"], Access::full()), true),
-        (by(member("m-1"), &["m-1"], agent), true),
+        (by(member("d-1"), &["d-1"], Access::full()), None),
+        (
+            by(member("m-1"), &["m-1"], Access::full()),
+            Some(there.clone()),
+        ),
+        (
+            by(member("m-1"), &["m-1"], of_there.clone()),
+            Some(there.clone()),
+        ),
+        (
+            by(LaunchedBy::Local, &["ag-1", "m-1"], of_there),
+            Some(there),
+        ),
     ] {
         let settled = settle(&kept, PROJECT, None, &by, false).await.unwrap();
-        assert_eq!(*settled, Access::without_a_role(above), "{by:?}");
+        assert_eq!(*settled, Access::without_a_role(above.clone()), "{by:?}");
         // It has no row of its own, and is the same after a restart.
         assert_eq!(kept.of("ag-x", None, &by.agents).unwrap(), settled);
         let reviewer = settle(&kept, PROJECT, Some(roles::REVIEWER), &by, false);
         let reviewer = reviewer.await.unwrap();
-        let above: Vec<_> = std::iter::repeat_n(Who::NoRole, usize::from(above)).collect();
+        let above: Vec<_> = above.into_iter().collect();
         assert_eq!(
             pu_core::roles::SaidOf::of(&reviewer.chain).unwrap().above,
             above
@@ -417,7 +436,7 @@ async fn given_a_role_should_tell_another_machine_whose_it_is_only_where_that_ma
         (&here, roles::Trust::Ask)
     );
     // Without a role there is nothing to say of what it only looks at.
-    let any = Arc::new(Access::without_a_role(true));
+    let any = Arc::new(Access::without_a_role(Some(Who::NoRole)));
     assert_eq!(send(&any, look).await, None);
     assert_eq!(send(&any, call).await.unwrap(), *any);
 }

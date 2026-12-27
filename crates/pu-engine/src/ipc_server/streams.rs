@@ -1293,20 +1293,20 @@ pub(super) async fn handle_tool_call(
                 biased;
                 Some(update) = updates.recv() => {
                     if write_response(writer, &update).await.is_err() {
-                        return false;
+                        break None;
                     }
                 }
-                result = &mut call => break result,
+                result = &mut call => break Some(result),
                 Some(ask) = asked.recv() => match principal {
                     Principal::Agent(agent) => {
                         here.set(Some(engine.ask_the_person(&agent.agent_id, ask)));
                     }
                     Principal::Peer(peer) if peer.within.asks => {
-                        let crate::own_tools::person::Ask { question, answer } = ask;
+                        let crate::own_tools::person::Ask { question, answer, .. } = ask;
                         there = Some((question.id.clone(), answer));
                         let asks = Response::OwnToolAsks { question };
                         if write_response(writer, &asks).await.is_err() {
-                            return false;
+                            break None;
                         }
                     }
                     // There is no chat to ask in, which it hears from this.
@@ -1327,17 +1327,20 @@ pub(super) async fn handle_tool_call(
                             let _ = answer.send(said.answer);
                         }
                     }
-                    Ok(Frame::Eof) | Err(_) => return false,
+                    Ok(Frame::Eof) | Err(_) => break None,
                     Ok(Frame::TooLarge) => {
                         reject_frame_too_large(writer).await;
-                        return false;
+                        break None;
                     }
                 }
             }
         }
     };
+    // Also of a call that nobody waits for any more.
     writer.went_by(calling.used.told());
-    let _ = write_response(writer, &result).await;
+    if let Some(result) = result {
+        let _ = write_response(writer, &result).await;
+    }
     false
 }
 

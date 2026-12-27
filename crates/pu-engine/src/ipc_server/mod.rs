@@ -479,7 +479,7 @@ impl IpcServer {
                     let Ok(inner_line) = serde_json::to_string(&inner) else {
                         return PeerExchange::default();
                     };
-                    access.read_by(engine.own_member_id().as_deref());
+                    access.read_by(engine.own_member_id().as_deref(), &peer.cert.member_id);
                     peer.within = crate::principal::Within {
                         access: Arc::new(access),
                         approved: approved.into(),

@@ -314,3 +314,100 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
         assert_eq!(entry.fields["peer"], here.member_id);
     }
 }
+/// The person takes a “Never” back, and the agent brings it back by
+/// asking the same again, with nobody asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_never_taken_back_should_not_come_back_without_the_person() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    daemon.ask(&set(Trust::Ask)).await;
+    known(engine).await;
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let credential = run_with(engine, RUN, &mine, "permissions: [read]");
+    let rules = async || match engine.handle_request(Request::ComputerTrust).await {
+        Response::ComputerTrust { rules, .. } => rules,
+        other => panic!("{other:?}"),
+    };
+    let Request::OwnToolCall { mut call } = asks() else {
+        unreachable!()
+    };
+    let rule = json!({"what": "publish", "site": "x.com"});
+    let arguments = json!({
+        "says": ["Post it?"],
+        "offers": ["once", "always"],
+        "mark": {"dev.purepoint/person-only": {"rule": rule}},
+    });
+    call.arguments = arguments.as_object().unwrap().clone();
+    let ask = Request::OwnToolCall { call };
+
+    let mut first = daemon.dial().await;
+    first.say(&with_credential(credential.clone())).await;
+    first.say(&ask).await;
+    let asked = question(engine, &mine).await;
+    let said = daemon.ask(&answers(&mine, &asked.id, "never")).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got(&mut first).await[0]["action"], "decline");
+    let kept = rules().await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    until(engine, &mine, |it| {
+        says(it, "You never allow this from now on: publish on x.com")
+    })
+    .await;
+
+    let remove = Request::ComputerRuleRemove {
+        id: kept[0].id.clone(),
+    };
+    daemon.ask(&remove).await;
+    assert!(rules().await.is_empty());
+
+    let mut again = daemon.dial().await;
+    again.say(&with_credential(credential)).await;
+    again.say(&ask).await;
+    let answer = tokio::time::timeout(Duration::from_secs(20), got(&mut again)).await;
+    assert_eq!(answer.expect("nobody is asked")[0]["action"], "decline");
+    let kept = rules().await;
+    assert!(kept.is_empty(), "nobody said this: {kept:?}");
+}
+
+/// An agent that hangs up before its result: what the server went by until
+/// then is in the audit all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    daemon.ask(&set(Trust::Ask)).await;
+    known(engine).await;
+    let allow = json!({"answer": "allow", "about": {"what": "send"}});
+    let rule = serde_json::from_value(allow).unwrap();
+    let added = daemon.ask(&Request::ComputerRuleAdd { rule }).await;
+    let Response::ComputerTrust { rules, .. } = added else {
+        panic!("{added:?}")
+    };
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let credential = run_with(engine, RUN, &mine, "permissions: [read]");
+    let Request::OwnToolCall { mut call } = asks() else {
+        unreachable!()
+    };
+    let arguments = json!({"used": {&rules[0].id: 1}});
+    call.arguments = arguments.as_object().unwrap().clone();
+    let mut calling = daemon.dial().await;
+    calling.say(&with_credential(credential)).await;
+    calling.say(&Request::OwnToolCall { call }).await;
+    question(engine, &mine).await;
+    drop(calling);
+    until(engine, &mine, |it| says(it, "withdrawn")).await;
+    let expected = format!("{}:1", rules[0].id);
+    for _ in 0..200 {
+        let entries = daemon.audit().await;
+        let mut calls = entries.iter().rev();
+        let entry = calls.find(|it| it.fields["op"] == "own_tool_call");
+        if let Some(entry) = entry {
+            assert_eq!(entry.fields["used"], expected, "{entry:?}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never written down");
+}

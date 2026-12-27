@@ -39,6 +39,10 @@ pub enum Principal {
     Peer(PeerContext),
 }
 
+/// In [`pu_core::types::AgentEntry::started_by`]: it was asked for in one of
+/// the person's terminals here, where an agent can type.
+pub(crate) const IN_A_TERMINAL: &str = "terminal";
+
 impl Principal {
     /// Who a launch made for this principal is for (MESH-BRIDGE).
     pub fn launched_by(&self) -> pu_core::types::LaunchedBy {
@@ -55,7 +59,8 @@ impl Principal {
         Launcher {
             by: self.launched_by(),
             agents: match self {
-                Self::Local | Self::Terminal => Vec::new(),
+                Self::Local => Vec::new(),
+                Self::Terminal => vec![IN_A_TERMINAL.to_owned()],
                 Self::Agent(agent) => agent.and_above(),
                 Self::Peer(peer) => vec![peer.member_id().to_owned()],
             },
@@ -249,16 +254,23 @@ pub struct Launcher {
 
 impl Launcher {
     /// What an agent that this launches is started by, as far as roles go.
-    /// Another computer says who asked there only where it matters, so what
-    /// it doesn't say counts as an agent's.
+    /// Another computer says who asked there only where it matters, and in a
+    /// terminal nobody can tell. Where it isn't sure that it was the person,
+    /// it counts as an agent's.
     pub(crate) fn above(&self) -> std::borrow::Cow<'_, Access> {
-        match self.by {
-            pu_core::types::LaunchedBy::Peer { .. }
-                if self.access.chain.is_empty() && !self.is_a_phone() =>
-            {
-                std::borrow::Cow::Owned(self.access.starts())
+        use pu_core::roles::Who;
+        let typed = self.agents.first().is_some_and(|by| by == IN_A_TERMINAL);
+        let asked_by = match &self.by {
+            _ if !self.access.chain.is_empty() => None,
+            pu_core::types::LaunchedBy::Peer { member } => {
+                let machine = member.clone();
+                (!self.is_a_phone()).then_some(Who::NoRoleOn { machine })
             }
-            _ => std::borrow::Cow::Borrowed(&self.access),
+            pu_core::types::LaunchedBy::Local => typed.then_some(Who::NoRole),
+        };
+        match asked_by {
+            Some(who) => std::borrow::Cow::Owned((*self.access).clone().asked_by(who)),
+            None => std::borrow::Cow::Borrowed(&self.access),
         }
     }
 

@@ -320,21 +320,32 @@ impl Access {
     /// What an agent that this one starts without naming a role may do: the
     /// same.
     pub fn starts(&self) -> Self {
-        let own = self.chain.first().cloned().unwrap_or_else(Link::no_role);
+        let own = self
+            .chain
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Link::free(Who::NoRole));
         Self {
             chain: computer::chain(own, &self.chain),
             ..self.clone()
         }
     }
 
-    /// The person's, whose name for itself is no role: the access of an agent
-    /// that nobody but `above` keeps from anything.
-    pub fn without_a_role(started_by_an_agent: bool) -> Self {
-        let mut access = Self::full().starts();
-        if started_by_an_agent {
-            access = access.starts();
+    /// The access of an agent that has no role and is kept from nothing. The
+    /// person started it, or else `above`, which has none either.
+    pub fn without_a_role(above: Option<Who>) -> Self {
+        match above {
+            None => Self::full().starts(),
+            Some(who) => Self::full().asked_by(who).starts(),
         }
-        access
+    }
+
+    /// The same, of one that is `who`.
+    pub fn asked_by(self, who: Who) -> Self {
+        Self {
+            chain: vec![Link::free(who)],
+            ..self
+        }
     }
 
     /// Note whose role it has, where nobody has yet: a daemon from before kept
@@ -355,11 +366,17 @@ impl Access {
         }
     }
 
-    /// As the computer `here` reads what another told it.
-    pub fn read_by(&mut self, here: Option<&str>) {
+    /// As the computer `here` reads what the computer `from` told it. `from`
+    /// is always among those it names, also where it left itself out.
+    pub fn read_by(&mut self, here: Option<&str>, from: &str) {
         self.note_who();
         for link in &mut self.chain {
-            link.who = link.who.clone().read_by(here);
+            link.who = link.who.clone().read_by(here, from);
+        }
+        let named = |link: &Link| link.who.machine() == Some(from);
+        if !self.chain.is_empty() && !self.chain.iter().any(named) {
+            let machine = from.to_owned();
+            self.chain.push(Link::free(Who::NoRoleOn { machine }));
         }
     }
 
@@ -422,7 +439,7 @@ impl Access {
             }
         }
         let own = access.chain.first().cloned();
-        let own = own.unwrap_or_else(Link::no_role);
+        let own = own.unwrap_or_else(|| Link::free(Who::NoRole));
         let above = match self.is_full() {
             true => &[],
             false => self.chain.get(1..).unwrap_or_default(),

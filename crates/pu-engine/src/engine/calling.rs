@@ -109,6 +109,7 @@ impl Engine {
         let Ask {
             question,
             mut answer,
+            kept,
         } = ask;
         let machine = self.machine_name(None);
         let said = tokio::select! {
@@ -116,6 +117,17 @@ impl Engine {
             () = answer.closed() => return,
         };
         let _ = answer.send(said);
+        if !matches!(said, PersonAnswer::Always | PersonAnswer::Never) {
+            return;
+        }
+        let Some(chat) = self.live_chat(agent_id) else {
+            return;
+        };
+        // The chat hears of it also when the call is over by then.
+        tokio::spawn(async move {
+            let kept = kept.await.is_ok_and(|kept| kept == said);
+            chat.note_for_good(&question, said, kept).await;
+        });
     }
 
     /// What the person says to `question`, about something on `machine`.

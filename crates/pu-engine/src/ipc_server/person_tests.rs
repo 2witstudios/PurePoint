@@ -424,12 +424,27 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
         let (got, said) = tokio::join!(session.ask_person(&asks, "here"), answered);
         assert!(matches!(said, Response::Ok), "{said:?}");
         assert_eq!(got, answer);
-        assert!(says(&session.snapshot().await, note), "{note}");
+        // It says so once it is, and only then.
+        let last = |snapshot: &Snapshot| match snapshot.items.last().map(|it| &it.body) {
+            Some(ItemBody::Notice { text, .. }) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(!says(&session.snapshot().await, note), "{note}");
+        let of = |id: &str| PersonQuestion {
+            id: format!("pq-{option}-{id}"),
+            ..asks.clone()
+        };
+        session.note_for_good(&of("lost"), answer, false).await;
+        let said = last(&session.snapshot().await);
+        assert!(said.contains("couldn't keep that"), "{said}");
+        session.note_for_good(&of("kept"), answer, true).await;
+        let said = last(&session.snapshot().await);
+        assert!(said.contains(note), "{said}");
     }
-    // A never holds like a no, also once its rule is taken back.
+    // A never holds like a no in this chat, and makes its rule only once.
     let again = session.ask_person(&asks, "here");
     let again = tokio::time::timeout(Duration::from_secs(5), again).await;
-    assert_eq!(again, Ok(PersonAnswer::Never));
+    assert_eq!(again, Ok(PersonAnswer::No));
 }
 
 /// A tool on one machine, called by an agent on another.

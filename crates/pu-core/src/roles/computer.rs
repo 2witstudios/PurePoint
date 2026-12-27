@@ -160,19 +160,46 @@ pub struct About {
     pub control: Option<String>,
 }
 
-/// What a reader wouldn't see: control characters, and those that reorder
-/// text or carry it unseen.
+/// What a reader wouldn't see: control characters, those that reorder text,
+/// and those that Unicode has every program leave out or draw as nothing.
 pub fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// What shapes the character before it, in emoji and in some scripts. Beside
+/// any other it is unseen too.
+fn shapes(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
 }
 
 /// Whether a person would see all of `name` in one line, and nothing else.
 fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.trim() == name
-        && name.chars().count() <= LONGEST
-        && !name.chars().any(hidden)
+    let mut before = 'a';
+    let seen = name.chars().all(|c| {
+        let follows = std::mem::replace(&mut before, c);
+        !hidden(c) && (!shapes(c) || !follows.is_ascii())
+    });
+    seen && !name.is_empty() && name.trim() == name && name.chars().count() <= LONGEST
+}
+
+/// The same for the ID of an app, which has no need of any of them.
+fn is_id(id: &str) -> bool {
+    is_name(id)
+        && !id
+            .chars()
+            .any(|c| shapes(c) || (c.is_whitespace() && c != ' '))
+}
+
+/// `name` in quotes that it can't end.
+fn quoted(name: &str) -> String {
+    let name = name.replace(['“', '”', '„', '‟', '"', '«', '»'], "’");
+    format!("“{name}”")
 }
 
 fn check_site(site: &str) -> Result<(), String> {
@@ -220,8 +247,9 @@ impl About {
         if self.control.is_some() && (!place || self.what.is_none()) {
             return Err("`control` needs `what`, and `app` or `site`".into());
         }
-        let names = [&self.app, &self.app_name, &self.control];
-        if let Some(name) = names.into_iter().flatten().find(|name| !is_name(name)) {
+        let names = [&self.app_name, &self.control].into_iter().flatten();
+        let mut names = names.filter(|name| !is_name(name));
+        if let Some(name) = names.next().or(self.app.as_ref().filter(|id| !is_id(id))) {
             return Err(format!("{name:?} can't be the name of an app or a button"));
         }
         if self.app_name.is_some() && self.app.as_ref().is_none_or(|app| app == EVERY) {
@@ -235,13 +263,14 @@ impl About {
         self.what.is_none()
     }
 
-    /// "publish on github.com", for people.
+    /// "publish on github.com", for people. No name in it can go on as more
+    /// than a name.
     pub fn says(&self) -> String {
-        let button = |control: &String| format!(" with the button “{control}”");
+        let button = |control: &String| format!(" with the button {}", quoted(control));
         let control = self.control.as_ref().map_or(String::new(), button);
         let app = self.app.as_deref().map(|app| match &self.app_name {
             _ if app == EVERY => "any app without a rule of its own".to_owned(),
-            Some(name) => format!("{name} ({app})"),
+            Some(name) => format!("{} ({app})", quoted(name)),
             None => app.to_owned(),
         });
         let site = self.site.as_deref().map(|site| match site {
@@ -487,6 +516,8 @@ impl Computer {
 pub enum Who {
     /// It was started without one.
     NoRole,
+    /// The same, by another mesh member.
+    NoRoleOn { machine: String },
     Role {
         #[serde(deserialize_with = "super::role_name")]
         name: String,
@@ -519,7 +550,7 @@ impl Who {
     /// The name of the role, if it has one.
     pub fn role(&self) -> Option<&str> {
         match self {
-            Self::NoRole => None,
+            Self::NoRole | Self::NoRoleOn { .. } => None,
             Self::Role { name, .. } | Self::Unknown { name } => Some(name),
         }
     }
@@ -529,9 +560,12 @@ impl Who {
     }
 
     /// Whether what is never allowed to `self` counts for `other`. Where it
-    /// isn't known whose role it is, the name is enough.
+    /// isn't known whose role it is, the name is enough. An agent without a
+    /// role is one wherever it comes from.
     pub fn covers(&self, other: &Self) -> bool {
-        self == other || (!other.is_known() && self.role() == other.role())
+        self == other
+            || (!other.is_known() && self.role() == other.role())
+            || (*self == Self::NoRole && other.role().is_none())
     }
 
     /// The same, as `there` tells it to another machine.
@@ -550,19 +584,37 @@ impl Who {
         }
     }
 
-    /// The same, as `here` reads what another machine told.
-    pub fn read_by(self, here: Option<&str>) -> Self {
+    /// The same, as `here` reads what the machine `from` told. What says
+    /// nothing of a machine is `from`'s: never one's own.
+    pub fn read_by(self, here: Option<&str>, from: &str) -> Self {
+        let is_here = |machine: &str| Some(machine) == here;
         match self {
+            Self::NoRole => Self::NoRoleOn {
+                machine: from.to_owned(),
+            },
+            Self::NoRoleOn { machine } if is_here(&machine) => Self::NoRole,
             Self::Role {
                 name,
                 project,
-                machine: Some(machine),
-            } if Some(machine.as_str()) == here => Self::Role {
-                name,
-                project,
-                machine: None,
-            },
+                machine,
+            } => {
+                let machine = machine.unwrap_or_else(|| from.to_owned());
+                Self::Role {
+                    name,
+                    project,
+                    machine: (!is_here(&machine)).then_some(machine),
+                }
+            }
             other => other,
+        }
+    }
+
+    /// The other machine it belongs to, if it does.
+    pub fn machine(&self) -> Option<&str> {
+        match self {
+            Self::NoRoleOn { machine } => Some(machine),
+            Self::Role { machine, .. } => machine.as_deref(),
+            Self::NoRole | Self::Unknown { .. } => None,
         }
     }
 }
@@ -572,6 +624,9 @@ impl std::fmt::Display for Who {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (name, project, machine) = match self {
             Self::NoRole => return f.write_str("an agent without a role"),
+            Self::NoRoleOn { .. } => {
+                return f.write_str("an agent without a role on another computer");
+            }
             Self::Unknown { name } => (name, None, None),
             Self::Role {
                 name,
@@ -625,8 +680,9 @@ impl Link {
         }
     }
 
-    pub fn no_role() -> Self {
-        Self::new(Who::NoRole, None)
+    /// One that keeps nothing from `who`.
+    pub fn free(who: Who) -> Self {
+        Self::new(who, None)
     }
 
     /// Whether it keeps anything from its agent.

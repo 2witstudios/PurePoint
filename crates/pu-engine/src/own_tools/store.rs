@@ -99,6 +99,8 @@ pub(super) struct Store {
     hidden: BTreeMap<String, Hidden>,
     offers: BTreeMap<String, Offer>,
     computer: Computer,
+    /// How many requests under way have each rule that counts down, by its ID.
+    lent: BTreeMap<String, u32>,
     /// Goes up when agents may do less with the apps here than before.
     tightened: u64,
 }
@@ -127,6 +129,7 @@ impl Store {
             hidden: BTreeMap::new(),
             offers: BTreeMap::new(),
             computer: Computer::default(),
+            lent: BTreeMap::new(),
             tightened: 0,
         }
     }
@@ -138,12 +141,16 @@ impl Store {
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
         let computer: Option<Computer> = read_if_there(&dir.join("computer.json"))?;
         let nobody_chose = computer.is_none();
+        let mut computer = computer.unwrap_or_default();
+        // The last time of these was lent when the daemon ended.
+        computer.rules.retain(|kept| kept.rule.times != Some(0));
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
         let mut store = Self {
             kept: kept.collect(),
             hidden,
             offers,
-            computer: computer.unwrap_or_default(),
+            computer,
+            lent: BTreeMap::new(),
             tightened: 0,
             dir: Some(dir),
         };
@@ -187,7 +194,9 @@ impl Store {
         rule.check().map_err(io::Error::other)?;
         let mut computer = self.computer.clone();
         let now = chrono::Utc::now();
-        computer.rules.retain(|kept| !kept.rule.has_ended(now));
+        computer
+            .rules
+            .retain(|kept| !kept.rule.has_ended(now) || self.lent.contains_key(&kept.id));
         let same = |kept: &KeptRule| {
             let (one, other) = (&kept.rule.about, &rule.about);
             kept.said_of == said_of
@@ -228,20 +237,44 @@ impl Store {
         Ok(true)
     }
 
-    /// Count down the rules that were used so often, by their IDs.
-    pub fn used_rules(&mut self, used: &BTreeMap<String, u32>) -> io::Result<()> {
-        let mut computer = self.computer.clone();
-        let mut counted = false;
-        for kept in &mut computer.rules {
-            if let (Some(times), Some(used)) = (&mut kept.rule.times, used.get(&kept.id)) {
-                *times = times.saturating_sub(*used);
-                counted = true;
-            }
-        }
-        if !counted {
+    /// Take one time off each of the rules `ids`, for a request that is about
+    /// to be sent them. [`Self::settle`] says what came of it.
+    pub fn lend(&mut self, ids: &[String]) -> io::Result<()> {
+        if ids.is_empty() {
             return Ok(());
         }
-        computer.rules.retain(|kept| kept.rule.times != Some(0));
+        let mut computer = self.computer.clone();
+        for kept in computer.rules.iter_mut().filter(|it| ids.contains(&it.id)) {
+            kept.rule.times = kept.rule.times.map(|times| times.saturating_sub(1));
+        }
+        self.change_computer(computer, false)?;
+        for id in ids {
+            *self.lent.entry(id.clone()).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    /// A request that was lent these rules used each so often.
+    pub fn settle(&mut self, used: &[(u32, String)]) -> io::Result<()> {
+        let mut computer = self.computer.clone();
+        for (used, id) in used {
+            if let Some(lent) = self.lent.get_mut(id) {
+                *lent -= 1;
+                if *lent == 0 {
+                    self.lent.remove(id);
+                }
+            }
+            // The person may have taken it back.
+            let mut rules = computer.rules.iter_mut();
+            let Some(kept) = rules.find(|kept| kept.id == *id) else {
+                continue;
+            };
+            let one = |times: u32| (times + 1).saturating_sub(*used);
+            kept.rule.times = kept.rule.times.map(one);
+        }
+        let lent = &self.lent;
+        let is_over = |it: &KeptRule| it.rule.times == Some(0) && !lent.contains_key(&it.id);
+        computer.rules.retain(|kept| !is_over(kept));
         self.change_computer(computer, false)
     }
 

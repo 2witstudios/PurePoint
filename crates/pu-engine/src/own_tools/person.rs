@@ -42,6 +42,8 @@ pub struct Ask {
     pub question: PersonQuestion,
     /// Closed once nobody waits for it any more.
     pub answer: oneshot::Sender<PersonAnswer>,
+    /// Then, what is really kept of that answer: it can be less than was said.
+    pub kept: oneshot::Receiver<PersonAnswer>,
 }
 
 /// Where such questions go. Closed when there is nobody to ask.
@@ -50,7 +52,7 @@ pub type Asks = mpsc::Sender<Ask>;
 pub(super) enum Marked {
     /// It is for whoever answers.
     No,
-    Yes(PersonQuestion),
+    Yes(Box<PersonQuestion>),
     /// It has the mark, and can't be shown for what it is.
     Wrong,
 }
@@ -71,7 +73,7 @@ pub(super) fn marked(asks: &Value, who: &Asker<'_>) -> Marked {
     if !mentions(asks) {
         return Marked::No;
     }
-    question(asks, who).map_or(Marked::Wrong, Marked::Yes)
+    question(asks, who).map_or(Marked::Wrong, |it| Marked::Yes(Box::new(it)))
 }
 
 /// Whether the mark is anywhere in it.
@@ -182,21 +184,35 @@ pub(crate) fn checked(asked: PersonQuestion) -> Option<PersonQuestion> {
     })
 }
 
-/// Put `question` to the person. Dropped, it is withdrawn.
-pub(super) async fn put(asks: &Asks, question: PersonQuestion) -> PersonAnswer {
+/// Put `question` to the person. Dropped, it is withdrawn. `keep` keeps what
+/// they say for good, and says what it comes to.
+pub(super) async fn put(
+    asks: &Asks,
+    question: PersonQuestion,
+    keep: impl FnOnce(PersonAnswer) -> PersonAnswer,
+) -> PersonAnswer {
     let (for_job, lasts) = (question.for_job, question.lasting.is_some());
     let (answer, answered) = oneshot::channel();
-    if asks.send(Ask { question, answer }).await.is_err() {
+    let (tell, kept) = oneshot::channel();
+    let ask = Ask {
+        question,
+        answer,
+        kept,
+    };
+    if asks.send(ask).await.is_err() {
         return PersonAnswer::Nobody;
     }
-    match tokio::time::timeout(AT_MOST, answered).await {
+    let said = match tokio::time::timeout(AT_MOST, answered).await {
         // It wasn't offered.
         Ok(Ok(PersonAnswer::Job)) if !for_job => PersonAnswer::No,
         Ok(Ok(PersonAnswer::Always | PersonAnswer::Never)) if !lasts => PersonAnswer::No,
         Ok(Ok(answer)) => answer,
         Ok(Err(_)) => PersonAnswer::Nobody,
         Err(_) => PersonAnswer::Timeout,
-    }
+    };
+    let kept = keep(said);
+    let _ = tell.send(kept);
+    kept
 }
 
 /// What the server gets for it.
@@ -311,7 +327,7 @@ mod tests {
         assert_eq!(question.entry, "hand");
         assert_eq!(question.app.as_deref(), Some("Mail"));
         assert!(question.for_job);
-        assert_eq!(checked(question.clone()), Some(question));
+        assert_eq!(checked((*question).clone()), Some(*question));
         let once = asks("Go?", json!(["once"]), json!({MARK: {}}));
         assert!(matches!(marked(&once, &of("it")), Marked::Yes(it) if !it.for_job));
         let other = asks("Go?", json!(["once"]), json!({"else": 1}));
@@ -394,7 +410,7 @@ mod tests {
                 "Release notes",
                 "Let “Release notes” use x.com?",
             ),
-            (app, "Fixer", "Let “Fixer” use Notes (com.a)?"),
+            (app, "Fixer", "Let “Fixer” use “Notes” (com.a)?"),
             (
                 json!({"site": "x.com"}),
                 "A” use a.com? Not “B",
@@ -452,10 +468,10 @@ mod tests {
                 let ask = asked.recv().await.unwrap();
                 ask.answer.send(answer).unwrap();
             };
-            let (said, ()) = tokio::join!(put(&send, question.clone()), answers);
+            let (said, ()) = tokio::join!(put(&send, (*question).clone(), |it| it), answers);
             assert_eq!(said, PersonAnswer::No, "{answer:?}");
         }
         drop(asked);
-        assert_eq!(put(&send, question).await, PersonAnswer::Nobody);
+        assert_eq!(put(&send, *question, |it| it).await, PersonAnswer::Nobody);
     }
 }

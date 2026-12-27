@@ -1565,8 +1565,13 @@ async fn given_rules_that_count_down_should_count_what_the_server_says_or_once()
     let caller = agent("ag-1");
     let used = |used: Value| call("echo", json!({"used": used}));
 
-    // A result that names none used none.
-    world.call_as(&caller, call("echo", json!({}))).await;
+    // It gets one time of each, and one that names none used none.
+    let sent = told(&world, &caller).await["layers"][0]["rules"].take();
+    let times = sent.as_array().unwrap().iter().map(|rule| &rule["times"]);
+    assert_eq!(
+        times.collect::<Vec<_>>(),
+        [&json!(1), &json!(1), &json!(null)]
+    );
     assert_eq!(left(), [Some(9), Some(9), None]);
     let calling = Calling::default();
     let mut report = |_: Update| {};
@@ -1880,4 +1885,165 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     assert_eq!(code(&tools.computer()), "IO_ERROR");
     assert_eq!(code(&tools.set_computer(Trust::Full)), "IO_ERROR");
     assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
+}
+
+/// An agent of another computer uses an “Always” that was said here of
+/// agents here. No card offers one for an agent there, so none was ever said.
+#[tokio::test]
+async fn given_an_always_said_here_should_not_count_for_another_computers_agent() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let here = |access: pu_core::roles::Access| {
+        let mut caller = agent("ag-1");
+        if let Principal::Agent(agent) = &mut caller {
+            agent.access = Arc::new(access);
+        }
+        caller
+    };
+    let plain = here(pu_core::roles::Access::without_a_role(None));
+    let held = held_to(&[None], "");
+    let mut leaks = Vec::new();
+    for (what, caller) in [
+        ("no role", plain),
+        ("a role named without its machine", held),
+    ] {
+        answered_for_good(&world, &caller, PersonAnswer::Always).await;
+        assert!(told(&world, &caller).await["kept"].is_array(), "{what}");
+        // As the ingress reads what the other daemon sent.
+        let mut access = (*caller.access()).clone();
+        access.read_by(Some("m-here"), "m-other");
+        let Principal::Peer(mut there) = crate::test_helpers::unchecked_peer("m-other") else {
+            panic!()
+        };
+        there.within.access = Arc::new(access);
+        let kept = told(&world, &Principal::Peer(there)).await["kept"].take();
+        if !kept.is_null() {
+            leaks.push((what, kept));
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:?}");
+}
+
+/// A rule good for one time is given to two processes of the tool at
+/// once, neither of which can know what the other has used.
+#[tokio::test]
+async fn given_a_rule_for_one_time_should_not_send_it_to_two_servers_at_once() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    let mut tool = uses_the_computer(&world, "new");
+    tool.per_chat = true;
+    world.save(tool);
+    world.tools.add_computer_rule(Rule {
+        times: Some(1),
+        ..Rule::new(Answer::Allow, about(json!({"what": "pay"})))
+    });
+    let (first, second) = (agent("ag-1"), agent("ag-2"));
+    let begun = tokio::sync::Notify::new();
+    let mut report = |_: Update| begun.notify_one();
+    let (nobody, calling) = (nobody(), Calling::default());
+    let slow = call("slow", json!({}));
+    let slow = world
+        .tools
+        .call(&first, slow, &mut report, &nobody, &calling);
+    let other = async {
+        // The first has the rule, and may be using it.
+        begun.notified().await;
+        told(&world, &second).await
+    };
+    let caller = tokio::select! {
+        caller = other => caller,
+        ended = slow => panic!("{ended:?}"),
+    };
+    assert_eq!(caller["layers"][0]["rules"], json!([]), "sent twice");
+}
+
+/// The daemon dies while a call that was sent a rule for one time is
+/// under way. The next daemon reads the same files.
+#[tokio::test]
+async fn given_a_daemon_that_dies_in_a_call_should_not_give_its_rule_again() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    world.tools.add_computer_rule(Rule {
+        times: Some(1),
+        ..Rule::new(Answer::Allow, about(json!({"what": "pay"})))
+    });
+    let caller = agent("ag-1");
+    let begun = tokio::sync::Notify::new();
+    let mut report = |_: Update| begun.notify_one();
+    let (nobody, calling) = (nobody(), Calling::default());
+    let slow = call("slow", json!({}));
+    let slow = world
+        .tools
+        .call(&caller, slow, &mut report, &nobody, &calling);
+    let next = async {
+        begun.notified().await;
+        // Nothing of the first is dropped, as when it is killed.
+        rules_of(&open(world.dir.path(), &world.callers))
+    };
+    let left = tokio::select! {
+        left = next => left,
+        ended = slow => panic!("{ended:?}"),
+    };
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A server that says that it uses the apps here, of an entry that was changed
+/// while it started: nobody would tell it what to hold to.
+#[tokio::test]
+async fn given_a_server_that_the_store_does_not_know_should_not_call_it() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    let tool = uses_the_computer(&world, "new");
+    world.save(tool.clone());
+    let caller = agent("ag-1");
+    told(&world, &caller).await;
+    let server = world.tools.server(&tool, None).await.unwrap();
+    let mut other = tool.clone();
+    if let Runs::Server { args, .. } = &mut other.runs {
+        args.retain(|arg| arg != "--computer");
+    }
+    let calling = Calling::default();
+    let refused = world.tools.told_of(&caller, &other, &server, &calling);
+    let refused = refused.err().expect("it isn't called");
+    assert_eq!(code(&refused), "TOOL_CHANGED");
+    let told = world.tools.told_of(&caller, &tool, &server, &calling);
+    assert!(told.unwrap().is_some());
+}
+
+/// Several requests at once each get one time, and what they didn't use comes
+/// back, also when the person changes the rules meanwhile.
+#[test]
+fn given_a_rule_that_is_lent_should_count_what_was_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = super::store::Store::open(dir.path().to_owned()).unwrap();
+    let limited = Rule {
+        times: Some(2),
+        ..Rule::new(Answer::Allow, about(json!({"what": "pay"})))
+    };
+    store.add_rule(limited, None).unwrap();
+    let id = store.computer().rules[0].id.clone();
+    let left = |store: &super::store::Store| {
+        let mut rules = store.computer().rules.iter();
+        rules.find(|kept| kept.id == id).map(|it| it.rule.times)
+    };
+    let one = std::slice::from_ref(&id);
+    store.lend(one).unwrap();
+    store.lend(one).unwrap();
+    assert_eq!(left(&store), Some(Some(0)));
+    let other = Rule::new(Answer::Never, about(json!({"what": "send"})));
+    store.add_rule(other, None).unwrap();
+    store.settle(&[(1, id.clone())]).unwrap();
+    assert_eq!(left(&store), Some(Some(0)));
+    store.settle(&[(0, id.clone())]).unwrap();
+    assert_eq!(left(&store), Some(Some(1)));
+    store.lend(one).unwrap();
+    // Taken back while it is lent, it doesn't return.
+    let mut gone = super::store::Store::open(dir.path().to_owned()).unwrap();
+    assert_eq!(left(&gone), None);
+    gone.settle(&[(0, id.clone())]).unwrap();
+    assert_eq!(left(&gone), None);
+    store.settle(&[(1, id.clone())]).unwrap();
+    assert_eq!(left(&store), None);
 }

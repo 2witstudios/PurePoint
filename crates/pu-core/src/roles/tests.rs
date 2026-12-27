@@ -17,11 +17,17 @@ fn runs(access: &Access, line: &str) -> bool {
     try_run(access, line).is_ok()
 }
 
+/// Whose the roles of `access` are, its own first.
+fn whose(access: &Access) -> Vec<Who> {
+    let who = access.chain.iter().map(|link| link.who.clone());
+    who.collect()
+}
+
 #[test]
 fn given_the_built_in_roles_should_be_everything_and_only_looking() {
     let full = role(builtin::content(FULL).unwrap());
     let full = full.within(Who::role_here(FULL), &Access::full());
-    assert_eq!(full, Access::without_a_role(false));
+    assert_eq!(full, Access::without_a_role(None));
     assert!(full.is_full());
 
     let reviewer = reviewer();
@@ -334,10 +340,6 @@ fn given_rules_above_an_agent_should_hold_it_and_its_copies_to_all_of_them() {
     let above = role(RULES).within(Who::role_here("a"), &Access::full());
     let plain = role("permissions: [start]");
     let below = plain.within(Who::role_here("b"), &above);
-    let whose = |access: &Access| {
-        let who = access.chain.iter().map(|link| link.who.clone());
-        who.collect::<Vec<_>>()
-    };
     let (a, b) = (Who::role_here("a"), Who::role_here("b"));
     assert_eq!(whose(&below), [b.clone(), a.clone()]);
     assert_eq!(below.chain[1].rules, above.chain[0].rules);
@@ -360,8 +362,8 @@ fn given_who_started_an_agent_should_tell_the_person_from_an_agent_without_a_rol
     let person = Access::full();
     let first = person.starts();
     let second = first.starts();
-    assert_eq!(first, Access::without_a_role(false));
-    assert_eq!(second, Access::without_a_role(true));
+    assert_eq!(first, Access::without_a_role(None));
+    assert_eq!(second, Access::without_a_role(Some(Who::NoRole)));
     assert_eq!(second.starts(), second);
     // None is kept from anything, and may do as much as the other.
     let all = [&person, &first, &second];
@@ -425,8 +427,35 @@ fn given_an_always_should_count_only_for_that_role_and_only_below_who_was_there(
     // From here to another computer and back it is the same role.
     let there = a.clone().told_by("m-1");
     assert_ne!(there, a);
-    assert_eq!(there.clone().read_by(Some("m-2")), there);
-    assert_eq!(there.read_by(Some("m-1")), a);
+    assert_eq!(there.clone().read_by(Some("m-2"), "m-1"), there);
+    assert_eq!(there.read_by(Some("m-1"), "m-2"), a);
+}
+
+#[test]
+fn given_a_chain_from_another_computer_should_never_be_taken_for_one_from_here() {
+    let read = |chain: &[Who]| {
+        let mut access = Access::full();
+        access.chain = chain.iter().cloned().map(Link::free).collect();
+        access.read_by(Some("m-here"), "m-there");
+        whose(&access)
+    };
+    let there = |who: Who| who.read_by(Some("m-here"), "m-there");
+    let (a, plain) = (Who::role_here("a"), Who::NoRole);
+    let plain_there = there(plain.clone());
+    assert_ne!(plain_there, plain);
+    // What names no machine is of the one that sent it.
+    assert_eq!(
+        read(&[a.clone(), plain]),
+        [there(a.clone()), plain_there.clone()]
+    );
+    // One that claims to be from here alone still came from there.
+    assert_eq!(
+        read(&[a.clone().told_by("m-here")]),
+        [a, plain_there.clone()]
+    );
+    // The person there.
+    assert_eq!(read(&[]), []);
+    assert!(Who::NoRole.covers(&plain_there) && !plain_there.covers(&Who::NoRole));
 }
 
 #[test]
@@ -482,7 +511,7 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
         ("{site: 'x.*', answer: never}", "not a website's name"),
         ("{site: 'x.com:443', answer: never}", "usual port"),
         ("{site: 'x.com:0', answer: never}", "not a port"),
-        ("{site: 'x.com:080', answer: never}", "not a port"),
+        ("{site: 'x.com:08080', answer: never}", "not a port"),
     ] {
         let yaml = format!("permissions: []\ncomputer: {{level: ask, rules: [{rule}]}}");
         let error = Role::parse(&yaml).unwrap_err();
@@ -518,10 +547,10 @@ fn given_a_rule_should_say_it_in_words_with_the_id_of_the_app() {
             r#"{"site":"*"}"#,
             "use any website without a rule of its own",
         ),
-        (r#"{"app":"com.a","app_name":"A"}"#, "use A (com.a)"),
+        (r#"{"app":"com.a","app_name":"A"}"#, "use “A” (com.a)"),
         (
             r#"{"what":"send","app":"com.a","app_name":"A","control":"Go"}"#,
-            "send in A (com.a) with the button “Go”",
+            "send in “A” (com.a) with the button “Go”",
         ),
         (r#"{"what":"pay"}"#, "pay anywhere"),
     ] {
@@ -541,4 +570,33 @@ fn given_a_rule_should_say_it_in_words_with_the_id_of_the_app() {
         ..Rule::new(Answer::Never, about(r#"{"what":"pay"}"#))
     };
     assert!(limited.check().is_err());
+}
+
+/// Two different rules that look the same on the card.
+#[test]
+fn given_a_name_with_what_nobody_sees_should_refuse_it() {
+    let mut taken = Vec::new();
+    for unseen in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{180e}',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{3164}',
+        '\u{fe0f}',
+        '\u{e0100}',
+    ] {
+        let app = About {
+            what: Some(Step::Send),
+            app: Some(format!("com.apple{unseen}.mail")),
+            app_name: Some("Mail".into()),
+            ..About::default()
+        };
+        if app.check().is_ok() {
+            taken.push(format!("U+{:04X}", u32::from(unseen)));
+        }
+    }
+    assert!(taken.is_empty(), "{taken:?}");
 }

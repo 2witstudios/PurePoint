@@ -46,7 +46,7 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.
 - Several marked questions in one result are asked one after another. A result that mixes marked and unmarked ones is refused.
 - After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
-- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. The same means the same `message` and `app`, from the same tool and machine.
+- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message` and `app`, from the same tool and machine.
 - A mark that isn't as above is refused too. It never becomes a question that an agent can answer.
 
 Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call (older versions) works with the same mark, but such a question doesn't say which call it is about, so PurePoint declines it while the server has more than one.
@@ -63,7 +63,7 @@ A question about the apps on the computer can be answered for good. For that it 
   "rule": {"what": "send", "app": "com.tinyspeck.slackmacgap", "app_name": "Slack"}}}
 ```
 
-- `rule` has `what`, `app`, `site` and `control` as in [a rule](computer-trust.md#a-rule), and nothing else. An `app` that is an ID needs `app_name`, what people call it, and nothing else may have one. The card shows both.
+- `rule` has `what`, `app`, `site` and `control` as in [a rule](computer-trust.md#a-rule), and nothing else. An `app` that is an ID needs `app_name`, what people call it, and nothing else may have one. The card shows both. A name with characters that nobody sees is refused.
 - What the card says about "Always" and "Never" comes from `rule`, in PurePoint's words, with the agents it counts for. The tool's `message` says only what happens this once.
 - For a `rule` about a place alone, PurePoint writes the whole question ("Let “Release notes” use github.com?"). Leave `message` out: it isn't shown.
 - PurePoint keeps the rule the moment the person answers. The same call then comes again, and has it in its `dev.purepoint/caller`. The tool keeps nothing.

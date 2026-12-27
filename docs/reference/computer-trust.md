@@ -47,7 +47,7 @@ A rule has `what`, a place, or both, and never `app` and `site` together. "Only 
 
 The person can answer a question [for good](person-only-questions.md#always-and-never). PurePoint keeps that as a rule on the machine whose apps they are.
 
-- **Always** is kept for the agent's role, or for agents without a role, **and** for the roles that stood above it when the person said it. It counts only while everyone above an agent is among them. So no agent can use another role's Always through a chain that the person never saw. "No role" is one of those too, and an Always for an agent that the person started themselves doesn't count for one that an agent started.
+- **Always** is kept for the agent's role, or for agents without a role, **and** for the roles that stood above it when the person said it. It counts only while everyone above an agent is among them. So no agent can use another role's Always through a chain that the person never saw. "No role" is one of those too, and an Always for an agent that the person started themselves doesn't count for one that an agent started. An agent started from a terminal inside PurePoint counts as started by an agent, since agents can type there. So does one that another machine started: only a phone counts as the person. An Always never counts for an agent on another machine.
 - **Never** counts for that role whoever starts it, and for each agent it starts.
 - A role is its name and the project its file is in. Another project's role of the same name has nothing of it, and neither has another machine's.
 
@@ -87,7 +87,7 @@ In the `_meta` of each `tools/call`:
       ]}
     ],
     "kept": [
-      {"id": "cr-9x4p2c7d", "what": "publish", "site": "github.com", "answer": "allow", "until": "2026-12-31T18:00:00Z", "times": 3}
+      {"id": "cr-9x4p2c7d", "what": "publish", "site": "github.com", "answer": "allow", "until": "2026-12-31T18:00:00Z", "times": 1}
     ]
   }
 }
@@ -99,6 +99,7 @@ In the `_meta` of each `tools/call`:
 - A tool can have rules of its own: they are one more layer.
 - **If the tool can't read a layer or a rule, it refuses the call.** One it skipped could have been a "never".
 - `until` is checked again at the moment of acting.
+- `times` is always 1 here, however often the rule still counts: PurePoint lends each request one time, and takes it off the rule before it sends the request. So nothing can use it twice, not even two copies of the tool at once. Use it for one step, and ask about the next.
 - `agent` and `name` say who calls, and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `layers` say.
 - `job` is what the agent is working on: the turn of its chat, from the person's message to the end of the agent's answer. An "Allow for this job" is good for this `agent` on this `machine` with this `job`, and for nothing else. Without `job`, there is nothing to allow it for: don't offer it.
 - When the person has answered a question, the same call comes again with a `caller` of its own. Take that one, not the one before.
@@ -113,7 +114,7 @@ In the `_meta` of its result, the rules that let a step through or stopped it, a
 {"dev.purepoint/used": {"cr-9x4p2c7d": 1, "release/2": 2}}
 ```
 
-PurePoint takes this out before the agent sees the result, writes it to the audit and counts down `times`. Two calls at once could share the last one, so the tool subtracts what it used and hasn't said yet. If a call ends without a result, PurePoint counts one use of each rule with `times` that it was sent.
+PurePoint takes this out before the agent sees the result, and writes it to the audit. A rule with `times` that the result doesn't name gets its time back. If a call ends without a result, the time it was lent is used up: it may have been.
 
 ### When to believe it
 

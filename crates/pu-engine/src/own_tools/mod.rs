@@ -1082,7 +1082,7 @@ impl OwnTools {
                 params.input_responses = call.answers.take().filter(|all| !all.is_empty());
                 params.request_state = state;
                 // Now that it has said what it is.
-                let (meta, sent) = self.told_of(&access, tool, calling)?.unzip();
+                let (meta, sent) = self.told_of(caller, tool, &server, calling)?.unzip();
                 match server.call(params, meta, limit(tool)).await {
                     Ok(running) => (running, sent),
                     Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
@@ -1105,7 +1105,7 @@ impl OwnTools {
                         person::Marked::No => {}
                         person::Marked::Yes(question) => {
                             let said = tokio::select! {
-                                said = self.put(person, question, told) => said,
+                                said = self.put(person, *question, told) => said,
                                 // The server doesn't want to know any more.
                                 () = answer.closed() => continue,
                             };
@@ -1200,7 +1200,7 @@ impl OwnTools {
                         let mut answers = BTreeMap::new();
                         for (name, question) in only {
                             let said = tokio::select! {
-                                said = self.put(person, question, told) => said,
+                                said = self.put(person, *question, told) => said,
                                 // There is nothing left that a yes would do.
                                 () = running.server().gone() => {
                                     let lost = lost(tool, running.server());
@@ -1216,7 +1216,7 @@ impl OwnTools {
                         let server = Arc::clone(running.server());
                         // The person may have changed it meanwhile.
                         let meta;
-                        (meta, sent) = self.told_of(&access, tool, calling)?.unzip();
+                        (meta, sent) = self.told_of(caller, tool, &server, calling)?.unzip();
                         running = match server.call(params, meta, limit(tool)).await {
                             Ok(running) => running,
                             Err(_) => {
@@ -1277,8 +1277,8 @@ impl OwnTools {
         if !told.is_empty() {
             return PersonAnswer::Withdrawn;
         }
-        let answer = person::put(person, question.clone()).await;
-        let answer = self.keep(&question, answer);
+        let keep = |answer| self.keep(&question, answer);
+        let answer = person::put(person, question.clone(), keep).await;
         *told = person::told(&question.says, answer);
         answer
     }

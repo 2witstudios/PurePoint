@@ -23,8 +23,6 @@ pub(super) struct Asked {
     /// As it is shown, to the letter.
     request: RuntimeRequest,
     says: String,
-    /// What “Always” and “Never” are about, if they are offered.
-    lasting: Option<String>,
     answer: oneshot::Sender<PersonAnswer>,
 }
 
@@ -204,7 +202,6 @@ impl ChatSession {
             inner.person_questions.push(Asked {
                 request: request.clone(),
                 says: question.says.clone(),
-                lasting: question.lasting.as_ref().map(|it| it.about.says()),
                 answer,
             });
             let shown = Effect::event(Event::Request { request });
@@ -282,14 +279,23 @@ impl ChatSession {
         let request = asked.request.clone();
         let card = (request.title.clone(), request.detail.clone());
         let shown = Effect::event(Event::Request { request });
-        let note = Self::note(asked, answer);
-        if matches!(
-            answer,
-            PersonAnswer::No | PersonAnswer::Never | PersonAnswer::Timeout
-        ) {
-            inner.person_refused.cards.insert(card, answer);
+        let mut effects = vec![shown];
+        match answer {
+            // What came of these is said once it is kept.
+            PersonAnswer::Always | PersonAnswer::Never => {}
+            _ => effects.push(Self::note(asked, answer)),
         }
-        self.run(inner, vec![shown, note]);
+        match answer {
+            PersonAnswer::No | PersonAnswer::Timeout => {
+                inner.person_refused.cards.insert(card, answer);
+            }
+            // Its rule is made once: they may take that back.
+            PersonAnswer::Never => {
+                inner.person_refused.cards.insert(card, PersonAnswer::No);
+            }
+            _ => {}
+        }
+        self.run(inner, effects);
         // Showing it as ended is no reason to withdraw it: that comes last.
         let mut ended = inner
             .person_questions
@@ -299,31 +305,58 @@ impl ChatSession {
         }
     }
 
+    /// Say in the chat what came of `answer` to `question`, which was to last:
+    /// it is `kept`, or it counted just now.
+    pub(crate) async fn note_for_good(
+        &self,
+        question: &PersonQuestion,
+        answer: PersonAnswer,
+        kept: bool,
+    ) {
+        let what = match (answer == PersonAnswer::Always, kept) {
+            (true, true) => "You allowed this from now on",
+            (false, true) => "You never allow this from now on",
+            (true, false) => {
+                "You allowed this, but PurePoint couldn't keep that, so it counted only once"
+            }
+            (false, false) => {
+                "You didn't allow this, but PurePoint couldn't keep that from now on, so an agent may ask again"
+            }
+        };
+        let lasting = question.lasting.as_ref().filter(|_| kept);
+        let about = lasting.map_or_else(|| question.says.clone(), |it| it.about.says());
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        let turn = turn.map(|turn| turn.id.clone());
+        let note = Self::notice(&question.id, turn, format!("{what}: {about}"));
+        self.run(&mut inner, vec![note]);
+    }
+
     /// What stays in the chat of a question.
     fn note(asked: &Asked, answer: PersonAnswer) -> Effect {
         let what = match answer {
-            PersonAnswer::Once => "You allowed this once",
+            PersonAnswer::Once | PersonAnswer::Always => "You allowed this once",
             PersonAnswer::Job => "You allowed this for the job",
-            PersonAnswer::Always => "You allowed this from now on",
-            PersonAnswer::No => "You didn't allow this",
-            PersonAnswer::Never => "You never allow this from now on",
+            PersonAnswer::No | PersonAnswer::Never => "You didn't allow this",
             PersonAnswer::Timeout => "Nobody answered in 10 minutes, so this wasn't allowed",
             PersonAnswer::Withdrawn | PersonAnswer::Nobody => {
                 "This was withdrawn before you answered, so it wasn't allowed"
             }
         };
-        let about = match answer {
-            PersonAnswer::Always | PersonAnswer::Never => asked.lasting.as_ref(),
-            _ => None,
-        };
-        let about = about.unwrap_or(&asked.says);
+        let request = &asked.request;
+        let text = format!("{what}: {}", asked.says);
+        Self::notice(&request.id, request.turn_id.clone(), text)
+    }
+
+    fn notice(of: &str, turn_id: Option<String>, text: String) -> Effect {
         let mut item = pu_core::conversation::Item::new(
-            format!("note:{}", asked.request.id),
-            asked.request.turn_id.clone(),
+            format!("note:{of}"),
+            turn_id,
             ItemStatus::Completed,
             ItemBody::Notice {
                 level: NoticeLevel::Info,
-                text: format!("{what}: {about}"),
+                text,
             },
         );
         item.ended_at_ms = Some(chrono::Utc::now().timestamp_millis());

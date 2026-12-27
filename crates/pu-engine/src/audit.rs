@@ -20,7 +20,7 @@ use pu_core::audit::{AuditLog, field};
 use pu_core::protocol::{Request, Response};
 use pu_core::roles::Trust;
 
-use crate::principal::AgentCaller;
+use crate::principal::{AgentCaller, IN_A_TERMINAL};
 
 /// How many lines may wait for the writer; past it a line is counted and
 /// dropped, never waited for (A3), and the writer records how many.
@@ -306,7 +306,7 @@ fn who(caller: Option<&AgentCaller>) -> String {
     };
     // A chain that no other machine started ends with the person here.
     let from = caller.started_by.last();
-    let person = from.is_none_or(|first| first.starts_with("ag-"));
+    let person = from.is_none_or(|first| first.starts_with("ag-") || first == IN_A_TERMINAL);
     let above = caller.started_by.iter().map(String::as_str);
     let above: Vec<_> = above.chain(person.then_some("person")).collect();
     format!(

@@ -141,7 +141,10 @@ impl Roles {
             (None, None) => {
                 let phone = |by: &String| pu_core::mesh::is_device(by);
                 let person = started_by.first().is_none_or(phone);
-                Ok(Arc::new(Access::without_a_role(!person)))
+                let mut all = started_by.iter();
+                let machine = all.find(|by| pu_core::mesh::is_computer(by)).cloned();
+                let above = machine.map_or(Who::NoRole, |machine| Who::NoRoleOn { machine });
+                Ok(Arc::new(Access::without_a_role((!person).then_some(above))))
             }
             (Some(None), _) | (None, Some(_)) => Err(Box::new(Response::error(
                 ROLE_INVALID,
