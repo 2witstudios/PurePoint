@@ -200,7 +200,7 @@ Agents run as the person's own user. One with a shell and full access that sets 
 
 - start the tool itself, or have it in its harness's own MCP settings. The tool then sees that PurePoint isn't asking, and asks in a window of its own;
 - have another do it: an agent with `message` can ask one that may do more, and one with `terminal_input` can type `pu tool call` into a terminal of the person's, which has the machine's level. At `ask`, such a terminal has no chat to ask in, so what needs an answer isn't done. A role without these two closes this;
-- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On a Mac it still can't choose a level, a rule or a role, or answer a question, but it can let in a machine that then answers;
+- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On a Mac it still can't choose a level, a rule or a role, answer a question, or let in a phone or machine that would;
 - change the file with the level and the rules (`computer.json` beside the daemon's other state), the daemon or the tool.
 
 A role with `commands` keeps an agent from the others. What closes them for every agent is a sandbox (ROLE-10).
