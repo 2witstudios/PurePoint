@@ -218,8 +218,11 @@ pub fn clean(command: &mut Command) {
     }
 }
 
-fn processes() -> System {
-    let mut system = System::new();
+/// `None`, and logged, when this computer can't list them.
+fn processes() -> Option<System> {
+    let mut system = System::new()
+        .inspect_err(|error| tracing::warn!(%error, "the processes can't be listed"))
+        .ok()?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -227,7 +230,7 @@ fn processes() -> System {
             .with_cmd(UpdateKind::Always)
             .with_exe(UpdateKind::Always),
     );
-    system
+    Some(system)
 }
 
 /// What `agent-device` starts that outlives it, given a path in the run folder.
@@ -316,7 +319,9 @@ impl Engines {
 /// Kills `engines` and everything they started. Returns how many.
 pub async fn sweep(engines: Engines) -> usize {
     let swept = tokio::task::spawn_blocking(move || {
-        let system = processes();
+        let Some(system) = processes() else {
+            return 0;
+        };
         let table: Vec<Process> = system
             .processes()
             .iter()
@@ -347,7 +352,9 @@ pub async fn boots(marks: Vec<[String; 2]>) -> Vec<Option<String>> {
     }
     let count = marks.len();
     tokio::task::spawn_blocking(move || {
-        let system = processes();
+        let Some(system) = processes() else {
+            return vec![None; count];
+        };
         marks
             .iter()
             .map(|both| {

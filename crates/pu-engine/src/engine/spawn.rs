@@ -1174,9 +1174,18 @@ impl Engine {
             run.set_env(&mut env);
         }
         let mut tools = None;
+        let version = self.terminal_version(launch_type, &agent_cfg, &cwd).await;
+        let version = version.as_deref();
         if let Some(index) = prompt_index {
             tools = self
-                .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
+                .terminal_tools(
+                    &context,
+                    launch_type,
+                    &command,
+                    &args[..index],
+                    version,
+                    &mut env,
+                )
                 .await;
             // Before the note is written: see `WorkspaceContext::refresh`.
             if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
@@ -1196,6 +1205,34 @@ impl Engine {
             &mut env,
             worktree_id.as_ref().map(|_| Path::new(&cwd)),
         );
+        let started = self
+            .own_opencode_server(
+                super::opencode_server::Starting {
+                    agent_type: launch_type,
+                    command: &command,
+                    version,
+                    cwd: &cwd,
+                    launched_by: &launched_by,
+                    run: run.as_ref(),
+                },
+                &mut args,
+                &mut env,
+            )
+            .await;
+        let server = match started {
+            Ok(server) => server,
+            Err(error) => {
+                if creating_new_worktree {
+                    self.rollback_worktree(
+                        root_path,
+                        worktree_id.as_deref(),
+                        Some(&format!("pu/{agent_name}")),
+                    )
+                    .await;
+                }
+                return error;
+            }
+        };
         let initial_binding = session_id.as_deref().and_then(|id| {
             let runtime = match launch_type {
                 "claude" => pu_core::read::Runtime::Claude,
@@ -1298,6 +1335,9 @@ impl Engine {
 
         if let Some(tools) = tools {
             tools.keep_until(handle.exit_rx.clone());
+        }
+        if let Some(server) = server {
+            server.keep_until(handle.exit_rx.clone());
         }
 
         // Claude draws a readable input box: its prompt is delivered with

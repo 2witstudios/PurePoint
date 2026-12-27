@@ -145,6 +145,10 @@
 		DD0900000000000000001010 /* AgentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000010 /* AgentService.swift */; };
 		DD0900000000000000001011 /* DeviceMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000011 /* DeviceMachines.swift */; };
 		DD0900000000000000001012 /* WorkspaceLayoutFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000012 /* WorkspaceLayoutFile.swift */; };
+		DD0900000000000000001031 /* ScriptedDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000031 /* ScriptedDaemon.swift */; };
+		DD0900000000000000001032 /* DemoContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000032 /* DemoContent.swift */; };
+		DD0900000000000000001033 /* DemoMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000033 /* DemoMachines.swift */; };
+		DD0900000000000000001034 /* DemoViews+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000034 /* DemoViews+iOS.swift */; };
 		DD0900000000000000001013 /* AgentStateMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0900000000000000000013 /* AgentStateMigration.swift */; };
 		51A00000000000000000A110 /* ViewerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A10F /* ViewerFrame.swift */; };
 		51A00000000000000000A111 /* ViewerFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A10F /* ViewerFrame.swift */; };
@@ -168,6 +172,7 @@
 		51A00000000000000000AB11 /* SimPick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000AB0F /* SimPick.swift */; };
 		51A00000000000000000A910 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A90F /* SimView.swift */; };
 		51A00000000000000000A911 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A90F /* SimView.swift */; };
+		DD09000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -251,6 +256,10 @@
 		DD0900000000000000000010 /* AgentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentService.swift"; path = "../shared/AgentControl/AgentService.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000011 /* DeviceMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMachines.swift"; path = "../shared/AgentControl/DeviceMachines.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000012 /* WorkspaceLayoutFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceLayoutFile.swift"; path = "../shared/AgentControl/WorkspaceLayoutFile.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000031 /* ScriptedDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScriptedDaemon.swift"; path = "../shared/AgentControl/ScriptedDaemon.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000032 /* DemoContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DemoContent.swift"; path = "../shared/Demo/DemoContent.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000033 /* DemoMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DemoMachines.swift"; path = "../shared/Demo/DemoMachines.swift"; sourceTree = SOURCE_ROOT; };
+		DD0900000000000000000034 /* DemoViews+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DemoViews+iOS.swift"; path = "../shared/Demo/DemoViews+iOS.swift"; sourceTree = SOURCE_ROOT; };
 		DD0900000000000000000013 /* AgentStateMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentStateMigration.swift"; path = "../shared/AgentControl/AgentStateMigration.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000A10F /* ViewerFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ViewerFrame.swift"; path = "../shared/Viewer/ViewerFrame.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000A20F /* ViewerStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ViewerStream.swift"; path = "../shared/Viewer/ViewerStream.swift"; sourceTree = SOURCE_ROOT; };
@@ -263,6 +272,7 @@
 		51A00000000000000000AC0F /* SimSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimSelectionView.swift"; path = "../shared/Simulator/SimSelectionView.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000AB0F /* SimPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimPick.swift"; path = "../shared/Simulator/SimPick.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000A90F /* SimView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimView.swift"; path = "../shared/Simulator/SimView.swift"; sourceTree = SOURCE_ROOT; };
+		DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = ../shared/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -517,6 +527,11 @@
 		DD0900000000000000000FF0 /* AgentControl */ = {
 			isa = PBXGroup;
 			children = (
+				DD0900000000000000000031 /* ScriptedDaemon.swift */,
+				DD0900000000000000000032 /* DemoContent.swift */,
+				DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */,
+				DD0900000000000000000033 /* DemoMachines.swift */,
+				DD0900000000000000000034 /* DemoViews+iOS.swift */,
 				DD0900000000000000000013 /* AgentStateMigration.swift */,
 				DD0900000000000000000012 /* WorkspaceLayoutFile.swift */,
 				DD0900000000000000000011 /* DeviceMachines.swift */,
@@ -780,6 +795,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD09000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -846,6 +862,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD0900000000000000001031 /* ScriptedDaemon.swift in Sources */,
+				DD0900000000000000001032 /* DemoContent.swift in Sources */,
+				DD0900000000000000001033 /* DemoMachines.swift in Sources */,
+				DD0900000000000000001034 /* DemoViews+iOS.swift in Sources */,
 				DD0900000000000000001013 /* AgentStateMigration.swift in Sources */,
 				DD0900000000000000001012 /* WorkspaceLayoutFile.swift in Sources */,
 				DD0900000000000000001011 /* DeviceMachines.swift in Sources */,
@@ -1019,7 +1039,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1029,7 +1049,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad;
 				PRODUCT_NAME = PurePoint;
 				SDKROOT = iphoneos;
@@ -1055,7 +1075,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1065,7 +1085,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad;
 				PRODUCT_NAME = PurePoint;
 				SDKROOT = iphoneos;
@@ -1089,11 +1109,11 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad.Tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1113,11 +1133,11 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad.Tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

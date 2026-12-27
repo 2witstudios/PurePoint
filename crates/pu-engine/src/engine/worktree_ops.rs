@@ -619,9 +619,25 @@ impl Engine {
 
         let branch = wt.branch;
         let branch_deleted = git::delete_local_branch(root_path, &branch).await.is_ok();
-        // Only the explicit remote-removal operation may push.
-        let remote_deleted =
-            delete_remote && git::delete_remote_branch(root_path, &branch).await.is_ok();
+        // Only the explicit remote-removal operation may push, and only what
+        // was agreed to.
+        let (remote_deleted, error) = match (delete_remote, agreed) {
+            (false, _) => (false, None),
+            (true, None) => {
+                let deleted = git::delete_remote_branch(root_path, &branch, None).await;
+                (deleted.is_ok(), None)
+            }
+            (true, Some(agreed)) => match agreed.host_branch.as_deref() {
+                None => (false, None),
+                tip => match git::delete_remote_branch(root_path, &branch, tip).await {
+                    Ok(()) => (true, None),
+                    Err(error) => {
+                        let why = format!("the branch on the git host was not deleted: {error}");
+                        (false, Some(why))
+                    }
+                },
+            },
+        };
 
         Response::DeleteWorktreeResult {
             worktree_id: worktree_id.to_string(),
@@ -629,7 +645,7 @@ impl Engine {
             branch_deleted,
             remote_deleted,
             directory_removed: true,
-            error: None,
+            error,
         }
     }
 
@@ -1965,6 +1981,7 @@ mod tests {
                 agreed: Some(AgreedLoss {
                     state,
                     agents: agents.iter().map(|id| (*id).to_owned()).collect(),
+                    host_branch: None,
                 }),
             };
             engine.handle_request(request).await

@@ -98,6 +98,7 @@ pub async fn run_show(socket: &Path, name: &str, json: bool) -> Result<(), CliEr
         &Request::GetTemplate {
             project_root,
             name: name.to_string(),
+            scope: None,
         },
     )
     .await?;

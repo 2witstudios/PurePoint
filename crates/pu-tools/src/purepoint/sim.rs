@@ -8,7 +8,7 @@ use pu_core::protocol::{
     SimOp, SimOrientation, SimPermission, SimPlace, SimPlatform, SimPoint, SimPower, SimTarget,
     SimTextSize, WorkspaceCommand,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -224,6 +224,9 @@ pub enum PowerAction {
     Open,
     /// Let go of it. It turns off by itself once idle.
     Close,
+    /// The person uses it, and you can't until it is given back.
+    ToPerson,
+    TakeBack,
     Shutdown,
 }
 
@@ -259,6 +262,16 @@ pub async fn power(session: Session, args: Power) -> Outcome {
             return match phone.ask(SimOp::Shutdown { sim_id }).await? {
                 Response::Sim { sim } => Ok(phone.row(&sim)),
                 other => Err(unexpected("turning it off", &other).into()),
+            };
+        }
+        PowerAction::ToPerson | PowerAction::TakeBack => {
+            let driver = match args.action {
+                PowerAction::ToPerson => SimDriver::Human,
+                _ => SimDriver::Agent,
+            };
+            return match phone.ask(SimOp::Control { sim_id, driver }).await? {
+                Response::Sim { sim } => Ok(phone.row(&sim)),
+                other => Err(unexpected("handing it over", &other).into()),
             };
         }
         PowerAction::Open => {}
@@ -514,6 +527,8 @@ pub struct Capture {
 #[serde(rename_all = "snake_case")]
 pub enum CaptureAction {
     Picture,
+    /// Save a PNG in PurePoint's folder for screenshots and return its path.
+    PictureFile,
     StartRecording,
     StopRecording,
 }
@@ -531,6 +546,15 @@ pub async fn capture(session: Session, args: Capture) -> Outcome {
             let mut value = session.pictures(answer)?;
             value["sim"] = json!(of);
             return Ok(value);
+        }
+        CaptureAction::PictureFile => {
+            let op = SimOp::Screenshot { sim_id, path: None };
+            return match phone.ask(op).await? {
+                Response::SimScreenshot { sim_id, path } => {
+                    Ok(json!({"sim": phone.place.label(&sim_id), "path": path}))
+                }
+                other => Err(unexpected("a picture", &other).into()),
+            };
         }
         CaptureAction::StartRecording => true,
         CaptureAction::StopRecording => false,

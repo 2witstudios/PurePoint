@@ -295,6 +295,12 @@ impl Callers {
         registered
     }
 
+    /// [`Self::register`], for whoever the live run `run_id` acts for.
+    pub(crate) fn register_for(self: &Arc<Self>, run_id: &str, pid: u32) -> Option<Registered> {
+        let caller = self.runs().live.get(run_id).map(Run::caller)?;
+        Some(self.register(pid, &caller))
+    }
+
     /// The desktop app, which the daemon opened as its child. Whoever asked
     /// for that, it is the person's.
     pub(crate) fn register_app(self: &Arc<Self>, pid: u32) -> Registered {
