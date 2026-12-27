@@ -75,6 +75,8 @@ struct Run {
     left: HashSet<(u32, u64)>,
     /// SHA-256 of its credential's secret, once it has one.
     secret: Option<[u8; 32]>,
+    /// Its agent was given PurePoint's tools.
+    has_tools: bool,
 }
 
 impl Runs {
@@ -256,6 +258,7 @@ impl Callers {
             root,
             left: HashSet::new(),
             secret: None,
+            has_tools: false,
         };
         self.runs().live.insert(id.to_owned(), run);
         self.changed.notify_waiters();
@@ -379,6 +382,7 @@ impl Callers {
         let run = runs.live.get_mut(run_id)?;
         run.agent.as_ref()?;
         run.secret = Some(Sha256::digest(&secret).into());
+        run.has_tools = true;
         Some(Credential::new(format!("{run_id}.{secret}")))
     }
 
@@ -386,6 +390,15 @@ impl Callers {
     pub(crate) fn forget_credential(&self, run_id: &str) {
         if let Some(run) = self.runs().live.get_mut(run_id) {
             run.secret = None;
+            run.has_tools = false;
+        }
+    }
+
+    /// The run's agent has the tools without a credential: what it starts is
+    /// told by its process.
+    pub(crate) fn given_tools(&self, run_id: &str) {
+        if let Some(run) = self.runs().live.get_mut(run_id) {
+            run.has_tools = true;
         }
     }
 
@@ -393,7 +406,7 @@ impl Callers {
     pub(crate) fn has_tools(&self, agent_id: &str) -> bool {
         self.runs().live.values().any(|run| {
             let agent = run.agent.as_ref();
-            run.secret.is_some() && agent.is_some_and(|agent| agent.agent_id == agent_id)
+            run.has_tools && agent.is_some_and(|agent| agent.agent_id == agent_id)
         })
     }
 

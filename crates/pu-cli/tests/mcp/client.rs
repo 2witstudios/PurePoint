@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use pu_core::canon::CanonicalPath;
 use pu_engine::test_isolation;
-use pu_engine::{chat_tools::ChatTools, engine::Engine, ipc_server::IpcServer};
+use pu_engine::{agent_tools::AgentTools, engine::Engine, ipc_server::IpcServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -41,12 +41,12 @@ impl Project {
         Self::start(false).await
     }
 
-    /// Its daemon gives chats their tools, as the real one does.
-    pub async fn with_chat_tools() -> Self {
+    /// Its daemon gives agents their tools, as the real one does.
+    pub async fn with_agent_tools() -> Self {
         Self::start(true).await
     }
 
-    async fn start(chat_tools: bool) -> Self {
+    async fn start(agent_tools: bool) -> Self {
         let dir = tempfile::Builder::new()
             .prefix("pu-mcp-")
             .tempdir()
@@ -56,9 +56,9 @@ impl Project {
         let socket = base.join("test.sock");
         let registry = pu_core::paths::project_registry_path(&socket);
         let mut engine = Engine::with_project_registry(registry).unwrap();
-        if chat_tools {
-            let tools = ChatTools::new(&socket, env!("CARGO_BIN_EXE_pu").into());
-            engine = engine.with_chat_tools(tools);
+        if agent_tools {
+            let tools = AgentTools::new(&socket, env!("CARGO_BIN_EXE_pu").into());
+            engine = engine.with_agent_tools(tools);
         }
         engine = engine.with_own_tools_for(&socket);
         // Receipts, so that a repeated start is one start.
