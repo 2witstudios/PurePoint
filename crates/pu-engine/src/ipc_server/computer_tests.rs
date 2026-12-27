@@ -38,6 +38,34 @@ async fn trust(engine: &Engine) -> Trust {
     }
 }
 
+/// The newest call of a tool by `agent` in the audit that `fits`. A line is
+/// written when its answer is already on its way.
+async fn written_down(
+    engine: &Engine,
+    agent: &str,
+    fits: impl Fn(&AuditEntry) -> bool,
+) -> AuditEntry {
+    let read = async {
+        loop {
+            let audit = Request::Audit {
+                about: Some(agent.to_owned()),
+                since: None,
+                limit: 100,
+            };
+            let Response::Audit { entries, .. } = engine.handle_request(audit).await else {
+                panic!("no audit")
+            };
+            let mut calls = entries.into_iter().rev();
+            if let Some(entry) = calls.find(|it| it.fields["op"] == "own_tool_call" && fits(it)) {
+                break entry;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let read = tokio::time::timeout(Duration::from_secs(10), read).await;
+    read.expect("never written down")
+}
+
 fn echo() -> Request {
     let Request::OwnToolCall { mut call } = asks() else {
         unreachable!()
@@ -161,7 +189,7 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         "ag-off",
         "permissions: []\ncomputer: {level: off}",
     );
-    for (credential, says) in [(full, "ask"), (off, "off")] {
+    for (credential, agent, says) in [(full, "ag-1", "ask"), (off, "ag-off", "off")] {
         let mut calling = daemon.dial().await;
         calling.say(&with_credential(credential)).await;
         let answer = calling.ask(&echo()).await;
@@ -172,11 +200,7 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
                 "{answer:?}"
             ),
         }
-        let entries = daemon.audit().await;
-        let entry = entries
-            .iter()
-            .rfind(|it| it.fields["op"] == "own_tool_call");
-        let entry = entry.unwrap();
+        let entry = written_down(engine, agent, |_| true).await;
         assert_eq!(entry.fields["trust"], says, "{entry:?}");
         assert_eq!(entry.fields["on"], "hand__echo");
     }
@@ -290,26 +314,10 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
             assert_eq!(said["caller"]["job"], turn.id.as_str());
         }
         // In the audit of the machine whose apps they are.
-        let mut entry = None;
-        for _ in 0..200 {
-            let audit = Request::Audit {
-                about: Some(working.clone()),
-                since: None,
-                limit: 100,
-            };
-            let Response::Audit { entries, .. } = there.engine.handle_request(audit).await else {
-                panic!()
-            };
-            entry = entries.into_iter().rev().find(|entry| {
-                entry.fields["op"] == "own_tool_call"
-                    && entry.fields.get("trust").is_some_and(|it| it == settled)
-            });
-            if entry.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let entry = entry.unwrap_or_else(|| panic!("{run} is not in the audit"));
+        let entry = written_down(&there.engine, &working, |it| {
+            it.fields.get("trust").is_some_and(|it| it == settled)
+        })
+        .await;
         assert_eq!(entry.fields["on"], "hand__echo");
         assert_eq!(entry.fields["peer"], here.member_id);
     }
@@ -399,15 +407,6 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     drop(calling);
     until(engine, &mine, |it| says(it, "withdrawn")).await;
     let expected = format!("{}:1", rules[0].id);
-    for _ in 0..200 {
-        let entries = daemon.audit().await;
-        let mut calls = entries.iter().rev();
-        let entry = calls.find(|it| it.fields["op"] == "own_tool_call");
-        if let Some(entry) = entry {
-            assert_eq!(entry.fields["used"], expected, "{entry:?}");
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("never written down");
+    let entry = written_down(engine, &mine, |_| true).await;
+    assert_eq!(entry.fields["used"], expected, "{entry:?}");
 }
