@@ -40,6 +40,10 @@ nonisolated struct ChatComputerAnswer: Decodable, Equatable, Sendable {
     let using: [AppInUse]
 }
 
+/// The computer isn't the one this device is connected to. One that relays for the device would read
+/// the answer too, so the computer refuses it that way, and it isn't asked.
+nonisolated struct ComputerIsRelayed: Error {}
+
 /// One chat's level and the apps in use, followed while the chat is on screen.
 @MainActor
 @Observable
@@ -54,7 +58,7 @@ final class AgentChatComputer {
     /// Shows Settings › Computer use; nil where this app doesn't have it.
     @ObservationIgnored var openSettings: (() -> Void)?
 
-    /// After a lost connection.
+    /// After a lost connection, and to look whether the device is connected to that computer by now.
     @ObservationIgnored private let again: Duration
     /// A step takes a moment and the next one follows: the line stays between them.
     @ObservationIgnored private let stays: Duration

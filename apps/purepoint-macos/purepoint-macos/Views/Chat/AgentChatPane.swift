@@ -97,7 +97,13 @@ struct AgentChatPane: View {
             let client = appState.client(forAgentId: agent.id)
         else { return }
         let agentId = agent.id
+        #if os(iOS)
+        let member = appState.machine(for: project)?.machine.meshMemberId
+        #endif
         let ask: AgentChatComputer.Ask = { after in
+            #if os(iOS)
+            guard let member, MeshMachineSessions.shared.isOpen(to: member) else { throw ComputerIsRelayed() }
+            #endif
             guard case .conversationComputer(let answer) = try await client.send(
                 .conversationComputer(agentId: agentId, after: after))
             else { return nil }

@@ -1484,7 +1484,11 @@ struct AgentScreen: View {
         .task(id: ComputerFollow(scope: model.conversation?.scope, isShown: scenePhase != .background)) {
             guard scenePhase != .background, let conversation = model.conversation else { return }
             await computer.follow(
-                conversation.scope, on: machine?.name ?? "this machine", ask: { try await conversation.computer(after: $0) })
+                conversation.scope, on: machine?.name ?? "this machine",
+                ask: { after in
+                    guard model.isConnected(to: conversation.scope.machine) else { throw ComputerIsRelayed() }
+                    return try await conversation.computer(after: after)
+                })
         }
         .sheet(isPresented: $triggersPresented) {
             if let conversation = model.conversation, let triggers = conversation.triggers {
