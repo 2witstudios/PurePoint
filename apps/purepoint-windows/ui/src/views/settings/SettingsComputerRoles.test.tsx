@@ -217,7 +217,7 @@ describe('Settings › Computer use › Roles', () => {
       [SHOP.projectRoot]: [without(roleInfo('mail', undefined, broken), 'role')],
     });
     const mail = await row('mail');
-    expect(mail).toHaveTextContent('This file can’t be used. unknown level `some`');
+    expect(mail).toHaveTextContent('This file can’t be used. Unknown level `some`');
     expect(within(mail).queryByRole('combobox')).toBeNull();
     fireEvent.click(within(mail).getByRole('button', { name: 'Open the file of the role mail' }));
     expect(opener.__PU_OPENER_SPY__).toEqual(['open-path:/roles/mail.yaml']);

@@ -75,7 +75,7 @@ struct ComputerRolesTests {
             $0.approved = false
             $0.problem = "unknown level"
         }
-        #expect(broken == .init(title: "This file can’t be used.", text: "unknown level"))
+        #expect(broken == .init(title: "This file can’t be used.", text: "Unknown level"))
     }
 
     @Test func aRefusedLevelKeepsTheOneThatCountsAndSaysWhy() async throws {

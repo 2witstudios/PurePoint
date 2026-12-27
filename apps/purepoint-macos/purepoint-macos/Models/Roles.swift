@@ -405,7 +405,7 @@ nonisolated struct ListedRole: Identifiable, Equatable, Sendable {
 
     var trouble: Trouble? {
         if let problem = role.problem {
-            return Trouble(title: "This file can’t be used.", text: Roles.plainText(problem))
+            return Trouble(title: "This file can’t be used.", text: ComputerUse.Rule.capitalized(Roles.plainText(problem)))
         }
         if role.approved { return nil }
         let text = "No agent can start in it until you approve it."

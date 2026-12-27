@@ -168,7 +168,9 @@ export function roleTrouble({
   approved,
   approved_before,
 }: RoleInfo): { title: string; text: string; look?: string } | null {
-  if (problem !== undefined) return { title: 'This file can’t be used.', text: plainText(problem) };
+  if (problem !== undefined) {
+    return { title: 'This file can’t be used.', text: capitalized(plainText(problem)) };
+  }
   if (approved) return null;
   const text = 'No agent can start in it until you approve it.';
   return approved_before === undefined
