@@ -1,4 +1,4 @@
-//! The server the daemon gives every chat (MCP-2): what the agent is told to
+//! The server the daemon gives every agent (MCP-2, MCP-15): what the agent is told to
 //! start, started.
 
 use std::path::{Path, PathBuf};
@@ -40,7 +40,10 @@ async fn ask(project: &Project, request: Value) -> Value {
     serde_json::from_str(&answer).unwrap()
 }
 
-/// Turn the tools on or off for chats.
+/// Held by a test that turns the tools off: they are off for every daemon here.
+static SETTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Turn the tools on or off for agents.
 async fn switch(project: &Project, on: bool) {
     let request = json!({"type": "update_global_agent_settings", "agent_tools": on});
     let answer = ask(project, request).await;
@@ -49,7 +52,8 @@ async fn switch(project: &Project, on: bool) {
 
 #[tokio::test]
 async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
-    let project = Project::with_chat_tools().await;
+    let _setting = SETTING.lock().await;
+    let project = Project::with_agent_tools().await;
     configure(&project.root);
     let person = project.mcp(NEWEST).await;
     let hello = json!({"name": "greeter", "prompt": "say hello"});
@@ -112,4 +116,170 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
     let log = std::fs::read_to_string(project.root.join(".pu/opened.log")).unwrap();
     let opened: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(opened["params"]["mcpServers"], json!([]));
+}
+
+/// Claude Code in a terminal, as far as its server goes: keeps what it was
+/// told, then starts what the test asks for, as a child of its own.
+#[cfg(unix)]
+const TERMINAL_CLAUDE: &str = r#"#!/bin/sh
+case "$1" in
+  --help) echo stream-json; exit ;;
+  --version) echo '2.1.358 (Claude Code)'; exit ;;
+esac
+at="$PU_PROJECT_ROOT/.pu"
+rm -f "$at/told"
+for arg in "$@"; do
+  case "$arg" in --mcp-config=*) cat "${arg#--mcp-config=}" > "$at/told.new"; echo "$arg" > "$at/file" ;; esac
+done
+[ -f "$at/told.new" ] || echo none > "$at/told.new"
+mv "$at/told.new" "$at/told"
+while :; do
+  if [ -f "$at/start.sh" ]; then mv "$at/start.sh" "$at/started.sh"; sh "$at/started.sh"; fi
+  sleep 0.05
+done
+"#;
+
+#[cfg(unix)]
+async fn appears(path: &Path, whole: impl Fn(&str) -> bool) -> String {
+    tokio::time::timeout(crate::client::BUDGET, async {
+        loop {
+            match std::fs::read_to_string(path) {
+                Ok(text) if whole(&text) => return text,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let errors = std::fs::read_to_string(path.with_file_name("errors"));
+        panic!("{} never came: {errors:?}", path.display())
+    })
+}
+
+/// MCP-15: an agent in a terminal has the tools as a chat does, known by its
+/// process instead of a secret.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_an_agent_in_a_terminal_should_have_the_tools_as_itself() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _setting = SETTING.lock().await;
+    let project = Project::with_agent_tools().await;
+    let at = |name: &str| project.root.join(".pu").join(name);
+    let claude = at("claude");
+    std::fs::write(&claude, TERMINAL_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = format!(
+        "agents:\n  claude:\n    name: claude\n    command: {}\n",
+        json!(claude)
+    );
+    std::fs::write(at("config.yaml"), config).unwrap();
+
+    let spawn = json!({
+        "type": "spawn", "project_root": project.root, "prompt": "", "agent": "claude",
+        "name": "Shell", "root": true, "mode": "terminal",
+    });
+    let started = ask(&project, spawn).await;
+    let agent = started["agent_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started:#}"));
+    let told = appears(&at("told"), |_| true).await;
+    let told: Value = serde_json::from_str(&told).unwrap();
+    let server = &told["mcpServers"]["purepoint"];
+    assert_eq!(server["env"]["PU_AGENT_ID"], agent, "{told:#}");
+    assert_eq!(server["env"].as_object().unwrap().len(), 2, "no secret");
+    let note = at(&format!("agent-context/{agent}.md"));
+    let teaches_tools = || {
+        let note = std::fs::read_to_string(&note).unwrap();
+        note.contains("`agent_*`") && !note.contains("pu status")
+    };
+    assert!(teaches_tools());
+
+    // Its own server, and one the person added by hand.
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let own: Vec<String> = std::iter::once(&server["command"])
+        .chain(server["args"].as_array().unwrap())
+        .map(|part| quoted(part.as_str().unwrap()))
+        .collect();
+    let socket = quoted(project.socket.to_str().unwrap());
+    let by_hand = format!("{} --socket {socket} mcp", quoted(env!("CARGO_BIN_EXE_pu")));
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": NEWEST,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "agent_list", "arguments": {}, "_meta": meta}});
+    let offered = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+        "params": {"_meta": meta}});
+    let run = async |which: &str, command: &str, request: Value| -> Value {
+        let (answers, over) = (
+            at(&format!("{which}.answers")),
+            at(&format!("{which}.over")),
+        );
+        std::fs::write(at("request"), format!("{request}\n")).unwrap();
+        let file = |path: &Path| quoted(path.to_str().unwrap());
+        let home = quoted(pu_engine::test_isolation::home().to_str().unwrap());
+        let script = format!(
+            "(cat {}; while [ ! -f {} ]; do sleep 0.05; done) | HOME={home} {command} > {} 2> {}\n",
+            file(&at("request")),
+            file(&over),
+            file(&answers),
+            file(&at("errors")),
+        );
+        std::fs::write(at("start.new"), script).unwrap();
+        std::fs::rename(at("start.new"), at("start.sh")).unwrap();
+        let answer = appears(&answers, |text| text.ends_with('\n')).await;
+        std::fs::write(over, "").unwrap();
+        serde_json::from_str(answer.lines().next().unwrap()).unwrap()
+    };
+    let listed = run("own", &own.join(" "), list).await;
+    let agents = &listed["result"]["structuredContent"]["agents"];
+    assert_eq!(agents[0]["id"], agent, "{listed:#}");
+    assert_eq!(agents[0]["you"], true, "{listed:#}");
+    let twice = run("by-hand", &by_hand, offered).await;
+    assert_eq!(twice["result"]["tools"], json!([]), "{twice:#}");
+
+    // A new name keeps what the note teaches.
+    ask(
+        &project,
+        json!({"type": "rename", "project_root": project.root, "agent_id": agent, "name": "Host"}),
+    )
+    .await;
+    assert!(teaches_tools());
+
+    // Suspended, its file goes; resumed, it has another.
+    let file = std::fs::read_to_string(at("file")).unwrap();
+    let file = PathBuf::from(file.trim().strip_prefix("--mcp-config=").unwrap());
+    assert!(file.exists());
+    let about = |kind: &str| json!({"type": kind, "project_root": project.root, "agent_id": agent});
+    let mut suspend = about("suspend");
+    suspend["target"] = json!({"agent": agent});
+    let answer = ask(&project, suspend).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    tokio::time::timeout(crate::client::BUDGET, async {
+        while file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("its file stayed");
+    std::fs::remove_file(at("told")).unwrap();
+    let answer = ask(&project, about("resume")).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    let again = appears(&at("told"), |_| true).await;
+    assert!(again.contains(agent), "{again}");
+    assert!(teaches_tools());
+
+    // Off, the next start goes without.
+    switch(&project, false).await;
+    let mut suspend = about("suspend");
+    suspend["target"] = json!({"agent": agent});
+    ask(&project, suspend).await;
+    std::fs::remove_file(at("told")).unwrap();
+    ask(&project, about("resume")).await;
+    let off = appears(&at("told"), |_| true).await;
+    switch(&project, true).await;
+    assert_eq!(off.trim(), "none");
+    assert!(!teaches_tools());
 }

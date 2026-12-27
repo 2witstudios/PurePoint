@@ -274,6 +274,14 @@ async fn given_one_that_cannot_start_should_say_why_without_its_secrets() {
     let answer = world.call("echo", json!({})).await;
     assert!(said(&answer).contains("no settings"));
     assert_eq!(world.starts(), before, "not again at once");
+    // Who asks whether to start it again holds it, and it still failed.
+    let copies: Vec<_> = lock(&world.tools.copies).values().cloned().collect();
+    let held = copies[0].server.lock().await;
+    let Response::OwnTool { tool } = world.tools.answer("fake") else {
+        panic!()
+    };
+    assert_eq!(tool.state, OwnToolState::Failed);
+    drop(held);
 
     let missing = OwnTool::new(
         "absent",

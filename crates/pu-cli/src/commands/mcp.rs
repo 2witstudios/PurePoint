@@ -1,4 +1,4 @@
-//! `pu mcp`: PurePoint's tools for a chat, over stdin and stdout.
+//! `pu mcp`: PurePoint's tools for an agent, over stdin and stdout.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,16 +18,16 @@ use crate::error::CliError;
 /// seconds over a process that has only just started.
 const KNOWN_WITHIN: Duration = Duration::from_secs(10);
 
-/// Serve until the chat closes stdin. Only MCP messages go to stdout: a log
+/// Serve until the harness closes stdin. Only MCP messages go to stdout: a log
 /// line there would break the connection.
 ///
-/// `for_chat` is the server the daemon gives each chat (MCP-2).
-pub async fn run(socket: &Path, for_chat: bool) -> Result<(), CliError> {
+/// `for_agent` is the server the daemon gives each agent (MCP-2, MCP-15).
+pub async fn run(socket: &Path, for_agent: bool) -> Result<(), CliError> {
     log_to_stderr();
     let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
     let agent = own_agent(socket).await;
-    if !for_chat && agent.as_ref().is_some_and(|agent| agent.has_tools) {
-        // Added by hand, in a chat that has the tools already.
+    if !for_agent && agent.as_ref().is_some_and(|agent| agent.has_tools) {
+        // Added by hand, for an agent that has the tools already.
         let caller = Caller::default();
         return mcp::serve(Toolbox::empty(), caller, "", input, output).await;
     }
@@ -35,8 +35,8 @@ pub async fn run(socket: &Path, for_chat: bool) -> Result<(), CliError> {
     let start_daemon: StartDaemon = Arc::new(move || {
         let socket = daemon_socket.clone();
         Box::pin(async move {
-            // The chat ends with its daemon, so there is none to bring back.
-            if for_chat {
+            // The agent ends with its daemon, so there is none to bring back.
+            if for_agent {
                 return Ok(());
             }
             daemon_ctrl::ensure_daemon(&socket).await

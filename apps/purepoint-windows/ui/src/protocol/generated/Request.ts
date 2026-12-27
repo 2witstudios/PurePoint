@@ -560,7 +560,7 @@ export type Request =
       type: 'update_global_agent_settings';
       agent_status_tracking?: boolean | null;
       /**
-       * Whether chats get PurePoint's own tools.
+       * Whether agents get PurePoint's own tools.
        */
       agent_tools?: boolean | null;
       /**
