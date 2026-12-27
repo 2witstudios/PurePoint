@@ -629,7 +629,7 @@
       "readOnlyHint": false,
       "destructiveHint": true,
       "idempotentHint": true,
-      "openWorldHint": false
+      "openWorldHint": true
     }
   },
   {
@@ -1197,7 +1197,6 @@
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": true,
-      "idempotentHint": true,
       "openWorldHint": false
     }
   },
@@ -1212,7 +1211,7 @@
           "oneOf": [
             {
               "const": "restart",
-              "description": "Restart PurePoint there. Its agents stop and can be resumed.",
+              "description": "Restart PurePoint there. Its agents stop. Chats can be resumed; plain terminals, and agents with no session to go back to, can't.",
               "type": "string"
             },
             {

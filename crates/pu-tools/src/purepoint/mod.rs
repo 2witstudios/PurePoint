@@ -336,7 +336,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "worktree_remove",
             "Remove a worktree",
             "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call.",
-            acts().destructive(true).idempotent(true),
+            acts().destructive(true).idempotent(true).open_world(true),
         ),
         tool::<places::Definitions>(
             Permission::Read,
@@ -406,7 +406,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "mesh_change",
             "Change the mesh",
             "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
-            acts().destructive(true).idempotent(true),
+            acts().destructive(true),
         ),
         tool::<mesh::Machine>(
             Permission::Admin,

@@ -225,6 +225,20 @@ async fn given_a_mesh_should_show_it_and_change_it() {
         all.any(|one| one["from"] == "*devices" && one["to"] == "studio")
     };
     assert!(given(&mesh), "{mesh:#}");
+    // Who may do what is decided by ID: a name in there would allow nothing.
+    let status = pu_core::protocol::Request::MeshStatus;
+    let status = json!(daemon.ask(&status).await.unwrap());
+    let grants = &status["policy"]["grants"];
+    assert!(
+        grants
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|one| one["to"] != "studio"),
+        "{grants:#}"
+    );
+    let nobody = json!({"action": "grant", "from": "*devices", "to": "nobody", "level": "view"});
+    mcp.refused("mesh_change", nobody).await;
     change(json!({"action": "ungrant", "from": "*devices", "to": "studio"})).await;
     assert!(!given(&show().await));
 

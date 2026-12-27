@@ -673,6 +673,67 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
     h.shutdown().await;
 }
 
+/// With what was agreed to, the branch at the git host goes only if that is
+/// part of it.
+#[tokio::test(flavor = "current_thread")]
+async fn given_an_agreed_removal_should_delete_only_the_agreed_branch_on_the_host() {
+    let h = TestHarness::new().await;
+    let root = std::path::PathBuf::from(h.project_root());
+    init_git_repo(&root);
+    let remote = bare_fixture_remote(&root);
+    for (name, with_host) in [("host-kept", false), ("host-agreed", true)] {
+        let create = Request::CreateWorktree {
+            project_root: h.project_root(),
+            name: Some(name.into()),
+            base: None,
+            fetch_base: false,
+            allow_local_base: false,
+            base_commit: None,
+        };
+        let Response::CreateWorktreeResult { worktree_id, .. } = h.send(&create).await else {
+            panic!("expected worktree");
+        };
+        let branch_ref = format!("refs/heads/pu/{name}");
+        fixture_git(&root, &["push", "origin", &branch_ref]);
+        let look = Request::HostBranch {
+            project_root: h.project_root(),
+            worktree_id: worktree_id.clone(),
+        };
+        let Response::HostBranch { branch } = h.send(&look).await else {
+            panic!("expected its branch on the host");
+        };
+        assert!(branch.tip.is_some());
+        assert_eq!(branch.commits_only_there, Some(0));
+        let look = Request::WorktreeChanges {
+            project_root: h.project_root(),
+            worktree_id: worktree_id.clone(),
+            file: None,
+        };
+        let Response::WorktreeChanges { changes } = h.send(&look).await else {
+            panic!("expected its changes");
+        };
+        let delete = Request::DeleteWorktree {
+            project_root: h.project_root(),
+            worktree_id,
+            agreed: Some(pu_core::protocol::AgreedLoss {
+                state: Some(changes.state),
+                agents: Vec::new(),
+                host_branch: branch.tip.filter(|_| with_host),
+            }),
+        };
+        let result = h.send(&delete).await;
+        assert!(
+            matches!(&result, Response::DeleteWorktreeResult {
+                directory_removed: true, remote_deleted, error: None, ..
+            } if *remote_deleted == with_host),
+            "{result:?}"
+        );
+        let there = fixture_git(remote.path(), &["for-each-ref", &branch_ref]);
+        assert_eq!(there.is_empty(), with_host);
+    }
+    h.shutdown().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manifest_entry() {
     let h = TestHarness::traced().await;

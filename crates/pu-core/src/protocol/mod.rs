@@ -1550,6 +1550,11 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         file: Option<String>,
     },
+    /// A worktree's branch on the git host, asked there. → `HostBranch`
+    HostBranch {
+        project_root: String,
+        worktree_id: String,
+    },
     Pulse {
         project_root: String,
     },
@@ -2643,6 +2648,9 @@ pub enum Response {
     WorktreeChanges {
         changes: WorktreeChanges,
     },
+    HostBranch {
+        branch: HostBranch,
+    },
     PulseReport {
         worktrees: Vec<WorktreePulseEntry>,
         root_agents: Vec<AgentPulseEntry>,
@@ -3112,6 +3120,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::WorktreeChanges {
+                project_root: $root,
+                ..
+            }
+            | Self::HostBranch {
                 project_root: $root,
                 ..
             }

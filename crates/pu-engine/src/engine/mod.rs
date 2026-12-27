@@ -2100,6 +2100,10 @@ impl Engine {
                     )
                 })
             }
+            Request::HostBranch {
+                project_root,
+                worktree_id,
+            } => self.handle_host_branch(&project_root, &worktree_id).await,
             Request::WorktreeChanges {
                 project_root,
                 worktree_id,

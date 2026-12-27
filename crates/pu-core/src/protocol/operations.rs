@@ -183,6 +183,7 @@ operations! {
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
         Read, Tool("worktree_diff"): [WorktreeChanges];
+        Read, Tool("worktree_remove"): [HostBranch];
         Read, Cli("worktree_diff says more, a file at a time"): [Diff];
         Read, Tool("trigger_list"): [AgentTriggersGet, ListTriggerPresets, GetTriggerPreset];
         Read, Tool("definition_list"): [

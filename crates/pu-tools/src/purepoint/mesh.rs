@@ -399,7 +399,8 @@ pub struct Machine {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum Care {
-    /// Restart PurePoint there. Its agents stop and can be resumed.
+    /// Restart PurePoint there. Its agents stop. Chats can be resumed; plain
+    /// terminals, and agents with no session to go back to, can't.
     Restart,
     /// Install a release of PurePoint there, then restart it.
     Update,
@@ -422,15 +423,14 @@ pub async fn care(session: Session, args: Machine) -> Outcome {
         Care::SettleAgent => "agent",
         _ => "machine",
     };
+    let version = args.version.is_some() && args.action != Care::Update;
     let given = [
-        ("machine", args.machine.is_some()),
-        ("phone", args.phone.is_some()),
-        ("agent", args.agent.is_some()),
+        ("machine", args.machine.is_some() && takes != "machine"),
+        ("phone", args.phone.is_some() && takes != "phone"),
+        ("agent", args.agent.is_some() && takes != "agent"),
+        ("version", version),
     ];
-    if let Some((field, _)) = given
-        .iter()
-        .find(|(field, given)| *given && *field != takes)
-    {
+    if let Some((field, _)) = given.iter().find(|(_, stray)| *stray) {
         return Err(wrong(
             format!("`{field}` doesn't go with this action"),
             "Leave it out.",
@@ -474,7 +474,8 @@ pub async fn care(session: Session, args: Machine) -> Outcome {
         },
     };
     match daemon.ask(&request).await? {
-        Response::Ok => Ok(json!({"state": "done"})),
+        // The phones that are left.
+        Response::PushDevices { .. } => Ok(json!({"state": "done"})),
         Response::PushTestResult { result, reason } => {
             Ok(json!({"state": result, "problem": reason}))
         }

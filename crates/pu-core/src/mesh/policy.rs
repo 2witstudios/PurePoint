@@ -204,6 +204,8 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
     // contents of one Git doesn't track take `fs_read`, which the engine asks
     // for.
     ("diff", &["worktree_changes"]),
+    // What would be lost, before it is.
+    ("delete_worktree", &["host_branch"]),
     ("conversation_get", &["agent_triggers_get"]),
     (
         "conversation_submit",
@@ -915,6 +917,15 @@ impl Policy {
                     ids.join(", ")
                 )))
             }
+        }
+    }
+
+    /// An end of a grant as the policy has it: a wildcard, or the ID of the
+    /// member that `end` names.
+    pub fn resolve_end(&self, end: &str) -> Result<String, MeshError> {
+        match end {
+            ALL_COMPUTERS | ALL_DEVICES => Ok(end.to_owned()),
+            member => Ok(self.resolve_member(member, "name")?.id.clone()),
         }
     }
 

@@ -447,7 +447,15 @@ async fn given_a_rewind_should_leave_files_alone_unless_asked() {
 // Worktrees
 
 fn with_worktree(commits_only_here: Arc<Mutex<u32>>, inside: &'static str) -> Fake {
+    // Someone pushes to its branch after the first look at the git host.
+    let looks = std::sync::atomic::AtomicU32::new(0);
     fake(move |request| match request {
+        Request::HostBranch { .. } => {
+            let look = looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let tip = if look == 0 { "tip-1" } else { "tip-2" };
+            Some(json!({"type": "host_branch",
+                "branch": {"tip": tip, "commits_only_there": 3}}))
+        }
         Request::Inventory { .. } => {
             let mut answer = mesh(&json!({"type": "inventory"}), &["here"]).unwrap();
             answer["agents"] = json!([]);
@@ -485,7 +493,8 @@ fn with_worktree(commits_only_here: Arc<Mutex<u32>>, inside: &'static str) -> Fa
             error: None,
         }),
         Request::DeleteWorktree { agreed, .. } => {
-            assert!(agreed.is_some());
+            let tip = agreed.as_ref().unwrap().host_branch.as_deref();
+            assert_eq!(tip, Some("tip-2"));
             json_of(Response::DeleteWorktreeResult {
                 worktree_id: "wt-one".into(),
                 killed_agents: Vec::new(),
@@ -568,7 +577,15 @@ async fn given_a_removal_should_say_first_what_would_be_lost() {
         "confirm": changed["confirm"]});
     let more = fake.call("worktree_remove", everywhere).await;
     assert_eq!(more["state"], "changed_since", "{more:#}");
-    assert_eq!(more["would_be_lost"]["branch_on_git_host"], true);
+    let there = &more["would_be_lost"]["branch_on_git_host"];
+    assert_eq!(
+        *there,
+        json!({"at": "tip-1", "commits_on_no_other_branch": 3})
+    );
+    let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
+        "confirm": more["confirm"]});
+    let more = fake.call("worktree_remove", everywhere).await;
+    assert_eq!(more["state"], "changed_since", "{more:#}");
     let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
         "confirm": more["confirm"]});
     let removed = fake.call("worktree_remove", everywhere).await;
@@ -1511,6 +1528,7 @@ async fn given_a_machine_a_phone_or_a_check_should_ask_for_what_it_needs() {
                 "to_version": null, "message": null, "started_at": 0, "updated_at": 0}})),
         Request::MeshRestart { .. } => Some(json!({"type": "mesh_admin_result",
             "op": "daemon_restart", "member": "m-studio"})),
+        Request::PushUnregister { .. } => Some(json!({"type": "push_devices", "devices": []})),
         Request::PushTest { .. } => Some(json!({"type": "push_test_result", "result": "gone"})),
         Request::CommitCheckSet { enabled, .. } => {
             assert!(!enabled);
@@ -1531,11 +1549,15 @@ async fn given_a_machine_a_phone_or_a_check_should_ask_for_what_it_needs() {
         care(json!({"action": "test_phone", "phone": "p-1"})).await,
         "gone"
     );
-    let stray = json!({"action": "restart", "phone": "p-1"});
-    assert_eq!(
-        fake.refused("machine_change", stray).await,
-        "INVALID_ARGUMENT"
-    );
+    let remove = json!({"action": "remove_phone", "phone": "p-1"});
+    assert_eq!(care(remove).await, "done");
+    for stray in [
+        json!({"action": "restart", "phone": "p-1"}),
+        json!({"action": "restart", "machine": "studio", "version": "0.20.0"}),
+    ] {
+        let code = fake.refused("machine_change", stray).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
     let off = json!({"when": "before_push", "command": "cargo test", "on": false});
     let checks = fake.call("checks_change", off).await;
     assert_eq!(checks["hooks"], "installed", "{checks:#}");

@@ -120,7 +120,7 @@ A few things differ from the commands of the same name:
 - **An agent can't end, interrupt, message or wait for itself**, or answer its own requests.
 - **Acting on a page or a screen returns what it looks like then**, as an outline, so no second call is needed to see what happened. A long one comes in parts.
 - **A picture comes in the answer**, scaled to what models take. A long page comes in up to four.
-- **Removing a worktree takes two calls.** The first deletes nothing and says what would go: commits no other branch has, uncommitted files, ignored ones such as a local `.env` (not build output or copies of the project's own), work inside submodules, and the agents in it. If anything there changes before the second, down to a line in a file, nothing is deleted and it is listed again. A branch on the git host stays unless the agent asks for that too, where `pu clean` always deletes it.
+- **Removing a worktree takes two calls.** The first deletes nothing and says what would go: commits no other branch has, uncommitted files, ignored ones such as a local `.env` (not build output or copies of the project's own), work inside submodules, and the agents in it. If anything there changes before the second, down to a line in a file, nothing is deleted and it is listed again. A branch on the git host stays unless the agent asks for that too, where `pu clean` always deletes it. If someone pushes to it before the second call, it stays as well.
 - **What takes longer than 45 seconds goes on without the call**: a simulator that boots, an app that installs, a swarm. The answer says how to check on it.
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
 
