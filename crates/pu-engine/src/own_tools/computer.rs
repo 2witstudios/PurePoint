@@ -7,6 +7,7 @@
 //! uses the apps takes the strictest. Settled anew for each call, so what the
 //! person changes counts at once.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -109,10 +110,13 @@ pub(super) struct Sent {
 pub(super) type Told = (Map<String, Value>, Sent);
 
 impl Sent {
-    /// The result of that request is `result`.
+    /// The call ended with `result`.
     pub fn answered(mut self, result: &Value, used: &Used) {
-        let said = result["_meta"][USED].as_object();
-        let said = said.into_iter().flatten().filter_map(|(id, times)| {
+        // One that says nothing couldn't tell what it used: all of it, then.
+        let Some(said) = result["_meta"][USED].as_object() else {
+            return;
+        };
+        let said = said.iter().filter_map(|(id, times)| {
             let times = u32::try_from(times.as_u64()?).unwrap_or(u32::MAX);
             // It can only have gone by what it was sent.
             (times > 0 && self.ids.contains(id)).then(|| (id.clone(), times))
@@ -496,13 +500,15 @@ impl OwnTools {
     }
 
     /// What `server`, which `tool` runs, is told with one request of a call
-    /// that `caller` made, if anything, or why it isn't made.
+    /// that `caller` made, if anything, or why it isn't made. One that brings
+    /// an answer goes on with what its call was `lent` with the first.
     pub(super) fn told_of(
         &self,
         caller: &Principal,
         tool: &OwnTool,
         server: &Server,
         calling: &Calling,
+        lent: Option<Sent>,
     ) -> Result<Option<Told>, Refusal> {
         let access = self.held(&caller.access())?;
         if !self.may(&access, tool)? {
@@ -515,7 +521,16 @@ impl OwnTools {
         }
         let at = (Utc::now(), System::here());
         let told = self.store(|store| {
-            let (layers, mut kept) = layers(store.computer(), &calling.machine, &access, at);
+            let mut computer = Cow::Borrowed(store.computer());
+            if let Some(sent) = &lent {
+                let rules = &mut computer.to_mut().rules;
+                rules.retain(|it| it.rule.times.is_none() || sent.lent.contains(&it.id));
+                for kept in rules {
+                    // The last time of it may be the one that is lent.
+                    kept.rule.times = kept.rule.times.map(|_| 1);
+                }
+            }
+            let (layers, mut kept) = layers(&computer, &calling.machine, &access, at);
             if matches!(caller, Principal::Peer(_)) {
                 // Said here, it was said of the agents here.
                 kept.clear();
@@ -525,17 +540,26 @@ impl OwnTools {
             let id = |rule: &&Value| rule["id"].as_str().map(str::to_owned);
             let limited = rules.iter().filter(|rule| rule.get("times").is_some());
             let ids: Vec<_> = rules.iter().filter_map(id).collect();
-            let lent: Vec<_> = limited.filter_map(id).collect();
-            // Written down before anyone can use it.
-            store.lend(&lent)?;
-            Ok::<_, std::io::Error>((layers, kept, ids, lent))
+            let times: Vec<_> = limited.filter_map(id).collect();
+            if lent.is_none() {
+                // Written down before anyone can use it.
+                store.lend(&times)?;
+            }
+            Ok::<_, std::io::Error>((layers, kept, ids, times))
         })?;
-        let (layers, kept, ids, lent) = told.map_err(|error| Box::new(super::failed(error)))?;
-        let sent = Sent {
-            ids,
-            lent,
-            access,
-            tools: self.me.clone(),
+        let (layers, kept, ids, times) = told.map_err(|error| Box::new(super::failed(error)))?;
+        let sent = match lent {
+            Some(mut sent) => {
+                sent.ids.extend(ids);
+                sent.access = access;
+                sent
+            }
+            None => Sent {
+                ids,
+                lent: times,
+                access,
+                tools: self.me.clone(),
+            },
         };
         let mut caller = json!({"machine": calling.machine, "layers": layers});
         if let Some(agent) = &calling.agent {

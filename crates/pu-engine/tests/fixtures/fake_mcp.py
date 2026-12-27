@@ -68,6 +68,11 @@ def text(said):
     return {"content": [{"type": "text", "text": said}]}
 
 
+def used(arguments):
+    """What it says of the rules it was told, with the end of a call."""
+    return {"_meta": {"dev.purepoint/used": arguments["used"], "else": 1}} if "used" in arguments else {}
+
+
 class Chat:
     """One client: `send` takes a message to it."""
 
@@ -97,9 +102,7 @@ class Chat:
                 "key": options.key,
                 "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
-            # `used` is what it says of the rules it was told.
-            meta = {"_meta": {"dev.purepoint/used": arguments["used"], "else": 1}} if "used" in arguments else {}
-            return text(json.dumps(said)) | meta
+            return text(json.dumps(said)) | used(arguments)
         if name == "ask":
             question = {
                 "mode": "form",
@@ -115,8 +118,8 @@ class Chat:
                         "inputRequests": {"which": asks},
                         "requestState": "remember",
                     }
-                return text(f"{params['requestState']} {json.dumps(answers['which'])}")
-            return text(json.dumps(self.ask(question)))
+                return text(f"{params['requestState']} {json.dumps(answers['which'])}") | used(arguments)
+            return text(json.dumps(self.ask(question))) | used(arguments)
         if name == "only_the_person":
             return self.only_the_person(params, arguments, new)
         if name == "ask_plainly":
@@ -194,11 +197,10 @@ class Chat:
                 asks = {f"q{n}": {"method": "elicitation/create", "params": question(one)} for n, one in enumerate(step)}
                 if "beside" in arguments:
                     asks["z"] = {"method": "elicitation/create", "params": question("Beside?") | {"_meta": {}}}
-                used = {"_meta": {"dev.purepoint/used": arguments["used"]}} if "used" in arguments else {}
-                return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)} | used
+                return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)}
         log("got " + json.dumps(got))
         log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
-        return text(json.dumps(got))
+        return text(json.dumps(got)) | used(arguments)
 
     def answer(self, message):
         method, id, params = message.get("method"), message.get("id"), message.get("params") or {}

@@ -142,18 +142,24 @@ struct Trouble {
     at: Instant,
 }
 
-/// A call that the person has to answer something for, while its server (from
-/// before 2026-07-28) waits.
+/// A call that somebody has to answer something for.
 struct Waiting {
-    call: Call,
+    asked: Asked,
     /// What its server was told of the rules here.
     sent: Option<computer::Sent>,
-    answer: oneshot::Sender<ElicitResult>,
     entry: String,
     chat: String,
     /// What its agent may do.
     access: Arc<Access>,
     since: Instant,
+}
+
+/// How a call goes on with the answer.
+enum Asked {
+    /// Its server, from before 2026-07-28, waits for it.
+    Open(Call, oneshot::Sender<ElicitResult>),
+    /// It is made again, with this state.
+    Again(Option<String>),
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1100,7 +1106,7 @@ impl OwnTools {
             agent: calling.agent.as_ref().map(|agent| agent.name.as_str()),
             said_of: said_of.as_ref(),
         };
-        let (mut running, mut sent) = match id {
+        let waited = match id {
             Some(id) => {
                 let waiting = {
                     let mut all = lock(&self.waiting);
@@ -1109,18 +1115,28 @@ impl OwnTools {
                         .is_some_and(|it| it.chat == chat && key(&it.entry) == key(&tool.name));
                     theirs.then(|| all.remove(&id)).flatten()
                 };
-                let Some(waiting) = waiting else {
+                if waiting.is_none() {
                     return Ok(clean::failed(
                         "The call that asked this has ended. Call it again if it is still needed.",
                     ));
-                };
+                }
+                waiting.map(|it| (it.asked, it.sent))
+            }
+            None => None,
+        };
+        let (mut running, mut sent) = match waited {
+            Some((Asked::Open(running, open), sent)) => {
                 let answer = call.answers.as_mut().and_then(|all| all.remove(QUESTION));
                 let answer = answer.and_then(|it| serde_json::from_value(it).ok());
                 let answer = answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel));
-                let _ = waiting.answer.send(answer);
-                (waiting.call, waiting.sent)
+                let _ = open.send(answer);
+                (running, sent)
             }
-            None => {
+            again => {
+                let (state, lent) = match again {
+                    Some((Asked::Again(state), sent)) => (state, sent),
+                    _ => (state, None),
+                };
                 let server = match self.server(tool, Some((&chat, caller))).await {
                     Ok(server) => server,
                     Err(failure) => return Ok(clean::failed(&why(tool, &failure))),
@@ -1136,7 +1152,8 @@ impl OwnTools {
                 params.input_responses = call.answers.take().filter(|all| !all.is_empty());
                 params.request_state = state;
                 // Now that it has said what it is.
-                let (meta, sent) = self.told_of(caller, tool, &server, calling)?.unzip();
+                let told = self.told_of(caller, tool, &server, calling, lent)?;
+                let (meta, sent) = told.unzip();
                 match server.call(params, meta, limit(tool)).await {
                     Ok(running) => (running, sent),
                     Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
@@ -1188,22 +1205,16 @@ impl OwnTools {
                         let _ = answer.send(ElicitResult::new(ElicitationAction::Decline));
                         continue;
                     };
-                    let id = crate::engine_state::new_id("q");
                     let waiting = Waiting {
-                        call: running,
+                        asked: Asked::Open(running, answer),
                         sent,
-                        answer,
                         entry: tool.name.clone(),
                         chat,
                         access,
                         since: Instant::now(),
                     };
-                    if let Some(why) = self.wait_for(id.clone(), waiting)? {
-                        let _ = calling.stopped.set(why);
-                        return Ok(clean::failed(computer::LOWERED));
-                    }
-                    let asks = BTreeMap::from([(QUESTION, asks)]);
-                    return Ok(question(json!(asks), Some(format!("w:{id}"))));
+                    let asks = json!(BTreeMap::from([(QUESTION, asks)]));
+                    return self.waits(waiting, asks, calling);
                 }
                 Next::SignIn => {
                     let failure = Failure::SignIn(None);
@@ -1226,20 +1237,15 @@ impl OwnTools {
                     return Ok(clean::failed(&told));
                 }
             };
-            let mut answered = |result: &Value| {
-                if let Some(sent) = sent.take() {
-                    sent.answered(result, &calling.used);
-                }
-            };
             return Ok(match result {
                 ServerResult::CallToolResult(result) => {
                     let result = json!(result);
-                    answered(&result);
+                    if let Some(sent) = sent {
+                        sent.answered(&result, &calling.used);
+                    }
                     clean::result(result)
                 }
                 ServerResult::InputRequiredResult(asked) => {
-                    answered(&json!(asked));
-                    let state = asked.request_state.as_ref().map(|it| format!("s:{it}"));
                     // Without questions, it only wants to be called again.
                     let asks = asked.input_requests.unwrap_or_default().into_iter();
                     let asks: Vec<_> = asks.map(|(name, asks)| (name, json!(asks))).collect();
@@ -1299,7 +1305,8 @@ impl OwnTools {
                         let server = Arc::clone(running.server());
                         // The person may have changed it meanwhile.
                         let meta;
-                        (meta, sent) = self.told_of(caller, tool, &server, calling)?.unzip();
+                        let told = self.told_of(caller, tool, &server, calling, sent)?;
+                        (meta, sent) = told.unzip();
                         running = match server.call(params, meta, limit(tool)).await {
                             Ok(running) => running,
                             Err(_) => {
@@ -1315,7 +1322,19 @@ impl OwnTools {
                         .collect::<Option<serde_json::Map<_, _>>>()
                     {
                         Some(asks) if call.can_ask || asks.is_empty() => {
-                            question(json!(asks), state)
+                            let state = asked.request_state;
+                            if sent.is_some() {
+                                let waiting = Waiting {
+                                    asked: Asked::Again(state),
+                                    sent,
+                                    entry: tool.name.clone(),
+                                    chat,
+                                    access,
+                                    since: Instant::now(),
+                                };
+                                return self.waits(waiting, json!(asks), calling);
+                            }
+                            question(json!(asks), state.map(|it| format!("s:{it}")))
                         }
                         Some(_) => clean::failed(&format!(
                             "`{}` has to ask the person something first, which this chat has no way to do.",
@@ -1348,6 +1367,16 @@ struct For<'a> {
 }
 
 impl OwnTools {
+    /// What the agent is asked while `waiting` waits for the answer.
+    fn waits(&self, waiting: Waiting, asks: Value, calling: &Calling) -> Result<Value, Refusal> {
+        let id = crate::engine_state::new_id("q");
+        if let Some(why) = self.wait_for(id.clone(), waiting)? {
+            let _ = calling.stopped.set(why);
+            return Ok(clean::failed(computer::LOWERED));
+        }
+        Ok(question(asks, Some(format!("w:{id}"))))
+    }
+
     /// The person's answer to `question`, which is kept if they said it for
     /// good. After one that isn't a yes, nothing more is asked in the same
     /// call: `told` says so already.
