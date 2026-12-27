@@ -16,8 +16,12 @@ nonisolated enum AppProof {
 
     /// False when the daemon can't be told: its refusal stands then.
     static func send(for line: Data, as prove: MeshErrors.ProveApp) -> Bool {
-        var port = mach_port_t(MACH_PORT_NULL)
-        guard bootstrapLookUp(bootstrap_port, prove.service, &port) == KERN_SUCCESS else { return false }
+        var (names, port) = (mach_port_t(MACH_PORT_NULL), mach_port_t(MACH_PORT_NULL))
+        guard task_get_special_port(mach_task_self_, TASK_BOOTSTRAP_PORT, &names) == KERN_SUCCESS else {
+            return false
+        }
+        defer { mach_port_deallocate(mach_task_self_, names) }
+        guard bootstrapLookUp(names, prove.service, &port) == KERN_SUCCESS else { return false }
         defer { mach_port_deallocate(mach_task_self_, port) }
         let headerSize = MemoryLayout<mach_msg_header_t>.size
         let proof = hash(for: line, as: prove)
