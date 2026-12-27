@@ -484,6 +484,17 @@ fn with_worktree(commits_only_here: Arc<Mutex<u32>>, inside: &'static str) -> Fa
             directory_removed: true,
             error: None,
         }),
+        Request::DeleteWorktree { agreed, .. } => {
+            assert!(agreed.is_some());
+            json_of(Response::DeleteWorktreeResult {
+                worktree_id: "wt-one".into(),
+                killed_agents: Vec::new(),
+                branch_deleted: true,
+                remote_deleted: true,
+                directory_removed: true,
+                error: None,
+            })
+        }
         _ => None,
     })
 }
@@ -551,6 +562,17 @@ async fn given_a_removal_should_say_first_what_would_be_lost() {
         _ => None,
     });
     assert_eq!(agreed.unwrap().state.as_deref(), Some("s-3"));
+
+    // What was agreed to for this machine isn't agreed to for the git host.
+    let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
+        "confirm": changed["confirm"]});
+    let more = fake.call("worktree_remove", everywhere).await;
+    assert_eq!(more["state"], "changed_since", "{more:#}");
+    assert_eq!(more["would_be_lost"]["branch_on_git_host"], true);
+    let everywhere = json!({"worktree": "wt-one", "remote_branch": true,
+        "confirm": more["confirm"]});
+    let removed = fake.call("worktree_remove", everywhere).await;
+    assert_eq!(removed["branch_on_git_host_deleted"], true, "{removed:#}");
 
     let own = with_worktree(commits, "ag-me");
     let mine = json!({"worktree": "wt-one"});
@@ -1411,6 +1433,112 @@ async fn given_a_project_with_one_of_its_own_should_change_the_persons_from_what
         [scope, description, agent, body],
         ["global", "global", "", "Hello"]
     );
+}
+
+#[tokio::test]
+async fn given_a_change_to_the_mesh_should_ask_for_exactly_that() {
+    let fake = fake(|request| match request {
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": [
+            {"member_id": "m-abcdefgh", "kind": "computer", "fingerprint": "m-abcdef",
+             "name": "box", "at": 0, "expires_at": 60, "via": "m-here"}]})),
+        Request::MeshPeers => Some(json!({"type": "mesh_peers_result", "peers": [
+            {"member_id": "m-studio", "addresses": ["10.0.0.2:47950"]}]})),
+        Request::PushDevices => Some(json!({"type": "push_devices", "devices": []})),
+        Request::MeshRevoke { .. } => Some(json!({"type": "error",
+            "code": "RECOVERY_KEY_NEEDED", "message": "it is a founding admin"})),
+        Request::MeshInvite { r#for } => {
+            assert_eq!(*r#for, pu_core::mesh::root::MemberKind::Device);
+            Some(json!({"type": "mesh_invite_result", "payload": "PU-CODE", "expires_at": 60}))
+        }
+        Request::MeshGrant { .. } | Request::MeshRefuse { .. } => Some(json!({"type": "ok"})),
+        _ => None,
+    });
+    let mesh = fake.call("mesh_show", json!({})).await;
+    assert_eq!(mesh["members"][0]["this_machine"], true, "{mesh:#}");
+    assert_eq!(mesh["members"][1]["addresses"][0], "10.0.0.2:47950");
+    assert_eq!(
+        mesh["waiting_to_join"][0]["until"], "1970-01-01T00:01:00Z",
+        "{mesh:#}"
+    );
+
+    // By the code it shows, and with a level's operations.
+    let change = async |arguments| fake.call("mesh_change", arguments).await;
+    change(json!({"action": "refuse", "member": "m-abcdef"})).await;
+    change(
+        json!({"action": "grant", "from": "phone", "to": "studio", "level": "manage",
+        "projects": ["/work"]}),
+    )
+    .await;
+    let asked = fake.asked();
+    assert!(
+        (asked.iter()).any(|one| matches!(one, Request::MeshRefuse { member }
+            if member == "m-abcdefgh")),
+        "{asked:?}"
+    );
+    let grants: Vec<_> = (asked.iter())
+        .filter_map(|one| match one {
+            Request::MeshGrant { grant } => Some((grant.projects.is_some(), grant.ops.len())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(grants[..], [(true, many), (false, 3)] if many > 20),
+        "{grants:?}"
+    );
+
+    let invite = change(json!({"action": "invite", "phone": true})).await;
+    assert_eq!(invite["code"], "PU-CODE", "{invite:#}");
+
+    // What is left unsaid could make it wider than was meant.
+    for unclear in [
+        json!({"action": "grant", "from": "phone", "to": "studio"}),
+        json!({"action": "ungrant", "from": "phone", "to": "studio", "level": "view"}),
+        json!({"action": "remove"}),
+    ] {
+        let code = fake.refused("mesh_change", unclear).await;
+        assert_eq!(code, "INVALID_ARGUMENT");
+    }
+    let remove = json!({"action": "remove", "member": "studio"});
+    let code = fake.refused("mesh_change", remove).await;
+    assert_eq!(code, "RECOVERY_KEY_NEEDED");
+}
+
+#[tokio::test]
+async fn given_a_machine_a_phone_or_a_check_should_ask_for_what_it_needs() {
+    let fake = fake(|request| match request {
+        Request::MeshUpdate { .. } => Some(json!({"type": "update_status", "member": "m-studio",
+            "update": {"id": "up-1", "phase": "downloading", "from_version": "0.20.0",
+                "to_version": null, "message": null, "started_at": 0, "updated_at": 0}})),
+        Request::MeshRestart { .. } => Some(json!({"type": "mesh_admin_result",
+            "op": "daemon_restart", "member": "m-studio"})),
+        Request::PushTest { .. } => Some(json!({"type": "push_test_result", "result": "gone"})),
+        Request::CommitCheckSet { enabled, .. } => {
+            assert!(!enabled);
+            Some(json!({"type": "commit_checks", "hooks": "installed", "checks": []}))
+        }
+        _ => None,
+    });
+    let care = async |arguments| fake.call("machine_change", arguments).await["state"].clone();
+    assert_eq!(
+        care(json!({"action": "update", "machine": "studio"})).await,
+        "downloading"
+    );
+    assert_eq!(
+        care(json!({"action": "restart", "machine": "studio"})).await,
+        "restarting"
+    );
+    assert_eq!(
+        care(json!({"action": "test_phone", "phone": "p-1"})).await,
+        "gone"
+    );
+    let stray = json!({"action": "restart", "phone": "p-1"});
+    assert_eq!(
+        fake.refused("machine_change", stray).await,
+        "INVALID_ARGUMENT"
+    );
+    let off = json!({"when": "before_push", "command": "cargo test", "on": false});
+    let checks = fake.call("checks_change", off).await;
+    assert_eq!(checks["hooks"], "installed", "{checks:#}");
 }
 
 #[tokio::test]

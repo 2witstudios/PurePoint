@@ -129,6 +129,9 @@ fn part(patch: &str, from: usize) -> Value {
 pub struct Remove {
     /// Worktree ID.
     worktree: String,
+    /// Also delete its branch on the git host.
+    #[serde(default)]
+    remote_branch: bool,
     /// `confirm` of the call before, once you know that what it lists may be
     /// lost.
     confirm: Option<String>,
@@ -137,7 +140,10 @@ pub struct Remove {
 pub async fn remove(session: Session, args: Remove) -> Outcome {
     let found = session.find(&args.worktree, IdKind::Worktree, None, true);
     let found = found.await?;
-    let (loss, agreed) = loss(&found).await?;
+    let (mut loss, agreed) = loss(&found).await?;
+    if args.remote_branch {
+        loss["branch_on_git_host"] = json!(true);
+    }
     if agreed
         .agents
         .contains(&session.agent().unwrap_or_default().to_owned())
@@ -152,7 +158,8 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
     // It stands for all that is there, also where only some of it is shown.
     let confirm = {
         let mut hasher = DefaultHasher::new();
-        (found.address(), &agreed.state, &agreed.agents).hash(&mut hasher);
+        let what = (found.address(), args.remote_branch);
+        (what, &agreed.state, &agreed.agents).hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     };
     let ask = |changed: bool| {
@@ -167,10 +174,19 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
     if args.confirm.as_deref() != Some(&*confirm) {
         return Ok(ask(args.confirm.is_some()));
     }
-    let request = Request::DeleteWorktreeLocal {
-        project_root: found.project.clone().unwrap_or_default(),
-        worktree_id: found.id.clone(),
-        agreed: Some(agreed),
+    let project_root = found.project.clone().unwrap_or_default();
+    let (worktree_id, agreed) = (found.id.clone(), Some(agreed));
+    let request = match args.remote_branch {
+        true => Request::DeleteWorktree {
+            project_root,
+            worktree_id,
+            agreed,
+        },
+        false => Request::DeleteWorktreeLocal {
+            project_root,
+            worktree_id,
+            agreed,
+        },
     };
     let answer = match found.daemon().ask(&request).await {
         // Between the look above and the lock there.
@@ -187,6 +203,7 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
         Response::DeleteWorktreeResult {
             killed_agents,
             branch_deleted,
+            remote_deleted,
             directory_removed,
             error,
             ..
@@ -198,6 +215,9 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
                 "branch_deleted": branch_deleted,
                 "ended_agents": killed_agents.iter().map(label).collect::<Vec<_>>(),
             });
+            if args.remote_branch {
+                value["branch_on_git_host_deleted"] = json!(remote_deleted);
+            }
             if let Some(error) = error {
                 value["problem"] = json!(error);
             }

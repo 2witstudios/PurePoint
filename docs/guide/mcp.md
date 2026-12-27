@@ -14,7 +14,7 @@ The agents you start in PurePoint have the tools already, beside the MCP servers
 An agent you start yourself, by typing `claude` in a plain terminal, isn't PurePoint's to set up.
 
 - **Turn them off** in Settings › Agents, under **PurePoint tools for agents**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time an agent starts. A `pu mcp` you added to an agent yourself stays on: turn that off in the agent's own settings.
-- **A sandboxed Codex has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers, projects, saved prompts and agents, or your own tools. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this one's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
+- **A sandboxed Codex has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers, projects, commit checks, saved prompts and agents, your own tools, or your mesh and its machines. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this one's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
 - **If you added `pu mcp` yourself**, keep it for use outside PurePoint. For an agent that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.
 - **Claude Code on a computer whose organization sets its MCP servers** (`managed-mcp.json`) takes no others, so it goes without these tools and uses the `pu` commands.
@@ -81,8 +81,11 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 | `project_change` | Add, clone, publish or remove a project, and choose where its new worktrees go |
 | `definition_list` | Saved roles, prompt templates, agents and swarms, and your skills |
 | `definition_change` | Save or delete a template, agent, swarm or trigger preset, and settle two skills with one name |
-| `checks_list` | The project's commit checks |
+| `checks_list`, `checks_change` | The project's commit checks, and turning one on or off here |
 | `trigger_list`, `trigger_change`, `trigger_report` | [Triggers](concepts.md#trigger) |
+| `mesh_show` | Your [mesh](cli-reference.md#mesh): its machines and phones, what each may do, and who waits to join |
+| `mesh_change` | Get an invite, turn away, rename or remove a member, end an admin's role, change access, the hub or an address, or leave |
+| `machine_change` | Restart, update or wake a machine, and test or stop a phone's notifications |
 | `audit_read` | What agents and your other machines did, and what they were refused |
 
 **Checking work and showing it**
@@ -117,9 +120,11 @@ A few things differ from the commands of the same name:
 - **An agent can't end, interrupt, message or wait for itself**, or answer its own requests.
 - **Acting on a page or a screen returns what it looks like then**, as an outline, so no second call is needed to see what happened. A long one comes in parts.
 - **A picture comes in the answer**, scaled to what models take. A long page comes in up to four.
-- **Removing a worktree takes two calls.** The first deletes nothing and says what would go: commits no other branch has, uncommitted files, ignored ones such as a local `.env` (not build output or copies of the project's own), work inside submodules, and the agents in it. If anything there changes before the second, down to a line in a file, nothing is deleted and it is listed again. A branch on the git host stays, which `pu clean` deletes too.
+- **Removing a worktree takes two calls.** The first deletes nothing and says what would go: commits no other branch has, uncommitted files, ignored ones such as a local `.env` (not build output or copies of the project's own), work inside submodules, and the agents in it. If anything there changes before the second, down to a line in a file, nothing is deleted and it is listed again. A branch on the git host stays unless the agent asks for that too, where `pu clean` always deletes it.
 - **What takes longer than 45 seconds goes on without the call**: a simulator that boots, an app that installs, a swarm. The answer says how to check on it.
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
+
+Some things have no tool. Making a mesh or getting it back, joining one, and letting in a machine, a phone or an admin are yours to do, in the app or with `pu mesh`, and so is approving a role. The Git hooks' own commands, stopping the daemon and following an agent's terminal live stay in `pu` too.
 
 If the daemon isn't running, the first call starts it, and the server outlives a daemon restart.
 

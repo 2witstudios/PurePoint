@@ -459,7 +459,15 @@ export type Request =
       base_commit?: string | null;
     }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
-  | { type: 'delete_worktree'; project_root: string; worktree_id: string }
+  | {
+      type: 'delete_worktree';
+      project_root: string;
+      worktree_id: string;
+      /**
+       * As in `DeleteWorktreeLocal`.
+       */
+      agreed?: AgreedLoss | null;
+    }
   | {
       type: 'delete_worktree_local';
       project_root: string;

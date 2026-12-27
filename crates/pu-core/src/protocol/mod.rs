@@ -759,6 +759,9 @@ pub enum Request {
     DeleteWorktree {
         project_root: String,
         worktree_id: String,
+        /// As in `DeleteWorktreeLocal`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agreed: Option<AgreedLoss>,
     },
     /// Separate wire operation so earlier daemons cannot run remote deletion.
     DeleteWorktreeLocal {

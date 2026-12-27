@@ -602,13 +602,18 @@
   {
     "name": "worktree_remove",
     "title": "Remove a worktree",
-    "description": "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call. A branch on the git host stays.",
+    "description": "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "confirm": {
           "description": "`confirm` of the call before, once you know that what it lists may be lost.",
           "type": "string"
+        },
+        "remote_branch": {
+          "default": false,
+          "description": "Also delete its branch on the git host.",
+          "type": "boolean"
         },
         "worktree": {
           "description": "Worktree ID.",
@@ -876,6 +881,42 @@
     }
   },
   {
+    "name": "checks_change",
+    "title": "Turn a check on or off",
+    "description": "Turn one of the commands in checks_list on or off, on this machine. Do it when the person wants that, not to get past a check that fails.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "The command, exactly as checks_list shows it.",
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "when": {
+          "enum": [
+            "before_commit",
+            "before_push"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "command",
+        "on"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "project_list",
     "title": "List projects",
     "description": "List PurePoint's projects on all the person's machines, for `project` of other tools.",
@@ -1020,6 +1061,218 @@
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
+    }
+  },
+  {
+    "name": "mesh_show",
+    "title": "Show the mesh",
+    "description": "Show which machines and phones belong together, who may do what on which, and who waits to join.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mesh_change",
+    "title": "Change the mesh",
+    "description": "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "enum": [
+                "rename",
+                "grant",
+                "ungrant",
+                "no_hub",
+                "forget_addresses"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "invite",
+              "description": "Get a code for a new machine, or a phone's. An admin still has to let it in.",
+              "type": "string"
+            },
+            {
+              "const": "refuse",
+              "description": "Turn away one that waits to join.",
+              "type": "string"
+            },
+            {
+              "const": "remove",
+              "description": "Remove a member for good. It has to be invited again to come back.",
+              "type": "string"
+            },
+            {
+              "const": "stop_admin",
+              "description": "End a member's admin role. It stays in the mesh.",
+              "type": "string"
+            },
+            {
+              "const": "hub",
+              "description": "Make `member` the machine the others reach each other through.",
+              "type": "string"
+            },
+            {
+              "const": "add_address",
+              "description": "Keep an address to reach a member at, on this machine.",
+              "type": "string"
+            },
+            {
+              "const": "leave",
+              "description": "Take this machine out of the mesh.",
+              "type": "string"
+            }
+          ]
+        },
+        "addresses": {
+          "description": "For `hub` and `add_address`: `host` or `host:port`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forget_key": {
+          "default": false,
+          "description": "For `leave`, on an admin: also forget the mesh's key. If no other admin has it, only the person's recovery key brings it back.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "For `grant` and `ungrant`: who may do it. Also `*computers` or `*devices`.",
+          "type": "string"
+        },
+        "level": {
+          "description": "For `grant`: `view`, `control` or `manage`, each with what comes before it.",
+          "enum": [
+            "view",
+            "control",
+            "manage"
+          ],
+          "type": "string"
+        },
+        "member": {
+          "description": "Whom it is about: a name or ID from mesh_show. For `refuse` also the code it shows.",
+          "type": "string"
+        },
+        "name": {
+          "description": "For `rename`.",
+          "type": "string"
+        },
+        "operations": {
+          "description": "For `grant` and `ungrant`: single operations, as mesh_show names them. Default for `ungrant`: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phone": {
+          "default": false,
+          "description": "For `invite`: a phone or tablet, not a computer.",
+          "type": "boolean"
+        },
+        "projects": {
+          "description": "For `grant` and `ungrant`: only in these projects.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "And on which machine. Also `*computers`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "machine_change",
+    "title": "Look after machines",
+    "description": "Restart, update or wake one of the person's machines, or see to a phone's notifications.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "const": "restart",
+              "description": "Restart PurePoint there. Its agents stop and can be resumed.",
+              "type": "string"
+            },
+            {
+              "const": "update",
+              "description": "Install a release of PurePoint there, then restart it.",
+              "type": "string"
+            },
+            {
+              "const": "update_status",
+              "description": "See how the last update goes.",
+              "type": "string"
+            },
+            {
+              "const": "wake",
+              "description": "Turn on a machine that sleeps.",
+              "type": "string"
+            },
+            {
+              "const": "test_phone",
+              "description": "Send a phone a test notification.",
+              "type": "string"
+            },
+            {
+              "const": "remove_phone",
+              "description": "Send a phone no more notifications from here.",
+              "type": "string"
+            },
+            {
+              "const": "settle_agent",
+              "description": "Look again whether an agent is gone whose end PurePoint couldn't make sure of.",
+              "type": "string"
+            }
+          ]
+        },
+        "agent": {
+          "description": "For `settle_agent`: agent ID.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "The machine's name. For all actions but the last three.",
+          "type": "string"
+        },
+        "phone": {
+          "description": "For the phone's: its `id` under `phones_notified_from_here` in mesh_show.",
+          "type": "string"
+        },
+        "version": {
+          "description": "For `update`: which version. Default: the newest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
     }
   },
   {

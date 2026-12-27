@@ -511,6 +511,7 @@ async fn given_delete_nonexistent_worktree_should_return_error() {
         .send(&Request::DeleteWorktree {
             project_root: h.project_root(),
             worktree_id: "wt-nonexistent".into(),
+            agreed: None,
         })
         .await;
     assert!(
@@ -631,6 +632,7 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
             Request::DeleteWorktree {
                 project_root: h.project_root(),
                 worktree_id: worktree_id.clone(),
+                agreed: None,
             }
         };
         let result = h.send(&request).await;

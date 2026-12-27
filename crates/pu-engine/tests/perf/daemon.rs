@@ -163,6 +163,7 @@ impl Daemon {
             .request(&Request::DeleteWorktree {
                 project_root: root(project),
                 worktree_id: worktree_id.to_owned(),
+                agreed: None,
             })
             .await?
         {

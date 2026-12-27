@@ -179,3 +179,64 @@ async fn given_nothing_done_yet_should_list_no_worktrees_and_no_deeds() {
     let done = mcp.call("audit_read", json!({"hours": 1})).await;
     assert!(done["newest_first"].is_array(), "{done:#}");
 }
+
+#[tokio::test]
+async fn given_a_check_of_the_project_should_turn_it_off_and_on() {
+    let project = Project::new().await;
+    std::fs::create_dir_all(project.root.join(".pu")).unwrap();
+    let config = project.root.join(".pu/config.yaml");
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\ncommitChecks:\n  beforeCommit: [\"true\"]\n");
+    std::fs::write(&config, text).unwrap();
+    let mcp = project.mcp(NEWEST).await;
+    for on in [true, false] {
+        let change = json!({"when": "before_commit", "command": "true", "on": on});
+        let checks = mcp.call("checks_change", change).await;
+        assert_eq!(checks["checks"][0]["enabled"], on, "{checks:#}");
+        assert_eq!(mcp.call("checks_list", json!({})).await, checks);
+    }
+    let other = json!({"when": "before_push", "command": "true", "on": true});
+    mcp.refused("checks_change", other).await;
+}
+
+#[tokio::test]
+async fn given_a_mesh_should_show_it_and_change_it() {
+    let project = Project::new().await;
+    let mcp = project.mcp(NEWEST).await;
+    let show = async || mcp.call("mesh_show", json!({})).await;
+    let change = async |arguments| mcp.call("mesh_change", arguments).await;
+    assert_eq!(show().await["mesh"], json!(null));
+
+    let daemon = pu_tools::Route::here(&project.socket).daemon();
+    let name = Some("home".into());
+    let create = pu_core::protocol::Request::MeshCreate { name };
+    daemon.ask(&create).await.unwrap();
+    let mesh = show().await;
+    assert_eq!(mesh["mesh"], "home", "{mesh:#}");
+    let me = &mesh["members"][0];
+    assert_eq!([&me["this_machine"], &me["admin"]], [true, true]);
+
+    change(json!({"action": "rename", "member": me["name"], "name": "studio"})).await;
+    change(json!({"action": "grant", "from": "*devices", "to": "studio", "level": "view"})).await;
+    let mesh = show().await;
+    assert_eq!(mesh["members"][0]["name"], "studio", "{mesh:#}");
+    let given = |mesh: &serde_json::Value| {
+        let mut all = mesh["grants"].as_array().unwrap().iter();
+        all.any(|one| one["from"] == "*devices" && one["to"] == "studio")
+    };
+    assert!(given(&mesh), "{mesh:#}");
+    change(json!({"action": "ungrant", "from": "*devices", "to": "studio"})).await;
+    assert!(!given(&show().await));
+
+    // It listens nowhere here, so nothing could use the code.
+    let error = mcp
+        .refused("mesh_change", json!({"action": "invite"}))
+        .await;
+    assert_eq!(error["code"], "MESH", "{error:#}");
+    let nobody = json!({"action": "refuse", "member": "m-nobody"});
+    let error = mcp.refused("mesh_change", nobody).await;
+    assert_eq!(error["code"], "MESH", "{error:#}");
+
+    change(json!({"action": "leave", "forget_key": true})).await;
+    assert_eq!(show().await["mesh"], json!(null));
+}

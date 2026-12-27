@@ -1849,8 +1849,9 @@ impl Engine {
             Request::DeleteWorktree {
                 project_root,
                 worktree_id,
+                agreed,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id, true, None)
+                self.handle_delete_worktree(&project_root, &worktree_id, true, agreed.as_ref())
                     .await
             }
             Request::DeleteWorktreeLocal {

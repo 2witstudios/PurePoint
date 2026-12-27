@@ -111,7 +111,7 @@ relaunch. If recovery already ran, you're done.
 ### Added
 
 - **Agents in a terminal have PurePoint's tools too, and your own.** Claude Code, Codex, pi, OpenCode, Gemini and Copilot now get them in their own terminal interface as they do in a chat, for that launch only: none of your settings files change. Cursor can't take them in a terminal and keeps to the `pu` commands. The switch in Settings › Agents is now called **PurePoint tools for agents** and covers both. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
-- **The tools do more of what the `pu` commands do.** An agent can save prompt templates, agents, swarms and trigger presets, add, clone, publish and remove projects, hand you a page or a simulator and take it back, have you sign in to a site or to one of your own tools, bring in the MCP servers your harnesses have, and see what agents did (`pu audit`). Codex asks you before it changes any of the saved things or projects.
+- **The tools do more of what the `pu` commands do.** An agent can save prompt templates, agents, swarms and trigger presets, add, clone, publish and remove projects, hand you a page or a simulator and take it back, have you sign in to a site or to one of your own tools, bring in the MCP servers your harnesses have, and see what agents did (`pu audit`). It can turn commit checks on and off, delete a worktree's branch on the git host too, see and change your mesh, and restart, update or wake your machines. Codex asks you before it changes any of these, unless its approvals are set to never. Letting in a machine, a phone or an admin stays with you.
 
 ### Changed
 
