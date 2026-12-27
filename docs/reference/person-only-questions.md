@@ -152,7 +152,7 @@ The question is shown where the agent's chat is, whichever machine the tool runs
 
 Agents run as the person's own user. One with a shell and full access that sets out to cheat can do what that user account can:
 
-- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On Windows and Linux it can answer. On a Mac it can't, but **still open there** is that it lets in a phone or a machine of its own, which then answers;
+- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On Windows and Linux it can answer. On a Mac it can't, nor let in a phone or a machine of its own;
 - click the card, with any program that may control the screen;
 - read this machine's mesh key and act as its daemon towards another;
 - change or replace the tool, the daemon or their files. A daemon that was built on this Mac, not delivered with the app, has no signature to go by, and doesn't ask the app for proof.

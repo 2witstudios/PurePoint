@@ -702,6 +702,11 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
         )
         .unwrap(),
         answers("ag-1", "person:x", "once"),
+        serde_json::from_value(json!({"type": "mesh_create"})).unwrap(),
+        serde_json::from_value(json!({"type": "mesh_join", "code": "pu-x"})).unwrap(),
+        serde_json::from_value(json!({"type": "mesh_approve", "member": "d-abc123"})).unwrap(),
+        serde_json::from_value(json!({"type": "mesh_add_admin", "member": "m-abc123"})).unwrap(),
+        serde_json::from_value(json!({"type": "mesh_recover", "recovery_key": "x"})).unwrap(),
         Request::MeshPeerCall {
             member: "mini".into(),
             request: Box::new(set(Trust::Full)),
@@ -732,12 +737,4 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
     assert_eq!(trust(engine).await, Trust::Ask);
     // Not once more.
     assert_eq!(code(&app.ask(&set(Trust::Ask)).await), "APP_ONLY");
-
-    // Letting a machine in still works in a terminal.
-    let join = json!({"type": "mesh_join", "code": "pu-x"});
-    let join = daemon.ask(&serde_json::from_value(join).unwrap()).await;
-    assert!(
-        !matches!(&join, Response::Error { code, .. } if code == "APP_ONLY"),
-        "{join:?}"
-    );
 }

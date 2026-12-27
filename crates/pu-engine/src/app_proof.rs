@@ -234,6 +234,13 @@ fn refusal(request: &Request) -> Response {
             "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never can be made here"
         }
         Request::RoleApprove { .. } => "approve it in the PurePoint app",
+        Request::MeshCreate { .. }
+        | Request::MeshJoin { .. }
+        | Request::MeshApprove { .. }
+        | Request::MeshAddAdmin { .. }
+        | Request::MeshRecover { .. } => {
+            "do it in the PurePoint app on this Mac, under Settings › Machines & devices"
+        }
         _ => "choose it in the PurePoint app, under Settings › Computer use",
     };
     Response::error(

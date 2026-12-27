@@ -631,8 +631,8 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
 }
 
 /// Whether PurePoint's app has to prove that it asks for `request`, on a Mac.
-/// Letting a phone or a machine in isn't among them: a Mac without a screen
-/// joins over SSH. Nor is a "never", which only ever takes away, and which
+/// So has letting a phone or a machine in, which then answers for them. Not
+/// among them is a "never", which only ever takes away, and which
 /// the app has no page to make.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn the_app_proves(request: &Request) -> bool {
@@ -641,7 +641,12 @@ pub(crate) fn the_app_proves(request: &Request) -> bool {
         Request::RoleApprove { .. }
         | Request::ComputerTrustSet { .. }
         | Request::RoleTrustSet { .. }
-        | Request::ComputerRuleRemove { .. } => true,
+        | Request::ComputerRuleRemove { .. }
+        | Request::MeshCreate { .. }
+        | Request::MeshJoin { .. }
+        | Request::MeshApprove { .. }
+        | Request::MeshAddAdmin { .. }
+        | Request::MeshRecover { .. } => true,
         _ => answers_for_the_person(request),
     }
 }
@@ -660,7 +665,7 @@ pub(crate) fn not_the_persons_choice() -> Response {
 fn not_theirs_to_let_in() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app, or in a terminal outside PurePoint",
+        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app or, but not on a Mac, in a terminal outside PurePoint",
     )
 }
 
