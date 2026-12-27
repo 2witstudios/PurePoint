@@ -61,6 +61,14 @@ pub(super) fn of_this_build() -> std::sync::Arc<dyn Vault> {
     }
 }
 
+/// The one of a released build, whatever this one is.
+#[cfg(all(feature = "test-support", not(test)))]
+pub(super) fn released() -> std::sync::Arc<dyn Vault> {
+    std::sync::Arc::new(Keychain {
+        service: "PurePoint",
+    })
+}
+
 /// From here on macOS refuses what it would ask the person for.
 fn ask_nothing() -> Result<(), Shut> {
     static DONE: OnceLock<Result<(), Shut>> = OnceLock::new();

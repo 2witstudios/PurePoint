@@ -316,8 +316,47 @@ impl Vault for Nothing {
     }
 }
 
+/// Ends this process as a power cut would, for the test that has it do so
+/// `after` this step of the move.
+#[cfg(feature = "test-support")]
+fn may_die(after: &str) {
+    if std::env::var_os("PU_TEST_DIES_AFTER").is_some_and(|it| it == after) {
+        #[cfg(unix)]
+        // SAFETY: it only signals this process, which doesn't come back.
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGKILL);
+        }
+        std::process::abort();
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+fn may_die(_after: &str) {}
+
+/// The store that a test chose for a daemon of its own.
+#[cfg(all(feature = "test-support", not(test)))]
+fn store_for_a_test() -> Option<Arc<dyn Vault>> {
+    match std::env::var("PU_TEST_KEYS").ok()?.as_str() {
+        // A computer that never had a store: a file stands in for it.
+        "file" => Some(Arc::new(Memory {
+            shut: Mutex::new(Some(Shut::NoStore)),
+            has_stand_in: AtomicBool::new(true),
+            ..Memory::default()
+        })),
+        // As a released build has it. Only on a computer that is thrown away
+        // afterwards: nobody's own keychain is for tests.
+        #[cfg(target_os = "macos")]
+        "keychain" if std::env::var_os("GITHUB_ACTIONS").is_some() => Some(mac::released()),
+        other => panic!("no keys are kept in {other:?}"),
+    }
+}
+
 /// The store that this build of PurePoint may use here.
 pub(crate) fn store_of_this_computer() -> Arc<dyn Vault> {
+    #[cfg(all(feature = "test-support", not(test)))]
+    if let Some(store) = store_for_a_test() {
+        return store;
+    }
     #[cfg(test)]
     return Arc::new(Memory::default());
     #[cfg(all(target_os = "linux", not(test)))]
@@ -532,6 +571,7 @@ impl Keys {
     pub async fn write(&self, all: Vec<(String, Vec<u8>)>) -> Result<(), Shut> {
         for (id, bytes) in all {
             self.write_to(self.vault(), id, bytes).await?;
+            may_die("writing one");
         }
         Ok(())
     }
@@ -935,6 +975,7 @@ impl OwnTools {
                 if let Ok(Err(error)) = self.store(|store| store.forget_moved()) {
                     stuck.file = Some(error.to_string());
                 }
+                may_die("forgetting");
             }
         }
         let is_over = stuck == Stuck::default();
@@ -975,20 +1016,25 @@ impl OwnTools {
         let ids = writes.iter().map(|(id, _)| id.clone()).collect();
         let cannot = |_| Shut::Other("PurePoint's folder can't be written to".into());
         self.will_write(ids).map_err(cannot)?;
+        may_die("noting");
         let digests = writes.iter();
         let digests = digests
             .map(|(id, it)| (id.clone(), digest_of(it)))
             .collect();
         self.keys.write(writes).await?;
+        may_die("writing");
         let read = self.keys.reads_back(digests).await;
         read.map_err(|why| match why {
             // It is still in the file.
             Shut::TypeAgain => Shut::Other("a new process of PurePoint can't read it back".into()),
             why => why,
         })?;
+        may_die("reading back");
         let moved = self.store(|store| store.moved(&tool.name, held));
         let moved = moved.map_err(|_| Shut::Other("the tools' settings can't be read".into()))?;
-        moved.map_err(|error| Shut::Other(error.to_string()))
+        moved.map_err(|error| Shut::Other(error.to_string()))?;
+        may_die("naming");
+        Ok(())
     }
 }
 
