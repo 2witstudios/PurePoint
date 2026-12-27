@@ -148,11 +148,20 @@ struct Waiting {
     answer: oneshot::Sender<ElicitResult>,
     entry: String,
     chat: String,
+    /// What its agent may do.
+    access: Arc<Access>,
     since: Instant,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The answer to a call that ended because the person allows less by now.
+pub(crate) fn ended_by_the_person() -> Response {
+    Response::OwnToolResult {
+        result: clean::failed(computer::LOWERED),
+    }
 }
 
 fn refused(code: &str, why: impl Into<String>) -> Response {
@@ -1017,10 +1026,11 @@ impl OwnTools {
         person: For<'_>,
     ) -> Result<Value, Refusal> {
         let mut told = person::Heard::default();
+        let access = caller.access();
         let result = tokio::select! {
             biased;
             // Dropped, the call is cancelled and its question withdrawn.
-            () = self.lowered(tool) => return Ok(clean::failed(computer::LOWERED)),
+            () = self.lowered(&access, tool) => return Ok(clean::failed(computer::LOWERED)),
             result = self.answered(caller, tool, &mut call, report, (person, &mut told)) => result?,
         };
         Ok(person::with(result, &told.says))
@@ -1160,6 +1170,7 @@ impl OwnTools {
                         answer,
                         entry: tool.name.clone(),
                         chat,
+                        access,
                         since: Instant::now(),
                     };
                     lock(&self.waiting).insert(id.clone(), waiting);

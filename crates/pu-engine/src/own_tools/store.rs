@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
 use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
-use pu_core::roles::{Answer, KeptRule, Rule, SaidOf, Trust};
+use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,19 @@ pub(super) struct Computer {
     /// Oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<KeptRule>,
+    /// What agents that were started before are held to of their roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lowered: Vec<Lowered>,
+    /// How often the person lowered a role here.
+    #[serde(default)]
+    pub lowerings: u64,
+}
+
+impl Computer {
+    /// The most that whoever has `access` may do with the apps here by now.
+    pub fn allows(&self, access: &Access) -> Trust {
+        self.level.min(access.held(&self.lowered).computer())
+    }
 }
 
 /// By [`key`], in every map here.
@@ -184,8 +197,28 @@ impl Store {
     }
 
     pub fn set_computer(&mut self, level: Trust) -> io::Result<()> {
-        let rules = self.computer.rules.clone();
-        self.change_computer(Computer { level, rules }, level < self.computer.level)
+        let computer = Computer {
+            level,
+            ..self.computer.clone()
+        };
+        self.change_computer(computer, level < self.computer.level)
+    }
+
+    /// Hold every agent that has the role of `who` by now to `level`. It isn't
+    /// less for any other, so nothing of theirs ends.
+    pub fn lower_role(&mut self, who: Who, level: Trust) -> io::Result<()> {
+        let mut computer = self.computer.clone();
+        computer.lowerings += 1;
+        // What is as strict and counts for more agents says it all.
+        computer
+            .lowered
+            .retain(|it| it.who != who || it.level < level);
+        computer.lowered.push(Lowered {
+            who,
+            level,
+            nth: computer.lowerings,
+        });
+        self.change_computer(computer, false)
     }
 
     /// Keep `rule`, for every agent here or, answered on a card, for one role.

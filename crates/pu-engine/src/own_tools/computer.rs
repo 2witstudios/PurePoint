@@ -215,7 +215,7 @@ impl OwnTools {
     pub fn computer(&self) -> Response {
         let now = Utc::now();
         let read = self.store(|store| {
-            let Computer { level, rules } = store.computer().clone();
+            let Computer { level, rules, .. } = store.computer().clone();
             let rules = rules.into_iter().filter(|kept| !kept.rule.has_ended(now));
             let tools = store.all().map(|kept| &kept.tool).filter(|tool| {
                 // A program is never given to an agent.
@@ -339,27 +339,83 @@ impl OwnTools {
             store.uses_computer(tool).then(|| match tool.runs {
                 // It can't be told who calls, nor held to anything.
                 Runs::Program { .. } => Trust::Off,
-                _ => store.computer().level.min(access.computer()),
+                _ => store.computer().allows(access),
             })
         })
     }
 
-    /// Completes when the person allows less than before, if `tool` uses the
-    /// apps here.
-    pub(super) async fn lowered(&self, tool: &OwnTool) {
+    /// Completes when the person allows whoever has `access` less than before,
+    /// if `tool` uses the apps here.
+    pub(super) async fn lowered(&self, access: &Access, tool: &OwnTool) {
         let mut changed = self.changed.subscribe();
-        let read = || self.store(|store| (store.tightened(), store.uses_computer(tool)));
-        let Ok((mut had, _)) = read() else {
+        let read = || {
+            self.store(|store| {
+                let allows = store.computer().allows(access);
+                (store.tightened(), allows, store.uses_computer(tool))
+            })
+        };
+        let Ok((mut had, mut allowed, _)) = read() else {
             return std::future::pending().await;
         };
         while changed.changed().await.is_ok() {
-            let Ok((now, uses)) = read() else { continue };
-            if uses && now > had {
+            let Ok((now, allows, uses)) = read() else {
+                continue;
+            };
+            if uses && (now > had || allows < allowed) {
                 return;
             }
-            had = now;
+            (had, allowed) = (now, allows);
         }
         std::future::pending().await
+    }
+
+    /// `access` as another computer has to hear of it: kept to what the person
+    /// allows its role by now.
+    pub(crate) fn held(&self, access: &Access) -> Result<Access, Refusal> {
+        self.store(|store| access.held(&store.computer().lowered))
+    }
+
+    /// Completes when the person lowers the role of whoever has `access`.
+    pub(crate) async fn role_lowered(&self, access: &Access) {
+        let mut changed = self.changed.subscribe();
+        let read = || self.held(access).map(|held| held.computer());
+        let Ok(had) = read() else {
+            return std::future::pending().await;
+        };
+        while changed.changed().await.is_ok() {
+            if read().is_ok_and(|now| now < had) {
+                return;
+            }
+        }
+        std::future::pending().await
+    }
+
+    /// How often the person has lowered a role here: what an agent that starts
+    /// now has heard of already.
+    pub(crate) fn lowerings(&self) -> Result<u64, Refusal> {
+        self.store(|store| store.computer().lowerings)
+    }
+
+    /// The person chose less for the role of `who`: that counts at once.
+    /// Whoever calls this made sure that it was them.
+    pub(crate) fn lower_role(&self, who: Who, level: Trust) -> Result<(), Refusal> {
+        let kept = self.store(|store| {
+            let mut waiting = lock(&self.waiting);
+            let had = |store: &Store, it: &super::Waiting| store.computer().allows(&it.access);
+            let before = waiting.iter().map(|(id, it)| (id.clone(), had(store, it)));
+            let before: BTreeMap<_, _> = before.collect();
+            store.lower_role(who, level)?;
+            // A question that anybody may answer holds its call open.
+            waiting.retain(|id, it| {
+                let less = had(store, it) < before[id];
+                let uses = store.get(&it.entry);
+                !(less && uses.is_some_and(|kept| store.uses_computer(&kept.tool)))
+            });
+            Ok::<_, std::io::Error>(())
+        });
+        kept?.map_err(|error| Box::new(super::failed(error)))?;
+        self.tell();
+        Ok(())
     }
 
     /// [`Self::trust`], by the entry's name: for the audit.
@@ -385,7 +441,7 @@ impl OwnTools {
         server: &Server,
         calling: &Calling,
     ) -> Result<Option<Told>, Refusal> {
-        let access = caller.access();
+        let access = self.held(&caller.access())?;
         if !self.may(&access, tool)? {
             if server.uses_computer() {
                 // Held to nothing, it would do as it likes.
@@ -498,6 +554,7 @@ mod tests {
                 kept("never-a", Answer::Never, "x.com", never_of(of("a", "/p"))),
                 kept("never-plain", Answer::Never, "z.com", never_of(Who::NoRole)),
             ],
+            ..Computer::default()
         };
         for (what, access, layers, always) in [
             (

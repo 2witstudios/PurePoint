@@ -7,8 +7,8 @@ import type { RoleComputerRule } from './RoleComputerRule';
  */
 export type RoleComputer = {
   /**
-   * The most it may do.
+   * The most it may do. `None`: what the computer allows.
    */
-  level: ComputerTrust;
+  level?: ComputerTrust;
   rules?: Array<RoleComputerRule>;
 };

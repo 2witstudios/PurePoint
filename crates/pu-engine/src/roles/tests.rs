@@ -264,7 +264,7 @@ async fn given_a_project_role_should_start_agents_only_as_it_was_approved() {
     write("permissions: [read]");
 
     let full = launcher(&Arc::default());
-    let start = async || settle(engine.roles(), root, Some("builder"), &full, false).await;
+    let start = async || settle(engine.roles(), root, Some("builder"), &full, false, 0).await;
     assert_eq!(code(&start().await.unwrap_err()), ROLE_NOT_APPROVED);
 
     let Response::RoleList { roles } = engine.handle_role_list(root).await else {
@@ -304,7 +304,7 @@ async fn given_a_project_role_should_start_agents_only_as_it_was_approved() {
         approved: vec![digest(&role.content)].into(),
         ..full.clone()
     };
-    let access = settle(engine.roles(), root, Some("builder"), &there, false).await;
+    let access = settle(engine.roles(), root, Some("builder"), &there, false, 0).await;
     let access = access.unwrap();
     assert!(access.allows(Permission::Start));
     // Whose role it is: this project's.
@@ -356,11 +356,11 @@ async fn given_who_starts_an_agent_should_note_who_is_above_it() {
             Some(there),
         ),
     ] {
-        let settled = settle(&kept, PROJECT, None, &by, false).await.unwrap();
+        let settled = settle(&kept, PROJECT, None, &by, false, 0).await.unwrap();
         assert_eq!(*settled, Access::without_a_role(above.clone()), "{by:?}");
         // It has no row of its own, and is the same after a restart.
         assert_eq!(kept.of("ag-x", None, &by.agents).unwrap(), settled);
-        let reviewer = settle(&kept, PROJECT, Some(roles::REVIEWER), &by, false);
+        let reviewer = settle(&kept, PROJECT, Some(roles::REVIEWER), &by, false, 0);
         let reviewer = reviewer.await.unwrap();
         let above: Vec<_> = above.into_iter().collect();
         assert_eq!(
@@ -369,7 +369,7 @@ async fn given_who_starts_an_agent_should_note_who_is_above_it() {
         );
         // A terminal is its owner's.
         assert_eq!(
-            settle(&kept, PROJECT, None, &by, true).await.unwrap(),
+            settle(&kept, PROJECT, None, &by, true, 0).await.unwrap(),
             by.access
         );
     }
@@ -410,7 +410,13 @@ async fn given_a_role_should_tell_another_machine_whose_it_is_only_where_that_ma
     let send = async |access: &Arc<Access>, what: serde_json::Value| {
         let caller = Principal::Agent(agent(access));
         let sent = kept
-            .sent(&caller, request(what), None, Some("m-here"))
+            .sent(
+                &caller,
+                &caller.access(),
+                request(what),
+                None,
+                Some("m-here"),
+            )
             .await;
         match sent.unwrap() {
             Request::Within { access, .. } => Some(access),
@@ -445,7 +451,7 @@ async fn given_a_role_should_tell_another_machine_whose_it_is_only_where_that_ma
 async fn given_an_agent_with_a_role_should_start_no_one_above_it() {
     let kept = Roles::default();
     let start = async |yaml: &str, name: Option<&str>| {
-        settle(&kept, PROJECT, name, &launcher(&role(yaml)), false).await
+        settle(&kept, PROJECT, name, &launcher(&role(yaml)), false, 0).await
     };
     // Its own role goes on, whole.
     let own = "permissions: [read, start]";
@@ -469,19 +475,31 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
     let kept = Roles::default();
     let person = Principal::Local;
     let plain = kept
-        .sent(&person, request(spawn(json!({}))), None, Some("m-here"))
+        .sent(
+            &person,
+            &person.access(),
+            request(spawn(json!({}))),
+            None,
+            Some("m-here"),
+        )
         .await
         .unwrap();
     assert!(matches!(plain, Request::Spawn { .. }));
     let named = request(spawn(json!({"role": "reviewer"})));
     let sent = kept
-        .sent(&person, named, None, Some("m-here"))
+        .sent(&person, &person.access(), named, None, Some("m-here"))
         .await
         .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.is_full()));
     let limited = Principal::Agent(agent(&permitted("read, start")));
     let sent = kept
-        .sent(&limited, request(spawn(json!({}))), None, Some("m-here"))
+        .sent(
+            &limited,
+            &limited.access(),
+            request(spawn(json!({}))),
+            None,
+            Some("m-here"),
+        )
         .await
         .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.role == "tester"));
@@ -492,7 +510,7 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
     };
     let any = Principal::Agent(agent(&Arc::new(Access::full())));
     let sent = kept
-        .sent(&any, change(), None, Some("m-here"))
+        .sent(&any, &any.access(), change(), None, Some("m-here"))
         .await
         .unwrap();
     assert!(
@@ -500,7 +518,7 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
         "{sent:?}"
     );
     let sent = kept
-        .sent(&person, change(), None, Some("m-here"))
+        .sent(&person, &person.access(), change(), None, Some("m-here"))
         .await
         .unwrap();
     assert!(matches!(sent, Request::OwnToolSave { .. }));
@@ -537,7 +555,7 @@ async fn given_a_chain_of_agents_should_never_give_back_what_one_above_lacks() {
             approved: vec![digest(builder), digest(helper)].into(),
             ..Launcher::default()
         };
-        settle(&kept, root, Some(name), &by, false).await
+        settle(&kept, root, Some(name), &by, false, 0).await
     };
 
     let lead =
@@ -557,4 +575,90 @@ async fn given_a_chain_of_agents_should_never_give_back_what_one_above_lacks() {
     // Nor does it start what only its own role names.
     let third = start(&second, "builder").await;
     assert!(third.is_err(), "{third:?}");
+}
+
+#[tokio::test]
+async fn given_a_level_the_person_chose_should_write_and_approve_only_that() {
+    let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let root = project.path().to_str().unwrap();
+    let dir = project.path().join(".pu/roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("builder.yaml");
+    let before = "# Mine\npermissions: [read]\ncomputer:\n  level: full # why\n  rules:\n    - {what: pay, answer: never}\n";
+    std::fs::write(&file, before).unwrap();
+    let info = async || {
+        let Response::RoleList { roles } = engine.handle_role_list(root).await else {
+            panic!("no roles");
+        };
+        let found = roles.into_iter().find(|role| role.name == "builder");
+        found.unwrap()
+    };
+    let choose = async |who: &Principal, digest: &str, trust| {
+        engine
+            .handle_role_trust_set(who, (root, "builder", digest), trust)
+            .await
+    };
+    let person = Principal::Local;
+    let role = info().await;
+    assert_eq!(role.path.as_deref(), file.to_str());
+    assert_eq!(role.rules[0].about, "pay anywhere");
+    // What they haven't looked at isn't approved on the way.
+    let refused = choose(&person, &role.digest, Some(Trust::Off)).await;
+    assert_eq!(code(&refused), ROLE_NOT_APPROVED);
+    engine
+        .handle_role_approve(&person, root, "builder", &role.digest)
+        .await;
+    for who in [
+        Principal::Agent(agent(&Arc::default())),
+        Principal::Terminal,
+    ] {
+        let refused = choose(&who, &role.digest, Some(Trust::Off)).await;
+        assert_eq!(code(&refused), PERSON_ONLY);
+    }
+    let refused = choose(&person, "another", Some(Trust::Off)).await;
+    assert_eq!(code(&refused), "ROLE_CHANGED");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(engine.own_tools().lowerings().unwrap(), 0);
+
+    let full = launcher(&Arc::default());
+    let start = async || {
+        let lowerings = engine.own_tools().lowerings().unwrap();
+        settle(
+            engine.roles(),
+            root,
+            Some("builder"),
+            &full,
+            false,
+            lowerings,
+        )
+        .await
+        .unwrap()
+    };
+    let allows = |access: &Access| engine.own_tools().held(access).unwrap().computer();
+    let first = start().await;
+    for (trust, level, first_has, lowerings) in [
+        (Some(Trust::Ask), "ask", Trust::Ask, 1),
+        (Some(Trust::Off), "off", Trust::Off, 2),
+        // More is for whom starts from now on.
+        (Some(Trust::Full), "full", Trust::Off, 2),
+        (Some(Trust::Full), "full", Trust::Off, 2),
+    ] {
+        let chosen = choose(&person, &info().await.digest, trust).await;
+        assert!(matches!(chosen, Response::RoleList { .. }), "{chosen:?}");
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(written, before.replace("full", level));
+        assert!(info().await.approved);
+        assert_eq!(engine.own_tools().lowerings().unwrap(), lowerings);
+        assert_eq!(allows(&first), first_has);
+        assert_eq!(Some(allows(&*start().await)), trust);
+    }
+    choose(&person, &info().await.digest, None).await;
+    let role = info().await.role.unwrap().computer.unwrap();
+    assert_eq!((role.level, role.rules.len()), (None, 1));
+    let built_in = engine
+        .handle_role_trust_set(&person, (root, roles::REVIEWER, "x"), None)
+        .await;
+    assert_eq!(code(&built_in), ROLE_INVALID);
 }

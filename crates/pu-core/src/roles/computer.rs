@@ -644,8 +644,10 @@ impl RoleRule {
 #[cfg_attr(feature = "ts", ts(rename = "RoleComputer"))]
 #[serde(deny_unknown_fields)]
 pub struct Computer {
-    /// The most it may do.
-    pub level: Trust,
+    /// The most it may do. `None`: what the computer allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub level: Option<Trust>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<RoleRule>>", optional))]
     pub rules: Vec<RoleRule>,
@@ -653,9 +655,6 @@ pub struct Computer {
 
 impl Computer {
     pub(super) fn check(&self) -> Result<(), String> {
-        if self.level == Trust::Off && !self.rules.is_empty() {
-            return Err("`rules` say nothing with `level: off`".into());
-        }
         if self.rules.len() > MOST_RULES {
             return Err(format!("`rules` are at most {MOST_RULES}"));
         }
@@ -821,6 +820,26 @@ pub struct Link {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<RoleRule>>", optional))]
     pub rules: Vec<RoleRule>,
+    /// How often the person had lowered a role's level here when its agent was
+    /// started: each [`Lowered`] after that counts for it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "ts", ts(type = "number", optional))]
+    pub as_of: u64,
+}
+
+/// The person lowered a role's level here, which counts at once for each agent
+/// that has it, or was started by one that does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lowered {
+    pub who: Who,
+    pub level: Trust,
+    /// Which time it was, from 1 on.
+    pub nth: u64,
+}
+
+fn is_zero(times: &u64) -> bool {
+    *times == 0
 }
 
 fn full() -> Trust {
@@ -835,14 +854,22 @@ impl Link {
     pub fn new(who: Who, computer: Option<&Computer>) -> Self {
         Self {
             who,
-            level: computer.map_or(Trust::Full, |it| it.level),
+            level: computer.and_then(|it| it.level).unwrap_or(Trust::Full),
             rules: computer.map_or_else(Vec::new, |it| it.rules.clone()),
+            as_of: 0,
         }
     }
 
     /// One that keeps nothing from `who`.
     pub fn free(who: Who) -> Self {
         Self::new(who, None)
+    }
+
+    /// Keep it to what the person allows its role by now.
+    pub fn hold(&mut self, lowered: &[Lowered]) {
+        let since = lowered.iter().filter(|it| it.nth > self.as_of);
+        let its = since.filter(|it| it.who.covers(&self.who));
+        self.level = its.map(|it| it.level).fold(self.level, Trust::min);
     }
 
     /// Whether it keeps anything from its agent.
@@ -909,6 +936,41 @@ impl From<KeptRule> for ShownRule {
             about: kept.rule.about.says(),
             whose: kept.whose(),
             kept,
+        }
+    }
+}
+
+/// A rule in a role's file, as this computer shows it to people.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ShownRoleRule"))]
+pub struct ShownRoleRule {
+    pub answer: Answer,
+    /// What it is about, as in [`ShownRule`].
+    pub about: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub until: Option<DateTime<Utc>>,
+}
+
+impl From<&RoleRule> for ShownRoleRule {
+    fn from(rule: &RoleRule) -> Self {
+        let app = match &rule.app {
+            None => None,
+            Some(App::Every(Every::Every)) => Some(EVERY.to_owned()),
+            Some(App::Ids(Ids { mac, windows })) => {
+                let here = match System::here() {
+                    Some(System::Windows) => windows.as_ref(),
+                    _ => mac.as_ref(),
+                };
+                // Of another system, it still says which app.
+                here.or(mac.as_ref()).or(windows.as_ref()).cloned()
+            }
+        };
+        Self {
+            answer: rule.answer,
+            about: rule.with(app).about.says(),
+            until: rule.until,
         }
     }
 }

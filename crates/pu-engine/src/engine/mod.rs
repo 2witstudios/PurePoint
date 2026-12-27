@@ -1977,6 +1977,15 @@ impl Engine {
                 self.handle_role_approve(principal, &project_root, &name, &digest)
                     .await
             }
+            Request::RoleTrustSet {
+                project_root,
+                name,
+                digest,
+                trust,
+            } => {
+                let role = (project_root.as_str(), name.as_str(), digest.as_str());
+                self.handle_role_trust_set(principal, role, trust).await
+            }
             Request::DeleteAgentDef {
                 project_root,
                 name,

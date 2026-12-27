@@ -10,4 +10,9 @@ export type ComputerLink = {
   who: ComputerWho;
   level?: ComputerTrust;
   rules?: Array<RoleComputerRule>;
+  /**
+   * How often the person had lowered a role's level here when its agent was
+   * started: each [`Lowered`] after that counts for it.
+   */
+  as_of?: number;
 };

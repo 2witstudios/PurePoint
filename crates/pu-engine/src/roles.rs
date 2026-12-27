@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use pu_core::conversation::{ConversationAction, is_person_only};
 use pu_core::protocol::{BrowserOp, Permission, Request, Response, RoleInfo, operations};
-use pu_core::roles::{self, Access, Found, Role, RolePlace, Who};
+use pu_core::roles::{self, Access, Found, Role, RolePlace, Trust, Who};
 use rusqlite::OptionalExtension as _;
 use sha2::{Digest as _, Sha256};
 
@@ -40,6 +40,8 @@ pub(crate) struct Roles {
     state: OnceLock<EngineState>,
     /// `None`: what is stored for it can't be read.
     limited: Mutex<HashMap<String, Option<Arc<Access>>>>,
+    /// Held while the person's choice for a role is written into its file.
+    choosing: tokio::sync::Mutex<()>,
 }
 
 fn unsaved(error: &StateError) -> Response {
@@ -203,15 +205,16 @@ impl Roles {
     /// `caller` may do, or the approvals here, when either matters there. A
     /// daemon too old to know roles refuses it, and never starts an agent
     /// that has more than it should. `job` is the turn that `caller` is in, and
-    /// `here` this computer's ID, whose roles they are.
+    /// `here` this computer's ID, whose roles they are. `access` is what
+    /// `caller` may do by now.
     pub(crate) async fn sent(
         &self,
         caller: &Principal,
+        access: &Access,
         request: Request,
         job: Option<String>,
         here: Option<&str>,
     ) -> Result<Request, Response> {
-        let access = caller.access();
         let names_roles = match carried(&request) {
             Request::Spawn { role, .. } => role.is_some(),
             _ => false,
@@ -249,7 +252,7 @@ impl Roles {
         let matters = access.chain.iter().any(roles::Link::limits)
             || matches!(carried(&request), Request::OwnToolCall { .. })
             || operations::operation(&request).needs == Some(Permission::Start);
-        let mut access = (*access).clone();
+        let mut access = access.clone();
         match matters {
             true => here.into_iter().for_each(|here| access.told_by(here)),
             false => access.chain.clear(),
@@ -312,6 +315,7 @@ pub(crate) async fn settle(
     name: Option<&str>,
     by: &Launcher,
     same: bool,
+    lowerings: u64,
 ) -> Result<Arc<Access>, Response> {
     let above = &*by.above();
     if same {
@@ -347,7 +351,11 @@ pub(crate) async fn settle(
         project: Some(place(project_root, &role)).filter(|root| !root.is_empty()),
         machine: None,
     };
-    Ok(Arc::new(parsed.within(who, above)))
+    let mut access = parsed.within(who, above);
+    if let Some(own) = access.chain.first_mut() {
+        own.as_of = lowerings;
+    }
+    Ok(Arc::new(access))
 }
 
 impl Engine {
@@ -368,6 +376,11 @@ impl Engine {
             let parsed = Role::parse(&role.content);
             listed.push(RoleInfo {
                 digest: digest(&role.content),
+                path: (role.path(Some(std::path::Path::new(project_root))))
+                    .map(|path| path.display().to_string()),
+                rules: (parsed.iter().filter_map(|role| role.computer.as_ref()))
+                    .flat_map(|computer| computer.rules.iter().map(Into::into))
+                    .collect(),
                 name: role.name,
                 place: role.place,
                 problem: parsed.as_ref().err().cloned(),
@@ -410,6 +423,83 @@ impl Engine {
             }
             Err(error) => error,
         }
+    }
+
+    /// The person chose `trust` for the role `name`, as they saw it.
+    pub(crate) async fn handle_role_trust_set(
+        &self,
+        principal: &Principal,
+        (project_root, name, seen): (&str, &str, &str),
+        trust: Option<Trust>,
+    ) -> Response {
+        if !principal.is_the_person() {
+            return not_the_persons_choice();
+        }
+        // Two at once would each write the file as they read it.
+        let _one = self.roles().choosing.lock().await;
+        match self.set_role_trust((project_root, name, seen), trust).await {
+            Ok(()) => self.handle_role_list(project_root).await,
+            Err(refused) => refused,
+        }
+    }
+
+    async fn set_role_trust(
+        &self,
+        (project_root, name, seen): (&str, &str, &str),
+        trust: Option<Trust>,
+    ) -> Result<(), Response> {
+        let invalid = |error| Response::error(ROLE_INVALID, format!("the role `{name}`: {error}"));
+        let role = find(project_root, name).await?;
+        let Some(path) = role.path(Some(std::path::Path::new(project_root))) else {
+            return Err(invalid("it is built in, so nobody can change it".into()));
+        };
+        if digest(&role.content) != seen {
+            return Err(Response::error(
+                "ROLE_CHANGED",
+                format!("the role `{name}` changed since you looked at it: look again"),
+            ));
+        }
+        // The rest of what they approve with it, they approved before.
+        if self.roles().approved(project_root, &role).await?.as_ref() != Some(&role.content) {
+            return Err(Response::error(
+                ROLE_NOT_APPROVED,
+                format!("the role `{name}` changed since you approved it: look at that first"),
+            ));
+        }
+        let had = Role::parse(&role.content).map_err(invalid)?.computer;
+        let had = had.and_then(|it| it.level).unwrap_or(Trust::Full);
+        let content = roles::with_level(&role.content, trust).map_err(invalid)?;
+        let who = Who::Role {
+            name: name.to_owned(),
+            project: Some(place(project_root, &role)).filter(|root| !root.is_empty()),
+            machine: None,
+        };
+        // First: whatever fails after it, nobody has more than was chosen.
+        let level = trust.unwrap_or(Trust::Full);
+        if level < had {
+            let lowered = self.own_tools().lower_role(who, level);
+            lowered.map_err(|refused| *refused)?;
+        }
+        if content != role.content {
+            let text = content.clone();
+            let write = tokio::task::spawn_blocking(move || {
+                // A link stays one.
+                let path = path.canonicalize()?;
+                pu_core::private_fs::write_file(&path, text.as_bytes())
+            });
+            let written = write.await.unwrap_or_else(|error| Err(error.into()));
+            written.map_err(|error| {
+                Response::error(
+                    "IO_ERROR",
+                    format!("can't write the role `{name}`: {error}"),
+                )
+            })?;
+            self.roles()
+                .approve(project_root, &Found { content, ..role })
+                .await?;
+        }
+        tracing::info!(%name, %level, "the person chose what agents in a role may do with the apps");
+        Ok(())
     }
 }
 
@@ -526,6 +616,7 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     match carried(request) {
         Request::RoleApprove { .. } => Some(not_the_person()),
         Request::ComputerTrustSet { .. }
+        | Request::RoleTrustSet { .. }
         | Request::ComputerRuleAdd { .. }
         | Request::ComputerRuleRemove { .. } => Some(not_the_persons_choice()),
         // A phone answers for the person, and a machine says that they

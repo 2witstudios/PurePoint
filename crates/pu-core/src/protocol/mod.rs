@@ -844,6 +844,19 @@ pub enum Request {
         name: String,
         digest: String,
     },
+    /// The person chooses how much agents in the role `name` may do with the
+    /// apps. That is written into its file, whose `digest` says what they saw
+    /// and had approved, and counts as approved. Less counts at once, more for
+    /// agents started from then on. `None`: what the computer allows. No agent
+    /// may, nor anything run in one of PurePoint's terminals. → `RoleList`
+    RoleTrustSet {
+        project_root: String,
+        name: String,
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        trust: Option<crate::roles::Trust>,
+    },
     /// How much agents may do with the apps on this computer. → `ComputerTrust`
     ComputerTrust,
     /// The person chooses that. No agent may, nor anything run in one of
@@ -3192,6 +3205,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::RoleApprove {
+                project_root: $root,
+                ..
+            }
+            | Self::RoleTrustSet {
                 project_root: $root,
                 ..
             }

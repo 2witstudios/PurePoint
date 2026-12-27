@@ -508,6 +508,13 @@ export type Request =
     }
   | { type: 'role_list'; project_root: string }
   | { type: 'role_approve'; project_root: string; name: string; digest: string }
+  | {
+      type: 'role_trust_set';
+      project_root: string;
+      name: string;
+      digest: string;
+      trust?: ComputerTrust;
+    }
   | { type: 'computer_trust' }
   | { type: 'computer_trust_set'; trust: ComputerTrust }
   | { type: 'computer_rule_add'; rule: ComputerRule }

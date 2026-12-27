@@ -117,9 +117,15 @@ pub(super) async fn relay(
         Request::OwnToolCall { .. } => engine.job_of(caller).await,
         _ => None,
     };
+    let access = caller.access();
+    let held = match engine.own_tools().held(&access) {
+        Ok(held) => held,
+        Err(refusal) => return write_response(writer, &refusal).await.is_ok(),
+    };
+    let here = engine.own_member_id();
     let sent = match engine
         .roles()
-        .sent(caller, sent, job, engine.own_member_id().as_deref())
+        .sent(caller, &held, sent, job, here.as_deref())
         .await
     {
         Ok(sent) => sent,
@@ -297,11 +303,17 @@ pub(super) async fn relay(
                 reader.consume(passed);
             }
         };
-        tokio::select! {
-            () = download => {}
-            () = questions => {}
+        // The member was told what the agent's role allowed until now. It
+        // isn't known here whether that tool uses the apps there, so any ends.
+        let lowered = tokio::select! {
+            () = download => false,
+            () = questions => false,
             // As at the member: whoever hangs up ends the call.
-            () = hang_up => {}
+            () = hang_up => false,
+            () = engine.own_tools().role_lowered(&access) => true,
+        };
+        if lowered {
+            let _ = write_response(writer, &crate::own_tools::ended_by_the_person()).await;
         }
         let _ = remote_write.shutdown().await;
         return false;

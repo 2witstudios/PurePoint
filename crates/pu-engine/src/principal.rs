@@ -687,6 +687,7 @@ request_classes! {
         SaveTemplate,
         DeleteTemplate,
         RoleApprove,
+        RoleTrustSet,
         // What agents may do with the apps here, which only its person says.
         ComputerTrustSet,
         ComputerRuleAdd,

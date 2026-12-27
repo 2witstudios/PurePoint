@@ -2336,3 +2336,73 @@ async fn given_a_question_about_a_place_alone_should_ask_it_in_purepoints_words(
         }
     }
 }
+
+/// Lowering a role holds the agents that have it by now, and nobody else.
+#[tokio::test]
+async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "new"));
+    let held = pu_core::roles::Who::role_here("held");
+    let started = held_to(&[None], "");
+    // One that it started, in a role of its own, and one without any.
+    let mut below = started.clone();
+    if let Principal::Agent(agent) = &mut below {
+        let role = pu_core::roles::Role::parse("permissions: []").unwrap();
+        let who = pu_core::roles::Who::role_here("other");
+        agent.access = Arc::new(role.within(who, &started.access()));
+    }
+    let nobody_said = agent("ag-1");
+    let slow_ends = async |caller: &Principal, level| {
+        let mut updates = 0;
+        let mut report = |_: Update| {
+            updates += 1;
+            if updates == 1 {
+                world.tools.lower_role(held.clone(), level).unwrap();
+            }
+        };
+        let (nobody, here) = (nobody(), Calling::default());
+        let slow = call("slow", json!({}));
+        let slow = world.tools.call(caller, slow, &mut report, &nobody, &here);
+        match tokio::time::timeout(Duration::from_millis(1500), slow).await {
+            Ok(Response::OwnToolResult { result }) => {
+                assert!(said(&result).contains("person limited"), "{result}");
+                true
+            }
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => false,
+        }
+    };
+    let trust = |caller: &Principal| world.tools.trust_through(&caller.access(), "fake");
+    assert!(!slow_ends(&nobody_said, Trust::Ask).await);
+    assert_eq!(trust(&nobody_said), Some(Trust::Full));
+    // It has heard of that one, being started after it.
+    let since = |lowerings| {
+        let mut caller = held_to(&[None], "");
+        if let Principal::Agent(agent) = &mut caller {
+            Arc::make_mut(&mut agent.access).chain[0].as_of = lowerings;
+        }
+        caller
+    };
+    let later = since(world.tools.lowerings().unwrap());
+    assert_eq!(trust(&started), Some(Trust::Ask));
+    assert_eq!(trust(&later), Some(Trust::Full));
+    assert!(slow_ends(&later, Trust::Ask).await);
+    let told = echoed(&world.call_as(&later, call("echo", json!({}))).await);
+    assert_eq!(told["caller"]["layers"][1]["level"], "ask");
+    // At Ask already, by the computer: nothing ends for it.
+    world.tools.set_computer(Trust::Ask);
+    assert!(!slow_ends(&since(2), Trust::Ask).await);
+    world.tools.set_computer(Trust::Full);
+    assert!(slow_ends(&since(3), Trust::Off).await);
+    for caller in [&started, &later, &below] {
+        assert_eq!(trust(caller), Some(Trust::Off));
+    }
+    // Whatever it is given then, who runs already doesn't get it.
+    let last = world.tools.lowerings().unwrap();
+    assert_eq!(trust(&since(last)), Some(Trust::Full));
+    assert_eq!(trust(&later), Some(Trust::Off));
+    // One for each level at the most.
+    let lowered = |store: &mut Store| store.computer().lowered.clone();
+    assert_eq!(world.tools.store(lowered).unwrap().len(), 1);
+}

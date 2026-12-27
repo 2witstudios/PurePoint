@@ -324,6 +324,42 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
         assert_eq!(entry.fields["on"], "hand__echo");
         assert_eq!(entry.fields["peer"], here.member_id);
     }
+
+    // The person lowers its role here, while it is at something there.
+    there.engine.handle_request(set(Trust::Full)).await;
+    let credential = run_with(&here.engine, "r-6", &working, "permissions: []");
+    let mut calling = Client::dial(&path).await;
+    calling.say(&with_credential(credential.clone())).await;
+    let Request::OwnToolCall { mut call } = echo() else {
+        unreachable!()
+    };
+    call.tool = "slow".into();
+    calling.say(&Request::OwnToolCall { call }).await;
+    let first = calling.next().await.unwrap();
+    assert!(
+        matches!(first, Response::OwnToolProgress { .. }),
+        "{first:?}"
+    );
+    let role = pu_core::roles::Who::role_here("held");
+    let lowered = here.engine.own_tools().lower_role(role, Trust::Off);
+    lowered.unwrap();
+    let ends = async {
+        loop {
+            match calling.next().await.expect("an answer") {
+                Response::OwnToolProgress { .. } => {}
+                answer => break answer,
+            }
+        }
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(5), ends).await;
+    let Ok(Response::OwnToolResult { result }) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(result.to_string().contains("person limited"), "{result}");
+    // And the next one is refused there.
+    let mut calling = Client::dial(&path).await;
+    calling.say(&with_credential(credential)).await;
+    assert_eq!(code(&calling.ask(&echo()).await), "COMPUTER_OFF");
 }
 /// The person takes a “Never” back, and the agent brings it back by
 /// asking the same again, with nobody asked.

@@ -5,6 +5,7 @@
 
 mod builtin;
 mod computer;
+mod level;
 pub mod shell;
 
 use std::collections::BTreeSet;
@@ -15,9 +16,11 @@ use serde::{Deserialize, Serialize};
 use crate::paths;
 use crate::protocol::Permission;
 pub use computer::{
-    About, Answer, App, Computer, ComputerTool, EVERY, Every, Ids, KeptRule, Link, RoleRule, Rule,
-    SaidOf, ShownRule, Step, System, Trust, Who, hidden, shows, visible,
+    About, Answer, App, Computer, ComputerTool, EVERY, Every, Ids, KeptRule, Link, Lowered,
+    RoleRule, Rule, SaidOf, ShownRoleRule, ShownRule, Step, System, Trust, Who, hidden, shows,
+    visible,
 };
+pub use level::with_level;
 
 /// Everything, and what an agent has when nothing else is said.
 pub const FULL: &str = "full";
@@ -396,6 +399,16 @@ impl Access {
         levels.min().unwrap_or(Trust::Full)
     }
 
+    /// The same, kept to what the person allows its role, and those above it,
+    /// by now.
+    pub fn held(&self, lowered: &[Lowered]) -> Self {
+        let mut access = self.clone();
+        for link in &mut access.chain {
+            link.hold(lowered);
+        }
+        access
+    }
+
     /// The name of its role, unless that keeps nothing from it.
     pub fn name(&self) -> Option<&str> {
         (!self.is_full()).then_some(&self.role)
@@ -597,6 +610,14 @@ pub struct Found {
     pub name: String,
     pub place: RolePlace,
     pub content: String,
+}
+
+impl Found {
+    /// Its file; `None` for a built-in one.
+    pub fn path(&self, project_root: Option<&Path>) -> Option<PathBuf> {
+        let dir = dir(self.place, project_root)?;
+        Some(dir.join(format!("{}.yaml", self.name)))
+    }
 }
 
 fn dir(place: RolePlace, project_root: Option<&Path>) -> Option<PathBuf> {

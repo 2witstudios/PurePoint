@@ -466,11 +466,6 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
         ("apps: [Xcode]", "unknown field `apps`"),
         ("sites: [x.com]", "unknown field `sites`"),
         ("computer: {level: some}", "unknown variant"),
-        ("computer: {rules: []}", "missing field `level`"),
-        (
-            "computer: {level: off, rules: [{what: pay, answer: ask}]}",
-            "say nothing",
-        ),
     ] {
         let error = Role::parse(&format!("permissions: []\n{yaml}")).unwrap_err();
         assert!(error.contains(why), "{yaml}: {error}");
@@ -773,4 +768,63 @@ fn given_other_capitals_should_be_about_the_same_app_and_button() {
         ..one.clone()
     };
     assert!(!filled("Hi").is_same(&filled("hi")));
+}
+
+#[test]
+fn given_a_role_that_was_lowered_should_hold_whom_it_was_given_before() {
+    let who = Who::role_here("a");
+    let yaml = "permissions: [start]\nmay_start: [b]";
+    let given = |as_of| {
+        let mut access = role(yaml).within(who.clone(), &Access::full());
+        access.chain[0].as_of = as_of;
+        access
+    };
+    let lowered = |level, nth| Lowered {
+        who: who.clone(),
+        level,
+        nth,
+    };
+    let all = [lowered(Trust::Off, 1), lowered(Trust::Ask, 3)];
+    for (as_of, level) in [
+        (0, Trust::Off),
+        // It was started after that, when the role had more again.
+        (1, Trust::Ask),
+        (2, Trust::Ask),
+        (3, Trust::Full),
+    ] {
+        let access = given(as_of);
+        assert_eq!(access.held(&all).computer(), level, "{as_of}");
+        // Whom it starts, in another role, and whom that starts.
+        let below = role("permissions: []").within(Who::role_here("b"), &access);
+        assert_eq!(below.held(&all).computer(), level, "{as_of}");
+        assert_eq!(below.starts().held(&all).computer(), level, "{as_of}");
+        // Another's copy of it.
+        let copy = access.within(&Access::without_a_role(None));
+        assert_eq!(copy.held(&all).computer(), level, "{as_of}");
+    }
+    // A role of that name of another project, or of another computer.
+    let project = |name: &str| Who::Role {
+        name: name.into(),
+        project: Some("/p".into()),
+        machine: None,
+    };
+    for other in [
+        project("a"),
+        who.clone().told_by("m-1"),
+        Who::role_here("c"),
+    ] {
+        let access = role(yaml).within(other, &Access::full());
+        assert_eq!(access.held(&all).computer(), Trust::Full);
+    }
+}
+
+#[test]
+fn given_a_role_at_off_should_keep_its_rules() {
+    let off = role("permissions: []\ncomputer: {level: off, rules: [{what: pay, answer: ask}]}");
+    assert_eq!(off.computer.as_ref().unwrap().rules.len(), 1);
+    // Without a level, it is what the computer allows.
+    let open = role("permissions: []\ncomputer: {rules: [{what: pay, answer: ask}]}");
+    let access = open.within(Who::role_here("a"), &Access::full());
+    assert_eq!(access.computer(), Trust::Full);
+    assert_eq!(access.chain[0].rules.len(), 1);
 }

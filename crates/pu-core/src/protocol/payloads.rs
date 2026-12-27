@@ -67,6 +67,17 @@ pub struct RoleInfo {
     pub digest: String,
     /// The file.
     pub content: String,
+    /// Where it is, unless it is built in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub path: Option<String>,
+    /// Its rules for the apps on a computer, in words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<Vec<crate::roles::ShownRoleRule>>", optional)
+    )]
+    pub rules: Vec<crate::roles::ShownRoleRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -574,7 +574,13 @@ impl Engine {
             return roles::refuse(&launched_by.access, Permission::TerminalInput);
         }
         let by = &launched_by;
-        let settled = roles::settle(&self.roles, &project_root, role.as_deref(), by, shell);
+        // Before its role is read: what is chosen from here on counts for it.
+        let lowerings = match self.own_tools().lowerings() {
+            Ok(lowerings) => lowerings,
+            Err(refused) => return *refused,
+        };
+        let role_name = role.as_deref();
+        let settled = roles::settle(&self.roles, &project_root, role_name, by, shell, lowerings);
         let access = match settled.await {
             Ok(access) => access,
             Err(refused) => return refused,
