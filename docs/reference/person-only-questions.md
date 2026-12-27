@@ -6,11 +6,14 @@ This page is the contract between PurePoint and such a tool. Every name here is 
 
 ## 1. How a tool knows it can ask
 
-PurePoint's client capabilities name the extension `dev.purepoint/person-only`:
+PurePoint's client capabilities name the extension `dev.purepoint/person-only`, and beside it `dev.purepoint/person-only-plan` if a question can bring [a whole plan](#a-whole-plan):
 
 ```json
-{"elicitation": {"form": {}, "url": {}}, "extensions": {"dev.purepoint/person-only": {}}}
+{"elicitation": {"form": {}, "url": {}}, "extensions": {
+  "dev.purepoint/person-only": {}, "dev.purepoint/person-only-plan": {}}}
 ```
+
+Without the second, don't send `plan`: an older PurePoint ignores it and shows the question without it. Ask in parts there.
 
 Any client can write that. A tool that acts on the answer also has to know that the client **is** PurePoint, by the code signature of the process at the other end. Without either, it asks in a window of its own.
 
@@ -46,7 +49,7 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.
 - Several marked questions in one result are asked one after another. A result that mixes marked and unmarked ones is refused.
 - After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
-- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message` and `app`, from the same tool and machine.
+- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message`, `app` and `plan`, from the same tool and machine.
 - A mark that isn't as above is refused too. It never becomes a question that an agent can answer.
 
 Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call (older versions) works with the same mark, but such a question doesn't say which call it is about, so PurePoint declines it while the server has more than one.
@@ -72,6 +75,27 @@ A question about the apps on the computer can be answered for good. For that it 
 - PurePoint keeps the rule the moment the person answers. The same call then comes again, and has it in its `dev.purepoint/caller`. The tool keeps nothing.
 - Where the question is shown on another machine than the one with the apps, it has neither button. Such a rule is made only at the machine it is for, or on a phone.
 
+### A whole plan
+
+One question can show everything that a tool is about to do, instead of one question for each part. The mark brings `plan`:
+
+```json
+"message": "Replace the App Store page of “Example” in 2 languages?",
+"requestedSchema": {"type": "object", "required": ["allow"], "properties": {
+  "allow": {"type": "string", "enum": ["once"]}}},
+"_meta": {"dev.purepoint/person-only": {
+  "app": "App Store Connect",
+  "plan": ["Replace the description, en-US", "Replace the description, de-DE"]}}
+```
+
+- `plan` is a list of 1 to 100 texts, each of 1 to 300 characters, 8,000 characters in all (Unicode code points, counted as they were sent). A text with nothing to see in it counts as empty. With anything else the question is refused. Nothing is cut.
+- `message` stays the one sentence above it, with its own limits.
+- The card shows all of it as a numbered list, in plain text, headed "What it will do, in the tool's words". PurePoint writes the numbers. Line breaks and characters that nobody sees are shown as marks, as in `exactly`: `⟨line break⟩`, `⟨U+202E⟩`.
+- `enum` is `["once"]` and nothing else: a plan is allowed once, never for the job or for good. A `rule` can come with it for **Never**, but not one about a place alone, whose question PurePoint writes itself.
+- **Allow once** can be pressed only after the end of the list has been in view, or a screen reader has reached it. The ways to say no work at once.
+- An app that can't show a plan doesn't show the question. It says that it is too old for it, and offers only **Don't allow**. PurePoint takes no yes from it.
+- If the agent's chat is on another machine whose PurePoint can't show a plan, nobody is asked, and the tool gets `"dev.purepoint/unanswered": "plan"`. That isn't a no: ask again in parts, without `plan`.
+
 ## 3. What the tool gets back
 
 For `input_required`, the same call again, with the same arguments, the `requestState` as given and:
@@ -84,13 +108,14 @@ For `input_required`, the same call again, with the same arguments, the `request
 | Don't allow, Never | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
 | didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
+| can't be shown a `plan` where the agent's chat is | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}}` |
 | can't be asked: the agent has no chat, as in a terminal | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
 
 **Only `accept` with `"dev.purepoint/answered-by": "person"` is a yes.** PurePoint takes `_meta` out of every answer that comes from an agent, so an agent can't write that line.
 
 The tool's side of it:
 
-- `requestState` names the exact step that was asked about and can be used once. If the step would now do something else than the message said, ask again.
+- `requestState` names the exact step that was asked about and can be used once. If the step would now do something else than the message or the plan said, ask again. A yes to a plan is for these lines, in this order, once.
 - Never take an answer to a question that this state doesn't hold: agents can call with `inputResponses` of their own.
 - Don't end the wait before 10 minutes. The time limit of the call doesn't run meanwhile.
 
