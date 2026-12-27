@@ -322,6 +322,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/PaneGrid/WorkspacePersistence.swift` | 562 | `ui/src/model/workspacePersistence.ts`, `ui/src/model/swiftJson.ts`, `ui/src/model/workspaceSelection.ts` | WIN-6.3 | ported | — |
 | `Views/PresentedControlDefaults.swift` | 17 | — | — | excluded | DEC-11: unreferenced |
 | `Views/Settings/DeviceQRScanner+iOS.swift` | 108 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Settings/MachineComputerUse+iOS.swift` | 73 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MachineDetail.swift` | 401 | `ui/src/views/settings/MachineDetail.tsx`, `ui/src/views/settings/MeshDialogs.tsx` | WIN-9.5 | ported | V5, V5.1: a machine, this machine, a phone or tablet |
 | `Views/Settings/MachineParts.swift` | 300 | `ui/src/views/settings/settingsParts.tsx`, `ui/src/views/settings/MachineDetail.tsx` | WIN-9.5 | ported | V5: the list, the detail header and the connection card, shared with the iPad |
 | `Views/Settings/MachinesSheets.swift` | 643 | `ui/src/views/settings/MeshJoinSheets.tsx`, `ui/src/views/settings/MeshDialogs.tsx`, `ui/src/views/settings/AdminDialogs.tsx`, `ui/src/views/settings/MemberAdminSheet.tsx` (rename and remove, for Settings and the sidebar's machine menu) | WIN-9.5 | ported | V5: add, join, approve, rename, access and recovery key dialogs |
@@ -333,6 +334,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/SettingsAgentsView.swift` | 356 | `ui/src/views/settings/SettingsAgentsView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsCommitChecksView.swift` | 31 | `ui/src/views/settings/SettingsCommitChecksView.tsx` | WIN-8.7 | ported | — |
 | `Views/Settings/SettingsComputerRoles.swift` | 237 | `ui/src/views/settings/SettingsComputerRoles.tsx` | WIN-8.11 | ported | HAND-5.7 |
+| `Views/Settings/SettingsComputerParts.swift` | 88 | `ui/src/views/settings/SettingsComputerUseView.tsx` | WIN-8.11 | ported | HAND-5.7 |
 | `Views/Settings/SettingsComputerUseView.swift` | 206 | `ui/src/views/settings/SettingsComputerUseView.tsx` | WIN-8.11 | ported | HAND-5.7 |
 | `Views/Settings/SettingsDisplayView.swift` | 46 | `ui/src/views/settings/SettingsDisplayView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsGeneralView.swift` | 132 | `ui/src/views/settings/SettingsGeneralView.tsx` (notification sound toggles not ported: toasts play the Windows sound) | WIN-8.11 | ported | — |

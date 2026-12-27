@@ -26,6 +26,8 @@ private struct MachinesPageView: View {
     @State private var updating: (machine: MachineItem, message: String)?
     /// The machine being asked what runs there, for that question.
     @State private var asking: String?
+    /// What the selected machine says of the apps there; nil where it doesn't tell this iPad.
+    @State private var computerUse: ComputerUse?
 
     init(mesh: TabletMesh) {
         self.mesh = mesh
@@ -160,6 +162,7 @@ private struct MachinesPageView: View {
         }
         MachineUpdateCard(item: item, canUpdate: canUpdate) { confirmUpdate(item) }
         MachineConnectionCard(item: item, mayUpdate: mayUpdate)
+            .modifier(MachineComputerUseReader(machine: item.machine, current: $computerUse))
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {
                 SettingsCardSection {
@@ -169,6 +172,7 @@ private struct MachinesPageView: View {
                 }
             }
         }
+        if let computerUse { MachineComputerUse(current: computerUse, name: item.name) }
         SettingsCard(title: "About") {
             let roster = appState.meshRoster
             SettingsCardRow(name: MachinesPage.Words.role, value: roster.roleLine(item.id), detail: roster.makeAdminElsewhere(item.id))
