@@ -2339,6 +2339,55 @@ async fn given_a_question_without_a_state_should_not_send_what_was_lent_again() 
     assert_eq!(rules_of(&world.tools).len(), 1);
 }
 
+/// A question may come in the middle of a call. The audit says of each request
+/// what is true by then, and nothing twice as if it were two uses.
+#[tokio::test]
+async fn given_questions_should_tell_the_audit_once_what_the_call_went_by() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let rule = Rule::new(Answer::Allow, about(json!({"site": "a.com"})));
+    world.tools.add_computer_rule(Rule {
+        times: Some(9),
+        ..rule
+    });
+    let id = rules_of(&world.tools)[0].id.clone();
+    let caller = agent("ag-1");
+    let went_by = async |call: OwnToolCall, person: &person::Asks| {
+        let calling = Calling::default();
+        let mut report = |_: Update| {};
+        let tools = &world.tools;
+        let said = tools.call(&caller, call, &mut report, person, &calling);
+        let Response::OwnToolResult { result } = said.await else {
+            panic!("it has a result")
+        };
+        (result, calling.used.told())
+    };
+
+    // An agent answers in a request of its own, with a line of its own.
+    let first = call("ask", json!({"used": {&id: 1}}));
+    let mut again = first.clone();
+    let (asked, told) = went_by(first, &nobody()).await;
+    assert_eq!(told, format!("{id}:1,so-far"));
+    again.answers = Some([("which".to_owned(), json!({"action": "accept"}))].into());
+    again.state = asked["requestState"].as_str().map(str::to_owned);
+    let (_, told) = went_by(again, &nobody()).await;
+    assert_eq!(told, format!("{id}:1"));
+
+    // The person answers in the same one. What a server forgot of it stays.
+    let (person, mut asks) = tokio::sync::mpsc::channel::<person::Ask>(1);
+    let says = async {
+        let ask = asks.recv().await.unwrap();
+        ask.answer.send(PersonAnswer::Once).unwrap();
+    };
+    let forgets = call(
+        "only_the_person",
+        json!({"used": {&id: 1}, "forgets": true}),
+    );
+    let ((_, told), ()) = tokio::join!(went_by(forgets, &person), says);
+    assert_eq!(told, format!("{id}:1"));
+}
+
 /// The answer comes while its server has too much to do: it can be sent again.
 #[tokio::test]
 async fn given_an_answer_for_a_busy_server_should_go_on_waiting() {

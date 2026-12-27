@@ -117,7 +117,7 @@ class Chat:
                         "resultType": "input_required",
                         "inputRequests": {"which": asks},
                         "requestState": "remember",
-                    }
+                    } | used(arguments)
                 return text(f"{params['requestState']} {json.dumps(answers['which'])}") | used(arguments)
             return text(json.dumps(self.ask(question))) | used(arguments)
         if name == "only_the_person":
@@ -198,10 +198,13 @@ class Chat:
                 asks = {f"q{n}": {"method": "elicitation/create", "params": question(one)} for n, one in enumerate(step)}
                 if "beside" in arguments:
                     asks["z"] = {"method": "elicitation/create", "params": question("Beside?") | {"_meta": {}}}
-                return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)} | used(arguments)
+                asks = {"resultType": "input_required", "inputRequests": asks} | used(arguments)
+                return asks if "forgets" in arguments else asks | {"requestState": json.dumps(got)}
         log("got " + json.dumps(got))
         log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
-        return text(json.dumps(got)) | used(arguments)
+        # It can't know what it went by in a request that it forgot.
+        end = {"used": {}} if "forgets" in arguments else arguments
+        return text(json.dumps(got)) | used(end)
 
     def answer(self, message):
         method, id, params = message.get("method"), message.get("id"), message.get("params") or {}

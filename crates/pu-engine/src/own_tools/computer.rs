@@ -80,16 +80,30 @@ pub struct Calling {
 
 /// Which rules a call went by, and how often.
 #[derive(Debug, Clone, Default)]
-pub struct Used(Arc<Mutex<BTreeMap<String, u32>>>);
+pub struct Used(Arc<Mutex<WentBy>>);
+
+#[derive(Debug, Default)]
+struct WentBy {
+    rules: BTreeMap<String, u32>,
+    /// Those of requests that its server can't tell are of this call.
+    before: BTreeMap<String, u32>,
+    /// No result has said it for the whole call.
+    so_far: bool,
+}
 
 impl Used {
-    /// `cr-7k2m:1,release/1:2`, for the audit.
+    /// `cr-7k2m:1,release/1:2`, for the audit. With `so-far` at its end, the
+    /// call may go on, and what ends it says these again.
     pub fn told(&self) -> String {
-        let used = lock(&self.0);
+        let went_by = lock(&self.0);
+        let used = &went_by.rules;
         let told = used.iter().map(|(id, times)| format!("{id}:{times}"));
         let mut told: Vec<_> = told.take(MOST_TOLD).collect();
         if used.len() > MOST_TOLD {
             told.push(format!("{} more", used.len() - MOST_TOLD));
+        }
+        if went_by.so_far && !used.is_empty() {
+            told.push("so-far".into());
         }
         told.join(",")
     }
@@ -124,12 +138,17 @@ impl Sent {
         let Some(said) = result["_meta"][USED].as_object() else {
             return;
         };
-        let said = said.iter().filter_map(|(id, times)| {
+        let mut used = lock(&used.0);
+        let mut rules = used.before.clone();
+        for (id, times) in said {
             // It can only have gone by what it was sent.
-            let times = count(times).filter(|it| *it > 0 && self.ids.contains(id))?;
-            Some((id.clone(), times))
-        });
-        *lock(&used.0) = said.collect();
+            if let Some(times) = count(times).filter(|it| *it > 0 && self.ids.contains(id)) {
+                let all = rules.entry(id.clone()).or_default();
+                *all = all.saturating_add(times);
+            }
+        }
+        used.rules = rules;
+        used.so_far = true;
     }
 
     /// The call ended with `result`.
@@ -139,6 +158,7 @@ impl Sent {
             return;
         };
         self.noted(result, used);
+        lock(&used.0).so_far = false;
         // One that is named with something else than a count was used.
         self.settle(|id| said.get(id).map_or(0, |times| count(times).unwrap_or(1)));
     }
@@ -580,6 +600,8 @@ impl OwnTools {
                 if !known {
                     // Its server can't say what of it the call has used.
                     sent.settle(|_| 1);
+                    let mut used = lock(&calling.used.0);
+                    used.before = used.rules.clone();
                 }
                 sent.ids.extend(ids);
                 sent.tightened = tightened;

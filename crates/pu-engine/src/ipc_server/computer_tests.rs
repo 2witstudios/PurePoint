@@ -483,7 +483,7 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     question(engine, &mine).await;
     drop(calling);
     until(engine, &mine, |it| says(it, "withdrawn")).await;
-    let expected = format!("{}:1", rules[0].kept.id);
+    let expected = format!("{}:1,so-far", rules[0].kept.id);
     let entry = written_down(engine, &mine, |_| true).await;
     assert_eq!(entry.fields["used"], expected, "{entry:?}");
 }
