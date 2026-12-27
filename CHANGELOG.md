@@ -114,7 +114,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key.
+- **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key. On Android and iOS, typing into a field that ends up with only part of the text now fails and says so.
 
 ## [0.21.0] — 2026-12-26
 
