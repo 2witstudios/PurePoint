@@ -514,6 +514,16 @@ What one worktree holds that its base branch doesn't, uncommitted and untracked 
 
 `added` and `removed` are absent for a binary file and for untracked ones too large to count. `uncommitted` and `untracked` are absent when false. `commits_only_here` counts the commits no other local or remote branch has. `base_branch` is absent when it no longer resolves, and the changes are then since the last commit. `ignored` leaves out build output and copies of the project's own files. `state` changes whenever anything that would be lost with the worktree does. A mesh member needs `fs_read` as well for the patch of an untracked file.
 
+### Host branch
+
+A worktree's branch on the git host (`origin`), asked there and not taken from the last fetch.
+
+**Request**: `{"type": "host_branch", "project_root": "/path", "worktree_id": "wt-xyz"}`
+
+**Response**: `{"type": "host_branch", "branch": {"tip": "1f3c…", "commits_only_there": 2}}`
+
+`tip` is absent when the host doesn't have the branch, or the project has no `origin`. `commits_only_there` counts the commits no other branch has, and is absent when some were never fetched here. A mesh member that may `delete_worktree` may ask this too.
+
 ### Pulse
 
 Get a real-time workspace overview.
@@ -883,7 +893,7 @@ scope on failure and retry.
 
 ### DeleteWorktree and DeleteWorktreeLocal
 
-- `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}` removes the worktree and attempts to delete its branch from `origin`.
+- `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}` removes the worktree and attempts to delete its branch from `origin`. It takes `agreed` as below, and then deletes the branch on `origin` only with `host_branch` in it, the `tip` that `host_branch` gave, and only while it is still at that commit. A daemon from before `host_branch` ignores `agreed` here, so ask for that first.
 - `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. With `"agreed": {"state": "9f2c…", "agents": ["ag-1"]}`, from `worktree_changes` and the worktree's agents, it is refused with `WORKTREE_CHANGED` when anything else would be lost by now; leave out `state` for one whose folder is gone. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
 
 A registered parent with children cannot be removed with either operation.

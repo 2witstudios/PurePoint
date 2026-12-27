@@ -863,10 +863,7 @@ fn acceleration(said: &str) -> Option<[f64; 3]> {
 }
 
 fn no_app(app: &str) -> SimError {
-    SimError::new(
-        "SIM_NO_APP",
-        format!("{app} is not installed (`pu sim apps`)"),
-    )
+    SimError::new("SIM_NO_APP", format!("{app} is not installed"))
 }
 
 /// `app`'s user from `pm list packages -U`, which also lists longer names.

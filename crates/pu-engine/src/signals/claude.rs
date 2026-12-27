@@ -261,13 +261,13 @@ impl Observer {
 
     /// Start reading the resumed transcript after its existing history.
     fn start_at(&mut self, boundary: super::NativeFileBoundary) {
-        self.initial_transcript = Box::new(Transcript {
+        *self.initial_transcript = Transcript {
             materialized: true,
             offset: boundary.offset,
             observed_length: boundary.offset,
             inode: Some(boundary.inode),
             ..Transcript::default()
-        });
+        };
     }
 
     /// Wait for a boundary lookup that outlasted the launch's wait. False when it found no

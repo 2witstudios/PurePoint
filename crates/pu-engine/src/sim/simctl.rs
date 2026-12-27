@@ -204,10 +204,7 @@ fn tool(program: &str) -> Command {
 }
 
 fn no_app(app: &str) -> SimError {
-    SimError::new(
-        "SIM_NO_APP",
-        format!("{app} is not installed (`pu sim apps`)"),
-    )
+    SimError::new("SIM_NO_APP", format!("{app} is not installed"))
 }
 
 /// `simctl` takes settings for apps that are not there, and says nothing.

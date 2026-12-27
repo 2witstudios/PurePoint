@@ -297,9 +297,15 @@ final class MeshMachineConnectionTests: TabletMeshTestCase {
 final class TabletMeshAppTests: TabletMeshTestCase {
     /// The app on a mesh, once its machines are up.
     private func app() async throws -> AppState {
+        let app = try started(joined: true)
+        try await until("the mesh's machines") { app.machines.count == 2 }
+        return app
+    }
+
+    private func started(joined: Bool) throws -> AppState {
         let sessions = MeshMachineSessions.shared
         let app = AppState(startProject: { _ in }, followsLocalDaemon: false)
-        app.deviceMesh = try mesh(sessions: sessions)
+        app.deviceMesh = try mesh(sessions: sessions, joined: joined)
         addTeardownBlock { @MainActor in
             app.deviceMesh.onRoster = {}
             app.deviceMesh.connection.close()
@@ -308,7 +314,6 @@ final class TabletMeshAppTests: TabletMeshTestCase {
             sessions.set(.none)
         }
         app.startMeshFollowing()
-        try await until("the mesh's machines") { app.machines.count == 2 }
         return app
     }
 
@@ -328,6 +333,35 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         XCTAssertNil(try machine(MeshFleet.studio, in: app).meshGate(.terminalInput, project: nil), "it may control terminals")
         XCTAssertNil(app.deviceMesh.membership.adoptPolicy(try MeshFleet.policy(version: 8, revoked: [MeshFleet.laptop])))
         try await until("the laptop to go") { app.machines.map(\.machine.name) == ["studio"] }
+    }
+
+    // MARK: The demo
+
+    func testGivenNoMeshNothingShouldStartUntilTheDemoIsAskedForAndItShouldLeaveNothing() async throws {
+        let app = try started(joined: false)
+        try await settle()
+        XCTAssertNil(app.deviceMesh.demo, "a button, not automatic")
+        XCTAssertEqual(app.machines.count, 0)
+
+        app.deviceMesh.startDemo()
+        try await until("the demo's machines to run") {
+            app.machines.count == DemoContent.machines.count && app.machines.allSatisfy(\.state.isDaemonRunning)
+        }
+        XCTAssertEqual(Set(app.machines.map(\.machine.name)), Set(DemoContent.machines.map(\.name)))
+        try await until("their projects") { app.machines.allSatisfy { $0.projects.count == 1 } }
+        XCTAssertEqual(fleet.dials, [], "nothing is dialled")
+
+        app.deviceMesh.endDemo()
+        try await until("them to go") { app.machines.isEmpty }
+        guard case .none = MeshMachineSessions.shared.state else { return XCTFail("\(MeshMachineSessions.shared.state)") }
+        XCTAssertEqual(app.meshRoster, .none)
+    }
+
+    func testGivenAMeshTheDemoShouldNotStart() async throws {
+        let app = try await app()
+        app.deviceMesh.startDemo()
+        XCTAssertNil(app.deviceMesh.demo)
+        XCTAssertEqual(Set(app.machines.map(\.machine.name)), ["studio", "laptop"])
     }
 
     // MARK: The project order

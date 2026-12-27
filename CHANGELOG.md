@@ -112,16 +112,32 @@ relaunch. If recovery already ran, you're done.
 
 - **Questions that only you can answer.** A tool of yours can ask you before it does something risky, and no agent can say yes for you. The card in the chat says what will happen, in which app and on which machine, and you choose **Allow once**, **Allow for this job** or **Don't allow**, and for the apps on your computer also **Always** or **Never**. No answer in 10 minutes is a no. A tool with a lot to do can show you the whole list in one question: you can allow it once you have seen the end of it. It also works when the tool is on another of your machines. For whoever writes such a tool: [how it asks](docs/reference/person-only-questions.md).
 - **You choose how much agents may do with the apps on your computer.** Settings › Computer use, or `pu computer`, sets it for each computer: **Off**, **Ask me first** (agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything) or **Full**. It is off until you switch it on, and at **Ask me first** where you had such a tool already. You can also make rules for single steps and apps, such as `pu computer rule never delete`, and take back any **Always** or **Never** with `pu computer remove`. A [role](docs/guide/roles.md#the-apps-on-your-computer) can allow less with `computer:`, and an agent never gets more than the one that started it. Settings › Computer use lists your roles too, and you can choose the level of each there: less counts at once, also for agents that already run. Only you can change it. A phone or tablet that may answer your agents' questions can also read the level and your rules; an iPad shows them on that computer's page in Settings › Machines & devices. A chat shows the level of its agent in its header, and which app the agent is using now. See [apps on your computer](docs/guide/your-tools.md#apps-on-your-computer).
-- **Agents in a terminal have PurePoint's tools too, and your own.** Claude Code, Codex, pi, Gemini and Copilot now get them in their own terminal interface as they do in a chat, for that launch only: none of your settings files change. OpenCode and Cursor can't take them in a terminal and keep to the `pu` commands. The switch in Settings › Agents is now called **PurePoint tools for agents** and covers both. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
+
+## [0.21.1] — 2026-12-27
+
+This release gives agents in a terminal PurePoint's tools too, lets every agent do almost all that the `pu` commands do, and lets you try PurePoint on an iPhone or iPad before you connect a computer. It works together with machines and devices on v0.21.0.
+
+### Added
+
+- **Agents in a terminal have PurePoint's tools too, and your own.** Claude Code, Codex, pi, OpenCode, Gemini and Copilot now get them in their own terminal interface as they do in a chat, for that launch only: none of your settings files change. Cursor can't take them in a terminal and keeps to the `pu` commands. The switch in Settings › Agents is now called **PurePoint tools for agents** and covers both. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
+- **The tools do more of what the `pu` commands do.** An agent can save prompt templates, agents, swarms and trigger presets, add, clone, publish and remove projects, hand you a page or a simulator and take it back, have you sign in to a site or to one of your own tools, bring in the MCP servers your harnesses have, and see what agents did (`pu audit`). It can turn commit checks on and off, delete a worktree's branch on the git host too, see and change your mesh, and restart, update or wake your machines. Codex asks you before it changes any of these, unless its approvals are set to never. There is no tool for letting in a machine, a phone or an admin, or for approving a role: do that in the app or with `pu`.
+- **Try PurePoint on an iPhone or iPad before you connect a computer.** The app opens with two choices: connect a computer, or try a demo with sample machines, projects and agents. You can chat, answer an agent's question and use a terminal in it. The demo runs on the device only, says that it is one, and leaves nothing behind when you exit it or connect a computer.
 
 ### Changed
 
 - **A sandboxed Codex chat can use all of PurePoint's tools, and your own.** Until now it could only list and read. Codex asks you first before a call that can delete something, type into a terminal or use the browser. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
+- **An agent with the tools is no longer sent to the `pu` commands.** What a loop says about ending it, what a refusal says to do next, and the built-in skills now name the tool. In a terminal, `pu` names the command under the error.
+- **On iPhone, Stop agent is now called Remove agent.** It does what it did before: it ends the agent's session and takes the agent off the list. The old name sounded like it only stopped the reply.
 
 ### Fixed
 
+- **Two OpenCode agents in terminals are no longer taken for one another.** OpenCode 2 runs the work of all its terminals in one background service, so what the second agent did with `pu` counted as the first one's, and was refused once that one had ended. Each now has a server of its own, which ends with it. Suspending an OpenCode agent therefore stops the turn it is in, as with every other agent. If you start OpenCode with `--server` or `--standalone`, nothing changes.
+- **The iPhone app is for iPhone only.** An iPad has its own PurePoint app, with split panes, files and diffs.
+- **A short terminal session stays in view on iPhone when the keyboard opens.** The screen used to go blank, because it showed the empty rows below the text.
 - **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key. On Android and iOS, typing into a field that ends up with only part of the text now fails and says so.
+- **`pu mesh grant` and `ungrant` take a machine's name.** With a name instead of an ID they used to say it worked, but changed nothing. A name that no member or more than one member has is now refused. If you took access away by name before, check in Settings › Machines & devices that it is gone.
 - **Adding or trying a tool that doesn't start always says that it failed.** Now and then it said `starting` instead.
+- **Shift+Tab changes a new Claude agent's mode before its first message.** On a model with auto mode, an agent started with bypass permissions answered `auto is not one of the agent's modes`.
 
 ## [0.21.0] — 2026-12-26
 
