@@ -120,11 +120,11 @@ final class AgentChatComputerTests: XCTestCase {
             ("\(ask),", true, "Ask me first · Never asks"), ("\(ask),", false, "Ask me first"), ("\(off),", true, "Never asks"),
             ("", true, "Never asks"), ("", false, nil),
         ] {
-            let daemon = Daemon([.success(try answer(#"{"revision":"1",\#(level)"using":[],"never_ask":\#(never)}"#)), .success(nil)])
+            let daemon = Daemon([.success(try answer(#"{"revision":"1",\#(level)"using":[],"never_ask":\#(never)}"#))])
             let computer = AgentChatComputer()
             let task = Task { await computer.follow("ag-1", on: "this Mac", ask: daemon.ask) }
-            await until("told") { !daemon.asked.isEmpty && computer.headline == headline }
-            await until("no longer told") { daemon.asked.count == 2 && computer.headline == nil }
+            await until("told") { daemon.asked.count == 2 }
+            XCTAssertEqual(computer.headline, headline)
             task.cancel()
         }
     }

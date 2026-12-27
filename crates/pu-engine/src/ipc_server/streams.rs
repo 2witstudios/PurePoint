@@ -1307,7 +1307,7 @@ pub(super) async fn handle_tool_call(
         tokio::pin!(call);
         // Its question to the person, in the chat here or where the agent is.
         let mut here = std::pin::pin!(None);
-        let mut there = None;
+        let mut there: Option<(String, tokio::sync::oneshot::Sender<PersonAnswer>)> = None;
         loop {
             tokio::select! {
                 biased;
