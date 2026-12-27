@@ -115,6 +115,14 @@ fn request(
 }
 
 impl ChatSession {
+    /// The turn that runs now.
+    pub(crate) async fn running_turn(&self) -> Option<String> {
+        let inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        turn.map(|turn| turn.id.clone())
+    }
+
     /// Ask the person `question`, about something on `machine`, and wait for
     /// what they say. Dropped, the question is withdrawn.
     pub(crate) async fn ask_person(

@@ -1248,7 +1248,9 @@ pub(super) async fn handle_tool_call(
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
     let result = {
-        let call = engine.own_tools().call(principal, call, &mut report, &asks);
+        let calling = engine.calling(principal).await;
+        let tools = engine.own_tools();
+        let call = tools.call(principal, call, &mut report, &asks, &calling);
         tokio::pin!(call);
         // Its question to the person, in the chat here or where the agent is.
         let mut here = std::pin::pin!(None);

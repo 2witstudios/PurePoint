@@ -13,8 +13,9 @@ use pu_core::protocol::{OwnTool, Runs};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
     ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation, ProgressNotificationParam, ProgressToken,
-    ProtocolVersion, RequestId, RequestParamsMeta as _, ServerResult, SubscriptionFilter,
+    ElicitationCapability, Implementation, MetaObject, ProgressNotificationParam, ProgressToken,
+    ProtocolVersion, RequestId, RequestMetaObject, RequestParamsMeta as _, ServerResult,
+    SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
@@ -340,6 +341,13 @@ impl Server {
         self.used().calls
     }
 
+    /// Whether it says that it uses the apps here.
+    pub fn uses_computer(&self) -> bool {
+        let info = self.peer.peer_info();
+        let extensions = info.and_then(|info| info.capabilities.extensions.clone());
+        extensions.is_some_and(|all| all.contains_key(super::computer::USES))
+    }
+
     /// Its tools, and how many can't be used.
     pub async fn tools(&self) -> Result<(Vec<Value>, usize), Failure> {
         // It may have none, and only give prompts, say.
@@ -376,22 +384,22 @@ impl Server {
         changes
     }
 
-    /// Call a tool. What this returns is followed with [`Call::next`], and
+    /// Call a tool, with `meta` beside what is always there. What this returns is followed with [`Call::next`], and
     /// cancels the call when dropped.
     pub async fn call(
         self: &Arc<Self>,
         params: CallToolRequestParams,
+        meta: Option<serde_json::Map<String, Value>>,
         limit: Duration,
     ) -> Result<Call, ServiceError> {
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        let mut options = PeerRequestOptions::no_options();
+        options.meta = meta.map(|meta| RequestMetaObject(MetaObject(meta)));
         let (progress, updates) = mpsc::channel(PROGRESS_ROOM);
         let (questions, asked) = mpsc::channel(1);
         // Held until the call is known: its first progress waits for that.
         let mut calls = self.shared.calls.lock().await;
-        let handle = self
-            .peer
-            .send_cancellable_request(request, PeerRequestOptions::no_options())
-            .await?;
+        let handle = self.peer.send_cancellable_request(request, options).await?;
         let follower = Follower {
             progress,
             questions,

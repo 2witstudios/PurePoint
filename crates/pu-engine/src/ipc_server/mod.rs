@@ -199,6 +199,9 @@ pub(crate) struct PeerExchange {
     /// The device a relaying computer made the request for (MESH-AGG).
     pub device: Option<String>,
     pub response: Option<Vec<u8>>,
+    /// What an agent there may do with the apps here, for a call of a tool
+    /// that uses them.
+    pub trust: Option<pu_core::roles::Trust>,
 }
 
 #[derive(serde::Deserialize)]
@@ -468,6 +471,7 @@ impl IpcServer {
                     approved,
                     person,
                     asks,
+                    job,
                     request: inner,
                 }) => {
                     let Ok(inner_line) = serde_json::to_string(&inner) else {
@@ -479,6 +483,7 @@ impl IpcServer {
                         agent,
                         person,
                         asks,
+                        job,
                     };
                     line = inner_line;
                     Some(*inner)
@@ -580,10 +585,22 @@ impl IpcServer {
                         project,
                         device: device_id,
                         response: writer.first_line().map(<[u8]>::to_vec),
+                        trust: None,
                     };
                 }
                 device
             }
+        };
+        let access = principal.access();
+        let trust = request.as_ref();
+        let trust = trust.and_then(|request| engine.trust_of(&access, request));
+        // A call names no agent of its own.
+        let agent_id = match (&principal, &request) {
+            (Principal::Peer(peer), Some(Request::OwnToolCall { .. })) => {
+                let agent = peer.within.agent.as_ref();
+                agent.map(|agent| agent.agent_id.clone())
+            }
+            _ => agent_id,
         };
         Self::dispatch_request_as(
             &line,
@@ -602,6 +619,7 @@ impl IpcServer {
             project,
             device: device_id,
             response: writer.first_line().map(<[u8]>::to_vec),
+            trust,
         }
     }
 

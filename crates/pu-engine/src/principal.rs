@@ -326,6 +326,8 @@ pub struct Within {
     pub person: bool,
     /// The daemon there puts a tool's questions to them.
     pub asks: bool,
+    /// The turn of its chat, there.
+    pub job: Option<String>,
 }
 
 impl PeerContext {
@@ -622,6 +624,9 @@ request_classes! {
         SaveTemplate,
         DeleteTemplate,
         RoleApprove,
+        // What agents may do with the apps here, which only its person says.
+        ComputerTrust,
+        ComputerTrustSet,
         SaveAgentDef,
         DeleteAgentDef,
         SaveSwarmDef,

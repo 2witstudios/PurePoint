@@ -249,3 +249,78 @@ fn given_roles_in_several_places_should_find_the_nearest_and_never_replace_a_bui
     assert!(find(root, "writer").is_err());
     paths::set_home_override(None);
 }
+
+#[test]
+fn given_levels_for_the_computer_should_keep_the_lowest_of_a_role_and_those_above_it() {
+    let at = |level: Option<Trust>| match level {
+        None => "permissions: [start]\nmay_start: [b]".to_owned(),
+        Some(level) => format!("permissions: [start]\nmay_start: [b]\ncomputer: {level}"),
+    };
+    let all = [None, Some(Trust::Off), Some(Trust::Ask), Some(Trust::Full)];
+    for parent in all {
+        for child in all {
+            let above = role(&at(parent)).within("a", &Access::full());
+            let access = role(&at(child)).within("b", &above);
+            let lowest = parent.into_iter().chain(child).min();
+            let lowest = lowest.unwrap_or(Trust::Full);
+            assert_eq!(access.computer, lowest, "{parent:?} > {child:?}");
+            assert!(access.computer <= above.computer);
+            // One that is made by another, whichever it is.
+            assert_eq!(above.within(&access).computer, lowest);
+            assert_eq!(access.within(&above).computer, lowest);
+            assert!(access.is_within(&access.within(&above)));
+            // `full` is all that its parent has, and no more.
+            let full = role(builtin::content(FULL).unwrap()).within(FULL, &above);
+            assert_eq!(full.computer, above.computer);
+        }
+    }
+}
+
+#[test]
+fn given_apps_and_sites_should_hold_an_agent_to_every_list_above_it() {
+    let parent = role("permissions: []\ncomputer: ask\napps: [Xcode, Google Chrome]");
+    let parent = parent.within("a", &Access::full());
+    let child = role("permissions: []\nsites: [appstoreconnect.apple.com]");
+    let child = child.within("b", &parent);
+    let only = |apps: &[&str], sites: &[&str]| {
+        let some = |all: &[&str]| all.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>();
+        Only {
+            apps: Some(some(apps)).filter(|all| !all.is_empty()),
+            sites: Some(some(sites)).filter(|all| !all.is_empty()),
+        }
+    };
+    let both = [
+        only(&["Xcode", "Google Chrome"], &[]),
+        only(&[], &["appstoreconnect.apple.com"]),
+    ];
+    assert_eq!(child.computer_only, both);
+    // The same list again adds nothing.
+    assert_eq!(parent.within(&parent), parent);
+    assert!(!parent.is_full() && !parent.is_within(&child));
+    // It goes to other computers, and into the database.
+    let text = serde_json::to_string(&child).unwrap();
+    assert_eq!(serde_json::from_str::<Access>(&text).unwrap(), child);
+    // An access from before says nothing of it, nor does one without a limit.
+    let text = serde_json::to_string(&Access::full()).unwrap();
+    assert!(!text.contains("computer"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<Access>(&text).unwrap().computer,
+        Trust::Full
+    );
+}
+
+#[test]
+fn given_a_level_that_says_nothing_clear_should_refuse_the_role() {
+    for (yaml, why) in [
+        ("computer: some", "unknown variant"),
+        ("apps: []", "names none"),
+        ("sites: []", "names none"),
+        ("computer: off\napps: [Xcode]", "say nothing"),
+        ("apps: [' ']", "can't be one"),
+        ("sites: ['https://x.com/a']", "not a website's name"),
+        ("sites: ['*']", "not a website's name"),
+    ] {
+        let error = Role::parse(&format!("permissions: []\n{yaml}")).unwrap_err();
+        assert!(error.contains(why), "{yaml}: {error}");
+    }
+}

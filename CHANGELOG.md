@@ -111,6 +111,7 @@ relaunch. If recovery already ran, you're done.
 ### Added
 
 - **Questions that only you can answer.** A tool of yours can ask you before it does something risky, and no agent can say yes for you. The card in the chat says what will happen, in which app and on which machine, and you choose **Allow once**, **Allow for this job** or **Don't allow**. No answer in 10 minutes is a no. It also works when the tool is on another of your machines. For whoever writes such a tool: [how it asks](docs/reference/person-only-questions.md).
+- **You choose how much agents may do with the apps on your computer.** `pu computer` sets it for each computer: `off`, `ask` (agents ask you before they send, delete, pay, publish or install) or `full`. It is off until you switch it on, and `ask` where you had such a tool already. A [role](docs/guide/roles.md) can allow less with `computer:`, `apps:` and `sites:`, and an agent never gets more than the one that started it. Only you can change it. See [apps on your computer](docs/guide/your-tools.md#apps-on-your-computer).
 
 ### Changed
 

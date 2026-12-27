@@ -837,6 +837,13 @@ pub enum Request {
         name: String,
         digest: String,
     },
+    /// How much agents may do with the apps on this computer. → `ComputerTrust`
+    ComputerTrust,
+    /// The person chooses that. No agent may, nor anything run in one of
+    /// PurePoint's terminals. → `ComputerTrust`
+    ComputerTrustSet {
+        trust: crate::roles::Trust,
+    },
     /// The person's own tools on this computer, by name: at once, or once
     /// that is something else than at revision `after`, or after a while.
     /// → `OwnTools`
@@ -1481,7 +1488,8 @@ pub enum Request {
     /// that was approved there. `approved` are the digests of the role files
     /// the person approved there, which count here too: the roles themselves
     /// are read here, from this computer's checkout. `agent` is who asks,
-    /// where that matters: a change to the person's own tools. An `AsDevice`
+    /// where that matters: a change to the person's own tools, or a call of one.
+    /// An `AsDevice`
     /// can be inside. A local client and a device are refused.
     Within {
         access: crate::roles::Access,
@@ -1502,6 +1510,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
         asks: bool,
+        /// What the agent is at there, for a call of a tool: the turn of its
+        /// chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        job: Option<String>,
         request: Box<Request>,
     },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
@@ -2532,6 +2545,9 @@ pub enum Response {
     },
     RoleList {
         roles: Vec<RoleInfo>,
+    },
+    ComputerTrust {
+        trust: crate::roles::Trust,
     },
     OwnTools {
         /// Names these contents, for `after`.

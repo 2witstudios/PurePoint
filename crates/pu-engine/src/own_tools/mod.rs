@@ -8,6 +8,7 @@
 //! - A call that was cut off is never made again: it may have been done.
 
 mod clean;
+mod computer;
 mod import;
 pub(crate) mod person;
 mod program;
@@ -25,6 +26,7 @@ use pu_core::protocol::{
     AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, PersonAnswer,
     PersonQuestion, Response, Runs, SignIn, SignInState,
 };
+use pu_core::roles::{Access, Trust};
 use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, ServerResult};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
@@ -36,6 +38,7 @@ use crate::callers::{Callers, Refusal, Registered};
 use crate::chat::{AgentChild, AgentStream, Containment, agent_command, spawn_contained};
 use crate::engine::{Engine, LoginEnvironment};
 use crate::principal::Principal;
+pub use computer::Calling;
 pub(crate) use import::Harness;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
 use store::{Kept, Offer, Store};
@@ -239,6 +242,7 @@ impl OwnTools {
 
     fn info(&self, kept: &Kept) -> OwnToolInfo {
         let tool = &kept.tool;
+        let computer = self.trust(&Access::full(), tool).ok().flatten();
         let of = key(&tool.name);
         let (missing, offers, signed_in) = self
             .store(|store| {
@@ -297,6 +301,7 @@ impl OwnTools {
             missing,
             offers,
             sign_in,
+            computer,
         }
     }
 
@@ -535,7 +540,10 @@ impl OwnTools {
             let Ok(kept) = me.get(&name) else { return };
             let known = me.store(|store| store.offer(&kept.tool).is_some());
             let runs = !matches!(kept.tool.runs, Runs::Program { .. });
-            if runs && !kept.tool.off && !known.unwrap_or(true) {
+            // One that nobody may use isn't started to ask what it has.
+            let off = me.trust(&Access::full(), &kept.tool);
+            let off = !matches!(off, Ok(None | Some(Trust::Ask | Trust::Full)));
+            if runs && !kept.tool.off && !off && !known.unwrap_or(true) {
                 let _ = me.server(&kept.tool, None).await;
             }
         });
@@ -730,6 +738,7 @@ impl OwnTools {
         let offer = Offer {
             of: tool.runs.clone(),
             old: server.old,
+            computer: server.uses_computer(),
             tools,
         };
         if self
@@ -852,6 +861,9 @@ impl OwnTools {
         })?;
         let mut sets = Vec::new();
         for (tool, offer) in all {
+            if self.trust(&caller.access(), &tool)? == Some(Trust::Off) {
+                continue;
+            }
             let tools = match (&tool.runs, offer) {
                 (Runs::Program { .. }, _) => vec![program::tool(&tool)],
                 (_, Some(tools)) => tools,
@@ -884,13 +896,15 @@ impl OwnTools {
     }
 
     /// Call one for `caller`, telling `report` how far it is. What only the
-    /// person can answer goes to `person`.
+    /// person can answer goes to `person`. A server that uses the apps here is
+    /// told about `calling`.
     pub async fn call(
         &self,
         caller: &Principal,
         call: OwnToolCall,
         report: Report<'_>,
         person: &person::Asks,
+        calling: &Calling,
     ) -> Response {
         let kept = match self.get(&call.entry) {
             Ok(kept) if may_use(caller, &kept.tool.name, &call.tool) => kept,
@@ -901,9 +915,19 @@ impl OwnTools {
         if kept.tool.off {
             return refused("TOOL_OFF", format!("`{}` is turned off", kept.tool.name));
         }
+        // Before anything is started for it.
+        if let Err(refusal) = self.told_of(&caller.access(), &kept.tool, calling) {
+            return *refusal;
+        }
         let result = match &kept.tool.runs {
             Runs::Program { .. } => self.run(caller, &kept.tool, &call).await,
-            _ => self.ask(caller, &kept.tool, call, report, person).await,
+            _ => {
+                let person = For {
+                    asks: person,
+                    calling,
+                };
+                self.ask(caller, &kept.tool, call, report, person).await
+            }
         };
         match result {
             Ok(result) => Response::OwnToolResult { result },
@@ -967,11 +991,16 @@ impl OwnTools {
         tool: &OwnTool,
         mut call: OwnToolCall,
         report: Report<'_>,
-        person: &person::Asks,
+        person: For<'_>,
     ) -> Result<Value, Refusal> {
         let mut told = String::new();
-        let result = self.answered(caller, tool, &mut call, report, (person, &mut told));
-        Ok(person::with(result.await?, &told))
+        let result = tokio::select! {
+            biased;
+            // Dropped, the call is cancelled and its question withdrawn.
+            () = self.lowered(tool) => return Ok(clean::failed(computer::LOWERED)),
+            result = self.answered(caller, tool, &mut call, report, (person, &mut told)) => result?,
+        };
+        Ok(person::with(result, &told))
     }
 
     /// The result of `call`. What the agent has to hear about the person's
@@ -982,7 +1011,13 @@ impl OwnTools {
         tool: &OwnTool,
         call: &mut OwnToolCall,
         report: Report<'_>,
-        (person, told): (&person::Asks, &mut String),
+        (
+            For {
+                asks: person,
+                calling,
+            },
+            told,
+        ): (For<'_>, &mut String),
     ) -> Result<Value, Refusal> {
         let chat = chat_of(caller, &call.chat);
         if let Some(answers) = &mut call.answers {
@@ -1031,7 +1066,9 @@ impl OwnTools {
                     .with_arguments(std::mem::take(&mut call.arguments));
                 params.input_responses = call.answers.take().filter(|all| !all.is_empty());
                 params.request_state = state;
-                match server.call(params, limit(tool)).await {
+                // Now that it has said what it is.
+                let meta = self.told_of(&caller.access(), tool, calling)?;
+                match server.call(params, meta, limit(tool)).await {
                     Ok(running) => running,
                     Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
                 }
@@ -1151,7 +1188,9 @@ impl OwnTools {
                         params.input_responses = Some(answers);
                         params.request_state = asked.request_state;
                         let server = Arc::clone(running.server());
-                        running = match server.call(params, limit(tool)).await {
+                        // The person may have changed it meanwhile.
+                        let meta = self.told_of(&caller.access(), tool, calling)?;
+                        running = match server.call(params, meta, limit(tool)).await {
                             Ok(running) => running,
                             Err(_) => {
                                 return Ok(clean::failed(&self.public(tool, &lost(tool, &server))));
@@ -1189,6 +1228,13 @@ impl OwnTools {
             });
         }
     }
+}
+
+/// Whom a call is for, and who is asked about it.
+#[derive(Clone, Copy)]
+struct For<'a> {
+    asks: &'a person::Asks,
+    calling: &'a Calling,
 }
 
 /// The person's answer to `question`. After one that isn't a yes, nothing

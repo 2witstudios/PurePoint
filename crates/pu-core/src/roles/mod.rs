@@ -4,6 +4,7 @@
 //! from every agent above it, fixed when it was created.
 
 mod builtin;
+mod computer;
 pub mod shell;
 
 use std::collections::BTreeSet;
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 use crate::protocol::Permission;
+pub use computer::{Only, Trust};
 
 /// Everything, and what an agent has when nothing else is said.
 pub const FULL: &str = "full";
@@ -39,6 +41,19 @@ pub struct Role {
     /// `server/tool`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// The most it may do with the apps on a computer. `None`: what the
+    /// computer allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub computer: Option<Trust>,
+    /// The only apps it uses there. `None`: any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub apps: Option<Vec<String>>,
+    /// The only websites it uses there. `None`: any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sites: Option<Vec<String>>,
     /// The roles it may start agents in. `None`: its own alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -190,6 +205,10 @@ impl Role {
                 return Err(format!("`{tool}` is not a server, or `server/tool`"));
             }
         }
+        self.only().check()?;
+        if self.computer == Some(Trust::Off) && !self.only().is_any() {
+            return Err("`apps` and `sites` say nothing with `computer: off`".into());
+        }
         if self.may_start.is_some() && !has(Permission::Start) {
             return Err("`may_start` needs the permission `start`".into());
         }
@@ -197,6 +216,13 @@ impl Role {
             check_name(role)?;
         }
         Ok(())
+    }
+
+    fn only(&self) -> Only {
+        Only {
+            apps: self.apps.clone(),
+            sites: self.sites.clone(),
+        }
     }
 
     /// The access of an agent in this role, called `name`, that `parent`
@@ -232,8 +258,29 @@ impl Role {
                 .collect(),
             may_start,
             confines,
+            computer: parent.computer.min(self.computer.unwrap_or(Trust::Full)),
+            computer_only: both(&parent.computer_only, &[self.only()]),
         }
     }
+}
+
+/// Every list of both, each once.
+fn both(some: &[Only], more: &[Only]) -> Vec<Only> {
+    let mut all = some.to_vec();
+    for only in more {
+        if !only.is_any() && !all.contains(only) {
+            all.push(only.clone());
+        }
+    }
+    all
+}
+
+fn full_trust() -> Trust {
+    Trust::Full
+}
+
+fn is_full_trust(trust: &Trust) -> bool {
+    *trust == Trust::Full
 }
 
 /// Another computer says it, and it goes into files and texts here.
@@ -268,6 +315,18 @@ pub struct Access {
     /// The lists of its role and of those above it. Each has to allow what it
     /// does. With none it is not confined.
     pub confines: Vec<Confine>,
+    /// The most it may do with the apps on a computer, by its role and those
+    /// above it. The computer's own setting counts too, where it is used.
+    /// Left out when it limits nothing: a daemon too old to know it refuses
+    /// only an agent that it couldn't hold to it.
+    #[serde(default = "full_trust", skip_serializing_if = "is_full_trust")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Trust>", optional))]
+    pub computer: Trust,
+    /// The apps and websites of its role and of those above it. Each has to
+    /// allow what it uses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Only>>", optional))]
+    pub computer_only: Vec<Only>,
 }
 
 /// One role's lists.
@@ -293,6 +352,8 @@ impl Access {
             permissions: Permission::ALL.into_iter().collect(),
             may_start: None,
             confines: Vec::new(),
+            computer: Trust::Full,
+            computer_only: Vec::new(),
         }
     }
 
@@ -340,6 +401,8 @@ impl Access {
                 access.confines.push(confine.clone());
             }
         }
+        access.computer = self.computer.min(other.computer);
+        access.computer_only = both(&self.computer_only, &other.computer_only);
         access
     }
 

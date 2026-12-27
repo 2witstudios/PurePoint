@@ -717,6 +717,9 @@ fn next(code: &str) -> &'static str {
         "PERSON_ONLY" => {
             "Leave it to the person: they see it in PurePoint. Don't look for another way."
         }
+        "COMPUTER_OFF" => {
+            "Only the person can switch it on. Say what you would have done, and don't look for another way."
+        }
         "ROLE_NOT_APPROVED" => {
             "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
         }

@@ -177,11 +177,24 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 
 `state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID`, `SIGN_IN_FAILED` and, for an agent that would change where a kept secret goes, `SECRET_KEPT`. An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
 
+An entry that uses the apps on the computer has `computer`, the most agents may do with them. An agent's call at `off` is refused with `COMPUTER_OFF`.
+
+### ComputerTrust / ComputerTrustSet
+
+What agents may do with [the apps on this computer](computer-trust.md): `off`, `ask` or `full`.
+
+| Request | Response |
+|---|---|
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask"}` |
+| `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
+
+Both are local. Setting it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+
 ### Within
 
 `{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "agent": {"agent_id": "ag-1", "name": "Build"}, "approved": ["<digest>"], "request": {…}}`
 
-How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
+How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes or calls the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `job` comes with a call: the turn of its chat. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
 
 Two more say what only that daemon can know, and are left out when false:
 

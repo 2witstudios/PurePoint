@@ -1,10 +1,11 @@
-//! What is kept of the person's tools: three files in a private folder of
+//! What is kept of the person's tools: four files in a private folder of
 //! this daemon's, changed only here.
 //!
 //! - `tools.json`: the entries, without a secret.
 //! - `secrets.json`: their secrets and sign-ins.
 //! - `offers.json`: what each server had when it was last asked, so a chat
 //!   opens without starting any. It can always be asked again.
+//! - `computer.json`: how much agents may do with the apps here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -13,10 +14,13 @@ use std::path::{Path, PathBuf};
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
 use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
+use pu_core::roles::Trust;
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use super::computer;
 
 /// The most entries kept.
 const MOST: usize = 200;
@@ -66,6 +70,9 @@ pub(super) struct Offer {
     /// It speaks only versions from before 2026-07-28.
     #[serde(default)]
     pub old: bool,
+    /// It says that it uses the apps here.
+    #[serde(default)]
+    pub computer: bool,
     pub tools: Vec<Value>,
 }
 
@@ -77,16 +84,21 @@ pub(super) struct Store {
     kept: BTreeMap<String, Kept>,
     hidden: BTreeMap<String, Hidden>,
     offers: BTreeMap<String, Offer>,
+    computer: Trust,
 }
 
 fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    Ok(read_if_there(path)?.unwrap_or_default())
+}
+
+fn read_if_there<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
             // Its message can quote a value.
             let at = format!("line {}, column {}", error.line(), error.column());
             io::Error::other(format!("{} can't be read ({at})", path.display()))
         }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -98,6 +110,7 @@ impl Store {
             kept: BTreeMap::new(),
             hidden: BTreeMap::new(),
             offers: BTreeMap::new(),
+            computer: Trust::Off,
         }
     }
 
@@ -106,13 +119,39 @@ impl Store {
         let hidden = read(&dir.join("secrets.json"))?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
+        let computer = read_if_there(&dir.join("computer.json"))?;
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
-        Ok(Self {
+        let mut store = Self {
             kept: kept.collect(),
             hidden,
             offers,
+            computer: computer.unwrap_or_default(),
             dir: Some(dir),
-        })
+        };
+        if computer.is_none() {
+            // Nobody has chosen yet. Where agents use the apps already, they
+            // go on, and ask. Kept at once: a tool that comes later is no
+            // reason to switch it on.
+            let had = store.all().any(|kept| computer::runs_it(&kept.tool));
+            store.set_computer(if had { Trust::Ask } else { Trust::Off })?;
+        }
+        Ok(store)
+    }
+
+    /// The most that agents may do with the apps here.
+    pub fn computer(&self) -> Trust {
+        self.computer
+    }
+
+    pub fn set_computer(&mut self, trust: Trust) -> io::Result<()> {
+        self.write("computer.json", &trust)?;
+        self.computer = trust;
+        Ok(())
+    }
+
+    /// Whether `tool` uses the apps here.
+    pub fn uses_computer(&self, tool: &OwnTool) -> bool {
+        computer::runs_it(tool) || self.offer(tool).is_some_and(|offer| offer.computer)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Kept> {

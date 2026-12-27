@@ -77,6 +77,12 @@ impl Ingress {
         // Resolved as authorization resolves it (canonical root, an agent's
         // project for an empty root), before the request ran: code review #2.
         let project = exchange.project.clone().unwrap_or_else(|| "-".into());
+        let on = match &exchange.request {
+            Some(request @ pu_core::protocol::Request::OwnToolCall { .. }) => {
+                crate::audit::named(request)
+            }
+            _ => None,
+        };
         let line = request_line(&RequestAudit {
             peer: self.principal_id(),
             session: self.session,
@@ -97,6 +103,8 @@ impl Ingress {
                 _ => None,
             },
             device: exchange.device.as_deref(),
+            on: on.as_deref(),
+            trust: exchange.trust,
         });
         self.engine.mesh_audit(line);
     }
@@ -144,6 +152,8 @@ pub(crate) fn audit_request(
         ms,
         cwd: None,
         device: None,
+        on: None,
+        trust: None,
     });
     engine.mesh_audit(line);
 }
@@ -181,6 +191,11 @@ pub(crate) struct RequestAudit<'a> {
     /// The device a relaying computer (`peer`) made the request for
     /// (MESH-AGG).
     pub device: Option<&'a str>,
+    /// Which of the person's tools was called.
+    pub on: Option<&'a str>,
+    /// What the agent there may do with the apps here, for one that uses
+    /// them.
+    pub trust: Option<pu_core::roles::Trust>,
 }
 
 /// `peer=<member> session=<id> op=<op> project=<p-…|-> agent=<ag-…|->
@@ -208,6 +223,14 @@ pub(crate) fn request_line(audit: &RequestAudit<'_>) -> String {
     if let Some(device) = audit.device {
         line.push_str(" device=");
         line.push_str(&field(device));
+    }
+    if let Some(on) = audit.on {
+        line.push_str(" on=");
+        line.push_str(&field(&on.chars().take(100).collect::<String>()));
+    }
+    if let Some(trust) = audit.trust {
+        line.push_str(" trust=");
+        line.push_str(trust.name());
     }
     line
 }
@@ -290,6 +313,8 @@ mod tests {
         let audit = RequestAudit {
             cwd: None,
             device: None,
+            on: None,
+            trust: None,
             peer: "m-b\nforged=1",
             session: 7,
             op: "status op=x",

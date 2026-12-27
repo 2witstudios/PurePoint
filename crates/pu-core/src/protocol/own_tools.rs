@@ -140,6 +140,11 @@ pub struct OwnToolInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sign_in: Option<SignIn>,
+    /// It uses the apps on this computer, and this is the most that agents
+    /// may do with them. `None` for any other tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub computer: Option<crate::roles::Trust>,
 }
 
 /// The agent that added an entry, by the name it had.

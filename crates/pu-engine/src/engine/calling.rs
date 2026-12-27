@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use pu_core::audit::{AuditLog, Wanted};
 use pu_core::protocol::{CallingAgent, PersonAnswer, PersonQuestion, Request, Response};
+use pu_core::roles::{Access, Trust};
 use pu_core::types::AgentLocation;
 
 use super::Engine;
 use crate::audit::{Asked, Entry};
 use crate::callers::Callers;
+use crate::own_tools::Calling;
 use crate::own_tools::person::Ask;
 use crate::principal::{Principal, ResolvedProject};
 
@@ -58,10 +60,39 @@ impl Engine {
                     ResolvedProject::Id(id) => Some(id),
                     _ => None,
                 };
-                Asked::new(request, project.as_deref(), None)
+                let asked = Asked::new(request, project.as_deref(), None);
+                asked.trusted(self.trust_of(&caller.access, request))
             }
         };
         Some(self.agents_audit.asked(Some(caller), asked))
+    }
+
+    /// How much whoever has `access` may do with the apps here in `request`,
+    /// if that is about them.
+    pub(crate) fn trust_of(&self, access: &Access, request: &Request) -> Option<Trust> {
+        let Request::OwnToolCall { call } = request else {
+            return None;
+        };
+        self.own_tools().trust_through(access, &call.entry)
+    }
+
+    /// Who calls a tool, for one that uses the apps here.
+    pub(crate) async fn calling(&self, principal: &Principal) -> Calling {
+        let (machine, job) = match principal {
+            Principal::Peer(peer) => (Some(peer.member_id()), peer.within.job.clone()),
+            _ => (None, self.job_of(principal).await),
+        };
+        Calling {
+            agent: super::own_tools::added_by(principal).await,
+            machine: self.machine_name(machine),
+            job,
+        }
+    }
+
+    /// What the agent that asks is at: the turn of its chat.
+    pub(crate) async fn job_of(&self, principal: &Principal) -> Option<String> {
+        let chat = self.live_chat(&principal.agent()?.agent_id)?;
+        chat.running_turn().await
     }
 
     /// Record that a caller was turned away before it could be told apart.

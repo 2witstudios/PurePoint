@@ -4,7 +4,8 @@
 //! An agent's request is one line, written once it is answered:
 //! `by=<agent> run=<run> role=<role> from=<who started it, up to the person>
 //! via=<cli|tool> tool=<name> call=<the harness's ID> op=<operation>
-//! project=<ID> agent=<target> … outcome=<…> ms=<n>`. Never its text, paths,
+//! project=<ID> agent=<target> … outcome=<…> ms=<n>`, and `trust=<off|ask|full>`
+//! for a tool that uses the apps here. Never its text, paths,
 //! arguments or output. `via`, `tool` and `call` are the caller's own word;
 //! the rest the daemon established.
 
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use pu_core::audit::{AuditLog, field};
 use pu_core::protocol::{Request, Response};
+use pu_core::roles::Trust;
 
 use crate::principal::AgentCaller;
 
@@ -133,9 +135,13 @@ pub(crate) struct AgentsAudit {
 struct Window {
     opened: Instant,
     lines: u32,
+    /// Those of calls that use the apps here. They have a share of their
+    /// own: nothing else a run does can push them out.
+    app_lines: u32,
     /// The reads written, each once.
     read: HashSet<String>,
-    /// Who, and how often each operation and outcome was left out.
+    /// Who, and how often each operation and outcome was left out, and of
+    /// the apps here with what.
     who: String,
     left_out: HashMap<(String, String), u32>,
 }
@@ -173,6 +179,8 @@ impl AgentsAudit {
             reads,
             quiet,
             target,
+            tool: _,
+            apps,
         } = &entry.asked;
         if *quiet && matches!(outcome, "ok" | "unanswered") {
             return;
@@ -192,6 +200,7 @@ impl AgentsAudit {
                 runs.entry(entry.run.clone()).or_insert_with(|| Window {
                     opened: Instant::now(),
                     lines: 0,
+                    app_lines: 0,
                     read: HashSet::new(),
                     who: entry.who.clone(),
                     left_out: HashMap::new(),
@@ -204,15 +213,20 @@ impl AgentsAudit {
         if read.as_ref().is_some_and(|read| window.read.contains(read)) {
             return;
         }
-        if window.lines == LINES {
+        let lines = match apps {
+            Some(_) => &mut window.app_lines,
+            None => &mut window.lines,
+        };
+        if *lines == LINES {
             if window.left_out.is_empty() {
                 self.close_later();
             }
-            let key = (op.clone(), outcome.to_owned());
+            let what = format!("{op}{}", apps.as_deref().unwrap_or_default());
+            let key = (what, outcome.to_owned());
             *window.left_out.entry(key).or_default() += 1;
             return;
         }
-        window.lines += 1;
+        *lines += 1;
         window.read.extend(read);
         let mut line = format!("{who}{via}{call} op={op}{target}");
         if let Some(made) = made {
@@ -332,6 +346,11 @@ pub(crate) struct Asked {
     quiet: bool,
     /// ` project=… agent=…`, and what else it names.
     target: String,
+    /// The entry it calls a tool of.
+    tool: Option<String>,
+    /// ` on=… trust=…`, for one that uses the apps here: what is still said
+    /// of it where it has no line of its own.
+    apps: Option<String>,
 }
 
 impl Asked {
@@ -355,7 +374,22 @@ impl Asked {
             reads: crate::principal::only_reads(request),
             quiet: is_followed(request),
             target,
+            tool: match request {
+                Request::OwnToolCall { call } => Some(call.entry.clone()),
+                _ => None,
+            },
+            apps: None,
         }
+    }
+
+    /// It is about the apps here, with which the caller has `trust`.
+    pub(crate) fn trusted(mut self, trust: Option<Trust>) -> Self {
+        if let Some(trust) = trust {
+            let _ = write!(self.target, " trust={trust}");
+            let tool = short(self.tool.as_deref().unwrap_or_default());
+            self.apps = Some(format!(" on={tool} trust={trust}"));
+        }
+        self
     }
 
     /// A line that is no request.
@@ -365,6 +399,8 @@ impl Asked {
             reads: false,
             quiet: false,
             target: String::new(),
+            tool: None,
+            apps: None,
         }
     }
 }
@@ -385,7 +421,7 @@ pub(crate) fn kind_of(request: &Request) -> String {
 }
 
 /// What a request works on that is no agent, or what it does there.
-fn named(request: &Request) -> Option<String> {
+pub(crate) fn named(request: &Request) -> Option<String> {
     use pu_core::protocol::own_tools::SEPARATOR;
     use pu_core::protocol::{KillTarget, SuspendTarget};
     fn action(op: &impl serde::Serialize) -> Option<String> {

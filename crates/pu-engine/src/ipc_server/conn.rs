@@ -28,7 +28,7 @@ pub(crate) enum ConnWriter {
         last: u8,
         /// The audit's line for the request being answered, written with
         /// the first line of the answer.
-        asked: Option<Asked>,
+        asked: Option<Box<Asked>>,
     },
     Peer(PeerWriter),
     /// A channel of a device's session (C1): it records the last byte
@@ -256,9 +256,11 @@ impl ConnWriter {
     /// before it that got no answer is recorded as that.
     pub(crate) fn answers(&mut self, entry: Option<crate::audit::Entry>) {
         if let Self::Local { asked, .. } = self {
-            *asked = entry.map(|entry| Asked {
-                head: Head::default(),
-                entry,
+            *asked = entry.map(|entry| {
+                Box::new(Asked {
+                    head: Head::default(),
+                    entry,
+                })
             });
         }
     }

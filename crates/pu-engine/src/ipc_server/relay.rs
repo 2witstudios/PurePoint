@@ -113,7 +113,11 @@ pub(super) async fn relay(
         },
         None => request.clone(),
     };
-    let sent = match engine.roles().sent(caller, sent).await {
+    let job = match request {
+        Request::OwnToolCall { .. } => engine.job_of(caller).await,
+        _ => None,
+    };
+    let sent = match engine.roles().sent(caller, sent, job).await {
         Ok(sent) => sent,
         Err(error) => return write_response(writer, &error).await.is_ok(),
     };

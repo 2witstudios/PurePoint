@@ -544,6 +544,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 role,
             );
         }
+        Response::ComputerTrust { .. } => crate::commands::computer::print(response),
         Response::OwnTools { .. }
         | Response::OwnTool { .. }
         | Response::OwnToolsFound { .. }

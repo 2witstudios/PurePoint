@@ -6,6 +6,7 @@
                newer one; ends at once; never answers
 --auth         takes only messages with a token its sign-in gave
 --header N=V   takes only messages with this header
+--computer     says that it uses the apps here
 """
 
 import argparse
@@ -27,11 +28,14 @@ parser.add_argument("--http")
 parser.add_argument("--auth", action="store_true")
 parser.add_argument("--header")
 parser.add_argument("--key")
+parser.add_argument("--computer", action="store_true")
 options = parser.parse_args()
 
 NEW = "2026-07-28"
 INFO = {"name": "fake", "version": "1"}
 CAPABILITIES = {"tools": {"listChanged": True}}
+if options.computer:
+    CAPABILITIES["extensions"] = {"dev.purepoint/computer-use": {}}
 log_lock = threading.Lock()
 
 
@@ -91,6 +95,7 @@ class Chat:
                 "token": os.environ.get("TOKEN"),
                 "pu": sorted(key for key in os.environ if key.startswith("PU_")),
                 "key": options.key,
+                "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
             return text(json.dumps(said))
         if name == "ask":
@@ -189,6 +194,7 @@ class Chat:
                     asks["z"] = {"method": "elicitation/create", "params": question("Beside?") | {"_meta": {}}}
                 return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)}
         log("got " + json.dumps(got))
+        log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
         return text(json.dumps(got))
 
     def answer(self, message):

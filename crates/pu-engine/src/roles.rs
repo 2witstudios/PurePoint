@@ -165,11 +165,12 @@ impl Roles {
     /// `request` as another computer has to get it from `caller`: with what
     /// `caller` may do, or the approvals here, when either matters there. A
     /// daemon too old to know roles refuses it, and never starts an agent
-    /// that has more than it should.
+    /// that has more than it should. `job` is the turn that `caller` is in.
     pub(crate) async fn sent(
         &self,
         caller: &Principal,
         request: Request,
+        job: Option<String>,
     ) -> Result<Request, Response> {
         let access = caller.access();
         let names_roles = match carried(&request) {
@@ -190,9 +191,9 @@ impl Roles {
             _ => Vec::new(),
         };
         let agent = match carried(&request) {
-            Request::OwnToolSave { .. } | Request::OwnToolsBringIn { .. } => {
-                crate::engine::own_tools::added_by(caller).await
-            }
+            Request::OwnToolSave { .. }
+            | Request::OwnToolsBringIn { .. }
+            | Request::OwnToolCall { .. } => crate::engine::own_tools::added_by(caller).await,
             _ => None,
         };
         // Said only where it matters: a daemon too old to know it still
@@ -210,6 +211,7 @@ impl Roles {
             approved,
             person,
             asks,
+            job: job.filter(|_| asks),
             request: Box::new(request),
         })
     }
@@ -468,6 +470,7 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     }
     match carried(request) {
         Request::RoleApprove { .. } => Some(not_the_person()),
+        Request::ComputerTrustSet { .. } => Some(not_the_persons_choice()),
         // A phone answers for the person, and a machine says that they
         // asked. Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }
@@ -477,6 +480,15 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
         | Request::MeshRecover { .. } => Some(not_theirs_to_let_in()),
         _ => None,
     }
+}
+
+/// Choosing what agents may do with the apps here, asked from where an agent
+/// could be asking.
+pub(crate) fn not_the_persons_choice() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: use `pu computer` in a terminal outside PurePoint",
+    )
 }
 
 /// Letting a phone or a machine in, asked from where an agent could be

@@ -499,6 +499,8 @@ Limit what an agent may do. See [Roles](roles.md).
 pu role list                # built in, the project's and this machine's
 pu role show reviewer       # what it allows
 pu role approve fixer       # allow it as its file is now; shows what changed
+pu computer                 # what agents may do with the apps on this computer
+pu computer ask             # or: off, full; only outside PurePoint
 pu spawn "review PR 42" --role reviewer
 ```
 

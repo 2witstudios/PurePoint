@@ -497,6 +497,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::SkillRead { .. }
             | Request::OwnToolList { .. }
             | Request::OwnToolCatalog { .. }
+            | Request::ComputerTrust
     )
 }
 
@@ -1948,6 +1949,11 @@ impl Engine {
             Request::OwnToolCall { .. } => {
                 Response::error("INVALID_REQUEST", "a call takes a connection of its own")
             }
+            Request::ComputerTrust => self.own_tools().computer(),
+            Request::ComputerTrustSet { trust } => match principal.is_the_person() {
+                true => self.own_tools().set_computer(trust),
+                false => crate::roles::not_the_persons_choice(),
+            },
             Request::RoleApprove {
                 project_root,
                 name,

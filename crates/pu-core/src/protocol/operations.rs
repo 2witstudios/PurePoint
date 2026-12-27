@@ -229,6 +229,7 @@ operations! {
         Anyone, Tool("tool_list"): [OwnToolCatalog];
         Anyone, Cli("each is a tool of its own"): [OwnToolCall];
         Read, Tool("tool_list"): [OwnToolList];
+        Read, Cli("the person's setting, which tool_list says beside each tool"): [ComputerTrust];
         Configure, Tool("tool_change"): [
             OwnToolSave, OwnToolSwitch, OwnToolRemove, OwnToolTry,
         ];
@@ -267,6 +268,7 @@ operations! {
 
         // The person's.
         Admin, Cli("only the person can say what a role may be"): [RoleApprove];
+        Admin, Cli("only the person can say what agents may do with their apps"): [ComputerTrustSet];
         Admin, Cli("setting a project up is the person's"): [
             Init, AddProject, ReopenProject, RemoveProject, MigrateWorktrees, PublishProject,
             ProjectSettingsUpdate,

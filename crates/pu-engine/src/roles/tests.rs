@@ -331,14 +331,17 @@ async fn given_an_agent_with_a_role_should_start_no_one_above_it() {
 async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
     let kept = Roles::default();
     let person = Principal::Local;
-    let plain = kept.sent(&person, request(spawn(json!({})))).await.unwrap();
+    let plain = kept
+        .sent(&person, request(spawn(json!({}))), None)
+        .await
+        .unwrap();
     assert!(matches!(plain, Request::Spawn { .. }));
     let named = request(spawn(json!({"role": "reviewer"})));
-    let sent = kept.sent(&person, named).await.unwrap();
+    let sent = kept.sent(&person, named, None).await.unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.is_full()));
     let limited = Principal::Agent(agent(&permitted("read, start")));
     let sent = kept
-        .sent(&limited, request(spawn(json!({}))))
+        .sent(&limited, request(spawn(json!({}))), None)
         .await
         .unwrap();
     assert!(matches!(&sent, Request::Within { access, .. } if access.role == "tester"));
@@ -348,12 +351,12 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
         request(json!({"type": "own_tool_save", "tool": {"name": "x", "runs": runs}}))
     };
     let any = Principal::Agent(agent(&Arc::new(Access::full())));
-    let sent = kept.sent(&any, change()).await.unwrap();
+    let sent = kept.sent(&any, change(), None).await.unwrap();
     assert!(
         matches!(&sent, Request::Within { agent: Some(agent), .. } if agent.agent_id == "ag-1"),
         "{sent:?}"
     );
-    let sent = kept.sent(&person, change()).await.unwrap();
+    let sent = kept.sent(&person, change(), None).await.unwrap();
     assert!(matches!(sent, Request::OwnToolSave { .. }));
 }
 

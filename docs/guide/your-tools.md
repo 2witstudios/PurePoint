@@ -49,6 +49,21 @@ A tool's own tools are named `<name>__<tool>`, such as `linear__search_issues`. 
 - **[Roles](roles.md).** A role with `commands` has none of your tools unless its `tools` names them. A role without has them all.
 - **A sandboxed Codex chat** has them too. They work outside its sandbox. Codex asks you before it uses one, unless the tool says that it only reads, or that it deletes nothing and stays on this computer.
 
+## Apps on your computer
+
+A tool such as thirdhand uses the apps on your computer. You choose how much agents may do with it, for each computer:
+
+```sh
+pu computer                  # what it is now
+pu computer ask              # agents ask you before they send, delete, pay, publish or install
+pu computer full             # nothing asks
+pu computer off              # agents don't have the tool
+```
+
+It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, on that computer and in a terminal outside PurePoint. A [role](roles.md) can allow less, and name the only apps and websites its agents may use. An agent never gets more than the one that started it.
+
+At `ask`, the question comes to the agent's chat, and only you can answer it. `pu audit` lists each call with what was allowed. [What this can't stop](../reference/computer-trust.md#7-what-this-cant-stop) says where it ends.
+
 ## Manage them
 
 The Tools section lists them by machine. Each says what it runs, where, who added it, what tools it has, and what it is waiting for. Turning one off keeps it, with its keys. Removing it forgets those too; the program itself stays.
@@ -70,4 +85,5 @@ pu tool call linear__search_issues '{"query": "login"}'
 - **Needs a value.** A key has no value yet.
 - **Can't sign in.** Some services only let apps in that were registered with them beforehand. Use a header with a key or token of yours there.
 - **An older server** that only speaks HTTP with SSE (an address that often ends in `/sse`) isn't supported. Most services have a newer address beside it.
+- **An agent doesn't have a tool that uses your apps.** See `pu computer`.
 - **An agent doesn't have a tool you added.** Check that the tool is on, that the agent runs in a chat and not in a terminal, and that its role allows it. If so, start a new session in that chat.

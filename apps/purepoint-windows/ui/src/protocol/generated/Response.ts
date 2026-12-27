@@ -16,6 +16,7 @@ import type { CallingAgent } from './CallingAgent';
 import type { ClonePhase } from './ClonePhase';
 import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
+import type { ComputerTrust } from './ComputerTrust';
 import type { DataPart } from './DataPart';
 import type { Delivery } from './Delivery';
 import type { DeviceGrantsReport } from './DeviceGrantsReport';
@@ -513,6 +514,7 @@ export type Response =
       role?: string;
     }
   | { type: 'role_list'; roles: Array<RoleInfo> }
+  | { type: 'computer_trust'; trust: ComputerTrust }
   | {
       type: 'own_tools';
       /**

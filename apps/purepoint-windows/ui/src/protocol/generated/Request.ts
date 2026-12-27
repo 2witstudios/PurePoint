@@ -7,6 +7,7 @@ import type { AgreedLoss } from './AgreedLoss';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { CommitCheckPhase } from './CommitCheckPhase';
+import type { ComputerTrust } from './ComputerTrust';
 import type { ConversationAction } from './ConversationAction';
 import type { Credential } from './Credential';
 import type { Decision } from './Decision';
@@ -505,6 +506,8 @@ export type Request =
     }
   | { type: 'role_list'; project_root: string }
   | { type: 'role_approve'; project_root: string; name: string; digest: string }
+  | { type: 'computer_trust' }
+  | { type: 'computer_trust_set'; trust: ComputerTrust }
   | { type: 'own_tool_list'; after?: string }
   | { type: 'own_tool_save'; tool: OwnTool; secrets: { [key in string]: Secret }; change?: string }
   | { type: 'own_tool_switch'; name: string; on: boolean }
@@ -725,6 +728,11 @@ export type Request =
        * (`OwnToolAsks`), and passes on nothing that the agent sends.
        */
       asks?: boolean | null;
+      /**
+       * What the agent is at there, for a call of a tool: the turn of its
+       * chat.
+       */
+      job?: string;
       request: Request;
     }
   | { type: 'subscribe_mesh' }

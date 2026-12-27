@@ -1237,6 +1237,7 @@ async fn given_a_device_that_speaks_for_an_agent_should_refuse_it() {
         approved: vec!["anything".into()],
         person: true,
         asks: true,
+        job: None,
         request: Box::new(inner.clone()),
     };
     let refused = client.call(&within).await;

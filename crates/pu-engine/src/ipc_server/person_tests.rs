@@ -188,6 +188,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
             approved: Vec::new(),
             person: true,
             asks: true,
+            job: None,
             request: Box::new(answer),
         };
         let mut agent = daemon.dial().await;
@@ -456,6 +457,9 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(waits.await.unwrap(), PersonAnswer::Once);
 }
+
+#[path = "computer_tests.rs"]
+mod computer;
 
 /// Whoever lets a phone or a machine in decides who else counts as the
 /// person: a phone answers for them, and a machine says that they asked.

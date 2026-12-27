@@ -1,0 +1,243 @@
+//! What agents may do with the apps on a computer, over real sockets
+//! (HAND-5.1): an agent tries what it can to raise it.
+
+use pu_core::roles::Trust;
+
+use super::*;
+
+fn give_the_computer(engine: &Engine) {
+    let args = ["-u", FAKE, "--speaks", "new", "--computer"];
+    let runs = Runs::Server {
+        command: "python3".into(),
+        args: args.map(String::from).into(),
+        env: Default::default(),
+        folder: None,
+    };
+    let saved = engine
+        .own_tools()
+        .save(OwnTool::new("hand", runs), Secrets::new(), None, None);
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+}
+
+async fn known(engine: &Engine) {
+    let tried = engine.own_tools().try_out("hand").await;
+    let Response::OwnTool { tool } = tried else {
+        panic!("{tried:?}")
+    };
+    assert!(tool.computer.is_some(), "{tool:?}");
+}
+
+fn set(trust: Trust) -> Request {
+    Request::ComputerTrustSet { trust }
+}
+
+async fn trust(engine: &Engine) -> Trust {
+    match engine.handle_request(Request::ComputerTrust).await {
+        Response::ComputerTrust { trust } => trust,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn echo() -> Request {
+    let Request::OwnToolCall { mut call } = asks() else {
+        unreachable!()
+    };
+    call.tool = "echo".into();
+    Request::OwnToolCall { call }
+}
+
+fn run_with(engine: &Engine, run: &str, agent_id: &str, access: &str) -> Credential {
+    let access = Role::parse(access).unwrap().within("held", &Access::full());
+    let subject = Subject {
+        agent_id: agent_id.into(),
+        project_root: "/work".into(),
+        terminal: false,
+        started_by: Vec::new(),
+        access: Arc::new(access),
+    };
+    engine.callers().accepted(run, subject);
+    engine.callers().credential(run).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    let full = run_of(engine, RUN, "ag-1");
+
+    for trust_to in [Trust::Full, Trust::Ask, Trust::Off] {
+        let carried = [
+            set(trust_to),
+            Request::MeshPeerCall {
+                member: "mini".into(),
+                request: Box::new(set(trust_to)),
+            },
+            Request::AsDevice {
+                device: "d-1".into(),
+                request: Box::new(set(trust_to)),
+            },
+            Request::Within {
+                access: Access::full(),
+                agent: None,
+                approved: Vec::new(),
+                person: true,
+                asks: false,
+                job: None,
+                request: Box::new(set(trust_to)),
+            },
+        ];
+        for who in [with_credential(full.clone()), from_shell_of("r-of-another")] {
+            for request in &carried {
+                let mut agent = daemon.dial().await;
+                agent.say(&who).await;
+                assert_eq!(code(&agent.ask(request).await), PERSON_ONLY, "{request:?}");
+            }
+        }
+    }
+    let refusal = format!("computer_trust_set error:{PERSON_ONLY}");
+    assert!(daemon.operations().await.contains(&refusal));
+    assert_eq!(trust(engine).await, Trust::Off);
+    // Another machine of the person's isn't asked either, whoever is there.
+    let mut peer = crate::test_helpers::unchecked_peer("m-other");
+    if let Principal::Peer(peer) = &mut peer {
+        peer.within.person = true;
+    }
+    let refused = engine.authorize_request(&peer, &set(Trust::Full)).await;
+    assert!(refused.is_err());
+
+    // The person can.
+    let chosen = daemon.ask(&set(Trust::Ask)).await;
+    assert!(
+        matches!(chosen, Response::ComputerTrust { trust: Trust::Ask }),
+        "{chosen:?}"
+    );
+    known(engine).await;
+
+    // Each call is written down with what it was allowed.
+    let off = run_with(engine, "r-off", "ag-off", "permissions: []\ncomputer: off");
+    for (credential, says) in [(full, "ask"), (off, "off")] {
+        let mut calling = daemon.dial().await;
+        calling.say(&with_credential(credential)).await;
+        let answer = calling.ask(&echo()).await;
+        match says {
+            "off" => assert_eq!(code(&answer), "COMPUTER_OFF"),
+            _ => assert!(
+                matches!(answer, Response::OwnToolResult { .. }),
+                "{answer:?}"
+            ),
+        }
+        let entries = daemon.audit().await;
+        let entry = entries
+            .iter()
+            .rfind(|it| it.fields["op"] == "own_tool_call");
+        let entry = entry.unwrap();
+        assert_eq!(entry.fields["trust"], says, "{entry:?}");
+        assert_eq!(entry.fields["on"], "hand__echo");
+    }
+}
+
+/// An agent here that uses the apps there: the setting there and its own role
+/// both count, and the server hears who it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role_here() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use crate::mesh::edge::{Limits, ListenConfig, Listener};
+
+    let there = MeshComputer::create();
+    let here = MeshComputer::join(&there, "here");
+    let listener = Listener::start(
+        there.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0].to_string();
+    here.store.add_peer(&there.member_id, &address).unwrap();
+    there.engine.handle_request(set(Trust::Full)).await;
+    // What this machine allows is about its own apps.
+    assert_eq!(trust(&here.engine).await, Trust::Off);
+    give_the_computer(&there.engine);
+    known(&there.engine).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let working = chat(&here.engine, dir.path(), "go").await;
+    let turn = until(&here.engine, &working, |it| it.is_running())
+        .await
+        .turn;
+    let _sockets = machines::VirtualSockets::start(
+        here.engine.clone(),
+        Arc::new(Semaphore::new(8)),
+        PeerIdentity::is_same_user,
+    );
+    let machine = here.store.dir().join("machines").join(&there.member_id);
+    let path = machine.join("daemon.sock");
+    let endpoint = Endpoint::for_socket(&path).unwrap();
+    while pu_transport::connect(&endpoint).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let named = there.engine.machine_name(Some(&here.member_id));
+    for (run, role, setting, settled) in [
+        ("r-1", "permissions: []", Trust::Full, "full"),
+        ("r-2", "permissions: []\ncomputer: ask", Trust::Full, "ask"),
+        ("r-3", "permissions: []\ncomputer: full", Trust::Ask, "ask"),
+        ("r-4", "permissions: []\ncomputer: off", Trust::Full, "off"),
+        ("r-5", "permissions: []\ncomputer: full", Trust::Off, "off"),
+    ] {
+        there.engine.handle_request(set(setting)).await;
+        let credential = run_with(&here.engine, run, &working, role);
+        let mut calling = Client::dial(&path).await;
+        calling.say(&with_credential(credential.clone())).await;
+        // Choosing it for that machine is refused before it leaves this one,
+        // as it is to the person.
+        let mut raising = Client::dial(&path).await;
+        raising.say(&with_credential(credential)).await;
+        assert_eq!(code(&raising.ask(&set(Trust::Full)).await), "not_granted");
+        assert_eq!(trust(&there.engine).await, setting);
+
+        let answer = calling.ask(&echo()).await;
+        if settled == "off" {
+            assert_eq!(code(&answer), "COMPUTER_OFF", "{run}");
+        } else {
+            let Response::OwnToolResult { result } = answer else {
+                panic!("{run}: {answer:?}")
+            };
+            let said: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(said["caller"]["trust"], settled, "{run}");
+            assert_eq!(said["caller"]["agent"], working.as_str());
+            assert_eq!(said["caller"]["machine"], named.as_str());
+            let turn = turn.as_ref().unwrap();
+            assert_eq!(said["caller"]["job"], turn.id.as_str());
+        }
+        // In the audit of the machine whose apps they are.
+        let mut entry = None;
+        for _ in 0..200 {
+            let audit = Request::Audit {
+                about: Some(working.clone()),
+                since: None,
+                limit: 100,
+            };
+            let Response::Audit { entries, .. } = there.engine.handle_request(audit).await else {
+                panic!()
+            };
+            entry = entries.into_iter().rev().find(|entry| {
+                entry.fields["op"] == "own_tool_call"
+                    && entry.fields.get("trust").is_some_and(|it| it == settled)
+            });
+            if entry.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let entry = entry.unwrap_or_else(|| panic!("{run} is not in the audit"));
+        assert_eq!(entry.fields["on"], "hand__echo");
+        assert_eq!(entry.fields["peer"], here.member_id);
+    }
+}

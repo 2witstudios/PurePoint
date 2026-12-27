@@ -190,6 +190,48 @@ async fn given_a_run_in_a_loop_should_count_what_is_past_its_share() {
     assert_eq!((get(last, "op"), get(last, "run")), ("kill", "r-2"));
 }
 
+/// Nothing a run does hides that it used the apps here, or with what.
+#[tokio::test]
+async fn given_a_run_in_a_loop_should_still_say_how_it_used_the_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    for _ in 0..LINES + 7 {
+        audit
+            .asked(Some(&caller()), kill("ag-3"))
+            .answered_with(&Response::Ok);
+    }
+    let call = Request::OwnToolCall {
+        call: pu_core::protocol::OwnToolCall {
+            entry: "hand".into(),
+            tool: "act".into(),
+            arguments: Default::default(),
+            answers: None,
+            state: None,
+            can_ask: true,
+            chat: "chat".into(),
+            folder: None,
+        },
+    };
+    for _ in 0..LINES + 2 {
+        let asked = Asked::new(&call, None, None).trusted(Some(Trust::Full));
+        audit
+            .asked(Some(&caller()), asked)
+            .answered_with(&Response::Ok);
+    }
+    let entries = written(&audit, &dir).await;
+    let used = entries.iter().filter(|it| get(it, "trust") == "full");
+    assert_eq!(used.count(), LINES as usize);
+    audit.flush(Duration::from_secs(5)).await;
+    let entries = written(&audit, &dir).await;
+    let left = entries.iter().filter(|it| !get(it, "left_out").is_empty());
+    let left: Vec<_> = left.filter(|it| get(it, "trust") == "full").collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(
+        (get(left[0], "on"), get(left[0], "left_out")),
+        ("hand", "2")
+    );
+}
+
 #[tokio::test]
 async fn given_text_a_caller_chose_should_never_make_a_field_or_grow_a_line() {
     let dir = tempfile::tempdir().unwrap();

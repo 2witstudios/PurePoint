@@ -55,6 +55,8 @@ export type * from './CommitHooks';
 export type * from './CompactionStats';
 export type * from './CompactionTrigger';
 export type * from './CompanionHealth';
+export type * from './ComputerOnly';
+export type * from './ComputerTrust';
 export type * from './Config';
 export type * from './Confine';
 export type * from './ContextCategory';

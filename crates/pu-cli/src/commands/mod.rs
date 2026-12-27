@@ -5,6 +5,7 @@ pub mod bench;
 pub mod browser;
 pub mod chat_controls;
 pub mod clean;
+pub mod computer;
 pub mod conversation;
 pub mod daemon;
 pub mod diff;
