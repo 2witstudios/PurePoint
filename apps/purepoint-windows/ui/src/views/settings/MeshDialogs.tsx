@@ -1,7 +1,7 @@
 // Settings › Machines & devices' dialogs for a member: Rename… (MESH-NAME), the recovery key (removing
 // an admin, MESH-ISSUE.23, or becoming one), and a phone's or tablet's access: Customize… for the
 // exact operations and Change… for the machines it may use. A machine has neither (V5.1).
-import { type Ref, useEffect, useId, useRef, useState } from 'react';
+import { type Ref, useId, useLayoutEffect, useRef, useState } from 'react';
 import { MESH_ADMIN_TEXTS, meshAdminText } from '../../model/meshGrants.ts';
 import { meshNameProblem } from '../../model/meshName.ts';
 import {
@@ -137,7 +137,7 @@ export function RecoveryKeyDialog({
   const [asked, setAsked] = useState(0);
   const settled = useSettled(asked === 0 ? '' : String(asked));
   const list = useRef<HTMLFieldSetElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (asked > 0) list.current?.focus();
   }, [asked]);
   const [sending, setSending] = useState(false);
