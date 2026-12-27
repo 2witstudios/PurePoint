@@ -20,6 +20,8 @@ indexmap = { workspace = true }
 fs4 = "1.1"
 sha2 = "0.11"
 shell-words = "1"
+# The endings that strangers share, such as `github.io`: the list thirdhand reads.
+psl = "2.1.284"
 dunce = "1"
 tracing = "0.1"
 # The machine identity's file key and signature checks (already built for rustls).

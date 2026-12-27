@@ -522,6 +522,13 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
         ("{site: 'x.0x7f:3000', answer: never}", "address in full"),
         ("{site: '127.0.0.01', answer: never}", "address in full"),
         ("{site: '*.127.0.0.1', answer: never}", "under an address"),
+        (
+            "{site: '*.github.io:8443', answer: never}",
+            "strangers share",
+        ),
+        ("{site: '*.github.io', answer: never}", "strangers share"),
+        ("{site: '*.co.uk', answer: never}", "strangers share"),
+        ("{site: '*.com', answer: never}", "strangers share"),
     ] {
         let yaml = format!("permissions: []\ncomputer: {{level: ask, rules: [{rule}]}}");
         let error = Role::parse(&yaml).unwrap_err();
@@ -530,6 +537,8 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
     for site in [
         "localhost:3000",
         "x.com:80",
+        "ana.github.io",
+        "*.ana.github.io",
         "*.x.com:8443",
         "127.0.0.1:3000",
         "1.example.com",

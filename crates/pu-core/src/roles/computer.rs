@@ -271,8 +271,15 @@ fn check_site(site: &str) -> Result<(), String> {
             "`{site}`: write an address in full, such as `127.0.0.1`"
         ));
     }
-    if number && site.starts_with("*.") {
-        return Err(format!("`{site}`: nothing is under an address"));
+    if site.starts_with("*.") {
+        if number {
+            return Err(format!("`{site}`: nothing is under an address"));
+        }
+        if psl::suffix_str(host) == Some(host) {
+            return Err(format!(
+                "`{site}`: strangers share `{host}`, so name each website under it"
+            ));
+        }
     }
     let Some(port) = port else { return Ok(()) };
     match port.parse::<u16>() {
