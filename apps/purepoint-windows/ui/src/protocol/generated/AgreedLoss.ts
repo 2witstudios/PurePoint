@@ -13,4 +13,9 @@ export type AgreedLoss = {
    * The agents in it, which end with it.
    */
   agents: Array<string>;
+  /**
+   * [`HostBranch::tip`]. `DeleteWorktree` deletes the branch on the git
+   * host only while it is at this commit, and leaves it without.
+   */
+  host_branch?: string;
 };

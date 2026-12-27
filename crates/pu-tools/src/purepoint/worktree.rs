@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use pu_core::mesh::machine_address::IdKind;
 use pu_core::protocol::{
-    AgreedLoss, ChangedFile, InventoryKind, Request, Response, WorktreeChanges,
+    AgreedLoss, ChangedFile, HostBranch, InventoryKind, Request, Response, WorktreeChanges,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -129,6 +129,9 @@ fn part(patch: &str, from: usize) -> Value {
 pub struct Remove {
     /// Worktree ID.
     worktree: String,
+    /// Also delete its branch on the git host.
+    #[serde(default)]
+    remote_branch: bool,
     /// `confirm` of the call before, once you know that what it lists may be
     /// lost.
     confirm: Option<String>,
@@ -137,7 +140,16 @@ pub struct Remove {
 pub async fn remove(session: Session, args: Remove) -> Outcome {
     let found = session.find(&args.worktree, IdKind::Worktree, None, true);
     let found = found.await?;
-    let (loss, agreed) = loss(&found).await?;
+    let (mut loss, mut agreed) = loss(&found).await?;
+    if args.remote_branch {
+        let branch = host_branch(&found).await?;
+        loss["branch_on_git_host"] = match (&branch.tip, branch.commits_only_there) {
+            (None, _) => json!("not there"),
+            (Some(tip), Some(only)) => json!({"at": tip, "commits_on_no_other_branch": only}),
+            (Some(tip), None) => json!({"at": tip, "has_commits_never_fetched_here": true}),
+        };
+        agreed.host_branch = branch.tip;
+    }
     if agreed
         .agents
         .contains(&session.agent().unwrap_or_default().to_owned())
@@ -152,7 +164,8 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
     // It stands for all that is there, also where only some of it is shown.
     let confirm = {
         let mut hasher = DefaultHasher::new();
-        (found.address(), &agreed.state, &agreed.agents).hash(&mut hasher);
+        let what = (found.address(), &agreed.host_branch);
+        (what, &agreed.state, &agreed.agents).hash(&mut hasher);
         format!("{:016x}", hasher.finish())
     };
     let ask = |changed: bool| {
@@ -167,10 +180,20 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
     if args.confirm.as_deref() != Some(&*confirm) {
         return Ok(ask(args.confirm.is_some()));
     }
-    let request = Request::DeleteWorktreeLocal {
-        project_root: found.project.clone().unwrap_or_default(),
-        worktree_id: found.id.clone(),
-        agreed: Some(agreed),
+    let project_root = found.project.clone().unwrap_or_default();
+    let on_host = agreed.host_branch.is_some();
+    let (worktree_id, agreed) = (found.id.clone(), Some(agreed));
+    let request = match on_host {
+        true => Request::DeleteWorktree {
+            project_root,
+            worktree_id,
+            agreed,
+        },
+        false => Request::DeleteWorktreeLocal {
+            project_root,
+            worktree_id,
+            agreed,
+        },
     };
     let answer = match found.daemon().ask(&request).await {
         // Between the look above and the lock there.
@@ -187,6 +210,7 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
         Response::DeleteWorktreeResult {
             killed_agents,
             branch_deleted,
+            remote_deleted,
             directory_removed,
             error,
             ..
@@ -198,6 +222,9 @@ pub async fn remove(session: Session, args: Remove) -> Outcome {
                 "branch_deleted": branch_deleted,
                 "ended_agents": killed_agents.iter().map(label).collect::<Vec<_>>(),
             });
+            if on_host {
+                value["branch_on_git_host_deleted"] = json!(remote_deleted);
+            }
             if let Some(error) = error {
                 value["problem"] = json!(error);
             }
@@ -254,7 +281,25 @@ async fn loss(found: &Found) -> Result<(Value, AgreedLoss), Failure> {
         }
         Err(failure) => return Err(failure),
     };
-    Ok((loss, AgreedLoss { state, agents }))
+    let agreed = AgreedLoss {
+        state,
+        agents,
+        host_branch: None,
+    };
+    Ok((loss, agreed))
+}
+
+/// A daemon too old to know this request would delete without checking what
+/// was agreed to. It refuses here, before anything is deleted.
+async fn host_branch(found: &Found) -> Result<HostBranch, Failure> {
+    let request = Request::HostBranch {
+        project_root: found.project.clone().unwrap_or_default(),
+        worktree_id: found.id.clone(),
+    };
+    match found.daemon().ask(&request).await? {
+        Response::HostBranch { branch } => Ok(branch),
+        other => Err(unexpected("the branch on the git host", &other).into()),
+    }
 }
 
 async fn changes(found: &Found, file: Option<String>) -> Result<WorktreeChanges, Failure> {

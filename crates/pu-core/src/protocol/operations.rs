@@ -183,6 +183,7 @@ operations! {
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
         Read, Tool("worktree_diff"): [WorktreeChanges];
+        Read, Tool("worktree_remove"): [HostBranch];
         Read, Cli("worktree_diff says more, a file at a time"): [Diff];
         Read, Tool("trigger_list"): [AgentTriggersGet, ListTriggerPresets, GetTriggerPreset];
         Read, Tool("definition_list"): [
@@ -192,7 +193,7 @@ operations! {
         Read, Tool("checks_list"): [CommitChecksGet];
         Read, Tool("project_list"): [SubscribeProjects, ProjectLocations];
         Read, Tool("machine_list"): [
-            MachineStats, SubscribeMachineStats, SubscribeMesh, MeshPeers, MeshPresence,
+            MachineStats, SubscribeMachineStats, SubscribeMesh, MeshPresence,
             MeshEffectiveGrants,
         ];
         Read, Tool("agent_spawn"): [SuggestCloneDir];
@@ -239,8 +240,7 @@ operations! {
         ];
         Approve, Tool("agent_respond"): [ConversationRespond];
         TerminalInput, App("the apps' terminals"): [SpawnShell, ClaimSize, Resize];
-        Delete, Tool("worktree_remove"): [DeleteWorktreeLocal];
-        Delete, Cli("also deletes the branch at the git host"): [DeleteWorktree];
+        Delete, Tool("worktree_remove"): [DeleteWorktreeLocal, DeleteWorktree];
         Automate, Tool("trigger_change"): [
             AgentTriggerAdd, AgentTriggerAddPreset, AgentTriggerUpdate, AgentTriggerSet,
             AgentTriggerRemove, AgentPrOfferDismiss, AgentPrSubscribe,
@@ -254,7 +254,7 @@ operations! {
             SaveTemplate, DeleteTemplate, SaveAgentDef, DeleteAgentDef, SaveSwarmDef,
             DeleteSwarmDef, SaveTriggerPreset, DeleteTriggerPreset, SkillResolveConflict,
         ];
-        Configure, Cli("the person turns a check on or off"): [CommitCheckSet];
+        Configure, Tool("checks_change"): [CommitCheckSet];
         Configure, App("the apps' skills page"): [
             SkillCreate, SkillDuplicate, SkillDelete, SkillImport,
         ];
@@ -274,20 +274,27 @@ operations! {
         Admin, App("the apps' settings and sidebar"): [
             ReorderProjects, UpdateGlobalAgentSettings, UpdateAgentConfig,
         ];
-        Admin, Cli("running and repairing the daemon is the person's"): [Shutdown, RecoverRun];
+        Admin, Cli("stops the daemon that the tools talk to"): [Shutdown];
         Admin, App("an app and the daemon update each other"): [
             RegisterApp, ReportAppUpdate, DaemonUpdateStatus, DaemonUpdate, DaemonRestart, Wake,
         ];
-        Admin, Cli("phones and notifications are the person's"): [
-            PushDevices, PushTest, PushUnregister,
+        Admin, Tool("machine_change"): [
+            MeshRestart, MeshUpdate, MeshUpdateStatus, MeshWake, PushTest, PushUnregister,
+            RecoverRun,
         ];
         Admin, App("a phone registers itself"): [PushRegister];
-        Admin, Cli("which machines belong together, and what they may do, is the person's"): [
-            MeshCreate, MeshJoin, MeshLeave, MeshGrant, MeshUngrant, MeshRevoke, MeshRename,
-            MeshStopAdmin, MeshAddAdmin, MeshAdminCheck, MeshRecover, MeshPolicyGet, MeshPeerAdd,
-            MeshPeerRemove, MeshHubSet, MeshRestart, MeshUpdate, MeshUpdateStatus, MeshWake,
-            MeshInvite, MeshPending, MeshApprove, MeshRefuse,
+        Admin, Tool("mesh_show"): [MeshPeers, MeshPending, PushDevices];
+        Admin, Tool("mesh_change"): [
+            MeshInvite, MeshRefuse, MeshRename, MeshRevoke, MeshStopAdmin, MeshGrant, MeshUngrant,
+            MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave,
         ];
+        Admin, Cli("who gets in, and who is an admin, is the person's to say"): [
+            MeshJoin, MeshApprove, MeshAddAdmin, MeshAdminCheck,
+        ];
+        Admin, Cli("takes or gives the recovery key, which has no place in a chat"): [
+            MeshCreate, MeshRecover,
+        ];
+        Admin, Cli("mesh_show says the same"): [MeshPolicyGet];
         Admin, App("machines and devices ask each other"): [
             MeshRootKeyGet, MeshJoinAnnounce, MeshJoinClaim, MeshJoinDeliver,
             MeshProjectSettingsGet, MeshProjectSettingsUpdate, MeshProjectSettingsPush,
