@@ -583,7 +583,7 @@ async fn given_a_level_the_person_chose_should_write_and_approve_only_that() {
     let engine = Engine::new();
     engine.init_engine_state(home.path()).await.unwrap();
     let root = project.path().to_str().unwrap();
-    let dir = project.path().join(".pu/roles");
+    let dir = project.path().join(".pu").join("roles");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("builder.yaml");
     let before = "# Mine\npermissions: [read]\ncomputer:\n  level: full # why\n  rules:\n    - {what: pay, answer: never}\n";
