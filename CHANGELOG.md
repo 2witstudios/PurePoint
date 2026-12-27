@@ -116,6 +116,10 @@ relaunch. If recovery already ran, you're done.
 - **Agents can let others in with PurePoint's tools too.** While **Never ask me** is on, an agent without a role joins a mesh, lets in a machine, a phone or an admin, and approves a role with `mesh_change` and the new `role_approve`, so it no longer needs the `pu` commands for that. The answer names who was let in, and `mesh_show` which agent did it. Otherwise the agent is told to leave it to you.
 - **On a Mac, only PurePoint's app can answer for you.** Answering a question that only you can answer, choosing how much agents may do with your apps, and approving a role now work only in the app (questions also on a paired phone). In a terminal, `pu role approve` and changes with `pu computer` are refused and say where to go instead: an agent could start a program that passes for you there. If the Mac can't tell that it is PurePoint that answers, the app says so, and why, in Settings › Computer use and on the question. Windows and Linux stay as they are.
 
+### Fixed
+
+- **`pu mesh approve --to` takes a machine's name.** With a name instead of an ID the phone or tablet got in, but could do nothing on that machine. A name that no machine has is now refused, and nobody is let in. If a device you approved that way can't do anything, give it access again in Settings › Machines & devices.
+
 ## [0.21.1] — 2026-12-27
 
 This release gives agents in a terminal PurePoint's tools too, lets every agent do almost all that the `pu` commands do, and lets you try PurePoint on an iPhone or iPad before you connect a computer. It works together with machines and devices on v0.21.0.
