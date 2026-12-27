@@ -116,6 +116,7 @@ relaunch. If recovery already ran, you're done.
 ### Changed
 
 - **A sandboxed Codex chat can use all of PurePoint's tools, and your own.** Until now it could only list and read. Codex asks you first before a call that can delete something, type into a terminal or use the browser. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
+- **An agent with the tools is no longer sent to the `pu` commands.** What a loop says about ending it, what a refusal says to do next, and the built-in skills now name the tool. In a terminal, `pu` names the command under the error.
 
 ### Fixed
 

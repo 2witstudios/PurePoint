@@ -120,9 +120,7 @@ fn not_chat(agent_id: &str) -> Response {
 pub(super) fn not_a_terminal(agent_id: &str) -> Response {
     Response::Error {
         code: "NOT_A_TERMINAL".into(),
-        message: format!(
-            "agent {agent_id} is a chat agent and has no terminal; use `pu read` and `pu send`"
-        ),
+        message: format!("agent {agent_id} is a chat agent and has no terminal"),
         detail: None,
     }
 }

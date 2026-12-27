@@ -752,6 +752,7 @@ fn next(code: &str) -> &'static str {
         "ROLE_NOT_APPROVED" => {
             "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
         }
+        "ROLE_NOT_FOUND" => "definition_list with kind `roles` shows them.",
         "BUSY" | "WORKTREE_BUSY" => "Call again in a few seconds.",
         "AGENT_NOT_FOUND" => {
             "It may have ended. agent_list shows the agents there are and their IDs; set all_projects to look in every project."
@@ -824,6 +825,9 @@ fn next(code: &str) -> &'static str {
         "PROJECT_HAS_LIVE_AGENTS" => {
             "agent_list shows them. Ask the person before you suspend them with `suspend_agents`."
         }
+        "SIM_NO_APP" | "SIM_BAD_APP" => "sim_list with `apps_of` lists the installed apps.",
+        "NOT_A_TERMINAL" => "agent_read and agent_send work on it.",
+        "NO_ANSWER" => "workspace_view shows what is there now.",
         "SIM_NOT_READY" | "SIM_BUSY" => "sim_wait waits until it is ready.",
         "SIM_TIMEOUT" => "sim_snapshot shows what is on the screen now.",
         "NO_APP" => {

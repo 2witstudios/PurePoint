@@ -181,10 +181,7 @@ impl Right<'_> {
 
 /// The same for one that does not exist and one the asker may not know of.
 fn not_found() -> SimError {
-    SimError::new(
-        "SIM_NOT_FOUND",
-        "there is no such simulator here; `pu sim list` shows them",
-    )
+    SimError::new("SIM_NOT_FOUND", "there is no such simulator here")
 }
 
 fn turned_off(sim: &Sim) -> SimError {
@@ -1051,10 +1048,8 @@ impl SimManager {
             _ => None,
         };
         theirs.ok_or_else(|| match caller {
-            Caller::Agent { .. } => {
-                SimError::new("SIM_NOT_OPEN", "open a simulator first (`pu sim open`)")
-            }
-            _ => SimError::new("SIM_NOT_OPEN", "say which simulator (`--sim`)"),
+            Caller::Agent { .. } => SimError::new("SIM_NOT_OPEN", "open a simulator first"),
+            _ => SimError::new("SIM_NOT_OPEN", "say which simulator"),
         })
     }
 
@@ -1882,7 +1877,7 @@ fn app_name(app: &str) -> SimResult<&str> {
     }
     Err(SimError::new(
         "SIM_BAD_APP",
-        format!("{app:?} is not a bundle id or package name; `pu sim apps` lists them"),
+        format!("{app:?} is not a bundle id or package name"),
     ))
 }
 

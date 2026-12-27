@@ -4,6 +4,7 @@ pub mod conversation;
 mod definitions;
 mod execution;
 mod formatters;
+pub mod hint;
 mod skills;
 pub mod system;
 mod triggers;

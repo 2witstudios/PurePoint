@@ -795,10 +795,13 @@ impl Engine {
             "codex" => {
                 // Top-level flags (e.g. --sandbox) must precede the subcommand
                 args.extend(launch_args);
-                let sid = session_id.filter(|id| crate::read_source::valid_session_id(id)).ok_or_else(|| Response::Error {
-                    code: "READ_IDENTITY_UNAVAILABLE".into(), message: "cannot resume without an exact native session; bind it with pu read --session ID".into(),
-                    detail: None,
-                })?;
+                let sid = session_id
+                    .filter(|id| crate::read_source::valid_session_id(id))
+                    .ok_or_else(|| Response::Error {
+                        code: "READ_IDENTITY_UNAVAILABLE".into(),
+                        message: "cannot resume without an exact native session".into(),
+                        detail: None,
+                    })?;
                 if !args.iter().any(|arg| arg == "--no-daemon") {
                     args.push("--no-daemon".into());
                 }
@@ -808,10 +811,13 @@ impl Engine {
             }
             "opencode" => {
                 args.extend(launch_args);
-                let sid = session_id.filter(|id| crate::read_source::valid_session_id(id)).ok_or_else(|| Response::Error {
-                    code: "READ_IDENTITY_UNAVAILABLE".into(), message: "cannot resume without an exact native session; bind it with pu read --session ID".into(),
-                    detail: None,
-                })?;
+                let sid = session_id
+                    .filter(|id| crate::read_source::valid_session_id(id))
+                    .ok_or_else(|| Response::Error {
+                        code: "READ_IDENTITY_UNAVAILABLE".into(),
+                        message: "cannot resume without an exact native session".into(),
+                        detail: None,
+                    })?;
                 args.push("--session".into());
                 args.push(sid.into());
                 Ok((command, args, Some(sid.into())))
