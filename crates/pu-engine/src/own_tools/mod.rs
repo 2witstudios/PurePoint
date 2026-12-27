@@ -1047,7 +1047,6 @@ impl OwnTools {
             person::from_an_agent(answers);
         }
         let arguments = call.arguments.clone();
-        let mut rounds = 0;
         let state = call.state.take();
         let (id, state) = match state.as_deref().map(|it| it.split_at_checked(2)) {
             Some(Some(("w:", id))) => (Some(id.to_owned()), None),
@@ -1121,7 +1120,18 @@ impl OwnTools {
                 }
                 Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
-                    match person::marked(&asks, &asker) {
+                    let marked = person::marked(&asks, &asker);
+                    if !matches!(marked, person::Marked::No) {
+                        match told.room(&tool.name, 1) {
+                            person::Room::Yes => {}
+                            person::Room::No => {
+                                let _ = answer.send(person::result(person::too_many()));
+                                continue;
+                            }
+                            person::Room::End => return Ok(kept_asking(tool)),
+                        }
+                    }
+                    match marked {
                         person::Marked::No => {}
                         person::Marked::Yes(question) => {
                             let said = tokio::select! {
@@ -1208,18 +1218,18 @@ impl OwnTools {
                                 tool.name
                             )));
                         }
-                        rounds += 1;
-                        if rounds > person::ROUNDS {
-                            return Ok(clean::failed(&format!(
-                                "`{}` asked {} times about one call, so PurePoint ended it.",
-                                tool.name,
-                                person::ROUNDS
-                            )));
+                        let room = told.room(&tool.name, only.len());
+                        if room == person::Room::End {
+                            return Ok(kept_asking(tool));
                         }
                         let mut answers = BTreeMap::new();
                         // With one of them wrong, none is asked.
                         let wrong = only.iter().any(|(_, it)| it.is_err());
                         for (name, question) in only {
+                            if room == person::Room::No {
+                                answers.insert(name, person::too_many());
+                                continue;
+                            }
                             let question = match question {
                                 Ok(question) if !wrong => question,
                                 Ok(_) => {
@@ -1316,6 +1326,14 @@ impl OwnTools {
         told.answered(&question.says, answer);
         answer
     }
+}
+
+/// The end of a call of `tool`, which was told that it can't ask any more.
+fn kept_asking(tool: &OwnTool) -> Value {
+    clean::failed(&format!(
+        "`{}` kept asking after that, so PurePoint ended the call.",
+        tool.name
+    ))
 }
 
 /// What a question of an older server is called, beside those of newer ones.

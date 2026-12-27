@@ -1315,11 +1315,37 @@ async fn given_a_no_should_not_ask_again_in_the_same_call() {
         assert_eq!(actions, ["accept", "decline", "cancel"]);
         assert!(said(&result).contains("“Two?”, and said no"), "{result}");
     }
-    // One that never has enough is ended.
-    let often = json!({"says": vec!["Again?"; 40]});
-    let (_, result, asked) = with_the_person(&world, often, &[PersonAnswer::Once; 16]).await;
-    assert_eq!(asked.len(), 16);
-    assert_eq!(result["isError"], true, "{result}");
+}
+
+/// It isn't a no by the person, and the tool has to be able to tell.
+#[tokio::test]
+async fn given_more_questions_than_a_call_can_ask_should_tell_the_server_so() {
+    let limit = json!({"action": "cancel", "_meta": {"dev.purepoint/unanswered": "limit"}});
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        let yes = [PersonAnswer::Once; 16];
+        let one_more = json!({"says": vec!["Again?"; 17]});
+        let (got, result, asked) = with_the_person(&world, one_more, &yes).await;
+        assert_eq!(asked.len(), 16, "{speaks}");
+        assert_eq!(got[15]["action"], "accept", "{speaks}");
+        assert_eq!(got[16], limit, "{speaks}");
+        assert_ne!(result["isError"], true, "{speaks}: {result}");
+        assert!(said(&result).contains("16 questions"), "{result}");
+        // One that asks all the same is ended.
+        let often = json!({"says": vec!["Again?"; 40]});
+        let (_, result, asked) = with_the_person(&world, often, &yes).await;
+        assert_eq!(asked.len(), 16, "{speaks}");
+        assert_eq!(result["isError"], true, "{speaks}: {result}");
+        assert!(result.to_string().contains("kept asking"), "{result}");
+    }
+    // Too many at once: none of them is shown.
+    let world = World::new();
+    world.save(world.tool("new"));
+    let at_once = json!({"says": vec!["Again?"; 17], "at_once": true});
+    let (got, _, asked) = with_the_person(&world, at_once, &[]).await;
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(got, json!(vec![limit; 17]));
 }
 
 /// An agent whose role has these levels, and those above it.

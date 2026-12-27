@@ -33,9 +33,9 @@ pub(crate) const WITHIN: Duration = Duration::from_secs(10 * 60);
 /// Whoever asks them keeps that time. This is for one that never comes back.
 const AT_MOST: Duration = Duration::from_secs(10 * 60 + 15);
 
-/// One call may be asked about this often. It asks again when what it is
-/// about has changed.
-pub(super) const ROUNDS: usize = 16;
+/// One call may ask this many questions. It asks again when what it is about
+/// has changed.
+const MOST_ASKED: usize = 16;
 
 const LONGEST_SAID: usize = 300;
 const LONGEST_APP: usize = 100;
@@ -331,6 +331,11 @@ pub(super) fn answer(answer: PersonAnswer) -> Value {
     }
 }
 
+/// What the server gets for a question more than one call can ask.
+pub(super) fn too_many() -> Value {
+    json!({"action": "cancel", "_meta": {UNANSWERED: "limit"}})
+}
+
 /// What the server gets for a question that wasn't shown, and `why`.
 pub(super) fn wrong(why: &str) -> Value {
     json!({"action": "cancel", "_meta": {UNANSWERED: "invalid", WHY: why}})
@@ -359,9 +364,41 @@ pub(super) struct Heard {
     pub says: String,
     /// The person didn't say yes, so nothing more is asked.
     pub over: bool,
+    /// The questions so far, also those that weren't shown.
+    asked: usize,
+    /// The tool was told that it can't ask any more.
+    full: bool,
+}
+
+/// Whether a call may ask more.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Room {
+    Yes,
+    /// No, which the tool gets as its answer.
+    No,
+    /// It asks although it was told, so the call ends.
+    End,
 }
 
 impl Heard {
+    /// Whether the call may ask `more` questions, all of them or none.
+    pub fn room(&mut self, tool: &str, more: usize) -> Room {
+        if self.full {
+            return Room::End;
+        }
+        self.asked += more;
+        self.full = self.asked > MOST_ASKED;
+        if !self.full {
+            return Room::Yes;
+        }
+        if !self.over {
+            self.says = format!(
+                "`{tool}` asked more than the {MOST_ASKED} questions that one call can ask, so the person wasn't asked the rest, which means no. Say what wasn't done."
+            );
+        }
+        Room::No
+    }
+
     /// The person wasn't asked, for `why`. The tool may ask in another way,
     /// unless they said no before: then that is what the agent hears.
     pub fn wrong(&mut self, tool: &str, why: &str) {

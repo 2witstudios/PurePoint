@@ -48,7 +48,8 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 - The schema has the one field `allow`. Its `enum` is `["once"]`, with `"job"` after it to offer **Allow for this job** too, and `"always"` last to offer [**Always**](#always-and-never).
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.
 - Several marked questions in one result are asked one after another. With one of them wrong, none is shown, and the others get `withdrawn`. A result that mixes marked and unmarked ones ends the call.
-- After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
+- After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`.
+- One call can ask 16 questions at most, also counting those that weren't shown because they were wrong or brought a plan. A question over that isn't shown, and neither are those that come in the same result: they get `limit`, which isn't a no by the person. If the tool asks again after that, the call ends.
 - The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message`, `app` and `plan`, from the same tool and machine.
 - A mark that isn't as above is refused too. It never becomes a question that an agent can answer. The mark has `app`, `rule` and `plan`, and any other field, in it or in `rule`, makes the question wrong: shown without it, the person would agree to what they don't know. So a new field always comes with a capability of its own, as `plan` does. Look for that before you send it.
 - **Refused** means that nobody is asked, and that the tool hears why: [`"dev.purepoint/unanswered": "invalid"`](#3-what-the-tool-gets-back). It is a mistake in the tool, not a no, and the tool can ask again in the same call.
@@ -112,6 +113,7 @@ For `input_required`, the same call again, with the same arguments, the `request
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
 | can't be shown a `plan` where the agent's chat is | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}}` |
 | wasn't asked: the question is wrong | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "invalid", "dev.purepoint/why": "PurePoint doesn't know the field `steps`"}}` |
+| wasn't asked: the call has asked 16 questions | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "limit"}}` |
 | can't be asked: the agent has no chat, as in a terminal | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
 
 **Only `accept` with `"dev.purepoint/answered-by": "person"` is a yes.** PurePoint takes `_meta` out of every answer that comes from an agent, so an agent can't write that line.
