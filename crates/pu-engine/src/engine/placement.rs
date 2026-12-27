@@ -731,11 +731,10 @@ impl ProgressParser {
             }
             let line = String::from_utf8_lossy(&std::mem::take(&mut self.partial)).into_owned();
             match progress_of(&line) {
+                Some(update) if self.last == Some(update) => {}
                 Some(update) => {
-                    if self.last != Some(update) {
-                        self.last = Some(update);
-                        changes.push(update);
-                    }
+                    self.last = Some(update);
+                    changes.push(update);
                 }
                 None if !line.trim().is_empty() => {
                     self.lines.push(line.trim().to_owned());

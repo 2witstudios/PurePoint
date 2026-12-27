@@ -7,7 +7,7 @@ use pu_core::protocol::{
 };
 use pu_core::signals::{ObservationState, SignalActivity};
 use pu_core::types::{AgentMode, WorktreeStatus};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;

@@ -7,7 +7,7 @@ use pu_core::mesh::machine_address::IdKind;
 use pu_core::protocol::{
     AgreedLoss, ChangedFile, InventoryKind, Request, Response, WorktreeChanges,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

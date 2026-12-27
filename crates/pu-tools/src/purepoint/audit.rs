@@ -2,7 +2,7 @@
 
 use pu_core::mesh::machine_address;
 use pu_core::protocol::{Request, Response};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

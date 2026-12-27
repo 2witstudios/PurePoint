@@ -8,7 +8,7 @@ use pu_core::protocol::{
     SimOp, SimOrientation, SimPermission, SimPlace, SimPlatform, SimPoint, SimPower, SimTarget,
     SimTextSize, WorkspaceCommand,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;

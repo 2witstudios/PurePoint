@@ -100,9 +100,9 @@ A failed job can be re-run from the Actions page. The release is created only on
 
 | Tool | Config file | Version |
 |---|---|---|
-| Rust | `rust-toolchain.toml` | 1.91 |
+| Rust | `rust-toolchain.toml` | 1.95 |
 | rustfmt | `rustfmt.toml` | edition 2024 |
-| clippy | `clippy.toml` | MSRV 1.91 |
+| clippy | `clippy.toml` | MSRV 1.95 |
 | Xcode | project.pbxproj | 16.1+ (objectVersion 77) |
 | Swift | Xcode project | 5.0 |
 
