@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Real OpenCode 2.0.28 PTY and read-only production observer with a fake provider.
+"""Real OpenCode 2 PTY and read-only production observer with a fake provider.
 Pass an already-built pu-engine lib test executable, absolute OpenCode executable,
-and question|permission|error|completion. Uses only a disposable HOME/config and
-an isolated normal native managed-service port; no standalone/server override.
+and question|permission|error|completion. Uses only a disposable HOME/config, and
+a server of its own as PurePoint starts one for each terminal.
 """
 import argparse
 parser = argparse.ArgumentParser(description=__doc__)
@@ -12,7 +12,7 @@ parser.add_argument('scenario', choices=['question', 'permission', 'error', 'com
 args = parser.parse_args()
 from pathlib import Path
 import tempfile, os, json, subprocess, http.server, threading, pty, fcntl, termios, struct, signal, select, time, uuid, urllib.request, base64
-import sys, socket
+import sys
 mode = args.scenario
 root = Path(tempfile.mkdtemp(prefix='pp-opencode-native-')).resolve()
 home = root / 'home'
@@ -31,11 +31,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tool_results = [m.get('content') for m in request.get('messages', []) if m.get('role') == 'tool']
         if tool_results:
             (root / 'native-tool-results.json').write_text(json.dumps(tool_results))
-            if (root / 'hold-native-continuation').exists():
-                (root / 'continuation-pending').write_text('Real native model request with tool result awaiting provider')
-                deadline = time.monotonic() + 50
-                while not (root / 'release-provider').exists() and time.monotonic() < deadline:
-                    time.sleep(0.05)
         (root / 'request-metadata.json').write_text(json.dumps({'path': self.path, 'model': request.get('model'), 'tools': [x.get('function', {}).get('name') for x in request.get('tools', [])]}))
         time.sleep(2)
         if mode == 'error' and not (root / 'resume-provider-success').exists():
@@ -62,23 +57,27 @@ server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 settings = {'model': 'fixture/chat', 'update': 'disable', 'share': 'disabled', 'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}, {'action': 'edit', 'resource': '*', 'effect': 'ask'}], 'providers': {'fixture': {'name': 'Fixture', 'package': '@opencode/ai/providers/openai-compatible', 'settings': {'apiKey': 'sandbox-fixture', 'baseURL': f'http://127.0.0.1:{server.server_port}/v1'}, 'models': {'chat': {'name': 'Native fixture', 'limit': {'context': 32000, 'output': 1000}, 'capabilities': {'tools': True}}}}}}
 env = {'HOME': str(home), 'XDG_STATE_HOME': str(state), 'XDG_CONFIG_HOME': str(config), 'XDG_DATA_HOME': str(data), 'XDG_CACHE_HOME': str(root / 'cache'), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'TERM': 'xterm-256color', 'SHELL': '/bin/sh', 'LANG': 'en_US.UTF-8', 'OPENCODE_DISABLE_AUTOUPDATE': '1', 'OPENCODE_DISABLE_MODELS_FETCH': '1', 'OPENCODE_CONFIG_CONTENT': json.dumps(settings)}
-with socket.socket() as reservation:
-    reservation.bind(('127.0.0.1', 0))
-    port = reservation.getsockname()[1]
-(config / 'opencode').mkdir()
-service_config = config / 'opencode/service.json'
-service_config.write_text(json.dumps({'hostname': '127.0.0.1', 'port': port}))
-service_config.chmod(384)
+env['OPENCODE_PASSWORD'] = uuid.uuid4().hex
+native = subprocess.Popen([args.opencode, 'serve', '--stdio', '--port', '0'], cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+# One that never says where it is ends here, and so does the read.
+overdue = threading.Timer(30, native.kill)
+overdue.start()
+ready = native.stdout.readline()
+overdue.cancel()
+if not ready.endswith(b'\n'):
+    native.kill()
+    raise SystemExit('opencode serve did not become ready')
+url = json.loads(ready)['url']
 sid = 'ses_probe_' + uuid.uuid4().hex
+launch = [args.opencode, '--server', url, '--session', sid]
 (a, b) = pty.openpty()
 fcntl.ioctl(b, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 120, 0, 0))
-p = subprocess.Popen([args.opencode, '--session', sid], cwd=repo, env=env, stdin=b, stdout=b, stderr=b, start_new_session=True)
+p = subprocess.Popen(launch, cwd=repo, env=env, stdin=b, stdout=b, stderr=b, start_new_session=True)
 os.close(b)
 output = bytearray()
 snapshots = []
-owned_service = None
 context = root / 'observer-context.json'
-context.write_text(json.dumps({'cwd': str(repo), 'env': list(env.items()), 'session': sid, 'pid': p.pid, 'expected': mode}))
+context.write_text(json.dumps({'cwd': str(repo), 'args': launch[1:], 'env': list(env.items()), 'session': sid, 'pid': p.pid, 'expected': mode}))
 observer_log = open(root / 'observer-test.log', 'w')
 observer = subprocess.Popen([args.test_binary, '--exact', 'signals::opencode::tests::native_interactive_observer_probe', '--ignored', '--nocapture'], env={**os.environ, 'PUREPOINT_OPENCODE_PROBE_CONTEXT': str(context)}, stdout=observer_log, stderr=subprocess.STDOUT)
 print('starting', root, 'PID', p.pid, flush=True)
@@ -103,17 +102,13 @@ try:
             os.write(a, b'\r')
         if stage in [16, 17] and mode in ['permission', 'question']:
             os.write(a, b'\r')
-        registration = state / 'opencode/service.json'
-        if registration.exists():
-            r = json.loads(registration.read_text())
-            owned_service = r['pid']
-            try:
-                auth = base64.b64encode(('opencode:' + r.get('password', '')).encode()).decode()
-                req = urllib.request.Request(r['url'].rstrip('/') + '/api/session/' + sid, headers={'Authorization': 'Basic ' + auth})
-                v = json.load(urllib.request.urlopen(req, timeout=0.5))
-                snapshots.append({'stage': stage, 'session': v})
-            except Exception as error:
-                snapshots.append({'stage': stage, 'error': type(error).__name__})
+        try:
+            auth = base64.b64encode(('opencode:' + env['OPENCODE_PASSWORD']).encode()).decode()
+            req = urllib.request.Request(url.rstrip('/') + '/api/session/' + sid, headers={'Authorization': 'Basic ' + auth})
+            v = json.load(urllib.request.urlopen(req, timeout=0.5))
+            snapshots.append({'stage': stage, 'session': v})
+        except Exception as error:
+            snapshots.append({'stage': stage, 'error': type(error).__name__})
     (root / 'terminal.bin').write_bytes(output)
     (root / 'snapshots.json').write_text(json.dumps(snapshots))
     (root / 'context.json').write_text(json.dumps({'cwd': str(repo), 'env': list(env.items()), 'session': sid, 'pid': p.pid}))
@@ -124,7 +119,7 @@ try:
         assert (repo / 'native-file.txt').read_text() == 'native permission proof'
     if mode == 'question':
         assert 'First' in (root / 'native-tool-results.json').read_text()
-    print('root', root, 'PID', p.pid, 'service', owned_service, 'request', (root / 'request-metadata.json').exists(), flush=True)
+    print('root', root, 'PID', p.pid, 'server', native.pid, 'request', (root / 'request-metadata.json').exists(), flush=True)
 finally:
     if observer.poll() is None:
         observer.terminate()
@@ -142,10 +137,11 @@ finally:
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         p.wait()
-    if owned_service:
-        try:
-            os.kill(owned_service, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    native.stdin.close()
+    try:
+        native.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(native.pid, signal.SIGKILL)
+        native.wait()
     os.close(a)
     server.shutdown()

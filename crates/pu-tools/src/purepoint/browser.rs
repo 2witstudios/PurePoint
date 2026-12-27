@@ -8,7 +8,7 @@ use pu_core::protocol::{
     BrowserConsoleEntry, BrowserDriver, BrowserHistory, BrowserOp, BrowserTabInfo, Request,
     Response,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -362,16 +362,114 @@ pub struct Screenshot {
     /// the part in view.
     #[serde(default)]
     full_page: bool,
+    /// Instead of showing it to you, save it as a PNG in PurePoint's folder
+    /// for screenshots and return its path.
+    #[serde(default)]
+    file: bool,
 }
 
 pub async fn screenshot(session: Session, args: Screenshot) -> Outcome {
     let (place, tab) = session.at(&args.tab).await?;
+    if args.file {
+        // Where it goes isn't the caller's to choose: this runs outside its
+        // sandbox.
+        let op = BrowserOp::Screenshot {
+            tab_id: Some(tab.into()),
+            path: None,
+            full_page: args.full_page,
+        };
+        return match place.browse(op).await? {
+            Response::BrowserScreenshot { path, .. } => Ok(json!({"tab": args.tab, "path": path})),
+            other => Err(unexpected("a picture", &other).into()),
+        };
+    }
     let op = BrowserOp::Picture {
         tab_id: Some(tab.into()),
         full_page: args.full_page,
     };
     let mut value = session.pictures(place.browse(op).await?)?;
     value["tab"] = json!(args.tab);
+    Ok(value)
+}
+
+/// Hand a page over.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct HandOver {
+    action: Hand,
+    /// Tab ID. For `sign_in`, `url` does as well.
+    tab: Option<String>,
+    /// For `sign_in`: the page to sign in on. Default: the tab's.
+    url: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum Hand {
+    /// The person uses the page, and agents can't until it is given back.
+    ToPerson,
+    TakeBack,
+    /// Open a window on this machine for the person to sign in to a site.
+    /// Until it is closed, no agent can use the browser.
+    SignIn,
+    /// The person says they have signed in: close that window.
+    SignedIn,
+}
+
+pub async fn hand_over(session: Session, args: HandOver) -> Outcome {
+    let signs = matches!(args.action, Hand::SignIn | Hand::SignedIn);
+    let (place, tab_id) = match &args.tab {
+        Some(tab) => {
+            let (place, id) = session.at(tab).await?;
+            (place, Some(id.to_owned()))
+        }
+        None if signs => (session.place(None).await?, None),
+        None => return Err(wrong("this action takes `tab`", "browser_tabs shows them.")),
+    };
+    if args.action == Hand::SignIn && tab_id.is_none() && args.url.is_none() {
+        return Err(wrong(
+            "it isn't clear where to sign in",
+            "Give `tab` or `url`.",
+        ));
+    }
+    let cwd = (!place.route.is_remote()).then_some(&*session.shared.here.cwd);
+    let drive = |driver| BrowserOp::Control {
+        tab_id: tab_id.clone(),
+        driver,
+    };
+    let (op, next) = match args.action {
+        Hand::ToPerson => (
+            drive(BrowserDriver::Human),
+            "Tell them what to do there. browser_tabs shows `person_driving` until they give it back.",
+        ),
+        Hand::TakeBack => (
+            drive(BrowserDriver::Agent),
+            "browser_snapshot shows what is there now.",
+        ),
+        Hand::SignIn => (
+            BrowserOp::SignIn {
+                tab_id: tab_id.clone(),
+                url: args.url.map(|url| page_address(&url, cwd)),
+                done: false,
+            },
+            "Ask the person to sign in in the window that opened, and to close it then.",
+        ),
+        Hand::SignedIn => (
+            BrowserOp::SignIn {
+                tab_id: None,
+                url: None,
+                done: true,
+            },
+            "browser_tabs shows the pages, which keep their IDs.",
+        ),
+    };
+    let mut value = match place.browse(op).await? {
+        Response::BrowserTab { tab, .. } => place.tab(&tab),
+        _ => json!({"state": "done"}),
+    };
+    value["next"] = json!(next);
     Ok(value)
 }
 

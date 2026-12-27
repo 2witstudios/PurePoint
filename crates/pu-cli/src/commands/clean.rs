@@ -158,6 +158,7 @@ async fn remove(
         Request::DeleteWorktree {
             project_root: project_root.into(),
             worktree_id: worktree_id.into(),
+            agreed: None,
         }
     };
     let response = client::send_request(socket, &request).await?;

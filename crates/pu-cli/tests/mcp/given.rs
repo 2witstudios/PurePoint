@@ -156,6 +156,59 @@ async fn appears(path: &Path, whole: impl Fn(&str) -> bool) -> String {
     })
 }
 
+#[cfg(unix)]
+const LIST: &str = r#"{"name": "agent_list", "arguments": {}}"#;
+
+#[cfg(unix)]
+fn request(method: &str, params: &str) -> Value {
+    let mut params: Value = serde_json::from_str(params).unwrap();
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": NEWEST,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+}
+
+#[cfg(unix)]
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+#[cfg(unix)]
+fn command_of(program: &Value, args: &[Value]) -> String {
+    let parts = std::iter::once(program).chain(args);
+    let parts: Vec<_> = parts.map(|part| quoted(part.as_str().unwrap())).collect();
+    parts.join(" ")
+}
+
+/// What the server `command` answers to `request` when the scripted agent that
+/// looks in `dir` starts it.
+#[cfg(unix)]
+async fn ask_below(dir: &Path, which: &str, command: &str, request: Value) -> Value {
+    let at = |name: &str| dir.join(name);
+    let (answers, over) = (
+        at(&format!("{which}.answers")),
+        at(&format!("{which}.over")),
+    );
+    std::fs::write(at("request"), format!("{request}\n")).unwrap();
+    let file = |path: &Path| quoted(path.to_str().unwrap());
+    let home = quoted(pu_engine::test_isolation::home().to_str().unwrap());
+    let script = format!(
+        "(cat {0}; while [ -f {0} ] && [ ! -f {1} ]; do sleep 0.05; done) | HOME={home} {command} > {2} 2> {3}\n",
+        // Gone with the test's folder, so nothing waits on after the test.
+        file(&at("request")),
+        file(&over),
+        file(&answers),
+        file(&at("errors")),
+    );
+    std::fs::write(at("start.new"), script).unwrap();
+    std::fs::rename(at("start.new"), at("start.sh")).unwrap();
+    let answer = appears(&answers, |text| text.ends_with('\n')).await;
+    std::fs::write(over, "").unwrap();
+    serde_json::from_str(answer.lines().next().unwrap()).unwrap()
+}
+
 /// MCP-15: an agent in a terminal has the tools as a chat does, known by its
 /// process instead of a secret.
 #[cfg(unix)]
@@ -196,48 +249,17 @@ async fn given_an_agent_in_a_terminal_should_have_the_tools_as_itself() {
     assert!(teaches_tools());
 
     // Its own server, and one the person added by hand.
-    let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-    let own: Vec<String> = std::iter::once(&server["command"])
-        .chain(server["args"].as_array().unwrap())
-        .map(|part| quoted(part.as_str().unwrap()))
-        .collect();
+    let own = command_of(&server["command"], server["args"].as_array().unwrap());
     let socket = quoted(project.socket.to_str().unwrap());
     let by_hand = format!("{} --socket {socket} mcp", quoted(env!("CARGO_BIN_EXE_pu")));
-    let meta = json!({
-        "io.modelcontextprotocol/protocolVersion": NEWEST,
-        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-        "io.modelcontextprotocol/clientCapabilities": {},
-    });
-    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "agent_list", "arguments": {}, "_meta": meta}});
-    let offered = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list",
-        "params": {"_meta": meta}});
-    let run = async |which: &str, command: &str, request: Value| -> Value {
-        let (answers, over) = (
-            at(&format!("{which}.answers")),
-            at(&format!("{which}.over")),
-        );
-        std::fs::write(at("request"), format!("{request}\n")).unwrap();
-        let file = |path: &Path| quoted(path.to_str().unwrap());
-        let home = quoted(pu_engine::test_isolation::home().to_str().unwrap());
-        let script = format!(
-            "(cat {}; while [ ! -f {} ]; do sleep 0.05; done) | HOME={home} {command} > {} 2> {}\n",
-            file(&at("request")),
-            file(&over),
-            file(&answers),
-            file(&at("errors")),
-        );
-        std::fs::write(at("start.new"), script).unwrap();
-        std::fs::rename(at("start.new"), at("start.sh")).unwrap();
-        let answer = appears(&answers, |text| text.ends_with('\n')).await;
-        std::fs::write(over, "").unwrap();
-        serde_json::from_str(answer.lines().next().unwrap()).unwrap()
+    let run = async |which: &str, command: &str, request| {
+        ask_below(&project.root.join(".pu"), which, command, request).await
     };
-    let listed = run("own", &own.join(" "), list).await;
+    let listed = run("own", &own, request("tools/call", LIST)).await;
     let agents = &listed["result"]["structuredContent"]["agents"];
     assert_eq!(agents[0]["id"], agent, "{listed:#}");
     assert_eq!(agents[0]["you"], true, "{listed:#}");
-    let twice = run("by-hand", &by_hand, offered).await;
+    let twice = run("by-hand", &by_hand, request("tools/list", "{}")).await;
     assert_eq!(twice["result"]["tools"], json!([]), "{twice:#}");
 
     // A new name keeps what the note teaches.
@@ -282,4 +304,125 @@ async fn given_an_agent_in_a_terminal_should_have_the_tools_as_itself() {
     switch(&project, true).await;
     assert_eq!(off.trim(), "none");
     assert!(!teaches_tools());
+}
+
+/// OpenCode in a terminal: its interface only shows what a server does, which
+/// starts what the test asks for, as a child of its own.
+#[cfg(unix)]
+const TERMINAL_OPENCODE: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo 'opencode v2.1.3'; exit ;;
+  acp) echo 'opencode acp'; exit ;;
+esac
+at="$PU_PROJECT_ROOT/.pu/$PU_AGENT_ID"
+mkdir -p "$at"
+if [ "$1" = serve ]; then
+  printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$at/config"
+  echo $$ > "$at/server"
+  while kill -0 $$ 2> /dev/null; do
+    if [ -f "$at/start.sh" ]; then mv "$at/start.sh" "$at/started.sh"; sh "$at/started.sh"; fi
+    sleep 0.05
+  done &
+  echo '{"url":"http://127.0.0.1:9"}'
+  cat > /dev/null
+  kill $!
+  exit
+fi
+[ -n "$OPENCODE_PASSWORD" ] && echo "$*" > "$at/shows.new" && mv "$at/shows.new" "$at/shows"
+exec sleep 600
+"#;
+
+/// MCP-18: OpenCode's terminals would share one background server, and with it
+/// the first one's identity.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_two_opencode_terminals_should_each_act_as_itself() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _setting = SETTING.lock().await;
+    let project = Project::with_agent_tools().await;
+    let at = |name: &str| project.root.join(".pu").join(name);
+    let opencode = at("opencode");
+    std::fs::write(&opencode, TERMINAL_OPENCODE).unwrap();
+    std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = format!(
+        "agents:\n  opencode:\n    name: opencode\n    command: {}\n",
+        json!(opencode)
+    );
+    std::fs::write(at("config.yaml"), config).unwrap();
+
+    let mut agents = Vec::new();
+    for name in ["First", "Second"] {
+        let spawn = json!({
+            "type": "spawn", "project_root": project.root, "prompt": "", "agent": "opencode",
+            "name": name, "root": true, "mode": "terminal",
+        });
+        let started = ask(&project, spawn).await;
+        let id = started["agent_id"].as_str();
+        agents.push(id.unwrap_or_else(|| panic!("{started:#}")).to_owned());
+    }
+    // Whether each is `you` to the tools its own server starts.
+    let you = async |agent: &str, which: &str| {
+        let shows = appears(&at(agent).join("shows"), |_| true).await;
+        let server = "--server http://127.0.0.1:9 ";
+        assert!(
+            shows.starts_with(server) && shows.contains("--session ses_"),
+            "{shows}"
+        );
+        let config = std::fs::read_to_string(at(agent).join("config")).unwrap();
+        let config: Value = serde_json::from_str(&config).unwrap();
+        let server = &config["mcp"]["servers"]["purepoint"];
+        assert_eq!(server["environment"]["PU_AGENT_ID"], agent, "{config:#}");
+        let command = server["command"].as_array().unwrap();
+        let command = command_of(&command[0], &command[1..]);
+        let listed = ask_below(&at(agent), which, &command, request("tools/call", LIST)).await;
+        let agents = listed["result"]["structuredContent"]["agents"].clone();
+        let agents = agents
+            .as_array()
+            .unwrap_or_else(|| panic!("{listed:#}"))
+            .clone();
+        let mut you = agents.iter().filter(|agent| agent["you"] == true);
+        let id = you.next().unwrap()["id"].as_str().unwrap().to_owned();
+        assert!(you.next().is_none());
+        id
+    };
+    for agent in &agents {
+        assert_eq!(you(agent, "once").await, *agent);
+    }
+
+    // The first one ends, and only its own server with it.
+    let server = |agent: &str| {
+        let pid = std::fs::read_to_string(at(agent).join("server")).unwrap();
+        pid.trim().to_owned()
+    };
+    let lives = |pid: &str| {
+        let mut ps = std::process::Command::new("ps");
+        ps.args(["-p", pid]).output().unwrap().status.success()
+    };
+    let (first, second) = (server(&agents[0]), server(&agents[1]));
+    let about =
+        |kind: &str| json!({"type": kind, "project_root": project.root, "agent_id": agents[0]});
+    let mut suspend = about("suspend");
+    suspend["target"] = json!({"agent": agents[0]});
+    let answer = ask(&project, suspend).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    tokio::time::timeout(crate::client::BUDGET, async {
+        while lives(&first) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("its server stayed");
+    assert!(lives(&second));
+    assert_eq!(you(&agents[1], "alone").await, agents[1]);
+
+    // It comes back with the same session, on a new server.
+    let session = std::fs::read_to_string(at(&agents[0]).join("shows")).unwrap();
+    std::fs::remove_file(at(&agents[0]).join("shows")).unwrap();
+    let answer = ask(&project, about("resume")).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    assert_eq!(you(&agents[0], "again").await, agents[0]);
+    let resumed = std::fs::read_to_string(at(&agents[0]).join("shows")).unwrap();
+    assert_eq!(resumed, session);
+    assert_ne!(server(&agents[0]), first);
 }

@@ -16,7 +16,7 @@ fn save(dir: &Path, name: &str, v: &impl serde::Serialize) -> Result<(), String>
     .map_err(|e| e.to_string())
 }
 async fn capture(
-    e: &Engine,
+    e: &Arc<Engine>,
     project: &str,
     dir: &Path,
     tag: &str,
@@ -77,7 +77,7 @@ async fn capture(
     }
     Ok(Some(snapshot))
 }
-async fn raw(e: &Engine, id: &str, data: &[u8]) -> Result<(), String> {
+async fn raw(e: &Arc<Engine>, id: &str, data: &[u8]) -> Result<(), String> {
     let response = e
         .handle_request(Request::Input {
             agent_id: id.into(),
@@ -93,7 +93,7 @@ async fn raw(e: &Engine, id: &str, data: &[u8]) -> Result<(), String> {
 }
 
 async fn idle_period(
-    e: &Engine,
+    e: &Arc<Engine>,
     project: &str,
     id: &str,
     dir: &Path,
@@ -146,9 +146,8 @@ async fn idle_period(
             break;
         }
         let wait = Duration::from_secs(12).min(end.saturating_duration_since(Instant::now()));
-        match tokio::time::timeout(wait, events.recv()).await {
-            // Lagging behind a burst of publications still proves they continue.
-            Ok(Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+        match tokio::time::timeout(wait, events.changed()).await {
+            Ok(Ok(())) => {}
             Err(_) if Instant::now() >= end => {}
             _ => return Err(format!("{tag}: automatic status publication stopped")),
         }
@@ -157,7 +156,7 @@ async fn idle_period(
 }
 
 async fn stages(
-    e: &Engine,
+    e: &Arc<Engine>,
     project: &str,
     id: &str,
     dir: &Path,
@@ -276,7 +275,7 @@ async fn stages(
                             let mut notifications = 0;
                             while began.elapsed() < Duration::from_secs(35) {
                                 if let Ok(Ok(())) =
-                                    tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+                                    tokio::time::timeout(Duration::from_secs(1), receiver.changed())
                                         .await
                                 {
                                     notifications += 1;
@@ -492,6 +491,8 @@ fn main() {
                 base_commit: None,
                 op_id: None,
                 role: None,
+                mode: Some(pu_core::types::AgentMode::Terminal),
+                prefer_chat: false,
             })
             .await;
         save(dir, "spawn.json", &response)?;
@@ -507,7 +508,7 @@ fn main() {
                 &id,
                 dir,
                 tool,
-                if matches!(scenario.as_str(), "resume_pending" | "resume_live_work") {
+                if scenario == "resume_pending" {
                     "permission_suspend"
                 } else if scenario == "resume_error" {
                     "error"
@@ -563,7 +564,7 @@ fn main() {
             }
             if matches!(
                 scenario.as_str(),
-                "resume" | "resume_pending" | "resume_error" | "resume_live_work"
+                "resume" | "resume_pending" | "resume_error"
             ) {
                 let before = capture(&e, &project, dir, "before-suspend", &id)
                     .await?
@@ -615,64 +616,21 @@ fn main() {
                     })
                     .await,
                 )?;
-                if scenario == "resume_live_work" {
-                    if !startup.is_current(chrono::Utc::now().timestamp_millis())
-                        || startup.activity != SignalActivity::Working
-                        || !startup.pending_attention.is_empty()
-                        || startup.outcome.is_some()
-                        || !dir.join("continuation-pending").is_file()
-                    {
-                        return Err(
-                            "no real native-service continuation observed after resume".into()
-                        );
-                    }
-                    capture(&e, &project, dir, "working", &id).await?;
-                    std::fs::write(
-                        dir.join("release-provider"),
-                        b"release real existing native work",
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let until = Instant::now() + Duration::from_secs(30);
-                    loop {
-                        if let Some(signal) = capture(&e, &project, dir, "resolved", &id).await? {
-                            if signal.is_current(chrono::Utc::now().timestamp_millis())
-                                && signal.pending_attention.is_empty()
-                                && signal
-                                    .outcome
-                                    .as_ref()
-                                    .is_some_and(|o| o.kind == OutcomeKind::Completed)
-                            {
-                                break;
-                            }
-                        }
-                        if Instant::now() > until {
-                            return Err(
-                                "real existing native work did not complete after provider release"
-                                    .into(),
-                            );
-                        }
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                    }
-                    if Path::new(&project).join("native-file.txt").exists() {
-                        return Err("suspended native permission was unexpectedly approved".into());
-                    }
-                } else {
-                    if !startup.is_current(chrono::Utc::now().timestamp_millis())
-                        || startup.activity != SignalActivity::Idle
-                        || !startup.pending_attention.is_empty()
-                        || startup.outcome.is_some()
-                    {
-                        return Err(
+                if !startup.is_current(chrono::Utc::now().timestamp_millis())
+                    || startup.activity != SignalActivity::Idle
+                    || !startup.pending_attention.is_empty()
+                    || startup.outcome.is_some()
+                {
+                    return Err(
                         "resumed launch revived historical work/request/outcome before new input"
                             .into(),
                     );
-                    }
-                    if scenario == "resume_error" {
-                        std::fs::write(dir.join("resume-provider-success"), b"fixture recovery")
-                            .map_err(|error| error.to_string())?;
-                    }
-                    stages(&e, &project, &id, dir, tool, scenario).await?;
                 }
+                if scenario == "resume_error" {
+                    std::fs::write(dir.join("resume-provider-success"), b"fixture recovery")
+                        .map_err(|error| error.to_string())?;
+                }
+                stages(&e, &project, &id, dir, tool, scenario).await?;
                 let after = capture(&e, &project, dir, "after-resume", &id)
                     .await?
                     .ok_or("no resumed signal")?;
