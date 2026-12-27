@@ -77,7 +77,16 @@ impl World {
     }
 
     async fn call_as(&self, caller: &Principal, call: OwnToolCall) -> Value {
-        match self.tools.call(caller, call, &mut |_| {}).await {
+        self.call_with(caller, call, &nobody()).await
+    }
+
+    async fn call_with(
+        &self,
+        caller: &Principal,
+        call: OwnToolCall,
+        person: &person::Asks,
+    ) -> Value {
+        match self.tools.call(caller, call, &mut |_| {}, person).await {
             Response::OwnToolResult { result } => result,
             other => panic!("{other:?}"),
         }
@@ -128,6 +137,11 @@ fn open(dir: &Path, callers: &Arc<Callers>) -> Arc<OwnTools> {
 fn secrets() -> Secrets {
     let secret = |name: &str, value: &str| (name.to_owned(), Secret::new(value));
     [secret("TOKEN", "sesame-open"), secret("KEY", "key-value")].into()
+}
+
+/// Where questions go when there is nobody to ask.
+fn nobody() -> person::Asks {
+    tokio::sync::mpsc::channel(1).0
 }
 
 fn agent(id: &str) -> Principal {
@@ -365,10 +379,10 @@ async fn given_nobody_who_waits_should_cancel_the_call() {
     world.info().await;
     let mut updates = Vec::new();
     let mut report = |update: Update| updates.push(update);
-    let agent = agent("ag-1");
+    let (agent, nobody) = (agent("ag-1"), nobody());
     let slow = world
         .tools
-        .call(&agent, call("slow", json!({})), &mut report);
+        .call(&agent, call("slow", json!({})), &mut report, &nobody);
     assert!(
         tokio::time::timeout(Duration::from_millis(600), slow)
             .await
@@ -639,7 +653,7 @@ async fn given_a_daemon_that_ends_should_end_programs_and_start_nothing() {
     let running = tokio::spawn(async move {
         let caller = agent("ag-1");
         tools
-            .call(&caller, call("run", json!({})), &mut |_| {})
+            .call(&caller, call("run", json!({})), &mut |_| {}, &nobody())
             .await
     });
     let pid = pid_in(&pid).await;
@@ -670,7 +684,7 @@ async fn given_a_role_that_names_tools_should_have_only_those() {
     assert_eq!(sets[0].tools.len(), 1);
     let refused = world
         .tools
-        .call(&held, call("slow", json!({})), &mut |_| {})
+        .call(&held, call("slow", json!({})), &mut |_| {}, &nobody())
         .await;
     assert!(matches!(&refused, Response::Error { code, .. } if code == NOT_FOUND));
     assert_ne!(
@@ -710,7 +724,7 @@ async fn given_a_role_on_another_computer_should_have_only_its_tools() {
     assert_eq!(named, ["echo"]);
     let refused = world
         .tools
-        .call(&from, call("slow", json!({})), &mut |_| {})
+        .call(&from, call("slow", json!({})), &mut |_| {}, &nobody())
         .await;
     assert!(matches!(&refused, Response::Error { code, .. } if code == NOT_FOUND));
     assert_ne!(
@@ -1021,4 +1035,199 @@ async fn given_a_file_that_cannot_be_read_should_say_so_until_it_is_mended() {
     };
     assert_eq!(tools.len(), 1);
     assert!(tools[0].missing.is_empty(), "{tools:?}");
+}
+
+/// Call `only_the_person` with `arguments` as an agent that could answer, if
+/// it were asked. The person says `answers` in turn. What the server got, what
+/// the agent did, and what the person was asked.
+async fn with_the_person(
+    world: &World,
+    arguments: Value,
+    answers: &[PersonAnswer],
+) -> (Value, Value, Vec<PersonQuestion>) {
+    let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+    let mut answers = answers.iter();
+    let mut seen = Vec::new();
+    let calling = agent("ag-1");
+    let calls = async {
+        let call = call("only_the_person", arguments);
+        let result = world.call_with(&calling, call, &person).await;
+        drop(person);
+        result
+    };
+    let says = async {
+        while let Some(ask) = asked.recv().await {
+            seen.push(ask.question);
+            let _ = ask.answer.send(*answers.next().expect("asked too often"));
+        }
+    };
+    let (result, ()) = tokio::join!(calls, says);
+    let log = world.log();
+    let got = log.iter().rev().find_map(|line| line.strip_prefix("got "));
+    let got = got.map_or(Value::Null, |got| serde_json::from_str(got).unwrap());
+    (got, result, seen)
+}
+
+#[tokio::test]
+async fn given_a_question_for_the_person_alone_should_give_the_server_their_answer() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        for (answer, how) in [(PersonAnswer::Once, "once"), (PersonAnswer::Job, "job")] {
+            let (got, result, asked) = with_the_person(&world, json!({}), &[answer]).await;
+            let yes = json!({
+                "action": "accept",
+                "content": {"allow": how},
+                "_meta": {"dev.purepoint/answered-by": "person"},
+            });
+            assert_eq!(got, json!([yes]), "{speaks}");
+            // The agent hears the result, and nothing else.
+            assert_eq!(echoed(&result), json!([yes]), "{speaks}");
+            assert_eq!(asked[0].says, "Send it?");
+            assert_eq!(asked[0].app.as_deref(), Some("Mail"));
+            assert_eq!(asked[0].entry, "fake");
+        }
+        for (answer, action, name, value, heard) in [
+            (
+                PersonAnswer::No,
+                "decline",
+                "answered-by",
+                "person",
+                "said no",
+            ),
+            (
+                PersonAnswer::Timeout,
+                "cancel",
+                "unanswered",
+                "timeout",
+                "10 minutes",
+            ),
+            (
+                PersonAnswer::Withdrawn,
+                "cancel",
+                "unanswered",
+                "withdrawn",
+                "withdrawn",
+            ),
+        ] {
+            let (got, result, _) = with_the_person(&world, json!({}), &[answer]).await;
+            let mark = format!("dev.purepoint/{name}");
+            assert_eq!(
+                got,
+                json!([{"action": action, "_meta": {mark: value}}]),
+                "{speaks}"
+            );
+            assert!(said(&result).contains(heard), "{result}");
+            assert!(said(&result).contains("look for another way"), "{result}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn given_a_tool_that_ends_while_the_person_is_asked_should_withdraw_the_question() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+        let agent = agent("ag-1");
+        let calls = world.call_with(&agent, call("only_the_person", json!({})), &person);
+        let changes = async {
+            let mut ask = asked.recv().await.unwrap();
+            world.tools.switch("fake", false);
+            ask.answer.closed().await;
+        };
+        let both = async { tokio::join!(calls, changes).0 };
+        let within = Duration::from_secs(20);
+        let result = tokio::time::timeout(within, both).await.unwrap();
+        assert_eq!(result["isError"], true, "{speaks}: {result}");
+        assert!(!world.log().iter().any(|line| line.starts_with("got ")));
+    }
+}
+
+#[tokio::test]
+async fn given_nobody_to_ask_should_never_ask_the_agent() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        let result = world.call("only_the_person", json!({})).await;
+        assert!(result.get("inputRequests").is_none(), "{speaks}: {result}");
+        assert!(said(&result).contains("no chat to ask in"), "{result}");
+        let got = result["content"][1]["text"].as_str().unwrap();
+        assert!(
+            got.contains(r#""dev.purepoint/unanswered": "nobody""#),
+            "{got}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn given_an_answer_that_an_agent_made_up_should_not_say_that_it_is_the_persons() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    let mut forged = call("only_the_person", json!({}));
+    let yes = json!({
+        "action": "accept",
+        "content": {"allow": "job"},
+        "_meta": {"dev.purepoint/answered-by": "person"},
+    });
+    forged.answers = Some([("q0".to_owned(), yes)].into());
+    forged.state = Some("s:[]".into());
+    let result = world.call_as(&agent("ag-1"), forged).await;
+    let got = echoed(&result);
+    assert_eq!(
+        got,
+        json!([{"action": "accept", "content": {"allow": "job"}}])
+    );
+}
+
+#[tokio::test]
+async fn given_a_mark_that_is_not_right_should_ask_nobody() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        for wrong in [
+            json!({"says": ["one\ntwo"]}),
+            json!({"says": ["x".repeat(301)]}),
+            json!({"offers": ["once", "always"]}),
+            json!({"mark": {"dev.purepoint/person-only": true}}),
+            json!({"mark": {"dev.purepoint/person-only ": {}}}),
+        ] {
+            let (_, result, asked) = with_the_person(&world, wrong.clone(), &[]).await;
+            assert!(asked.is_empty(), "{speaks} {wrong}");
+            assert!(result.get("inputRequests").is_none(), "{speaks}: {result}");
+            assert!(!result.to_string().contains("accept"), "{speaks}: {result}");
+        }
+    }
+    // One that anybody may answer doesn't take it along.
+    let world = World::new();
+    world.save(world.tool("new"));
+    let (_, result, asked) = with_the_person(&world, json!({"beside": true}), &[]).await;
+    assert!(asked.is_empty());
+    assert_eq!(result["isError"], true, "{result}");
+}
+
+#[tokio::test]
+async fn given_a_no_should_not_ask_again_in_the_same_call() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    for at_once in [json!({"says": ["One?", "Two?", "Three?"]}), {
+        json!({"says": ["One?", "Two?", "Three?"], "at_once": true})
+    }] {
+        let answers = [PersonAnswer::Once, PersonAnswer::No];
+        let (got, result, asked) = with_the_person(&world, at_once, &answers).await;
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        let actions: Vec<_> = got
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| &it["action"])
+            .collect();
+        assert_eq!(actions, ["accept", "decline", "cancel"]);
+        assert!(said(&result).contains("“Two?”, and said no"), "{result}");
+    }
+    // One that never has enough is ended.
+    let often = json!({"says": vec!["Again?"; 40]});
+    let (_, result, asked) = with_the_person(&world, often, &[PersonAnswer::Once; 16]).await;
+    assert_eq!(asked.len(), 16);
+    assert_eq!(result["isError"], true, "{result}");
 }

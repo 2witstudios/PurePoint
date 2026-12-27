@@ -1,0 +1,106 @@
+# Questions only the person can answer
+
+A tool of the person's own (an MCP server, see [your tools](../guide/your-tools.md)) can ask something that no agent may answer. The daemon puts the question in the chat of the agent that called, holds the call, and gives the tool the answer itself. Neither passes through the agent: not its MCP connection, its harness or its shell.
+
+This page is the contract between PurePoint and such a tool. Every name here is matched letter by letter.
+
+## 1. How a tool knows it can ask
+
+PurePoint's client capabilities name the extension `dev.purepoint/person-only`:
+
+```json
+{"elicitation": {"form": {}, "url": {}}, "extensions": {"dev.purepoint/person-only": {}}}
+```
+
+Any client can write that. A tool that acts on the answer also has to know that the client **is** PurePoint, by the code signature of the process at the other end. Without either, it asks in a window of its own.
+
+## 2. How a tool asks
+
+With MCP's own elicitation, in form mode, and one mark in the question's `_meta`:
+
+```json
+{
+  "resultType": "input_required",
+  "requestState": "opaque, and the tool's own",
+  "inputRequests": {
+    "allow": {
+      "method": "elicitation/create",
+      "params": {
+        "mode": "form",
+        "message": "Send “Offer” to ana@example.com?",
+        "requestedSchema": {
+          "type": "object",
+          "properties": {"allow": {"type": "string", "enum": ["once", "job"]}},
+          "required": ["allow"]
+        },
+        "_meta": {"dev.purepoint/person-only": {"app": "Mail"}}
+      }
+    }
+  }
+}
+```
+
+- `message` is what will happen, in one line of at most 300 characters. Longer text isn't cut: the question is refused, since a person can't agree to what they weren't shown.
+- `app` is the app it happens in, at most 100 characters. It may be left out.
+- The schema has the one field `allow`. Its `enum` is `["once"]`, or `["once", "job"]` to offer **Allow for this job** too.
+- The tool doesn't name the machine or itself. PurePoint does, from what it knows.
+- Several marked questions in one result are asked one after another. A result that mixes marked and unmarked ones is refused.
+- After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
+- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. The same means the same `message` and `app`, from the same tool and machine.
+- A mark that isn't as above is refused too. It never becomes a question that an agent can answer.
+
+Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call (older versions) works with the same mark, but such a question doesn't say which call it is about, so PurePoint declines it while the server has more than one.
+
+## 3. What the tool gets back
+
+For `input_required`, the same call again, with the same arguments, the `requestState` as given and:
+
+| The person | `inputResponses.allow` |
+|---|---|
+| Allow once | `{"action": "accept", "content": {"allow": "once"}, "_meta": {"dev.purepoint/answered-by": "person"}}` |
+| Allow for this job | the same with `"job"` |
+| Don't allow | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
+| didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
+| can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
+| can't be asked: the agent has no chat | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
+
+**Only `accept` with `"dev.purepoint/answered-by": "person"` is a yes.** PurePoint takes `_meta` out of every answer that comes from an agent, so an agent can't write that line.
+
+The tool's side of it:
+
+- `requestState` names the exact step that was asked about and can be used once. If the step would now do something else than the message said, ask again.
+- Never take an answer to a question that this state doesn't hold: agents can call with `inputResponses` of their own.
+- Don't end the wait before 10 minutes. The time limit of the call doesn't run meanwhile.
+
+If the harness gives up on the call, or the turn is stopped, the tool isn't called again. For `elicitation/create` it gets `notifications/cancelled`.
+
+## 4. What the agent hears
+
+The tool's own result. When the answer wasn't a yes, PurePoint puts a line before it that says so, that it means no, and not to look for another way.
+
+## 5. Who can answer
+
+The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here. PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
+
+- an agent, through `agent_respond`, `pu approve` or the socket, for itself or another agent, here or on another machine;
+- anything the daemon started, also a terminal of the person's, because agents can type there;
+- another machine, unless its daemon says that its person is asking. That daemon is taken at its word, so a machine with the grant `conversation_respond` can answer these questions too: give it only to machines you trust that far.
+
+Each refusal is a line in `pu audit`. `pu approve`, `pu deny` and `pu answer` don't answer these questions for anybody.
+
+Nobody but the person can let a phone or a machine into the mesh either, since a phone answers for them: agents and PurePoint's own terminals get `PERSON_ONLY` for `pu mesh create`, `join`, `approve`, `admin add` and `recover`.
+
+### Across machines
+
+The question is shown where the agent's chat is, whichever machine the tool runs on. The two daemons pass it over the call's own channel, and the daemon beside the chat drops anything that the agent sends there. The tool's machine takes answers only when the other daemon said, as it passed on the call, that it asks its person itself. A daemon that is too old doesn't, and the answer is `nobody`.
+
+## 6. What this can't stop
+
+Agents run as the person's own user. One with a shell and full access that sets out to cheat can do what that user account can:
+
+- start a process that the daemon can't trace to it (`launchctl`, `cron`, `ssh localhost`, Docker), which then counts as the person: it can answer, or let in a phone of its own that answers;
+- click the card, with any program that may control the screen;
+- read this machine's mesh key and act as its daemon towards another;
+- change or replace the tool, the daemon or their files.
+
+A role with `commands` closes the first and the last two, and keeps the agent from other programs. What closes them for every agent is a sandbox (ROLE-10). See [who is calling](../architecture/daemon-engine.md).

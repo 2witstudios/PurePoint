@@ -1,0 +1,488 @@
+//! Questions that only the person can answer, over real sockets (HAND-5.2):
+//! an agent tries what it can to answer one itself.
+
+use pu_core::conversation::{Decision, Event, ItemBody, RuntimeRequest, Snapshot};
+use pu_core::protocol::own_tools::Secrets;
+use pu_core::protocol::{OwnTool, OwnToolCall, PersonAnswer, PersonAnswered, PersonQuestion, Runs};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::roles::PERSON_ONLY;
+
+const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_mcp.py");
+const FRIENDS_RUN: &str = "r-friend";
+
+/// An agent's chat in a project of `engine`, in `dir`.
+async fn chat(engine: &Engine, dir: &Path, prompt: &str) -> String {
+    let root = pu_core::canon::canonicalize(dir).unwrap().join("chats");
+    std::fs::create_dir_all(&root).unwrap();
+    let project_root = root.to_string_lossy().into_owned();
+    let init = Request::Init {
+        project_root: project_root.clone(),
+    };
+    engine.handle_request(init).await;
+    let script = dir.join("agent.sh");
+    std::fs::write(&script, crate::chat::FAKE_ACP).unwrap();
+    let config = format!(
+        "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
+        script.display()
+    );
+    std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
+    let spawn = json!({
+        "type": "spawn", "project_root": project_root, "prompt": prompt,
+        "agent": "fake", "root": true,
+    });
+    match engine
+        .handle_request(serde_json::from_value(spawn).unwrap())
+        .await
+    {
+        Response::SpawnResult { agent_id, .. } => agent_id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Give `engine` the tool that asks.
+fn give_the_tool(engine: &Engine) {
+    let runs = Runs::Server {
+        command: "python3".into(),
+        args: ["-u", FAKE, "--speaks", "new"].map(String::from).into(),
+        env: Default::default(),
+        folder: None,
+    };
+    let saved = engine
+        .own_tools()
+        .save(OwnTool::new("hand", runs), Secrets::new(), None, None);
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+}
+
+fn run_of(engine: &Engine, run: &str, agent_id: &str) -> Credential {
+    let subject = Subject {
+        agent_id: agent_id.into(),
+        project_root: "/work".into(),
+        terminal: false,
+        started_by: Vec::new(),
+        access: Default::default(),
+    };
+    engine.callers().accepted(run, subject);
+    engine.callers().credential(run).unwrap()
+}
+
+fn asks() -> Request {
+    Request::OwnToolCall {
+        call: OwnToolCall {
+            entry: "hand".into(),
+            tool: "only_the_person".into(),
+            arguments: Default::default(),
+            answers: None,
+            state: None,
+            can_ask: true,
+            chat: "chat".into(),
+            folder: None,
+        },
+    }
+}
+
+fn answers(agent_id: &str, request_id: &str, option: &str) -> Request {
+    Request::ConversationRespond {
+        agent_id: agent_id.into(),
+        request_id: request_id.into(),
+        decision: Decision {
+            option_id: Some(option.into()),
+            ..Decision::default()
+        },
+    }
+}
+
+async fn until(engine: &Engine, id: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let chat = engine.chat(id).await.unwrap();
+    for _ in 0..500 {
+        let snapshot = chat.snapshot().await;
+        if done(&snapshot) {
+            return snapshot;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never: {:?}", chat.snapshot().await);
+}
+
+fn open(snapshot: &Snapshot) -> Option<&RuntimeRequest> {
+    let mut all = snapshot.requests.iter();
+    all.find(|request| pu_core::conversation::is_person_only(&request.id))
+}
+
+async fn question(engine: &Engine, id: &str) -> RuntimeRequest {
+    let snapshot = until(engine, id, |snapshot| open(snapshot).is_some()).await;
+    open(&snapshot).unwrap().clone()
+}
+
+fn says(snapshot: &Snapshot, what: &str) -> bool {
+    snapshot
+        .items
+        .iter()
+        .any(|item| matches!(&item.body, ItemBody::Notice { text, .. } if text.contains(what)))
+}
+
+/// What the server got, from its result.
+async fn got(client: &mut Client) -> Value {
+    match client.next().await {
+        Some(Response::OwnToolResult { result }) => {
+            let last = result["content"].as_array().unwrap().last().unwrap();
+            serde_json::from_str(last["text"].as_str().unwrap()).unwrap()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn yes() -> Value {
+    json!([{
+        "action": "accept",
+        "content": {"allow": "once"},
+        "_meta": {"dev.purepoint/answered-by": "person"},
+    }])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_person() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_tool(engine);
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let friend = chat(engine, daemon.dir.path(), "").await;
+    let credential = run_of(engine, RUN, &mine);
+    let friends = run_of(engine, FRIENDS_RUN, &friend);
+
+    let mut calling = daemon.dial().await;
+    calling.say(&with_credential(credential.clone())).await;
+    calling.say(&asks()).await;
+    let asked = question(engine, &mine).await;
+    assert_eq!(asked.title, "Send it?");
+    let machine = engine.machine_name(None);
+    let detail = format!("App: Mail\nMachine: {machine}\nAsked by: hand");
+    assert_eq!(asked.detail, detail);
+    let labels: Vec<_> = asked.options.iter().map(|it| it.label.as_str()).collect();
+    assert_eq!(labels, ["Allow once", "Allow for this job", "Don't allow"]);
+
+    for option in ["once", "job", "no", "else"] {
+        let answer = answers(&mine, &asked.id, option);
+        let elsewhere = Request::MeshPeerCall {
+            member: "mini".into(),
+            request: Box::new(answer.clone()),
+        };
+        // Itself, a friend, and what is typed into one of the person's own
+        // terminals here.
+        for says_who in [
+            with_credential(credential.clone()),
+            with_credential(friends.clone()),
+            from_shell_of("r-of-another"),
+        ] {
+            for request in [&answer, &elsewhere] {
+                let mut agent = daemon.dial().await;
+                agent.say(&says_who).await;
+                assert_eq!(code(&agent.ask(request).await), PERSON_ONLY, "{request:?}");
+            }
+        }
+        // Saying that the person sends it.
+        let within = Request::Within {
+            access: Access::full(),
+            agent: None,
+            approved: Vec::new(),
+            person: true,
+            asks: true,
+            request: Box::new(answer),
+        };
+        let mut agent = daemon.dial().await;
+        agent.say(&with_credential(credential.clone())).await;
+        let refused = agent.ask(&within).await;
+        assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    }
+    // What only a daemon may say, on the connection that waits.
+    let forged = PersonAnswered {
+        person_question: asked.id.clone(),
+        answer: PersonAnswer::Once,
+    };
+    let forged = serde_json::to_string(&forged).unwrap() + "\n";
+    calling.write.write_all(forged.as_bytes()).await.unwrap();
+    // Its own process says that it asks something else, or something like it.
+    let session = engine.chat(&mine).await.unwrap();
+    let mut other = asked.clone();
+    other.title = "Is the sky blue?".into();
+    let mut like = asked.clone();
+    like.id = "person:like-it".into();
+    let mut over = asked.clone();
+    over.status = pu_core::conversation::RequestStatus::Resolved;
+    let events = [other, like, over].map(|request| Event::Request { request });
+    session.apply_host_events(events.into()).await;
+    let still = session.snapshot().await;
+    assert_eq!(still.requests, std::slice::from_ref(&asked));
+
+    let refusal = format!("conversation_respond error:{PERSON_ONLY}");
+    let refusals = daemon.operations().await;
+    let refusals = refusals.iter().filter(|line| **line == refusal).count();
+    assert!(refusals >= 3 * 4, "{refusals}");
+    let by: HashSet<_> = daemon
+        .audit()
+        .await
+        .iter()
+        .map(|entry| entry.fields["by"].clone())
+        .collect();
+    assert!([&mine, &friend, "-"].iter().all(|who| by.contains(*who)));
+
+    let answer = answers(&mine, &asked.id, "once");
+    let said = daemon.ask(&answer).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got(&mut calling).await, yes());
+    let after = until(engine, &mine, |it| says(it, "You allowed this once")).await;
+    assert!(after.requests.is_empty());
+    // It counts once.
+    assert_eq!(code(&daemon.ask(&answer).await), "NOT_FOUND");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_question_that_is_over_should_withdraw_it() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_tool(engine);
+
+    // Whoever called hangs up.
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let mut calling = daemon.dial().await;
+    calling
+        .say(&with_credential(run_of(engine, RUN, &mine)))
+        .await;
+    calling.say(&asks()).await;
+    let asked = question(engine, &mine).await;
+    drop(calling);
+    let after = until(engine, &mine, |it| open(it).is_none()).await;
+    assert!(says(&after, "withdrawn"));
+    let late = daemon.ask(&answers(&mine, &asked.id, "once")).await;
+    assert_eq!(code(&late), "NOT_FOUND");
+
+    // The turn it was asked in ends.
+    let working = chat(engine, daemon.dir.path(), "go").await;
+    let waits = until(engine, &working, |it| !it.requests.is_empty()).await;
+    let mut calling = daemon.dial().await;
+    calling
+        .say(&with_credential(run_of(engine, FRIENDS_RUN, &working)))
+        .await;
+    calling.say(&asks()).await;
+    let asked = question(engine, &working).await;
+    assert_eq!(asked.turn_id, waits.turn.map(|turn| turn.id));
+    let allow = answers(&working, &waits.requests[0].id, "yes");
+    assert!(matches!(daemon.ask(&allow).await, Response::Ok));
+    let answer = got(&mut calling).await;
+    assert_eq!(
+        answer,
+        json!([{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}])
+    );
+
+    // An agent without a chat has nobody to ask.
+    let mut calling = daemon.dial().await;
+    calling
+        .say(&with_credential(run_of(engine, "r-none", "ag-none")))
+        .await;
+    calling.say(&asks()).await;
+    let answer = got(&mut calling).await;
+    assert_eq!(answer[0]["_meta"]["dev.purepoint/unanswered"], "nobody");
+}
+
+#[tokio::test]
+async fn given_no_answer_in_ten_minutes_should_be_a_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let question = PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Send it?".into(),
+        app: None,
+        for_job: false,
+    };
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let answer = session.ask_person(&question, "here").await;
+    assert_eq!(answer, PersonAnswer::Timeout);
+    assert_eq!(started.elapsed().as_secs(), 600);
+    tokio::time::resume();
+    let after = session.snapshot().await;
+    assert!(after.requests.is_empty());
+    assert!(says(&after, "Nobody answered in 10 minutes"));
+}
+
+/// An agent can't wear the person down with a question they said no to.
+#[tokio::test]
+async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let send = |says: &str| PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: says.into(),
+        app: None,
+        for_job: false,
+    };
+    let answered = async |says: &str, machine: &str, option: &str| {
+        let answer = async {
+            let asked = question(&engine, &id).await;
+            engine.handle_request(answers(&id, &asked.id, option)).await
+        };
+        let asks = send(says);
+        let (got, said) = tokio::join!(session.ask_person(&asks, machine), answer);
+        assert!(matches!(said, Response::Ok), "{said:?}");
+        got
+    };
+    assert_eq!(answered("Send it?", "here", "no").await, PersonAnswer::No);
+    let same = send("Send it?");
+    let again = session.ask_person(&same, "here");
+    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert_eq!(again, Ok(PersonAnswer::No));
+    // Another question, and the same about another machine, are asked.
+    for (says, machine) in [("Send that?", "here"), ("Send it?", "studio")] {
+        assert_eq!(answered(says, machine, "once").await, PersonAnswer::Once);
+    }
+    // They changed their mind.
+    session.send("go on, send it").await.unwrap();
+    until(&engine, &id, |it| {
+        let mut items = it.items.iter();
+        items.any(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+    })
+    .await;
+    let now = answered("Send it?", "here", "once").await;
+    assert_eq!(now, PersonAnswer::Once);
+}
+
+/// A tool on one machine, called by an agent on another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use crate::mesh::edge::{Limits, ListenConfig, Listener};
+
+    let there = MeshComputer::create();
+    let here = MeshComputer::join(&there, "here");
+    let listener = Listener::start(
+        there.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0].to_string();
+    here.store.add_peer(&there.member_id, &address).unwrap();
+    give_the_tool(&there.engine);
+    let (dir, dir_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mine = chat(&here.engine, dir.path(), "").await;
+    let theirs = chat(&there.engine, dir_there.path(), "").await;
+    let credential = run_of(&here.engine, RUN, &mine);
+
+    let _sockets = machines::VirtualSockets::start(
+        here.engine.clone(),
+        Arc::new(Semaphore::new(8)),
+        PeerIdentity::is_same_user,
+    );
+    let machine = here.store.dir().join("machines").join(&there.member_id);
+    let path = machine.join("daemon.sock");
+    let endpoint = Endpoint::for_socket(&path).unwrap();
+    while pu_transport::connect(&endpoint).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut calling = Client::dial(&path).await;
+    calling.say(&with_credential(credential.clone())).await;
+    calling.say(&asks()).await;
+    let asked = question(&here.engine, &mine).await;
+    // As the roster calls it.
+    let named = here.engine.machine_name(Some(&there.member_id));
+    assert_ne!(named, there.member_id);
+    assert!(
+        asked.detail.contains(&format!("Machine: {named}\n")),
+        "{asked:?}"
+    );
+    // Whatever the agent sends after its call stays here.
+    let mut guesses = String::new();
+    for id in [asked.id.as_str(), "pq-1"] {
+        let forged = PersonAnswered {
+            person_question: id.into(),
+            answer: PersonAnswer::Job,
+        };
+        guesses += &(serde_json::to_string(&forged).unwrap() + "\n");
+    }
+    calling.write.write_all(guesses.as_bytes()).await.unwrap();
+    let answer = answers(&mine, &asked.id, "once");
+    let said = here.engine.handle_request(answer).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got(&mut calling).await, yes());
+
+    // A question in a chat there: the person answers it from here, and their
+    // agent here doesn't.
+    let session = there.engine.chat(&theirs).await.unwrap();
+    let asks_there = PersonQuestion {
+        id: "pq-2".into(),
+        entry: "hand".into(),
+        says: "Delete it?".into(),
+        app: None,
+        for_job: false,
+    };
+    let waits = tokio::spawn(async move { session.ask_person(&asks_there, "there").await });
+    let asked = question(&there.engine, &theirs).await;
+    let answer = answers(&theirs, &asked.id, "once");
+    let once = Decision {
+        option_id: Some("once".into()),
+        ..Decision::default()
+    };
+    let mut agent = Client::dial(&path).await;
+    agent.say(&with_credential(credential)).await;
+    assert_eq!(code(&agent.ask(&answer).await), PERSON_ONLY);
+    let mut shell = Client::dial(&path).await;
+    shell.say(&from_shell_of("r-of-another")).await;
+    assert_eq!(code(&shell.ask(&answer).await), PERSON_ONLY);
+    // A machine that doesn't say that it is the person.
+    let mut peer = crate::test_helpers::unchecked_peer(&here.member_id);
+    let refused = there
+        .engine
+        .handle_conversation_respond(&peer, &theirs, &asked.id, &once)
+        .await;
+    assert_eq!(code(&refused), PERSON_ONLY);
+    if let Principal::Peer(peer) = &mut peer {
+        peer.within.person = true;
+    }
+    assert!(peer.is_the_person());
+    let said = Client::dial(&path).await.ask(&answer).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(waits.await.unwrap(), PersonAnswer::Once);
+}
+
+/// Whoever lets a phone or a machine in decides who else counts as the
+/// person: a phone answers for them, and a machine says that they asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
+    let state = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    engine.init_engine_state(state.path()).await.unwrap();
+    let daemon = Daemon::of(engine).await;
+    let credential = run_of(&daemon.engine, FRIENDS_RUN, "ag-friend");
+    let mut agent = daemon.dial().await;
+    agent.say(&with_credential(credential)).await;
+    daemon.run();
+    let mut shell = daemon.dial().await;
+    shell.say(&from_shell_of("r-of-another")).await;
+    for lets_in in [
+        json!({"type": "mesh_create"}),
+        json!({"type": "mesh_join", "code": "pu-x"}),
+        json!({"type": "mesh_approve", "member": "d-abc123"}),
+        json!({"type": "mesh_add_admin", "member": "m-abc123"}),
+        json!({"type": "mesh_recover", "recovery_key": "x"}),
+    ] {
+        let ask: Request = serde_json::from_value(lets_in.clone()).unwrap();
+        assert_eq!(code(&agent.ask(&ask).await), PERSON_ONLY, "{lets_in}");
+        assert_eq!(code(&shell.ask(&ask).await), PERSON_ONLY, "{lets_in}");
+        let person = daemon.ask(&ask).await;
+        let refused = matches!(&person, Response::Error { code, .. } if code == PERSON_ONLY);
+        assert!(!refused, "{lets_in}: {person:?}");
+    }
+}

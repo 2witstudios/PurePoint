@@ -466,6 +466,8 @@ impl IpcServer {
                     access,
                     agent,
                     approved,
+                    person,
+                    asks,
                     request: inner,
                 }) => {
                     let Ok(inner_line) = serde_json::to_string(&inner) else {
@@ -475,6 +477,8 @@ impl IpcServer {
                         access: Arc::new(access),
                         approved: approved.into(),
                         agent,
+                        person,
+                        asks,
                     };
                     line = inner_line;
                     Some(*inner)

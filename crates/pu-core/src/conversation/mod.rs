@@ -42,6 +42,15 @@ pub fn tested_version(agent_type: &str) -> Option<&'static str> {
     }
 }
 
+/// What the ID of a request begins with that only the person can answer. The
+/// daemon makes these itself; no agent's own request is let through as one.
+pub const PERSON_ONLY: &str = "person:";
+
+/// Whether only the person can answer the request `id`.
+pub fn is_person_only(id: &str) -> bool {
+    id.starts_with(PERSON_ONLY)
+}
+
 /// How an ended question reads in text: "Answered: Which colour? (Blue)",
 /// "Declined linear's request: Sign in". `None` for other items.
 pub fn question_line(body: &ItemBody) -> Option<String> {

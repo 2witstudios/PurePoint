@@ -46,7 +46,7 @@ pub(super) fn text(text: &str, most: usize) -> String {
 
 /// What a reader wouldn't see: control characters, and those that reorder
 /// text or carry it unseen.
-fn hidden(c: char) -> bool {
+pub(super) fn hidden(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}')
 }

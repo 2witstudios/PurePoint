@@ -834,3 +834,7 @@ async fn given_an_agent_that_starts_one_elsewhere_should_give_it_no_more_than_it
     assert_eq!(code(&refused), ROLE_REFUSED);
     b.engine.handle_request(end).await;
 }
+
+#[cfg(unix)]
+#[path = "person_tests.rs"]
+mod person;

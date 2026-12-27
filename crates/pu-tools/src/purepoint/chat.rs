@@ -152,6 +152,8 @@ pub async fn respond(session: Session, args: Respond) -> Outcome {
     }
     let chat = chat(&found, 1).await?;
     let request = open_request(&found, &chat.requests, args.request.as_deref())?;
+    // The daemon refuses it too, which is what keeps the answer the person's:
+    // this one is asked all the same, so that the refusal is in the audit.
     let mut decision = decide(request, args.option.as_deref(), args.answers)
         .map_err(|failure| failure.with("waiting_on", waiting_on(std::slice::from_ref(request))))?;
     decision.text = args.reason;

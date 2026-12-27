@@ -27,6 +27,10 @@ use pu_core::roles::Access;
 pub enum Principal {
     /// The person, on this computer's owner-only socket or pipe.
     Local,
+    /// A process that this daemon started for the person, such as a terminal
+    /// of theirs. It may do what they may, but an agent can type there, so
+    /// it isn't enough where only the person will do.
+    Terminal,
     /// One of this daemon's agents, on the same socket, as the daemon
     /// established it ([`crate::callers`]): nothing here is its own claim.
     Agent(AgentCaller),
@@ -39,7 +43,7 @@ impl Principal {
     /// Who a launch made for this principal is for (MESH-BRIDGE).
     pub fn launched_by(&self) -> pu_core::types::LaunchedBy {
         match self {
-            Self::Local | Self::Agent(_) => pu_core::types::LaunchedBy::Local,
+            Self::Local | Self::Terminal | Self::Agent(_) => pu_core::types::LaunchedBy::Local,
             Self::Peer(peer) => pu_core::types::LaunchedBy::Peer {
                 member: peer.cert.member_id.clone(),
             },
@@ -51,14 +55,14 @@ impl Principal {
         Launcher {
             by: self.launched_by(),
             agents: match self {
-                Self::Local => Vec::new(),
+                Self::Local | Self::Terminal => Vec::new(),
                 Self::Agent(agent) => agent.and_above(),
                 Self::Peer(peer) => vec![peer.member_id().to_owned()],
             },
             access: self.access(),
             approved: match self {
                 Self::Peer(peer) => Arc::clone(&peer.within.approved),
-                Self::Local | Self::Agent(_) => Arc::default(),
+                Self::Local | Self::Terminal | Self::Agent(_) => Arc::default(),
             },
         }
     }
@@ -68,8 +72,23 @@ impl Principal {
     pub fn access(&self) -> Arc<Access> {
         match self {
             Self::Agent(agent) => Arc::clone(&agent.access),
-            Self::Local => Arc::default(),
+            Self::Local | Self::Terminal => Arc::default(),
             Self::Peer(peer) => Arc::clone(&peer.within.access),
+        }
+    }
+
+    /// Whether this is the person themselves, beyond what an agent could
+    /// bring about: at this computer, on their phone, or at another computer
+    /// whose daemon says so.
+    pub fn is_the_person(&self) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Terminal | Self::Agent(_) => false,
+            // A device holds a key of its own, and runs no agents.
+            Self::Peer(peer) if peer.relay.is_none() => {
+                peer.cert.kind == pu_core::mesh::root::MemberKind::Device || peer.within.person
+            }
+            Self::Peer(peer) => peer.within.person,
         }
     }
 
@@ -78,7 +97,7 @@ impl Principal {
     /// asked: then it keeps to what that may do.
     pub(crate) fn behind_a_process(&self) -> Self {
         match self {
-            Self::Local | Self::Agent(_) => self.clone(),
+            Self::Local | Self::Terminal | Self::Agent(_) => self.clone(),
             Self::Peer(_) => self.launcher().principal(""),
         }
     }
@@ -87,7 +106,7 @@ impl Principal {
     pub fn agent(&self) -> Option<&AgentCaller> {
         match self {
             Self::Agent(agent) => Some(agent),
-            Self::Local | Self::Peer(_) => None,
+            Self::Local | Self::Terminal | Self::Peer(_) => None,
         }
     }
 
@@ -95,7 +114,7 @@ impl Principal {
     /// known of it: a peer's `ui` (P3 ruling 12.1) and an agent's. Neither is
     /// the person at this computer, and an agent is only ever itself.
     pub fn settle_claims(&self, request: &mut Request) {
-        if matches!(self, Self::Local) {
+        if matches!(self, Self::Local | Self::Terminal) {
             return;
         }
         match request {
@@ -160,7 +179,7 @@ impl Principal {
     /// for a local client.
     pub fn peer_member_id(&self) -> Option<&str> {
         match self {
-            Self::Local | Self::Agent(_) => None,
+            Self::Local | Self::Terminal | Self::Agent(_) => None,
             Self::Peer(peer) => Some(peer.member_id()),
         }
     }
@@ -169,7 +188,7 @@ impl Principal {
     /// `local` for anyone on this computer, or `peer:<member ID>`.
     pub fn key(&self) -> String {
         match self {
-            Self::Local | Self::Agent(_) => "local".into(),
+            Self::Local | Self::Terminal | Self::Agent(_) => "local".into(),
             Self::Peer(peer) => peer_key(&peer.cert.member_id),
         }
     }
@@ -303,6 +322,10 @@ pub struct Within {
     pub approved: Arc<[String]>,
     /// Which agent, where its computer says so.
     pub agent: Option<pu_core::protocol::AddedBy>,
+    /// It is the person there.
+    pub person: bool,
+    /// The daemon there puts a tool's questions to them.
+    pub asks: bool,
 }
 
 impl PeerContext {

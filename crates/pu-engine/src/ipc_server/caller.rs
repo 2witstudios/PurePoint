@@ -16,8 +16,6 @@ pub(super) struct Caller {
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
-    /// Nothing says that an agent could be behind it.
-    person: bool,
 }
 
 /// What a line from the caller comes to.
@@ -40,7 +38,6 @@ impl Caller {
         Self {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
-            person: false,
         }
     }
 
@@ -73,12 +70,13 @@ impl Caller {
             engine.turned_away(request.as_ref().ok(), &refusal);
             return Said::Refused(refusal);
         }
-        // Where an agent can type, it could approve what it may do.
-        if let Ok(Request::RoleApprove { .. }) = request
-            && !self.person
+        // Where an agent can type, it could approve what it may do. An
+        // agent's own request is refused where its other ones are.
+        if self.principal == Principal::Terminal
+            && let Ok(request) = &request
+            && let Some(refusal) = crate::roles::only_the_person(request)
         {
-            let refusal = crate::roles::not_the_person();
-            engine.turned_away(request.as_ref().ok(), &refusal);
+            engine.turned_away(Some(request), &refusal);
             return Said::Unreadable(Box::new(refusal), None);
         }
         match request {
@@ -116,7 +114,8 @@ impl Caller {
             Some(Request::Identify { run_id, .. }) => run_id.as_deref(),
             _ => None,
         };
-        self.person = process.is_the_person() && named.is_none();
+        // Nothing says that an agent could be behind it.
+        let person = process.is_the_person() && named.is_none();
         self.principal = match request {
             Some(Request::Identify {
                 credential,
@@ -143,6 +142,9 @@ impl Caller {
             }
             _ => process.caller,
         };
+        if self.principal == Principal::Local && !person {
+            self.principal = Principal::Terminal;
+        }
         Ok(())
     }
 }

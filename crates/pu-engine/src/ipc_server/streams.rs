@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
-use pu_core::protocol::{Request, Response};
+use crate::principal::Principal;
+use pu_core::protocol::{PersonAnswered, Request, Response};
 use pu_transport::budget::{Charge, Opening};
 use tokio::io::AsyncWriteExt;
 
@@ -253,7 +254,9 @@ impl<'a> FrameGate<'a> {
 
     pub(super) async fn allows(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
         match &self.principal {
-            crate::principal::Principal::Local => return true,
+            crate::principal::Principal::Local | crate::principal::Principal::Terminal => {
+                return true;
+            }
             crate::principal::Principal::Agent(_) => {
                 if self.engine.callers().still(&self.principal).is_err() {
                     return false;
@@ -1223,13 +1226,15 @@ pub(super) async fn handle_clone_stream(
 
 /// `OwnToolCall`: every `OwnToolProgress` as it happens, then the final reply.
 /// A client that hangs up cancels the call. The connection is the call's
-/// alone.
+/// alone. A question that only the person can answer is asked in the chat of
+/// the agent that called, here or by the daemon there (`OwnToolAsks`), and
+/// never passes through the agent.
 pub(super) async fn handle_tool_call(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
-    principal: &crate::principal::Principal,
+    principal: &Principal,
     call: pu_core::protocol::OwnToolCall,
 ) -> bool {
     let (send, mut updates) = tokio::sync::mpsc::channel(16);
@@ -1241,9 +1246,13 @@ pub(super) async fn handle_tool_call(
             message: update.message,
         });
     };
+    let (asks, mut asked) = tokio::sync::mpsc::channel(1);
     let result = {
-        let call = engine.own_tools().call(principal, call, &mut report);
+        let call = engine.own_tools().call(principal, call, &mut report, &asks);
         tokio::pin!(call);
+        // Its question to the person, in the chat here or where the agent is.
+        let mut here = std::pin::pin!(None);
+        let mut there = None;
         loop {
             tokio::select! {
                 biased;
@@ -1253,9 +1262,36 @@ pub(super) async fn handle_tool_call(
                     }
                 }
                 result = &mut call => break result,
+                Some(ask) = asked.recv() => match principal {
+                    Principal::Agent(agent) => {
+                        here.set(Some(engine.ask_the_person(&agent.agent_id, ask)));
+                    }
+                    Principal::Peer(peer) if peer.within.asks => {
+                        let crate::own_tools::person::Ask { question, answer } = ask;
+                        there = Some((question.id.clone(), answer));
+                        let asks = Response::OwnToolAsks { question };
+                        if write_response(writer, &asks).await.is_err() {
+                            return false;
+                        }
+                    }
+                    // There is no chat to ask in, which it hears from this.
+                    _ => drop(ask),
+                },
+                () = async { here.as_mut().as_pin_mut().expect("checked").await }, if here.is_some() => {
+                    here.set(None);
+                }
                 // A request sent meanwhile is not served.
                 frame = read_frame(reader, partial) => match frame {
-                    Ok(Frame::Line(_)) => {}
+                    // Set only where the daemon there answers for its person.
+                    Ok(Frame::Line(line)) => {
+                        let said = serde_json::from_str::<PersonAnswered>(line.trim());
+                        if let Ok(said) = said
+                            && let Some((_, answer)) =
+                                there.take_if(|(id, _)| *id == said.person_question)
+                        {
+                            let _ = answer.send(said.answer);
+                        }
+                    }
                     Ok(Frame::Eof) | Err(_) => return false,
                     Ok(Frame::TooLarge) => {
                         reject_frame_too_large(writer).await;

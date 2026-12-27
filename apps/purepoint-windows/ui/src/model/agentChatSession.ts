@@ -586,6 +586,12 @@ function approvalKind(request: RuntimeRequest): ApprovalKind {
   }
 }
 
+/**
+ * Only the person can answer it: PurePoint asks it itself, for a tool the agent called
+ * (`pu_core::conversation::PERSON_ONLY`). Its answers are shown as they are.
+ */
+export const isPersonOnly = (request: RuntimeRequest) => request.id.startsWith('person:');
+
 function buttonLabel(kind: ApprovalKind, option: RequestOption): string {
   if (isDeny(option)) return kind === 'plan' ? 'Keep planning' : 'Deny';
   switch (kind) {
@@ -625,7 +631,7 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
   ];
   const buttons = ordered.map((option): ApprovalButton => ({
     option,
-    label: buttonLabel(kind, option),
+    label: isPersonOnly(request) ? option.label : buttonLabel(kind, option),
     role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
   }));
   let title: string;

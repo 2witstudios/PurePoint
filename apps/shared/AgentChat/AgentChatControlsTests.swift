@@ -142,6 +142,23 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.label), ["Allow", "Always allow", "Deny"])
     }
 
+    func testAQuestionThatOnlyThePersonCanAnswerShowsItsOwnAnswers() {
+        let asked = decode(
+            ConversationRequest.self,
+            """
+            {"id":"person:rq-1","kind":"tool","title":"Send “Offer” to Ana","status":"pending",
+             "detail":"App: Mail\\nMachine: studio\\nAsked by: hand",
+             "options":[{"id":"once","label":"Allow once","kind":"allow_once"},
+                        {"id":"job","label":"Allow for this job","kind":"allow_session"},
+                        {"id":"no","label":"Don't allow","kind":"deny"}]}
+            """)
+        let card = AgentChatApproval(request: asked)
+        XCTAssertEqual(card.title, "Send “Offer” to Ana?")
+        XCTAssertEqual(card.body, .other(detail: "App: Mail\nMachine: studio\nAsked by: hand"))
+        XCTAssertEqual(card.buttons.map(\.label), ["Allow once", "Allow for this job", "Don't allow"])
+        XCTAssertEqual(card.buttons.map(\.role), [.primary, .secondary, .deny])
+    }
+
     func testCommandWithoutAllowAlwaysShowsOnlyAllowAndDeny() {
         let options = """
             [{"id":"a","label":"Allow","kind":"allow_once"},{"id":"c","label":"Cancel","kind":"cancel"}]

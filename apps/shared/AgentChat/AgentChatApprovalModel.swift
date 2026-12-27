@@ -3,6 +3,12 @@ import Foundation
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
 // title, and its buttons labelled from the agent's option kinds.
 
+nonisolated extension ConversationRequest {
+    /// Only the person can answer it: PurePoint asks it itself, for a tool the agent called
+    /// (`pu_core::conversation::PERSON_ONLY`). Its answers are shown as they are.
+    var isPersonOnly: Bool { id.hasPrefix("person:") }
+}
+
 nonisolated struct AgentChatApproval: Equatable, Sendable {
     nonisolated enum Role: Equatable, Sendable {
         /// The one filled, accent button.
@@ -98,7 +104,15 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             title = request.title.hasSuffix("?") ? request.title : request.title + "?"
             body = .other(detail: request.detail)
         }
-        buttons = Self.buttons(for: request.options, kind: request.kind)
+        let buttons = Self.buttons(for: request.options, kind: request.kind)
+        guard request.isPersonOnly else {
+            self.buttons = buttons
+            return
+        }
+        self.buttons = buttons.map { button in
+            let label = request.options.first { $0.id == button.optionId }?.label
+            return Button(optionId: button.optionId, label: label ?? button.label, role: button.role)
+        }
     }
 
     /// The agent's reason for asking, from the request's own field; blank means none. The title

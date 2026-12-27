@@ -68,7 +68,7 @@ A command can also be written as `run`, with `without` (arguments that begin wit
 | `browser_script` | Run code in its pages |
 | `simulator` | Use simulators |
 | `automate` | Set up triggers and loops |
-| `admin` | Change projects, machines, the mesh and the daemon |
+| `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours |
 
 ## With `commands` and without
 

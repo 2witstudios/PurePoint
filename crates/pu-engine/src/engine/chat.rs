@@ -1564,13 +1564,16 @@ impl Engine {
         }
     }
 
-    pub(super) async fn handle_conversation_respond(
+    pub(crate) async fn handle_conversation_respond(
         &self,
         principal: &Principal,
         agent_id: &str,
         request_id: &str,
         decision: &Decision,
     ) -> Response {
+        if pu_core::conversation::is_person_only(request_id) && !principal.is_the_person() {
+            return crate::roles::person_only();
+        }
         match self.chat(agent_id).await {
             Ok(session)
                 if !session
@@ -6810,7 +6813,7 @@ mod windows_probe_tests {
 /// peer its computer, so the same request from two of them is two submissions.
 fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
     match principal {
-        Principal::Local => None,
+        Principal::Local | Principal::Terminal => None,
         Principal::Agent(agent) => Some(agent.agent_id.clone()),
         Principal::Peer(peer) => Some(format!("{}/-", peer.member_id())),
     }
@@ -6821,7 +6824,7 @@ fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
 pub(super) async fn proven_sender(principal: &Principal) -> Option<pu_core::conversation::Sender> {
     use pu_core::conversation::{Sender, SenderSource};
     match principal {
-        Principal::Local => None,
+        Principal::Local | Principal::Terminal => None,
         Principal::Peer(peer) => Some(peer_sender(peer.member_id())),
         Principal::Agent(agent) => {
             // Its own project, which need not be the chat's.

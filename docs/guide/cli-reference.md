@@ -390,6 +390,8 @@ The two machines need to reach each other: on one network, or through the mesh's
 
 To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. If it never heard it was removed, `pu mesh join` says it is already in a mesh: run `pu mesh leave` on it first, then join with the code. A machine that only left keeps its key and its member ID, and comes back as what it was: `pu mesh pending` says so, and says when that is an admin.
 
+**These are yours alone.** `pu mesh create`, `join`, `approve`, `admin add` and `recover` are refused to agents, and in PurePoint's own terminals, where an agent could type them too. A phone you let in can answer for you. Use the app, or a terminal outside PurePoint.
+
 **Make a machine an admin.** On the machine that made the mesh, or one where you used the recovery key, run `pu mesh admin add <member>`, or `pu mesh approve <code> --admin` when it joins. The new admin can approve, change and remove machines and devices, but can't make another admin. `pu mesh status` shows how each admin became one. It can approve joins once it has got a key from another admin, which happens by itself when one is in reach.
 
 Update every machine, phone and tablet first. PurePoint asks the machines, and names those that are out of date or don't answer. `--anyway` goes ahead without the ones that don't answer. A machine whose PurePoint is out of date misses later changes, including removals, until you update it, and so does a phone or tablet, which isn't asked.

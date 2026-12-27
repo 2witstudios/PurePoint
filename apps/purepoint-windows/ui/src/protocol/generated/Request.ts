@@ -709,7 +709,24 @@ export type Request =
   | { type: 'device_hello'; protocol_version: number }
   | { type: 'device_grants'; subscribe?: boolean }
   | { type: 'as_device'; device: string; request: Request }
-  | { type: 'within'; access: Access; agent?: AddedBy; approved?: Array<string>; request: Request }
+  | {
+      type: 'within';
+      access: Access;
+      agent?: AddedBy;
+      approved?: Array<string>;
+      /**
+       * It is the person there who asks, and nothing an agent could be
+       * behind. Said only where that matters: a question that nobody else
+       * can answer.
+       */
+      person?: boolean | null;
+      /**
+       * The daemon there puts a tool's questions to its person itself
+       * (`OwnToolAsks`), and passes on nothing that the agent sends.
+       */
+      asks?: boolean | null;
+      request: Request;
+    }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }

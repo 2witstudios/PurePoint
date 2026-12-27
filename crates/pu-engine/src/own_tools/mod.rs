@@ -9,6 +9,7 @@
 
 mod clean;
 mod import;
+pub(crate) mod person;
 mod program;
 mod server;
 mod sign_in;
@@ -21,8 +22,8 @@ use std::time::Duration;
 
 use pu_core::protocol::own_tools::{RUN, Secrets, TIME_LIMIT, digest, fill, key};
 use pu_core::protocol::{
-    AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Response,
-    Runs, SignIn, SignInState,
+    AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, PersonAnswer,
+    PersonQuestion, Response, Runs, SignIn, SignInState,
 };
 use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, ServerResult};
 use serde_json::{Value, json};
@@ -882,12 +883,14 @@ impl OwnTools {
         Ok(sets)
     }
 
-    /// Call one for `caller`, telling `report` how far it is.
+    /// Call one for `caller`, telling `report` how far it is. What only the
+    /// person can answer goes to `person`.
     pub async fn call(
         &self,
         caller: &Principal,
         call: OwnToolCall,
         report: Report<'_>,
+        person: &person::Asks,
     ) -> Response {
         let kept = match self.get(&call.entry) {
             Ok(kept) if may_use(caller, &kept.tool.name, &call.tool) => kept,
@@ -900,7 +903,7 @@ impl OwnTools {
         }
         let result = match &kept.tool.runs {
             Runs::Program { .. } => self.run(caller, &kept.tool, &call).await,
-            _ => self.ask(caller, &kept.tool, call, report).await,
+            _ => self.ask(caller, &kept.tool, call, report, person).await,
         };
         match result {
             Ok(result) => Response::OwnToolResult { result },
@@ -964,8 +967,29 @@ impl OwnTools {
         tool: &OwnTool,
         mut call: OwnToolCall,
         report: Report<'_>,
+        person: &person::Asks,
+    ) -> Result<Value, Refusal> {
+        let mut told = String::new();
+        let result = self.answered(caller, tool, &mut call, report, (person, &mut told));
+        Ok(person::with(result.await?, &told))
+    }
+
+    /// The result of `call`. What the agent has to hear about the person's
+    /// answers is left in `told`.
+    async fn answered(
+        &self,
+        caller: &Principal,
+        tool: &OwnTool,
+        call: &mut OwnToolCall,
+        report: Report<'_>,
+        (person, told): (&person::Asks, &mut String),
     ) -> Result<Value, Refusal> {
         let chat = chat_of(caller, &call.chat);
+        if let Some(answers) = &mut call.answers {
+            person::from_an_agent(answers);
+        }
+        let arguments = call.arguments.clone();
+        let mut rounds = 0;
         let state = call.state.take();
         let (id, state) = match state.as_deref().map(|it| it.split_at_checked(2)) {
             Some(Some(("w:", id))) => (Some(id.to_owned()), None),
@@ -1023,8 +1047,24 @@ impl OwnTools {
                         tool.name
                     )));
                 }
-                Next::Asks(Question { asks, answer }) => {
+                Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
+                    match person::marked(&asks, &tool.name) {
+                        person::Marked::No => {}
+                        person::Marked::Yes(question) => {
+                            let said = tokio::select! {
+                                said = put(person, question, told) => said,
+                                // The server doesn't want to know any more.
+                                () = answer.closed() => continue,
+                            };
+                            let _ = answer.send(person::result(said));
+                            continue;
+                        }
+                        person::Marked::Wrong => {
+                            let _ = answer.send(person::result(PersonAnswer::Withdrawn));
+                            continue;
+                        }
+                    }
                     let Some(asks) = clean::question(asks, &tool.name).filter(|_| call.can_ask)
                     else {
                         let _ = answer.send(ElicitResult::new(ElicitationAction::Decline));
@@ -1069,9 +1109,62 @@ impl OwnTools {
                     let state = asked.request_state.as_ref().map(|it| format!("s:{it}"));
                     // Without questions, it only wants to be called again.
                     let asks = asked.input_requests.unwrap_or_default().into_iter();
-                    let clean =
-                        |(name, asks)| Some((name, clean::question(json!(asks), &tool.name)?));
-                    match asks.map(clean).collect::<Option<serde_json::Map<_, _>>>() {
+                    let asks: Vec<_> = asks.map(|(name, asks)| (name, json!(asks))).collect();
+                    let marked =
+                        |(name, asks): &(String, Value)| match person::marked(asks, &tool.name) {
+                            person::Marked::No => None,
+                            person::Marked::Yes(question) => Some(Some((name.clone(), question))),
+                            person::Marked::Wrong => Some(None),
+                        };
+                    let only: Vec<_> = asks.iter().filter_map(marked).collect();
+                    if !only.is_empty() {
+                        let whole = only.len() == asks.len();
+                        let only: Option<Vec<_>> = only.into_iter().filter(|_| whole).collect();
+                        let Some(only) = only.filter(|only| !only.is_empty()) else {
+                            return Ok(clean::failed(&format!(
+                                "`{}` asks the person something in a way that PurePoint can't show them, so they weren't asked, which means no.",
+                                tool.name
+                            )));
+                        };
+                        rounds += 1;
+                        if rounds > person::ROUNDS {
+                            return Ok(clean::failed(&format!(
+                                "`{}` asked the person {} times about one call, so PurePoint ended it.",
+                                tool.name,
+                                person::ROUNDS
+                            )));
+                        }
+                        let mut answers = BTreeMap::new();
+                        for (name, question) in only {
+                            let said = tokio::select! {
+                                said = put(person, question, told) => said,
+                                // There is nothing left that a yes would do.
+                                () = running.server().gone() => {
+                                    let lost = lost(tool, running.server());
+                                    return Ok(clean::failed(&self.public(tool, &lost)));
+                                }
+                            };
+                            answers.insert(name, person::answer(said));
+                        }
+                        let mut params = CallToolRequestParams::new(call.tool.clone())
+                            .with_arguments(arguments.clone());
+                        params.input_responses = Some(answers);
+                        params.request_state = asked.request_state;
+                        let server = Arc::clone(running.server());
+                        running = match server.call(params, limit(tool)).await {
+                            Ok(running) => running,
+                            Err(_) => {
+                                return Ok(clean::failed(&self.public(tool, &lost(tool, &server))));
+                            }
+                        };
+                        continue;
+                    }
+                    let clean = |(name, asks)| Some((name, clean::question(asks, &tool.name)?));
+                    match asks
+                        .into_iter()
+                        .map(clean)
+                        .collect::<Option<serde_json::Map<_, _>>>()
+                    {
                         Some(asks) if call.can_ask || asks.is_empty() => {
                             question(json!(asks), state)
                         }
@@ -1096,6 +1189,18 @@ impl OwnTools {
             });
         }
     }
+}
+
+/// The person's answer to `question`. After one that isn't a yes, nothing
+/// more is asked in the same call: `told` says so already.
+async fn put(person: &person::Asks, question: PersonQuestion, told: &mut String) -> PersonAnswer {
+    if !told.is_empty() {
+        return PersonAnswer::Withdrawn;
+    }
+    let says = question.says.clone();
+    let answer = person::put(person, question).await;
+    *told = person::told(&says, answer);
+    answer
 }
 
 /// What a question of an older server is called, beside those of newer ones.
@@ -1156,7 +1261,7 @@ fn chat_of(caller: &Principal, named: &str) -> String {
     match caller {
         Principal::Agent(agent) => agent.agent_id.clone(),
         Principal::Peer(peer) => format!("{}/{named}", peer.member_id()),
-        Principal::Local => named.to_owned(),
+        Principal::Local | Principal::Terminal => named.to_owned(),
     }
 }
 

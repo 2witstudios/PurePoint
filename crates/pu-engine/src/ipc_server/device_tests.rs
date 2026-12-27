@@ -1235,6 +1235,8 @@ async fn given_a_device_that_speaks_for_an_agent_should_refuse_it() {
         access: pu_core::roles::Access::default(),
         agent: None,
         approved: vec!["anything".into()],
+        person: true,
+        asks: true,
         request: Box::new(inner.clone()),
     };
     let refused = client.call(&within).await;

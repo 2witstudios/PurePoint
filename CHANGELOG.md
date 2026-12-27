@@ -108,6 +108,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **Questions that only you can answer.** A tool of yours can ask you before it does something risky, and no agent can say yes for you. The card in the chat says what will happen, in which app and on which machine, and you choose **Allow once**, **Allow for this job** or **Don't allow**. No answer in 10 minutes is a no. It also works when the tool is on another of your machines. For whoever writes such a tool: [how it asks](docs/reference/person-only-questions.md).
+
 ### Changed
 
 - **A sandboxed Codex chat can use all of PurePoint's tools, and your own.** Until now it could only list and read. Codex asks you first before a call that can delete something, type into a terminal or use the browser. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoints-chats).

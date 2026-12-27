@@ -41,6 +41,7 @@ import type { OwnToolInfo } from './OwnToolInfo';
 import type { OwnToolset } from './OwnToolset';
 import type { PeerHint } from './PeerHint';
 import type { PendingMember } from './PendingMember';
+import type { PersonQuestion } from './PersonQuestion';
 import type { Picture } from './Picture';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
@@ -537,6 +538,7 @@ export type Response =
       has?: Array<string>;
     }
   | { type: 'own_tool_progress'; progress: number; total?: number; message?: string }
+  | { type: 'own_tool_asks'; question: PersonQuestion }
   | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {

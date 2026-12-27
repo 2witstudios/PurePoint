@@ -14,7 +14,7 @@ use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
     ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
     ElicitationCapability, Implementation, ProgressNotificationParam, ProgressToken,
-    ProtocolVersion, RequestId, ServerResult, SubscriptionFilter,
+    ProtocolVersion, RequestId, RequestParamsMeta as _, ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
@@ -107,6 +107,8 @@ impl ClientHandler for Handler {
                 .with_form(Default::default())
                 .with_url(Default::default()),
         );
+        capabilities.extensions =
+            Some([(super::person::MARK.to_owned(), Default::default())].into());
         let me = Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint");
         ClientConfig::new(capabilities, me)
     }
@@ -130,9 +132,12 @@ impl ClientHandler for Handler {
     /// doesn't say of which.
     async fn create_elicitation(
         &self,
-        asks: ElicitRequestParams,
+        mut asks: ElicitRequestParams,
         context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, ErrorData> {
+        // rmcp takes it out, and with it whom the question is for.
+        let meta = asks.meta_mut().get_or_insert_default();
+        meta.extend(context.meta.clone());
         let (answer, answered) = oneshot::channel();
         let only = {
             let calls = self.0.calls.lock().await;
@@ -306,6 +311,11 @@ impl Server {
 
     pub fn has_ended(&self) -> bool {
         self.peer.is_transport_closed()
+    }
+
+    /// Completes once it has ended.
+    pub async fn gone(&self) {
+        let _ = self.ended.clone().wait_for(|ended| *ended).await;
     }
 
     /// End it, with every call it still has.
@@ -558,7 +568,7 @@ impl Call {
         next
     }
 
-    pub fn server(&self) -> &Server {
+    pub fn server(&self) -> &Arc<Server> {
         &self.end.server
     }
 }

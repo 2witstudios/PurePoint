@@ -259,6 +259,48 @@ pub struct OwnToolCall {
     pub folder: Option<String>,
 }
 
+/// A question of a tool's that only the person can answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PersonQuestion {
+    /// Names it for as long as the call runs.
+    pub id: String,
+    /// The entry that asks.
+    pub entry: String,
+    /// What will happen, in one line.
+    pub says: String,
+    /// The app it happens in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub app: Option<String>,
+    /// Whether it can be allowed for the whole job.
+    pub for_job: bool,
+}
+
+/// What came of a [`PersonQuestion`]. All but the first two mean no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonAnswer {
+    Once,
+    Job,
+    No,
+    /// Nobody answered in time.
+    Timeout,
+    /// The turn it was asked in is over.
+    Withdrawn,
+    /// There is no chat to ask in.
+    Nobody,
+}
+
+/// What the daemon beside a chat sends back on an [`OwnToolCall`] to another
+/// machine, once its person has answered. No request: nothing else takes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAnswered {
+    /// [`PersonQuestion::id`].
+    pub person_question: String,
+    pub answer: PersonAnswer,
+}
+
 /// Without what it says: arguments and answers may hold anything.
 impl std::fmt::Debug for OwnToolCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -11,7 +11,7 @@ mod confine;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use pu_core::conversation::ConversationAction;
+use pu_core::conversation::{ConversationAction, is_person_only};
 use pu_core::protocol::{BrowserOp, Permission, Request, Response, RoleInfo, operations};
 use pu_core::roles::{self, Access, Found, Role, RolePlace};
 use rusqlite::OptionalExtension as _;
@@ -26,6 +26,8 @@ pub(crate) use confine::{gate, git_env};
 
 /// The error code of what an agent's role doesn't allow.
 pub const ROLE_REFUSED: &str = "ROLE_REFUSED";
+/// The error code of what only the person can do.
+pub const PERSON_ONLY: &str = "PERSON_ONLY";
 /// The error code of a role that the person has not approved as it is now.
 pub const ROLE_NOT_APPROVED: &str = "ROLE_NOT_APPROVED";
 /// The error code of a role that isn't there or can't be used.
@@ -193,13 +195,21 @@ impl Roles {
             }
             _ => None,
         };
-        if access.is_full() && !names_roles && approved.is_empty() && agent.is_none() {
+        // Said only where it matters: a daemon too old to know it still
+        // takes everything else.
+        let person = caller.is_the_person() && answers_for_the_person(&request);
+        let asks =
+            caller.agent().is_some() && matches!(carried(&request), Request::OwnToolCall { .. });
+        let nothing_to_say = access.is_full() && !names_roles && approved.is_empty();
+        if nothing_to_say && agent.is_none() && !person && !asks {
             return Ok(request);
         }
         Ok(Request::Within {
             access: (*access).clone(),
             agent,
             approved,
+            person,
+            asks,
             request: Box::new(request),
         })
     }
@@ -320,7 +330,7 @@ impl Engine {
         name: &str,
         seen: &str,
     ) -> Response {
-        if *principal != Principal::Local {
+        if !principal.is_the_person() {
             return not_the_person();
         }
         let role = match find(project_root, name).await {
@@ -399,6 +409,9 @@ pub(crate) fn refuse(access: &Access, needs: Permission) -> Response {
 /// says. What depends on whom it is about is up to its handler.
 pub(crate) fn check(agent: &AgentCaller, request: &Request) -> Result<(), Refusal> {
     let access = &agent.access;
+    if let Some(refusal) = only_the_person(request) {
+        return Err(Box::new(refusal));
+    }
     if let Some(needs) = operations::operation(request).needs {
         has(access, needs)?;
     }
@@ -410,9 +423,6 @@ pub(crate) fn check(agent: &AgentCaller, request: &Request) -> Result<(), Refusa
             ROLE_REFUSED,
             "an agent can't answer its own questions, approve its own plan or change what it is asked approval for: someone else has to",
         )));
-    }
-    if matches!(carried(request), Request::RoleApprove { .. }) {
-        return Err(Box::new(not_the_person()));
     }
     // In PurePoint's browser an agent has the person's own sign-ins.
     if matches!(
@@ -441,6 +451,49 @@ fn has(access: &Access, needs: Permission) -> Result<(), Refusal> {
     } else {
         Err(Box::new(refuse(access, needs)))
     }
+}
+
+/// Whether it answers what only the person can.
+fn answers_for_the_person(request: &Request) -> bool {
+    matches!(
+        carried(request),
+        Request::ConversationRespond { request_id, .. } if is_person_only(request_id)
+    )
+}
+
+/// Why nobody but the person can ask for `request`, if that is so.
+pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
+    if answers_for_the_person(request) {
+        return Some(person_only());
+    }
+    match carried(request) {
+        Request::RoleApprove { .. } => Some(not_the_person()),
+        // A phone answers for the person, and a machine says that they
+        // asked. Whoever makes a mesh is handed its recovery key.
+        Request::MeshCreate { .. }
+        | Request::MeshJoin { .. }
+        | Request::MeshApprove { .. }
+        | Request::MeshAddAdmin { .. }
+        | Request::MeshRecover { .. } => Some(not_theirs_to_let_in()),
+        _ => None,
+    }
+}
+
+/// Letting a phone or a machine in, asked from where an agent could be
+/// asking.
+fn not_theirs_to_let_in() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app, or in a terminal outside PurePoint",
+    )
+}
+
+/// Answering such a question, asked by anybody else.
+pub(crate) fn person_only() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "only the person can answer this, in PurePoint or on their phone: no agent, and nothing that PurePoint started. Leave it to them",
+    )
 }
 
 /// Approving a role, asked from where an agent could be asking.

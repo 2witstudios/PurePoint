@@ -146,6 +146,7 @@ export type * from './PendingMember';
 export type * from './PendingReturn';
 export type * from './Permission';
 export type * from './PermissionAction';
+export type * from './PersonQuestion';
 export type * from './Picture';
 export type * from './PlanEntry';
 export type * from './PlanStatus';

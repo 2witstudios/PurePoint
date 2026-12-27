@@ -471,6 +471,28 @@ describe('approvalCard', () => {
     ]);
   });
 
+  it('given a question that only the person can answer should show its own answers', () => {
+    const card = approvalCard(
+      request({
+        id: 'person:rq-1',
+        kind: 'tool',
+        title: 'Send “Offer” to Ana',
+        detail: 'App: Mail\nMachine: studio\nAsked by: hand',
+        options: [
+          { id: 'once', label: 'Allow once', kind: 'allow_once' },
+          { id: 'job', label: 'Allow for this job', kind: 'allow_session' },
+          { id: 'no', label: "Don't allow", kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.title).toBe('Send “Offer” to Ana?');
+    expect(card.buttons.map((b) => [b.label, b.role])).toEqual([
+      ['Allow once', 'primary'],
+      ['Allow for this job', 'secondary'],
+      ["Don't allow", 'deny'],
+    ]);
+  });
+
   it('given an edit approval should offer Apply, Apply all edits this session and Deny', () => {
     const card = approvalCard(
       request({

@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pu_core::audit::{AuditLog, Wanted};
-use pu_core::protocol::{CallingAgent, Request, Response};
+use pu_core::protocol::{CallingAgent, PersonAnswer, PersonQuestion, Request, Response};
 use pu_core::types::AgentLocation;
 
 use super::Engine;
 use crate::audit::{Asked, Entry};
 use crate::callers::Callers;
+use crate::own_tools::person::Ask;
 use crate::principal::{Principal, ResolvedProject};
 
 /// How long a reader waits for lines that are still being written.
@@ -68,6 +69,54 @@ impl Engine {
         let asked =
             request.map_or_else(Asked::unreadable, |request| Asked::new(request, None, None));
         self.agents_audit.asked(None, asked).answered_with(refusal);
+    }
+
+    /// Put a tool's question to the person, in the chat of `agent_id`, which
+    /// called it here. Withdrawn once nobody waits for the answer.
+    pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask) {
+        let Ask {
+            question,
+            mut answer,
+        } = ask;
+        let machine = self.machine_name(None);
+        let said = tokio::select! {
+            said = self.answer_of_the_person(agent_id, &question, &machine) => said,
+            () = answer.closed() => return,
+        };
+        let _ = answer.send(said);
+    }
+
+    /// What the person says to `question`, about something on `machine`.
+    pub(crate) async fn answer_of_the_person(
+        &self,
+        agent_id: &str,
+        question: &PersonQuestion,
+        machine: &str,
+    ) -> PersonAnswer {
+        match self.live_chat(agent_id) {
+            Some(chat) => chat.ask_person(question, machine).await,
+            None => PersonAnswer::Nobody,
+        }
+    }
+
+    /// What the mesh member `member`, or this machine, is called.
+    pub(crate) fn machine_name(&self, member: Option<&str>) -> String {
+        let id = match member {
+            Some(member) => self.resolve_member(member).ok(),
+            None => self
+                .mesh_store_if_any()
+                .and_then(|store| store.own_member(crate::audit::now()).ok().flatten())
+                .map(|me| me.member_id),
+        };
+        let policy = self.mesh_policy();
+        let named = id
+            .as_deref()
+            .and_then(|id| policy.as_ref()?.member(id))
+            .map(|member| member.name.clone());
+        named.unwrap_or_else(|| match member {
+            Some(member) => member.to_owned(),
+            None => super::mesh::computer_name(),
+        })
     }
 
     /// Whether an earlier daemon had `run_id`, as an agent's. Not a terminal

@@ -25,8 +25,8 @@ pub use caller::*;
 pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
-    AddedBy, FoundTool, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Runs,
-    Secret, Secrets, SignIn, SignInState,
+    AddedBy, FoundTool, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset,
+    PersonAnswer, PersonAnswered, PersonQuestion, Runs, Secret, Secrets, SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -1491,6 +1491,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         approved: Vec<String>,
+        /// It is the person there who asks, and nothing an agent could be
+        /// behind. Said only where that matters: a question that nobody else
+        /// can answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        person: bool,
+        /// The daemon there puts a tool's questions to its person itself
+        /// (`OwnToolAsks`), and passes on nothing that the agent sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        asks: bool,
         request: Box<Request>,
     },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
@@ -2554,6 +2565,12 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         message: Option<String>,
+    },
+    /// A tool asks what only the person can answer. Sent to a daemon that said
+    /// it `asks` ([`Request::Within`]), which answers with a
+    /// [`PersonAnswered`] on the same channel.
+    OwnToolAsks {
+        question: PersonQuestion,
     },
     /// MCP's own result, or its question for the person.
     OwnToolResult {

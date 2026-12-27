@@ -110,6 +110,8 @@ class Chat:
                     }
                 return text(f"{params['requestState']} {json.dumps(answers['which'])}")
             return text(json.dumps(self.ask(question)))
+        if name == "only_the_person":
+            return self.only_the_person(params, arguments, new)
         if name == "ask_plainly":
             # Keeps nothing, so it was never given a state to get back.
             if "requestState" in params:
@@ -158,6 +160,36 @@ class Chat:
             self.notify("notifications/tools/list_changed", {})
             return text("grown")
         raise ValueError(f"no such \x1b[1mtool: {name}")
+
+    def only_the_person(self, params, arguments, new):
+        """Asks what only the person can answer, once for each of `says`, and
+        tells what it got. `mark` and `offers` are what it asks with."""
+        def question(says):
+            return {
+                "mode": "form",
+                "message": says,
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"allow": {"type": "string", "enum": arguments.get("offers", ["once", "job"])}},
+                    "required": ["allow"],
+                },
+                "_meta": arguments.get("mark", {"dev.purepoint/person-only": {"app": "Mail"}}),
+            }
+        says = arguments.get("says", ["Send it?"])
+        if not new:
+            got = [self.ask(question(one)) for one in says]
+        else:
+            state = json.loads(params.get("requestState") or "[]")
+            got = state + [one for _, one in sorted((params.get("inputResponses") or {}).items())]
+            left = says[len(got):]
+            if left:
+                step = left if "at_once" in arguments else left[:1]
+                asks = {f"q{n}": {"method": "elicitation/create", "params": question(one)} for n, one in enumerate(step)}
+                if "beside" in arguments:
+                    asks["z"] = {"method": "elicitation/create", "params": question("Beside?") | {"_meta": {}}}
+                return {"resultType": "input_required", "inputRequests": asks, "requestState": json.dumps(got)}
+        log("got " + json.dumps(got))
+        return text(json.dumps(got))
 
     def answer(self, message):
         method, id, params = message.get("method"), message.get("id"), message.get("params") or {}
