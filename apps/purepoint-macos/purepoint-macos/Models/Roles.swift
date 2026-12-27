@@ -239,8 +239,6 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
 
         let id: String
         let answer: Answer
-        /// The person answered it on a question, for the agent that asked.
-        let isAnswer: Bool
         let about: String
         let whose: String
         var until: Date?
@@ -248,10 +246,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
         var times: Int?
 
         private enum CodingKeys: String, CodingKey { case kept, about, whose }
-        private enum KeptKeys: String, CodingKey {
-            case id, rule
-            case saidOf = "said_of"
-        }
+        private enum KeptKeys: String, CodingKey { case id, rule }
         private enum RuleKeys: String, CodingKey { case answer, until, times }
 
         init(from decoder: Decoder) throws {
@@ -259,7 +254,6 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
             let kept = try shown.nestedContainer(keyedBy: KeptKeys.self, forKey: .kept)
             let rule = try kept.nestedContainer(keyedBy: RuleKeys.self, forKey: .rule)
             id = try kept.decode(String.self, forKey: .id)
-            isAnswer = kept.contains(.saidOf)
             answer = try rule.decode(Answer.self, forKey: .answer)
             until = try rule.decodeIfPresent(String.self, forKey: .until).flatMap {
                 (try? Date($0, strategy: .iso8601))
@@ -272,7 +266,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
 
         var says: String {
             switch answer {
-            case .allow: isAnswer ? "Always" : "Allow"
+            case .allow: "Allow"
             case .ask: "Ask first"
             case .never: "Never"
             }
