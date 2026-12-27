@@ -2125,6 +2125,35 @@ async fn given_a_setting_that_is_lowered_should_count_at_once() {
     assert_eq!(world.starts(), starts);
 }
 
+/// A thirdhand from before there were levels names no
+/// `dev.purepoint/computer-use`. The apps promise nothing of it then, and
+/// offer only Off and “On, as it is now”.
+#[tokio::test]
+async fn given_a_thirdhand_that_names_no_level_should_say_so_and_only_switch_it_off() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    let mut tool = world.tool("new");
+    let Runs::Server { args, .. } = &mut tool.runs else {
+        panic!("{tool:?}")
+    };
+    // Known by its name.
+    args.push("--key=thirdhand".into());
+    world.save(tool);
+    world.offers("fake echo").await;
+    let Response::ComputerTrust { tools, .. } = world.tools.computer() else {
+        panic!("no answer")
+    };
+    let held: Vec<_> = tools.iter().map(|tool| tool.held).collect();
+    assert_eq!(held, [Some(false)]);
+    for trust in [Trust::Ask, Trust::Full] {
+        world.tools.set_computer(trust);
+        let told = echoed(&world.call("echo", json!({})).await);
+        assert_eq!(told["key"], "thirdhand", "it works at {trust}");
+    }
+    world.tools.set_computer(Trust::Off);
+    assert!(world.names().await.is_empty());
+}
+
 #[tokio::test]
 async fn given_a_server_that_nobody_knows_yet_should_be_told_no_before_the_first_call() {
     let world = World::new();
