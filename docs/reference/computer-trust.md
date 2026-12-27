@@ -162,6 +162,8 @@ A tool only ever talks to the daemon of its own machine, and takes `layers` from
 
 ## 5. Who chooses
 
+A phone or tablet can read the level and the rules, and change neither. It has to be one that may answer questions in every project of this computer, on its own connection to it: a computer that relays for it would read them too. No other computer gets them.
+
 The person: the app's Settings › Computer use, and `pu computer` in a terminal outside PurePoint. The app shows the level and the rules, sets the level and takes back a rule. The command shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
 
 A role's file has the same rules, without `id` and `times`, and with an app's ID for each system. It counts only as the person [approved](../guide/roles.md) it:

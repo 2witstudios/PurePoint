@@ -194,7 +194,7 @@ Each of `rules` has the rule as it is `kept`, and in words for people: what it i
 
 `tools` are the person's tools that use the apps here, but for those switched off. `held` says whether one [can be held to the level](computer-trust.md#2-which-tools-it-is-about); it is left out until the tool has been started once. While one can't be held, an app must not offer Ask me first or Full: they would promise what nothing keeps.
 
-All are local. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+Changing it is local. Reading it is too, but for a phone or tablet that may answer questions (`conversation_respond`, in every project) on a connection of its own; anyone else gets `not_granted`. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
 
 ### Within
 

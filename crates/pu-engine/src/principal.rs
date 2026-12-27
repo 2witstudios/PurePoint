@@ -370,6 +370,20 @@ pub struct Within {
 }
 
 impl PeerContext {
+    /// Whether it is the person's phone or tablet on a connection of its own:
+    /// no computer, which runs agents, and none that relays for a device and
+    /// would read what passes. That it may answer questions is checked apart.
+    fn may_look_at_the_rules(&self, grants: Option<&Grants>) -> bool {
+        let denied = grants.is_none_or(|grants| {
+            let (op, all) = (snake(RULES), ProjectScope::None);
+            policy::denied_locally(&grants.local, &self.cert, &op, all)
+        });
+        self.cert.kind == MemberKind::Device
+            && self.relay.is_none()
+            && self.within == Within::default()
+            && !denied
+    }
+
     pub fn new(cert: MemberCert) -> Self {
         Self {
             cert,
@@ -560,13 +574,21 @@ const SKILL_CHANGES: &[&str] = &[
     "SkillResolveConflict",
 ];
 
+/// What agents may do with the apps here, and the person's rules: they name
+/// apps, websites and what was filled in, as the questions do that a device
+/// answers. It comes with answering them ([`PeerContext::may_look_at_the_rules`]).
+const RULES: &str = "ComputerTrust";
+
 /// Whether a grant naming `op` can allow anything: an operation's name, or
 /// one of C42's group names (a grant hint is offered only for these).
 pub fn is_grantable(op: &str) -> bool {
     use pu_core::mesh::policy::{OP_MACHINE_HOME, OP_PROJECTS, OP_PUSH_REGISTER};
     [OP_PROJECTS, OP_MACHINE_HOME, OP_PUSH_REGISTER].contains(&op)
         || PEER_OPERATIONS.iter().any(|name| {
-            !GROUPED.contains(name) && !SKILL_CHANGES.contains(name) && snake(name) == op
+            !GROUPED.contains(name)
+                && !SKILL_CHANGES.contains(name)
+                && *name != RULES
+                && snake(name) == op
         })
 }
 
@@ -664,7 +686,6 @@ request_classes! {
         DeleteTemplate,
         RoleApprove,
         // What agents may do with the apps here, which only its person says.
-        ComputerTrust,
         ComputerTrustSet,
         ComputerRuleAdd,
         ComputerRuleRemove,
@@ -737,6 +758,9 @@ request_classes! {
         Sim,
         SimAttach,
         // Conversations.
+        // What agents may do with the apps here: only to look, and only for
+        // a device that may answer their questions.
+        ComputerTrust,
         ConversationGet,
         ConversationPoll,
         ConversationSubscribe,
@@ -895,6 +919,14 @@ impl Principal {
         // Only [`Self::authorize_needs`] allows one, even to an admin.
         if SKILL_CHANGES.contains(&variant_name(request)) {
             return Err(Denied::NotGranted);
+        }
+        if matches!(request, Request::ComputerTrust) {
+            // Never narrowed to a project: the rules are the whole computer's.
+            self.holds("conversation_respond", grants, ProjectScope::None)?;
+            return match peer.may_look_at_the_rules(grants) {
+                true => Ok(()),
+                false => Err(Denied::NotGranted),
+            };
         }
         self.holds(&operation_name(request), grants, project)?;
         match request {
