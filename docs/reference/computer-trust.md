@@ -192,7 +192,7 @@ computer:
 
 ## 6. The audit
 
-Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` (the lowest level of the layers), the tool, and the rules it went by (`used=cr-9x4p2c7d:1,release/2:2`, at most 20 of them). It is there also when the call was refused at `off`. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
+Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` (the lowest level of the layers), the tool, and the rules it went by (`used=cr-9x4p2c7d:1,release/2:2`, at most 20 of them; with `so-far` at the end, no result has settled it: the call asked something, and the line of the request that ends it says these again). It is there also when the call was refused at `off`. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
 
 ## 7. What this can't stop
 
