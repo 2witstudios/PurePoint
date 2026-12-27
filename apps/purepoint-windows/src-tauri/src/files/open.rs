@@ -2,8 +2,9 @@
 //!
 //! The opener plugin's own `open_path` is not granted to the webview: on Windows the "default
 //! app" of a script, shortcut or installer is to run it, so a file an agent wrote could execute
-//! with one click. This command opens only files inside an open project ([`super::roots`]) whose
-//! type Windows does not execute; for the others the front end offers Reveal in Explorer.
+//! with one click. This command opens only files inside an open project ([`super::roots`]), and the
+//! person's own roles, whose type Windows does not execute; for the others the front end offers
+//! Reveal in Explorer.
 
 use std::path::Path;
 
@@ -115,6 +116,16 @@ pub fn is_blocked(path: &Path, pathext: Option<&str>) -> bool {
         || path_extensions(pathext).contains(&extension)
 }
 
+/// `path` resolved, if it is a role's file in `~/.pu/roles`, which is in no project. Nothing else in
+/// `~/.pu` is opened.
+fn role_for_every_project(path: &Path) -> Option<std::path::PathBuf> {
+    let roles = pu_core::paths::global_pu_dir().ok()?.join("roles");
+    let roles = pu_core::canon::canonicalize(&roles).ok()?;
+    let file = pu_core::canon::canonicalize(path).ok()?;
+    let is_role = file.parent() == Some(&roles) && file.extension().is_some_and(|it| it == "yaml");
+    is_role.then_some(file)
+}
+
 /// The resolved path to open, after the project and type checks.
 pub fn checked(path: &Path, pathext: Option<&str>) -> Result<std::path::PathBuf, OpenError> {
     if is_blocked(path, pathext) {
@@ -123,11 +134,14 @@ pub fn checked(path: &Path, pathext: Option<&str>) -> Result<std::path::PathBuf,
             path.display()
         )));
     }
-    let resolved = super::roots::global()
-        .check(path, Access::Read)
-        .map_err(|e| match e {
-            super::text::FsError::Conflict(m) | super::text::FsError::Io(m) => OpenError::Io(m),
-        })?;
+    let resolved = match role_for_every_project(path) {
+        Some(role) => role,
+        None => super::roots::global()
+            .check(path, Access::Read)
+            .map_err(|e| match e {
+                super::text::FsError::Conflict(m) | super::text::FsError::Io(m) => OpenError::Io(m),
+            })?,
+    };
     // A link's target is checked too (`a.txt` linking to `run.cmd`).
     let is_dir = std::fs::metadata(&resolved).is_ok_and(|m| m.is_dir());
     if !is_dir && is_blocked(&resolved, pathext) {
@@ -229,6 +243,26 @@ mod tests {
             checked(&dir.path().join("x.bat"), None),
             Err(OpenError::Blocked(_))
         ));
+    }
+
+    #[test]
+    fn given_a_role_for_every_project_should_open_it_and_nothing_else_there() {
+        let dir = tempfile::tempdir().unwrap();
+        pu_core::paths::use_pu_dir_for_tests(dir.path().to_path_buf());
+        // The first test to choose a folder chose it for all.
+        let home = pu_core::paths::global_pu_dir().unwrap();
+        let roles = home.join("roles");
+        std::fs::create_dir_all(&roles).unwrap();
+        let home = pu_core::canon::canonicalize(&home).unwrap();
+        for (name, opens) in [
+            ("roles/fixer.yaml", true),
+            ("roles/fixer.txt", false),
+            ("secrets.yaml", false),
+        ] {
+            let file = home.join(name);
+            std::fs::write(&file, "a").unwrap();
+            assert_eq!(checked(&file, None).is_ok(), opens, "{name}");
+        }
     }
 
     #[test]

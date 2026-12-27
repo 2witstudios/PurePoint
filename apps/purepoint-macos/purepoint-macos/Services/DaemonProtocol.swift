@@ -297,6 +297,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case roleList(projectRoot: String)
     /// The person read the role with this digest and approves it.
     case roleApprove(projectRoot: String, name: String, digest: String)
+    /// How much agents in the role with this digest may do with the apps on a computer; nil: what the
+    /// computer allows. The daemon writes it into the role's file.
+    case roleTrustSet(projectRoot: String, name: String, digest: String, trust: ComputerTrust?)
     /// The person's own tools on this daemon's computer; with `after`, once they are something else than
     /// at that revision, or after a while.
     case ownToolList(after: String?)
@@ -819,6 +822,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(name, forKey: .key("name"))
             try container.encode(digest, forKey: .key("digest"))
+        case .roleTrustSet(let projectRoot, let name, let digest, let trust):
+            try container.encode("role_trust_set", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(digest, forKey: .key("digest"))
+            try container.encodeIfPresent(trust, forKey: .key("trust"))
         case .ownToolList(let after):
             try container.encode("own_tool_list", forKey: .key("type"))
             try container.encodeIfPresent(after, forKey: .key("after"))

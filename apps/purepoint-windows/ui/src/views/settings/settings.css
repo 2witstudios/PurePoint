@@ -1426,10 +1426,100 @@
   align-self: center;
 }
 
+.computer-use-role {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--settings-border);
+}
+
+.computer-use-role-top {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.computer-use-role-top > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.computer-use-role small {
+  display: block;
+  margin-top: 2px;
+  color: var(--secondary-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.computer-use-role-top .settings-select {
+  flex: none;
+  height: 28px;
+  font-size: inherit;
+}
+
+.computer-use-role-fixed,
+.computer-use-role-says {
+  color: var(--secondary-text);
+}
+
+.computer-use-role-says {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.computer-use-role-says strong {
+  color: var(--pp-app-text);
+}
+
+.computer-use-role-says[data-tone='waits'] strong {
+  color: var(--settings-warning);
+}
+
+.computer-use-role-says[data-tone='error'],
+.computer-use-role-says[data-tone='error'] strong {
+  color: var(--settings-error);
+}
+
+.computer-use-role-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: baseline;
+}
+
+.computer-use-role-more:has(details[open]) {
+  flex-direction: column;
+}
+
+.computer-use-role-more summary {
+  color: var(--secondary-text);
+  font-size: 12px;
+}
+
+.computer-use-role-more ul {
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+}
+
+.computer-use-role-more li {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.computer-use-role-more li[data-answer='allow'] strong,
 .computer-use-rule[data-answer='allow'] strong {
   color: var(--settings-ok);
 }
 
+.computer-use-role-more li[data-answer='never'] strong,
 .computer-use-rule[data-answer='never'] strong {
   color: var(--settings-error);
 }

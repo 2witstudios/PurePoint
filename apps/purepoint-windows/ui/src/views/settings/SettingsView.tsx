@@ -79,6 +79,7 @@ export function SettingsView({
   }, [app, requested]);
   const version = useAppVersion(loadVersion);
   const config = agentConfigStateFor(app);
+  const projects = useStore(app.store, (state) => state.projects);
 
   return (
     <div
@@ -136,7 +137,7 @@ export function SettingsView({
               <QuietScrollLayer axis="y" />
               {section === 'general' && <SettingsGeneralView app={app} />}
               {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
-              {section === 'computerUse' && <SettingsComputerUseView />}
+              {section === 'computerUse' && <SettingsComputerUseView projects={projects} />}
               {section === 'commitChecks' && <SettingsCommitChecksView app={app} />}
               {section === 'hotkeys' && <SettingsHotkeysView />}
               {section === 'display' && <SettingsDisplayView />}

@@ -14,13 +14,19 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
         var namesCommands = false
         /// Which of the person's own tools it then has.
         var tools: [String] = []
+        /// The most it may do with the apps on a computer. Nil: what the computer allows.
+        var level: ComputerTrust?
 
-        private enum CodingKeys: String, CodingKey { case description, commands, tools }
+        private enum CodingKeys: String, CodingKey { case description, commands, tools, computer }
+        private enum ComputerKeys: String, CodingKey { case level }
 
-        init(description: String = "", namesCommands: Bool = false, tools: [String] = []) {
+        init(
+            description: String = "", namesCommands: Bool = false, tools: [String] = [], level: ComputerTrust? = nil
+        ) {
             self.description = description
             self.namesCommands = namesCommands
             self.tools = tools
+            self.level = level
         }
 
         init(from decoder: Decoder) throws {
@@ -28,6 +34,32 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
             description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
             namesCommands = container.contains(.commands)
             tools = try container.decodeIfPresent([String].self, forKey: .tools) ?? []
+            if container.contains(.computer) {
+                level = try container.nestedContainer(keyedBy: ComputerKeys.self, forKey: .computer)
+                    .decodeIfPresent(ComputerTrust.self, forKey: .level)
+            }
+        }
+    }
+
+    /// One of its rules for the apps on a computer, in the daemon's words.
+    struct Rule: Decodable, Equatable, Sendable {
+        let answer: ComputerUse.Rule.Answer
+        let about: String
+        var until: Date?
+
+        private enum CodingKeys: String, CodingKey { case answer, about, until }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            answer = try container.decode(ComputerUse.Rule.Answer.self, forKey: .answer)
+            about = try container.decode(String.self, forKey: .about)
+            until = try container.decodeIfPresent(String.self, forKey: .until).flatMap(ComputerUse.Rule.date)
+        }
+
+        var title: String { ComputerUse.Rule.capitalized(about) }
+        /// It counts for its role, so it only says until when.
+        var counts: String? {
+            until.map { "Until \($0.formatted(date: .abbreviated, time: .shortened))" }
         }
     }
 
@@ -45,9 +77,12 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     let digest: String
     /// The file.
     let content: String
+    /// Where it is, unless it is built in.
+    var path: String? = nil
+    var rules: [Rule]? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case name, place, role, problem, approved, digest, content
+        case name, place, role, problem, approved, digest, content, path, rules
         case approvedBefore = "approved_before"
     }
 }
@@ -220,6 +255,13 @@ nonisolated enum ComputerTrust: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// What comes out for an agent at a computer with this level: the stricter of it and its role's.
+    func with(role: ComputerTrust?) -> ComputerTrust {
+        guard let role, let mine = Self.allCases.firstIndex(of: self), let its = Self.allCases.firstIndex(of: role)
+        else { return self }
+        return its < mine ? role : self
+    }
+
     /// What it means, to be read before it is chosen. `computer`: "this Mac", or a machine's name.
     func sentence(on computer: String) -> String {
         switch self {
@@ -235,7 +277,17 @@ nonisolated enum ComputerTrust: String, Codable, CaseIterable, Sendable {
 nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     /// One rule, in the daemon's words: an app or a page chose the names in `about`.
     struct Rule: Decodable, Equatable, Identifiable, Sendable {
-        enum Answer: String, Decodable, Sendable { case allow, ask, never }
+        enum Answer: String, Decodable, Sendable {
+            case allow, ask, never
+
+            var says: String {
+                switch self {
+                case .allow: "Allow"
+                case .ask: "Ask first"
+                case .never: "Never"
+                }
+            }
+        }
 
         let id: String
         let answer: Answer
@@ -255,22 +307,18 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
             let rule = try kept.nestedContainer(keyedBy: RuleKeys.self, forKey: .rule)
             id = try kept.decode(String.self, forKey: .id)
             answer = try rule.decode(Answer.self, forKey: .answer)
-            until = try rule.decodeIfPresent(String.self, forKey: .until).flatMap {
-                (try? Date($0, strategy: .iso8601))
-                    ?? (try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
-            }
+            until = try rule.decodeIfPresent(String.self, forKey: .until).flatMap(Self.date)
             times = try rule.decodeIfPresent(Int.self, forKey: .times)
             about = try shown.decode(String.self, forKey: .about)
             whose = try shown.decode(String.self, forKey: .whose)
         }
 
-        var says: String {
-            switch answer {
-            case .allow: "Allow"
-            case .ask: "Ask first"
-            case .never: "Never"
-            }
+        static func date(_ text: String) -> Date? {
+            (try? Date(text, strategy: .iso8601))
+                ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
         }
+
+        var says: String { answer.says }
 
         /// "Every agent · until 31 Dec 2026 at 18:00 · once more".
         var counts: String {
@@ -282,7 +330,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
 
         var title: String { Self.capitalized(about) }
 
-        private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+        static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
     }
 
     /// A tool of the person's that uses the apps on that computer.
@@ -322,5 +370,66 @@ nonisolated enum UnheldChoice: CaseIterable {
         self == .off
             ? ComputerTrust.off.sentence(on: computer)
             : "Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint."
+    }
+}
+
+/// A project on this computer, whose roles Settings › Computer use asks for.
+nonisolated struct RoleProject: Hashable, Sendable {
+    let root: String
+    let name: String
+}
+
+/// A role in Settings › Computer use, and the project it was read in, through which it is changed.
+nonisolated struct ListedRole: Identifiable, Equatable, Sendable {
+    let role: RoleInfo
+    let projectRoot: String
+    /// Where its file is, in words.
+    let place: String
+
+    var id: String { "\(role.place ?? ""):\(role.place == "project" ? projectRoot : ""):\(role.name)" }
+    var isBuiltIn: Bool { role.place == "built_in" }
+
+    /// "Only in shop-app · Uploads the app".
+    var about: String {
+        let says = Roles.plainText((role.role?.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        return says.isEmpty ? place : "\(place) · \(says)"
+    }
+
+    /// What stands in the way of a role, in place of what comes out for it.
+    struct Trouble: Equatable, Sendable {
+        let title: String
+        let text: String
+        /// The button that shows what there is to approve. Nil: the file has a mistake.
+        var look: String?
+    }
+
+    var trouble: Trouble? {
+        if let problem = role.problem {
+            return Trouble(title: "This file can’t be used.", text: Roles.plainText(problem))
+        }
+        if role.approved { return nil }
+        let text = "No agent can start in it until you approve it."
+        return role.approvedBefore == nil
+            ? Trouble(title: "You haven’t approved it yet.", text: text, look: "Look at it…")
+            : Trouble(title: "Changed since you approved it.", text: text, look: "Look at the change…")
+    }
+
+    /// Every role once: the person's own, by name, then the built-in ones. None at all without one of
+    /// their own. Full isn't listed: it is what an agent without a role has.
+    static func all(_ answers: [(project: RoleProject, roles: [RoleInfo])]) -> [ListedRole] {
+        var seen: Set<String> = []
+        let found = answers.flatMap { project, roles in
+            roles.filter { $0.name != Roles.full }.map { role in
+                let place =
+                    switch role.place {
+                    case "built_in": "Built in"
+                    case "project": "Only in \(project.name)"
+                    default: "Every project"
+                    }
+                return ListedRole(role: role, projectRoot: project.root, place: place)
+            }
+        }.filter { seen.insert($0.id).inserted }
+        let own = found.filter { !$0.isBuiltIn }.sorted { ($0.role.name, $0.place) < ($1.role.name, $1.place) }
+        return own.isEmpty ? [] : own + found.filter(\.isBuiltIn)
     }
 }

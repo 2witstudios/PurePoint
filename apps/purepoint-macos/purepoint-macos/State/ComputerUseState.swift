@@ -28,7 +28,13 @@ final class ComputerUseState {
     /// Counts requests, so an answer that a newer one overtook doesn't show.
     @ObservationIgnored private var asked = 0
 
-    init(send: @escaping (DaemonRequest) async throws -> DaemonResponse) { self.send = send }
+    /// How much agents in each role may do there.
+    let roles: ComputerRolesState
+
+    init(send: @escaping (DaemonRequest) async throws -> DaemonResponse) {
+        self.send = send
+        roles = ComputerRolesState(send: send)
+    }
 
     #if os(macOS)
     convenience init() {

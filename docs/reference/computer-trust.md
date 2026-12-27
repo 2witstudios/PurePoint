@@ -20,7 +20,9 @@ Each of these is a **layer**, a level with rules, and the strictest layer counts
 - **the agent's role** (`computer:` in [its file](../guide/roles.md));
 - **each role above it**: an agent never gets more than the one that started it.
 
-A role that says nothing adds no limit. So the machine's layer is the most that any agent gets there, whatever its role says. It is settled anew for each call and after each answer of the person, so what they change counts at once.
+A role that says nothing adds no limit, and neither does one with rules and no `level`. So the machine's layer is the most that any agent gets there, whatever its role says. A role at `off` can have rules: none of them counts until its level is another one.
+
+The machine's layer is settled anew for each call and after each answer of the person, so what they change counts at once. An agent keeps its role as it was when it started, except that [a lower level chosen for it](#when-the-person-allows-less) counts at once.
 
 For an agent on one machine that uses the apps of another, the layer of the **other** machine counts, with the agent's roles from its own.
 
@@ -147,6 +149,8 @@ They lower the level, make a rule with `ask` or `never`, or take back one with `
 | An "Allow for this job" was given | It is gone with the connection |
 | The next call | Is refused at `off`, and otherwise comes over a new connection, with the layers as they are now |
 
+**A lower level for a role** does the same, but only to what agents in that role do, and those they started. A role goes by its name and the project its file is in, so agents in another project's role of the same name go on. It counts for what they do on this machine, and for what agents of this machine do on others: there it ends any call of theirs to a tool, since this machine can't tell which ones use the apps. **It doesn't reach an agent that runs on another machine**, though its role came from here: that one keeps the level it started with for the apps there. That machine's own level still limits it.
+
 **A "Never" pressed on a card is different.** The call that asked hears the no. Other calls that are already running go on with the rules they came with, also those of the same role. The rule holds from the next call on.
 
 For the tool that means:
@@ -154,7 +158,7 @@ For the tool that means:
 - When a call is cancelled, or the connection closes (stdin or a socket), stop **before the next input**: let go of keys and buttons, and start nothing more. If another process of the tool does the work, it stops too.
 - An "Allow for this job", and every `requestState`, belongs to the connection it was given on. Forget it when that closes, also in a process that goes on, and never keep it on disk.
 
-Allowing more ends nothing, and neither does an answer to a question. A call keeps the `caller` it came with, until it comes again after the person's answer.
+Allowing more ends nothing, and neither does an answer to a question. For a role, more counts only for agents that start afterwards. A call keeps the `caller` it came with, until it comes again after the person's answer.
 
 ### From another machine
 
@@ -164,7 +168,9 @@ A tool only ever talks to the daemon of its own machine, and takes `layers` from
 
 A phone or tablet can read the level and the rules, and change neither. It has to be one that may answer questions in every project of this computer, on its own connection to it: a computer that relays for it would read them too. No other computer is told them. One that may start agents or terminals here can still read them that way, like anything else this user can.
 
-The person: the app's Settings › Computer use, and `pu computer` in a terminal outside PurePoint. The app shows the level and the rules, sets the level and takes back a rule. The command shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
+The person: the app's Settings › Computer use, and `pu computer` in a terminal outside PurePoint. The app shows the level and the rules, sets the level and takes back a rule. It also lists the roles, with what comes out for each here, and sets a role's level. The command shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
+
+**A role's level** chosen in the app is written into the role's file, which stays the only place that says it. The rest of the file stays as it is, comments too. That choice approves the file as it then is, so it is possible only while the person has approved it as it was: they never approve something else along with it. A built-in role can't be changed. Changed by hand instead, a level counts for agents that start after the person approved the file, also when it is a lower one.
 
 A role's file has the same rules, without `id` and `times`, and with an app's ID for each system. It counts only as the person [approved](../guide/roles.md) it:
 

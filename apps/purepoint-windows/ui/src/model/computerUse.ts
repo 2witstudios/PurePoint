@@ -1,7 +1,14 @@
 // How much agents may do with the apps on a computer (HAND-5.7): the names, the sentences and how a
 // rule reads. The same wherever the app shows a level; Swift's counterpart is `ComputerTrust` in
 // Models/Roles.swift.
-import type { ComputerTool, ComputerTrust, ShownComputerRule } from '../protocol';
+import type {
+  ComputerTool,
+  ComputerTrust,
+  RoleInfo,
+  ShownComputerRule,
+  ShownRoleRule,
+} from '../protocol';
+import { FULL_ROLE, plainText } from './roles.ts';
 
 export const COMPUTER_TRUSTS: readonly ComputerTrust[] = ['off', 'ask', 'full'];
 
@@ -74,6 +81,11 @@ export function levelChoices(computer: string, held: boolean): readonly LevelCho
 
 const capitalized = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
+const ANSWER_WORDS = { allow: 'Allow', ask: 'Ask first', never: 'Never' } as const;
+
+const untilWords = (until: string): string =>
+  `until ${new Date(until).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`;
+
 export interface RuleWords {
   readonly says: string;
   /** What it is about. An app or a page chose the names in it. */
@@ -84,14 +96,82 @@ export interface RuleWords {
 
 export function ruleWords({ kept, about, whose }: ShownComputerRule): RuleWords {
   const { answer, until, times } = kept.rule;
-  const says = { allow: 'Allow', ask: 'Ask first', never: 'Never' }[answer];
   const counts = [capitalized(whose)];
-  if (until !== undefined) {
-    const when = new Date(until);
-    counts.push(
-      `until ${when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
-    );
-  }
+  if (until !== undefined) counts.push(untilWords(until));
   if (times !== undefined) counts.push(times === 1 ? 'once more' : `${String(times)} times more`);
-  return { says, title: capitalized(about), counts: counts.join(' · ') };
+  return { says: ANSWER_WORDS[answer], title: capitalized(about), counts: counts.join(' · ') };
+}
+
+/** A rule in a role's file. It counts for that role, so it only says until when. */
+export const roleRuleWords = ({ answer, about, until }: ShownRoleRule): RuleWords => ({
+  says: ANSWER_WORDS[answer],
+  title: capitalized(about),
+  counts: until === undefined ? '' : capitalized(untilWords(until)),
+});
+
+/** A project on this computer, whose roles the page asks for. */
+export interface RoleProject {
+  readonly projectRoot: string;
+  readonly projectName: string;
+}
+
+/** A role on the page, and the project it was read in, through which it is changed. */
+export interface ListedRole {
+  readonly key: string;
+  readonly role: RoleInfo;
+  readonly projectRoot: string;
+  /** Where its file is, in words. */
+  readonly where: string;
+}
+
+/**
+ * Every role once: the person's own, by name, then the built-in ones. None at all without one of
+ * their own. Full isn't listed: it is what an agent without a role has.
+ */
+export function listedRoles(
+  answers: readonly { readonly project: RoleProject; readonly roles: readonly RoleInfo[] }[],
+): readonly ListedRole[] {
+  const listed = new Map<string, ListedRole>();
+  for (const { project, roles } of answers) {
+    for (const role of roles) {
+      if (role.name === FULL_ROLE) continue;
+      const inOne = role.place === 'project';
+      const key = `${role.place}:${inOne ? project.projectRoot : ''}:${role.name}`;
+      if (listed.has(key)) continue;
+      const where = {
+        built_in: 'Built in',
+        machine: 'Every project',
+        project: `Only in ${project.projectName}`,
+      }[role.place];
+      listed.set(key, { key, role, projectRoot: project.projectRoot, where });
+    }
+  }
+  const all = [...listed.values()];
+  const own = all.filter(({ role }) => role.place !== 'built_in');
+  if (own.length === 0) return [];
+  own.sort((a, b) => a.role.name.localeCompare(b.role.name) || a.where.localeCompare(b.where));
+  return [...own, ...all.filter(({ role }) => role.place === 'built_in')];
+}
+
+/** What comes out for an agent: the stricter of its role's level and the computer's. */
+export const levelThatCounts = (
+  computer: ComputerTrust,
+  role: ComputerTrust | undefined,
+): ComputerTrust =>
+  role !== undefined && COMPUTER_TRUSTS.indexOf(role) < COMPUTER_TRUSTS.indexOf(computer)
+    ? role
+    : computer;
+
+/** What stands in the way of a role, in place of what comes out for it; null for one that counts. */
+export function roleTrouble({
+  problem,
+  approved,
+  approved_before,
+}: RoleInfo): { title: string; text: string; look?: string } | null {
+  if (problem !== undefined) return { title: 'This file can’t be used.', text: plainText(problem) };
+  if (approved) return null;
+  const text = 'No agent can start in it until you approve it.';
+  return approved_before === undefined
+    ? { title: 'You haven’t approved it yet.', text, look: 'Look at it…' }
+    : { title: 'Changed since you approved it.', text, look: 'Look at the change…' };
 }

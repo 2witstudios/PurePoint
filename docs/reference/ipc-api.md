@@ -146,17 +146,21 @@ What agents and other machines did here.
 
 **Response**: `{"type": "audit", "entries": [{"at": 1766000000, "fields": {"by": "ag-…", "op": "kill", "outcome": "ok"}}], "more": false}`, oldest first. `more` says older ones were left out.
 
-### RoleList, RoleApprove
+### RoleList, RoleApprove, RoleTrustSet
 
 The [roles](../guide/roles.md) an agent can be started in.
 
 **Request**: `{"type": "role_list", "project_root": "/path"}`
 
-**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this.
+**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this. A role that isn't built in has the `path` of its file. `rules` are its rules for the apps on a computer in words, each with `answer`, `about` ("pay anywhere") and perhaps `until`.
 
 **Request**: `{"type": "role_approve", "project_root": "/path", "name": "fixer", "digest": "…"}`
 
 `digest` names the contents the person saw; if the file is another by now, the answer is `ROLE_CHANGED`. It is for the person alone, on this machine: not for an agent, a peer, or anything the daemon started.
+
+**Request**: `{"type": "role_trust_set", "project_root": "/path", "name": "fixer", "digest": "…", "trust": "ask"}`
+
+Writes how much agents in the role may do with [the apps on a computer](computer-trust.md) into its file and approves that change. Without `trust`, the role has the computer's level. A lower level counts at once for agents that run. The answer is the `role_list`. It is for the person alone too (`PERSON_ONLY`). `ROLE_CHANGED`: the file isn't what `digest` names. `ROLE_NOT_APPROVED`: the person hasn't approved it as it is, so they do that first. `ROLE_INVALID`: it is built in, or has a mistake.
 
 ### Own tools
 

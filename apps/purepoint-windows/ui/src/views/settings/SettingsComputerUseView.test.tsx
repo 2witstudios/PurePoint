@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { Request, Response, ShownComputerRule } from '../../protocol';
 import { SettingsComputerUseView } from './SettingsComputerUseView.tsx';
 
+const NO_PROJECTS: [] = [];
+
 type ComputerUse = Extract<Response, { type: 'computer_trust' }>;
 
 const never: ShownComputerRule = {
@@ -49,7 +51,7 @@ function renderView(
       return Promise.resolve(now);
     },
   };
-  render(<SettingsComputerUseView client={client} />);
+  render(<SettingsComputerUseView client={client} projects={NO_PROJECTS} />);
   return { sent, daemon };
 }
 

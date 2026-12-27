@@ -28,6 +28,16 @@ struct ComputerUseTests {
         #expect(try json(.computerRuleRemove(id: "cr-1")) == ["type": "computer_rule_remove", "id": "cr-1"])
     }
 
+    @Test func aRolesLevelIsSentAsItWasSeen() throws {
+        let trust = { (level: ComputerTrust?) in
+            try json(.roleTrustSet(projectRoot: "/code/shop", name: "mail", digest: "d1", trust: level))
+        }
+        var sent = ["type": "role_trust_set", "project_root": "/code/shop", "name": "mail", "digest": "d1"]
+        #expect(try trust(nil) == sent)
+        sent["trust"] = "off"
+        #expect(try trust(.off) == sent)
+    }
+
     @Test func aRuleReadsAsTheDaemonSendsIt() throws {
         guard case .computerTrust(let use) = try Self.reply("full", rules: "\(Self.always),\(Self.never)") else {
             Issue.record("Expected the computer's trust")

@@ -24,12 +24,13 @@ struct SettingsComputerUseView: View {
                 if let tool = current.unheld { unheld(tool, state) }
                 levels(current, state)
                 rules(current, state)
+                if current.unheld == nil { ComputerRolesCard(state: state.roles, trust: current.trust) }
             } else if state.failure == nil {
                 ProgressView().controlSize(.small).accessibilityLabel("Loading")
             }
         }
         .task(id: ObjectIdentifier(state)) { await state.load() }
-        .sheet(isPresented: $confirmsFull) { ConfirmFullSheet { await state.choose(.full) } }
+        .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
     }
 
     // MARK: - The level
@@ -73,7 +74,7 @@ struct SettingsComputerUseView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("How much agents may do")
-            caption("Counts at once, for every agent. Choosing less also stops what agents are doing in your apps now.")
+            SettingsCaption("Counts at once, for every agent. Choosing less also stops what agents are doing in your apps now.")
         }
     }
 
@@ -94,16 +95,11 @@ struct SettingsComputerUseView: View {
                 }
                 .disabled(state.isChanging)
             }
-            caption(
+            SettingsCaption(
                 current.unheld == nil
                     ? "They count at every level. If two rules disagree, the stricter one counts."
                     : "None of them counts while thirdhand can’t be held to them.")
         }
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
     }
 }
 
@@ -154,7 +150,7 @@ private struct ComputerRuleRow: View {
         VStack(spacing: 0) {
             SettingsLine()
             HStack(spacing: 12) {
-                Text(rule.says).fontWeight(.semibold).foregroundStyle(color)
+                Text(rule.says).fontWeight(.semibold).foregroundStyle(rule.answer.color)
                     .frame(width: 62, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     // Verbatim: an app or a page chose the names in it.
@@ -171,9 +167,11 @@ private struct ComputerRuleRow: View {
             .padding(.horizontal, 16).padding(.vertical, 9)
         }
     }
+}
 
-    private var color: Color {
-        switch rule.answer {
+extension ComputerUse.Rule.Answer {
+    var color: Color {
+        switch self {
         case .allow: Color(nsColor: Theme.sidebarSuccess)
         case .ask: .primary
         case .never: Color(nsColor: Theme.sidebarErrorText)
@@ -182,12 +180,13 @@ private struct ComputerRuleRow: View {
 }
 
 /// Choosing Full asks once more: after that, nothing does.
-private struct ConfirmFullSheet: View {
+struct ConfirmFullSheet: View {
+    let title: String
     let confirm: () async -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        SettingsSheet(title: "Let agents use your apps without asking?") {
+        SettingsSheet(title: title) {
             Text("They can send messages, delete files, pay and install on this Mac, signed in as you. Nothing asks you first. Your “Never” and “Ask first” rules still count.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } buttons: {

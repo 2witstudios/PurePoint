@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   levelChoices,
+  type RoleProject,
   ruleWords,
   toolsToAsk,
   unheldNotice,
@@ -16,7 +17,8 @@ import {
   describeRequestError,
   localDaemonClient,
 } from '../../services/daemonConnection.ts';
-import { Card, Dialog, DialogButtons } from './settingsParts.tsx';
+import { ComputerRoles, ConfirmFull } from './SettingsComputerRoles.tsx';
+import { Card } from './settingsParts.tsx';
 import { SettingsCaption } from './SettingsGroup.tsx';
 
 type ComputerUse = Extract<Response, { type: 'computer_trust' }>;
@@ -50,8 +52,11 @@ function Unheld({ tool, asking }: { tool: ComputerTool; asking: boolean }) {
 
 export function SettingsComputerUseView({
   client = localDaemonClient,
+  projects,
 }: {
   client?: DaemonRequester;
+  /** The projects on this PC. */
+  projects: readonly RoleProject[];
 }) {
   const [current, setCurrent] = useState<ComputerUse | null>(null);
   const [failure, setFailure] = useState<{ request: ComputerRequest; message: string } | null>(
@@ -234,28 +239,28 @@ export function SettingsComputerUseView({
                 : 'None of them counts while thirdhand can’t be held to them.'}
             </SettingsCaption>
           </div>
+          {unheld === undefined && (
+            <ComputerRoles
+              client={client}
+              projects={projects}
+              computer={COMPUTER}
+              trust={current.trust}
+            />
+          )}
         </>
       )}
       {confirmsFull && (
-        <Dialog
+        <ConfirmFull
           title="Let agents use your apps without asking?"
-          description={`They can send messages, delete files, pay and install on ${COMPUTER}, signed in as you. Nothing asks you first. Your “Never” and “Ask first” rules still count.`}
-          testId="computer-use-full"
+          computer={COMPUTER}
+          onConfirm={() => {
+            setConfirmsFull(false);
+            choose('full');
+          }}
           onCancel={() => {
             setConfirmsFull(false);
           }}
-        >
-          <DialogButtons
-            confirm="Use Full"
-            onConfirm={() => {
-              setConfirmsFull(false);
-              choose('full');
-            }}
-            onCancel={() => {
-              setConfirmsFull(false);
-            }}
-          />
-        </Dialog>
+        />
       )}
     </div>
   );

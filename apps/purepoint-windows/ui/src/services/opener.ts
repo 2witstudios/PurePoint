@@ -8,7 +8,8 @@
  *   `NSWorkspace.open(fileURL)`, through the app's own `open_in_default_app` command
  *   (`src-tauri/src/files/open.rs`): Windows runs scripts, shortcuts and installers as their
  *   "default app", so those are refused here and in the backend, which also requires the file to
- *   be inside an open project. The caller offers Reveal in Explorer instead.
+ *   be inside an open project, or one of the person's roles. The caller offers Reveal in Explorer
+ *   instead.
  * - `revealInExplorer`: an Explorer window with the item selected (`explorer.exe /select,`,
  *   `reveal_item_in_dir`), the Mac's Reveal in Finder (`NSWorkspace.selectFile`).
  */
