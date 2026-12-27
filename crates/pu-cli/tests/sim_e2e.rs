@@ -799,6 +799,38 @@ fn android_simulator_through_pu_sim() {
             world.pu(&["tap", &element(&world.pu(&["snapshot"]), "text-field")]);
         });
     });
+    parts.run(
+        "text while Android is too busy to read its keyboard",
+        || {
+            // MESH-ISSUE.123: its queue of keys overflowed, and what was in it was lost.
+            let adb = |args: &[&str]| {
+                let adb =
+                    Path::new(&std::env::var("ANDROID_HOME").unwrap()).join("platform-tools/adb");
+                let mut adb = test_isolation::program(adb, &world.home);
+                adb.args(args).stdout(Stdio::null());
+                adb
+            };
+            let field = element(&world.pu(&["snapshot"]), "text-field");
+            world.pu(&["type", &field, "what was there before"]);
+            assert!(adb(&["root"]).status().unwrap().success());
+            assert!(adb(&["wait-for-device"]).status().unwrap().success());
+            let text = "it's 100%sure -- \"Ok\" #1! and the quick brown fox";
+            for _ in 0..3 {
+                let field = element(&world.pu(&["snapshot"]), "text-field");
+                let stalls = "p=$(pidof system_server); for i in $(seq 25); do \
+                kill -STOP $p; sleep 0.6; kill -CONT $p; sleep 0.3; done";
+                let mut stalled = adb(&["shell", stalls]).spawn().unwrap();
+                let said = world.try_pu(&["type", &field, text]);
+                assert!(stalled.wait().unwrap().success());
+                said.unwrap();
+                let outline = world.pu(&["snapshot"]);
+                let whole = format!("value={}", serde_json::to_string(text).unwrap());
+                assert!(outline.contains(&whole), "{outline}");
+            }
+            adb(&["unroot"]).status().unwrap();
+            adb(&["wait-for-device"]).status().unwrap();
+        },
+    );
     parts.run("a phone that is off", || {
         world.pu(&["button", "lock"]);
         std::thread::sleep(Duration::from_secs(2));

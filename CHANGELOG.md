@@ -108,6 +108,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key.
+
 ## [0.21.0] — 2026-12-26
 
 This release gives every agent PurePoint as tools, lets you add your own tools once for all of them, and lets you limit what an agent may do.

@@ -1616,11 +1616,8 @@ impl SimManager {
             tokio::time::sleep(FOCUS).await;
             // A point is only where to type; an element's text is replaced.
             if !matches!(target, SimTarget::Point { .. }) {
-                let all = match sim.platform {
-                    SimPlatform::Ios => "MetaLeft",
-                    SimPlatform::Android => "ControlLeft",
-                };
-                self.chord(right, all, "KeyA")?;
+                right.check(true)?;
+                sim.live()?.send(ScreenInput::SelectAll)?;
                 if text.is_empty() {
                     return self.press(right, "Backspace");
                 }
@@ -1659,22 +1656,6 @@ impl SimManager {
             Some(field) => self.check_typed(sim, &field, text).await,
             None => Ok(()),
         }
-    }
-
-    /// `key` with `modifier` held.
-    fn chord(&self, right: &Right<'_>, modifier: &str, key: &str) -> SimResult<()> {
-        right.check(true)?;
-        let screen = right.sim.live()?;
-        for (action, code) in [
-            (SimKeyAction::Down, modifier),
-            (SimKeyAction::Down, key),
-            (SimKeyAction::Up, key),
-            (SimKeyAction::Up, modifier),
-        ] {
-            let code = code.to_string();
-            screen.send(ScreenInput::Key { action, code })?;
-        }
-        Ok(())
     }
 
     /// One finger from `from` to `to`, staying `rest` before it lifts. It comes down only if
