@@ -213,6 +213,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AppState.swift` | 1728 | `ui/src/state/appState.ts` | WIN-6.0 | ported | — |
 | `State/BrowserSession.swift` | 460 | `ui/src/state/browserSession.ts`, `src-tauri/src/browser/session.rs` | WIN-7.4 | ported | Reconnection and stream ownership apply to the existing Windows remote browser client. |
 | `State/CommandPaletteOpenCoordinator.swift` | 18 | `ui/src/state/commandPaletteOpenCoordinator.ts` | WIN-6.6 | ported | — |
+| `State/ComputerUseState.swift` | 95 | `ui/src/views/settings/SettingsComputerUseView.tsx`, `ui/src/model/computerUse.ts` | WIN-8.11 | ported | HAND-5.7 |
 | `State/DefinitionSession.swift` | 326 | `ui/src/model/library.ts`, `ui/src/state/definitionSession.ts` | WIN-8.7 | ported | — |
 | `State/DefinitionsState.swift` | 255 | `ui/src/state/definitionsState.ts` | WIN-8.7 | ported | — |
 | `State/DiffState.swift` | 281 | `ui/src/state/diffState.ts` | WIN-6.0 | ported | — |
@@ -329,6 +330,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/SettingsAboutView.swift` | 74 | `ui/src/views/settings/SettingsAboutView.tsx` (Build is the commit, `__PUREPOINT_BUILD__`) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsAgentsView.swift` | 356 | `ui/src/views/settings/SettingsAgentsView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsCommitChecksView.swift` | 31 | `ui/src/views/settings/SettingsCommitChecksView.tsx` | WIN-8.7 | ported | — |
+| `Views/Settings/SettingsComputerUseView.swift` | 206 | `ui/src/views/settings/SettingsComputerUseView.tsx` | WIN-8.11 | ported | HAND-5.7 |
 | `Views/Settings/SettingsDisplayView.swift` | 46 | `ui/src/views/settings/SettingsDisplayView.tsx` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsGeneralView.swift` | 132 | `ui/src/views/settings/SettingsGeneralView.tsx` (notification sound toggles not ported: toasts play the Windows sound) | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsHotkeysView+iOS.swift` | 106 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -429,6 +431,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `CommandPaletteOpenCoordinatorTests.swift` | all | `ui/src/state/commandPaletteOpenCoordinator.test.ts` | WIN-6.6 | ported | — |
 | `CommandPaletteOrderTests.swift` | all | `ui/src/model/commandPaletteOrder.test.ts` | WIN-6.6 | ported | — |
 | `CommandPalettePanelIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `ComputerUseTests.swift` | all | `ui/src/views/settings/SettingsComputerUseView.test.tsx` | WIN-8.11 | ported | HAND-5.7 |
 | `ContentBlockSplitterTests.swift` | all | `ui/src/model/content.test.ts` | WIN-8.16 | ported | — |
 | `ConversationModelTests.swift` | all | `ui/src/state/agentConversation.test.ts`, `ui/src/model/agentChatTranscript.test.ts`, `ui/src/model/agentChatSession.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Shared daemon fixtures, conversation actions, history and draft submission. |
 | `TriggerSettingsStateTests.swift` | all | `ui/src/state/definitionsState.test.ts`, `ui/src/views/settings/SettingsCommitChecksView.test.tsx` | WIN-8.9 | ported | — |
@@ -629,6 +632,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `lock.fill` | `lock` | `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | — |
 | `magnifyingglass` | `search` | `Views/PaneGrid/PaneTabBar.swift` |
+| `macwindow` | `app-window` | `Views/Settings/SettingsSection.swift` |
 | `minus.circle` | `circle-minus` | — |
 | `minus.circle.fill` | `circle-minus` | — |
 | `minus` | `minus` | `Views/Settings/MachineParts.swift` |
