@@ -514,6 +514,28 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
         }
     }
 
+    // Who may answer each question may say yes to all of them.
+    let all = Request::NeverAskSet { on: true };
+    let set = ask(&["conversation_respond"], None, device, &all).await;
+    assert!(
+        matches!(
+            set,
+            Response::ComputerTrust {
+                never_ask: true,
+                ..
+            }
+        ),
+        "{set:?}"
+    );
+    for (ops, projects, kind) in [
+        (everything.as_slice(), None, device),
+        (&["conversation_respond"], Some(vec!["p-a".into()]), device),
+        (&["conversation_respond"], None, computer),
+    ] {
+        let refused = ask(ops, projects, kind, &all).await;
+        assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    }
+
     let rule = serde_json::from_value(serde_json::json!({
         "answer": "allow", "about": {"what": "pay"}
     }));

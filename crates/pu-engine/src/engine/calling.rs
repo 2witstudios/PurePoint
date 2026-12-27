@@ -87,6 +87,7 @@ impl Engine {
             machine: self.machine_name(machine),
             job,
             used: Default::default(),
+            answers: crate::audit::Answers::of(&self.agents_audit, principal),
             stopped: Default::default(),
         }
     }

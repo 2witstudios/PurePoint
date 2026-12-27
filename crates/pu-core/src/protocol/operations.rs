@@ -269,7 +269,7 @@ operations! {
 
         // The person's.
         Admin, Cli("only the person can say what a role may be"): [RoleApprove];
-        Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, ComputerRuleAdd, ComputerRuleRemove];
+        Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
         Admin, Cli("setting a project up is the person's"): [
             Init, AddProject, ReopenProject, RemoveProject, MigrateWorktrees, PublishProject,
             ProjectSettingsUpdate,

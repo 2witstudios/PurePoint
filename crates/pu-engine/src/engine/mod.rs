@@ -1975,6 +1975,10 @@ impl Engine {
                 true => self.own_tools().set_computer(trust),
                 false => crate::roles::not_the_persons_choice(),
             },
+            Request::NeverAskSet { on } => match principal.is_the_person() {
+                true => self.own_tools().set_never_ask(on),
+                false => crate::roles::not_the_persons_choice(),
+            },
             Request::ComputerRuleAdd { rule } => match principal.is_the_person() {
                 true => self.own_tools().add_computer_rule(rule),
                 false => crate::roles::not_the_persons_choice(),

@@ -89,6 +89,9 @@ fn is_zero(times: &u64) -> bool {
 pub(super) struct Computer {
     /// The most that any agent gets.
     pub level: Trust,
+    /// The person said yes to whatever a tool here asks them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_ask: bool,
     /// Oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<KeptRule>,
@@ -238,6 +241,16 @@ impl Store {
             ..self.computer.clone()
         };
         self.change_computer(computer, level < self.computer.level)
+    }
+
+    /// Nothing under way ends with it: what was allowed until then was allowed
+    /// once, and the next question is asked again.
+    pub fn set_never_ask(&mut self, on: bool) -> io::Result<()> {
+        let computer = Computer {
+            never_ask: on,
+            ..self.computer.clone()
+        };
+        self.change_computer(computer, false)
     }
 
     /// Hold every agent that has the role of `who` by now to `level`. It isn't

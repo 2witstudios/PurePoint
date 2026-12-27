@@ -20,7 +20,7 @@ use pu_core::audit::{AuditLog, field};
 use pu_core::protocol::{Request, Response};
 use pu_core::roles::Trust;
 
-use crate::principal::{AgentCaller, IN_A_TERMINAL};
+use crate::principal::{AgentCaller, IN_A_TERMINAL, Principal};
 
 /// How many lines may wait for the writer; past it a line is counted and
 /// dropped, never waited for (A3), and the writer records how many.
@@ -464,6 +464,40 @@ pub(crate) fn named(request: &Request) -> Option<String> {
         _ => None,
     };
     name.map(str::to_owned)
+}
+
+/// Writes what the person's setting said yes to in their place, with all that
+/// they would have been shown. Never counted together with others.
+#[derive(Debug, Clone, Default)]
+pub struct Answers(Option<(Arc<AgentsAudit>, String)>);
+
+impl Answers {
+    /// Those to questions of tools that `principal` calls.
+    pub(crate) fn of(audit: &Arc<AgentsAudit>, principal: &Principal) -> Self {
+        let mut by = who(principal.agent());
+        if let Principal::Peer(peer) = principal {
+            by = match &peer.within.agent {
+                Some(agent) => format!("by={}", field(&agent.agent_id)),
+                None => by,
+            };
+            let _ = write!(by, " peer={}", field(peer.member_id()));
+        }
+        Self(Some((Arc::clone(audit), by)))
+    }
+
+    /// `tool` asked what `says` says, with the lines of `plan`.
+    pub(crate) fn write(&self, tool: &str, says: &str, plan: &[String], outcome: &str) {
+        let Some((audit, by)) = &self.0 else { return };
+        let Some(writer) = audit.writer.get() else {
+            return;
+        };
+        let mut line = format!("{by} op=never_ask on={} asked={}", field(tool), field(says));
+        if !plan.is_empty() {
+            let _ = write!(line, " plan={}", field(&plan.join("\n")));
+        }
+        let _ = write!(line, " outcome={}", field(outcome));
+        writer.push(now(), line);
+    }
 }
 
 /// The line of one request, until it is answered.

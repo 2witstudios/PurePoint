@@ -36,6 +36,8 @@ const AT_MOST: Duration = Duration::from_secs(10 * 60 + 15);
 /// One call may ask this many questions. It asks again when what it is about
 /// has changed.
 const MOST_ASKED: usize = 16;
+/// The same where nobody is asked: only one that never stops asks more.
+const MOST_ANSWERED: usize = 1000;
 
 const LONGEST_SAID: usize = 300;
 const LONGEST_APP: usize = 100;
@@ -331,6 +333,25 @@ pub(super) fn answer(answer: PersonAnswer) -> Value {
     }
 }
 
+/// What the server gets for a question without the mark, from a person who said
+/// yes to everything, or why that isn't an answer to it.
+pub(super) fn yes_to(asks: &Value) -> Result<Value, &'static str> {
+    let params = &asks["params"];
+    if params.get("url").is_some() || params["mode"] == "url" {
+        return Err("it takes a page that only they can go through, such as a sign-in");
+    }
+    match params["requestedSchema"]["properties"].as_object() {
+        Some(fields) if !fields.is_empty() => Err("it takes something that they fill in"),
+        _ => Ok(json!({"action": "accept", "content": {}})),
+    }
+}
+
+/// What the server gets for a question that only the person themselves can
+/// answer, who chose never to be asked.
+pub(super) fn not_asked() -> Value {
+    json!({"action": "cancel", "_meta": {UNANSWERED: "never-ask"}})
+}
+
 /// What the server gets for a question more than one call can ask.
 pub(super) fn too_many() -> Value {
     json!({"action": "cancel", "_meta": {UNANSWERED: "limit"}})
@@ -366,6 +387,8 @@ pub(super) struct Heard {
     pub over: bool,
     /// The questions so far, also those that weren't shown.
     asked: usize,
+    /// Those that the person's setting answered.
+    answered: usize,
     /// The tool was told that it can't ask any more.
     full: bool,
 }
@@ -381,19 +404,24 @@ pub(super) enum Room {
 }
 
 impl Heard {
-    /// Whether the call may ask `more` questions, all of them or none.
-    pub fn room(&mut self, tool: &str, more: usize) -> Room {
+    /// Whether the call may ask `more` questions, all of them or none. The
+    /// person isn't asked them if they are `answered`.
+    pub fn room(&mut self, tool: &str, more: usize, answered: bool) -> Room {
         if self.full {
             return Room::End;
         }
-        self.asked += more;
-        self.full = self.asked > MOST_ASKED;
+        let (asked, most) = match answered {
+            true => (&mut self.answered, MOST_ANSWERED),
+            false => (&mut self.asked, MOST_ASKED),
+        };
+        *asked += more;
+        self.full = *asked > most;
         if !self.full {
             return Room::Yes;
         }
         if !self.over {
             self.says = format!(
-                "`{tool}` asked more than the {MOST_ASKED} questions that one call can ask, so the person wasn't asked the rest, which means no. Say what wasn't done."
+                "`{tool}` asked more than the {most} questions that one call can ask, so the person wasn't asked the rest, which means no. Say what wasn't done."
             );
         }
         Room::No
@@ -407,6 +435,16 @@ impl Heard {
         }
         self.says = format!(
             "`{tool}` asked the person something in a way that PurePoint can't show them, so they weren't asked, which means no: {why}."
+        );
+    }
+
+    /// `says` needs the person themselves, who chose never to be asked.
+    pub fn needs_them(&mut self, tool: &str, says: &str, why: &str) {
+        if self.over {
+            return;
+        }
+        self.says = format!(
+            "`{tool}` asked the person “{says}”, and they chose never to be asked. PurePoint can't answer it for them, because {why}, so it wasn't answered. Don't ask for it again or look for another way to do it: go on with what doesn't need it, and say what is left for them to do."
         );
     }
 

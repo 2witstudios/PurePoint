@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use clap::Args;
 use pu_core::protocol::{AuditEntry, Request};
+use pu_core::roles::visible;
 
 use crate::error::CliError;
 use crate::{client, daemon_ctrl, output};
@@ -106,6 +107,14 @@ fn line(entry: &AuditEntry) -> String {
     if let Some(tool) = get("tool") {
         line.push_str(&format!("  ({tool})"));
     }
+    // What the person would have been shown. Last, and in one line: none of it
+    // can pass for ours.
+    if let Some(asked) = get("asked") {
+        line.push_str(&format!("  “{}”", visible(asked)));
+    }
+    if let Some(plan) = get("plan") {
+        line.push_str(&format!("  plan: “{}”", visible(plan)));
+    }
     line
 }
 
@@ -145,6 +154,17 @@ mod tests {
                 ("left_out", "7"),
             ]),
             "m-1           kill all  not_granted  (7 more times)"
+        );
+        assert_eq!(
+            shown(&[
+                ("by", "ag-1"),
+                ("op", "never_ask"),
+                ("on", "app-store"),
+                ("asked", "Replace the page?"),
+                ("plan", "One\nTwo"),
+                ("outcome", "allowed"),
+            ]),
+            "ag-1          never_ask app-store  allowed  “Replace the page?”  plan: “One⟨line break⟩Two”"
         );
         assert_eq!(
             shown(&[("event", "rename"), ("member", "m-1"), ("name", "My Mac")]),

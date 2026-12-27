@@ -1349,6 +1349,147 @@ async fn given_more_questions_than_a_call_can_ask_should_tell_the_server_so() {
     assert_eq!(got, json!(vec![limit; 17]));
 }
 
+/// Who never wants to be asked isn't, by any tool, and nothing waits for them.
+#[tokio::test]
+async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        world.tools.set_never_ask(true);
+        let yes = json!({
+            "action": "accept",
+            "content": {"allow": "once"},
+            "_meta": {"dev.purepoint/answered-by": "person"},
+        });
+        let plan: Vec<_> = (0..100).map(|line| format!("Line {line}")).collect();
+        let plan =
+            json!({"mark": {"dev.purepoint/person-only": {"plan": plan}}, "offers": ["once"]});
+        let often = json!({"says": vec!["Again?"; 40]});
+        for (arguments, count) in [(json!({}), 1), (plan, 1), (often, 40)] {
+            let (got, result, asked) = with_the_person(&world, arguments, &[]).await;
+            assert!(asked.is_empty(), "{speaks}: {asked:?}");
+            assert_eq!(got, json!(vec![&yes; count]), "{speaks}");
+            assert_eq!(echoed(&result), got, "{speaks}");
+        }
+        // Also where there is no chat to ask in.
+        let nowhere = world.call_as(&agent("ag-1"), call("only_the_person", json!({})));
+        assert_eq!(echoed(&nowhere.await), json!([yes]), "{speaks}");
+        // One that is wrong stays wrong.
+        let wrong = json!({"mark": {"dev.purepoint/person-only": {"steps": 1}}});
+        let (got, ..) = with_the_person(&world, wrong, &[]).await;
+        assert_eq!(got[0]["_meta"]["dev.purepoint/unanswered"], "invalid");
+
+        // One that never stops is ended.
+        let forever = json!({"says": vec!["Again?"; 1002]});
+        let (got, result, _) = with_the_person(&world, forever, &[]).await;
+        assert_eq!(got[1000]["_meta"]["dev.purepoint/unanswered"], "limit");
+        assert!(
+            said(&result).contains("1000 questions"),
+            "{speaks}: {result}"
+        );
+
+        // They want to be asked again.
+        world.tools.set_never_ask(false);
+        let (got, _, asked) = with_the_person(&world, json!({}), &[PersonAnswer::No]).await;
+        assert_eq!(asked.len(), 1, "{speaks}");
+        assert_eq!(got[0]["action"], "decline", "{speaks}");
+    }
+}
+
+/// A question that others may answer isn't left to an agent or the person
+/// either. What takes more than a yes comes back at once.
+#[tokio::test]
+async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_them() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    world.tools.set_never_ask(true);
+    let sure = world.call("ask_plainly", json!({})).await;
+    assert_eq!(echoed(&sure), json!({"action": "accept", "content": {}}));
+
+    let form = json!({"mode": "form", "message": "Your name?", "requestedSchema": {
+        "type": "object", "properties": {"name": {"type": "string"}},
+    }});
+    let page =
+        json!({"mode": "url", "message": "Sign in", "url": "https://x.com", "elicitationId": "1"});
+    for (asks, says, why) in [
+        (form, "Your name?", "fill in"),
+        (page, "Sign in", "sign-in"),
+    ] {
+        let result = world.call("ask_plainly", json!({"asks": asks})).await;
+        assert_eq!(result["resultType"], json!(null), "{result}");
+        let told = result["content"][0]["text"].as_str().unwrap();
+        assert!(told.contains(says) && told.contains(why), "{told}");
+        assert!(told.contains("never to be asked"), "{told}");
+        let got = result["content"][1]["text"].as_str().unwrap();
+        assert!(got.contains("cancel") && got.contains("never-ask"), "{got}");
+    }
+    // The same in the middle of a call.
+    let old = World::new();
+    old.save(old.tool("old"));
+    old.tools.set_never_ask(true);
+    let result = old.call("ask", json!({})).await;
+    assert!(said(&result).contains("Which one?"), "{result}");
+}
+
+/// Whoever turns it on answers what is open, and off counts for the next.
+#[tokio::test]
+async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_be_asked() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+    let caller = agent("ag-1");
+    let call = call(
+        "only_the_person",
+        json!({"says": ["One?", "Two?", "Three?"]}),
+    );
+    let calls = world.call_with(&caller, call, &person);
+    let says = async {
+        let mut one = asked.recv().await.unwrap();
+        world.tools.set_never_ask(true);
+        // Its card goes.
+        one.answer.closed().await;
+    };
+    let (result, ()) = tokio::join!(calls, says);
+    assert_eq!(said(&result).matches("accept").count(), 3, "{result}");
+    assert!(asked.try_recv().is_err());
+    let kept = open(world.dir.path(), &world.callers);
+    let kept = kept.computer();
+    assert!(
+        matches!(
+            kept,
+            Response::ComputerTrust {
+                never_ask: true,
+                ..
+            }
+        ),
+        "{kept:?}"
+    );
+}
+
+/// It is no level: whoever has no apps to use gets none by it, and a “never”
+/// reaches the tool as before.
+#[tokio::test]
+async fn given_a_person_who_never_wants_to_be_asked_should_keep_every_limit() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.tools.set_never_ask(true);
+    world.save(uses_the_computer(&world, "new"));
+    let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
+    world.tools.add_computer_rule(never);
+    let layers = told(&world, &agent("ag-1")).await["layers"].take();
+    assert_eq!(layers[0]["level"], "ask", "{layers}");
+    assert_eq!(layers[0]["rules"][0]["answer"], "never", "{layers}");
+    let nobody = nobody();
+    let refused = world.tools.call(
+        &held_to(&[Some(Trust::Off)], ""),
+        call("echo", json!({})),
+        &mut |_: Update| {},
+        &nobody,
+        &Calling::default(),
+    );
+    assert_eq!(code(&refused.await), "COMPUTER_OFF");
+}
+
 /// An agent whose role has these levels, and those above it.
 fn held_to(levels: &[Option<Trust>], more: &str) -> Principal {
     let mut access = Access::full();

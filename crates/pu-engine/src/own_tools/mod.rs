@@ -1226,8 +1226,9 @@ impl OwnTools {
                 Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
                     let marked = person::marked(&asks, &asker);
-                    if !matches!(marked, person::Marked::No) {
-                        match told.room(&tool.name, 1) {
+                    let free = self.never_asks();
+                    if free || !matches!(marked, person::Marked::No) {
+                        match told.room(&tool.name, 1, free) {
                             person::Room::Yes => {}
                             person::Room::No => {
                                 let _ = answer.send(person::result(person::too_many()));
@@ -1240,7 +1241,7 @@ impl OwnTools {
                         person::Marked::No => {}
                         person::Marked::Yes(question) => {
                             let said = tokio::select! {
-                                said = self.put(person, *question, told) => said,
+                                (said, _) = self.put(person, calling, &question, told) => said,
                                 // The server doesn't want to know any more.
                                 () = answer.closed() => continue,
                             };
@@ -1253,11 +1254,17 @@ impl OwnTools {
                             continue;
                         }
                     }
-                    let Some(asks) = clean::question(asks, &tool.name).filter(|_| call.can_ask)
+                    let Some(asks) =
+                        clean::question(asks, &tool.name).filter(|_| free || call.can_ask)
                     else {
                         let _ = answer.send(ElicitResult::new(ElicitationAction::Decline));
                         continue;
                     };
+                    if free {
+                        let said = self.answer_for_them(tool, calling, &asks, told);
+                        let _ = answer.send(person::result(said));
+                        continue;
+                    }
                     let waiting = Waiting {
                         asked: Asked::Open(Box::new(running), answer),
                         sent,
@@ -1313,18 +1320,33 @@ impl OwnTools {
                         person::Marked::Wrong(why) => Some((name.clone(), Err(why))),
                     };
                     let only: Vec<_> = asks.iter().filter_map(marked).collect();
-                    if !only.is_empty() {
-                        if only.len() != asks.len() {
+                    let free = self.never_asks();
+                    if !only.is_empty() || (free && !asks.is_empty()) {
+                        if !only.is_empty() && only.len() != asks.len() {
                             return Ok(clean::failed(&format!(
                                 "`{}` asks the person something together with questions that anyone may answer, so they weren't asked, which means no.",
                                 tool.name
                             )));
                         }
-                        let room = told.room(&tool.name, only.len());
+                        let room = told.room(&tool.name, asks.len(), free);
                         if room == person::Room::End {
                             return Ok(kept_asking(tool));
                         }
                         let mut answers = BTreeMap::new();
+                        let mut for_them = Vec::new();
+                        if only.is_empty() {
+                            for (name, asks) in asks {
+                                if room == person::Room::No {
+                                    answers.insert(name, person::too_many());
+                                    continue;
+                                }
+                                let Some(asks) = clean::question(asks, &tool.name) else {
+                                    return Ok(asks_for_too_much(tool));
+                                };
+                                let said = self.answer_for_them(tool, calling, &asks, told);
+                                answers.insert(name, said);
+                            }
+                        }
                         // With one of them wrong, none is asked.
                         let wrong = only.iter().any(|(_, it)| it.is_err());
                         for (name, question) in only {
@@ -1345,13 +1367,25 @@ impl OwnTools {
                                     continue;
                                 }
                             };
-                            let said = tokio::select! {
-                                said = self.put(person, *question, told) => said,
-                                // There is nothing left that a yes would do.
-                                () = running.server().gone() => {
-                                    let lost = lost(tool, running.server());
-                                    return Ok(clean::failed(&self.public(tool, &lost)));
-                                }
+                            let gone = running.server().gone();
+                            let put = self.put(person, calling, &question, told);
+                            let Some((said, by_setting)) = unless(gone, put).await else {
+                                let lost = lost(tool, running.server());
+                                return Ok(clean::failed(&self.public(tool, &lost)));
+                            };
+                            answers.insert(name.clone(), person::answer(said));
+                            if by_setting {
+                                for_them.push((name, question));
+                            }
+                        }
+                        // They may want to be asked again before anything of it
+                        // is sent.
+                        while let Some((name, question)) = for_them.pop_if(|_| !self.never_asks()) {
+                            let gone = running.server().gone();
+                            let put = self.put(person, calling, &question, told);
+                            let Some((said, _)) = unless(gone, put).await else {
+                                let lost = lost(tool, running.server());
+                                return Ok(clean::failed(&self.public(tool, &lost)));
                             };
                             answers.insert(name, person::answer(said));
                         }
@@ -1404,10 +1438,7 @@ impl OwnTools {
                             "`{}` has to ask the person something first, which this chat has no way to do.",
                             tool.name
                         )),
-                        None => clean::failed(&format!(
-                            "`{}` asks for something that PurePoint doesn't give to tools.",
-                            tool.name
-                        )),
+                        None => asks_for_too_much(tool),
                     }
                 }
                 // Without content, it says that it is done.
@@ -1442,22 +1473,78 @@ impl OwnTools {
     }
 
     /// The person's answer to `question`, which is kept if they said it for
-    /// good. After one that isn't a yes, nothing more is asked in the same
-    /// call: `told` says so already.
+    /// good, and whether their setting gave it. After one that isn't a yes,
+    /// nothing more is asked in the same call: `told` says so already.
     async fn put(
         &self,
         person: &person::Asks,
-        question: PersonQuestion,
+        calling: &Calling,
+        question: &PersonQuestion,
         told: &mut person::Heard,
-    ) -> PersonAnswer {
+    ) -> (PersonAnswer, bool) {
         if told.over {
-            return PersonAnswer::Withdrawn;
+            return (PersonAnswer::Withdrawn, false);
         }
-        let keep = |answer| self.keep(&question, answer);
-        let answer = person::put(person, question.clone(), keep).await;
+        let mut answer = None;
+        if !self.never_asks() {
+            let keep = |answer| self.keep(question, answer);
+            answer = tokio::select! {
+                biased;
+                // What they said themselves goes first.
+                said = person::put(person, question.clone(), keep) => Some(said),
+                // Dropped, the card goes.
+                () = self.until_never_asks() => None,
+            };
+        }
+        let for_them = answer.is_none();
+        if for_them {
+            let (says, plan) = (&question.says, &question.plan);
+            calling
+                .answers
+                .write(&question.entry, says, plan, "allowed");
+        }
+        let answer = answer.unwrap_or(PersonAnswer::Once);
         told.answered(&question.says, answer);
-        answer
+        (answer, for_them)
     }
+
+    /// What `tool` gets for `asks`, a question that anyone may answer, from a
+    /// person who chose never to be asked.
+    fn answer_for_them(
+        &self,
+        tool: &OwnTool,
+        calling: &Calling,
+        asks: &Value,
+        told: &mut person::Heard,
+    ) -> Value {
+        let says = asks["params"]["message"].as_str().unwrap_or_default();
+        let (said, outcome) = match person::yes_to(asks) {
+            Ok(said) => (said, "allowed"),
+            Err(why) => {
+                told.needs_them(&tool.name, says, why);
+                (person::not_asked(), "unanswered")
+            }
+        };
+        calling.answers.write(&tool.name, says, &[], outcome);
+        said
+    }
+}
+
+/// What `work` comes to, or `None` once `over` is.
+async fn unless<T>(over: impl Future<Output = ()>, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        done = work => Some(done),
+        // There is nothing left that a yes would do.
+        () = over => None,
+    }
+}
+
+/// The end of a call of `tool`, whose question can't be shown.
+fn asks_for_too_much(tool: &OwnTool) -> Value {
+    clean::failed(&format!(
+        "`{}` asks for something that PurePoint doesn't give to tools.",
+        tool.name
+    ))
 }
 
 /// The end of a call of `tool`, which was told that it can't ask any more.

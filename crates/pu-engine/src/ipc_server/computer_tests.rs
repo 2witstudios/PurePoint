@@ -149,6 +149,8 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         set(Trust::Off),
         allow,
         remove,
+        Request::NeverAskSet { on: true },
+        Request::NeverAskSet { on: false },
     ] {
         let carried = [
             wanted.clone(),
@@ -183,6 +185,8 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         let refusal = format!("computer_{op} error:{PERSON_ONLY}");
         assert!(daemon.operations().await.contains(&refusal), "{op}");
     }
+    let refusal = format!("never_ask_set error:{PERSON_ONLY}");
+    assert!(daemon.operations().await.contains(&refusal));
     assert_eq!(kept().await, before);
     assert_eq!(trust(engine).await, Trust::Off);
     // Another machine of the person's isn't asked either, whoever is there.
@@ -486,6 +490,66 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     let expected = format!("{}:1,so-far", rules[0].kept.id);
     let entry = written_down(engine, &mine, |_| true).await;
     assert_eq!(entry.fields["used"], expected, "{entry:?}");
+}
+
+/// What nobody was asked is written down with all that a card would have said,
+/// and the header of the chat says that nobody is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_person_who_never_wants_to_be_asked_should_write_down_each_question() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let shows = async || {
+        let look = Request::ConversationComputer {
+            agent_id: mine.clone(),
+            after: None,
+        };
+        match engine.handle_request(look).await {
+            Response::ConversationComputer { never_ask, .. } => never_ask,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!shows().await);
+    let on = daemon.ask(&Request::NeverAskSet { on: true }).await;
+    assert!(matches!(
+        on,
+        Response::ComputerTrust {
+            never_ask: true,
+            ..
+        }
+    ));
+    assert!(shows().await);
+    daemon.ask(&set(Trust::Ask)).await;
+    known(engine).await;
+
+    let Request::OwnToolCall { mut call } = asks() else {
+        unreachable!()
+    };
+    let mark = json!({"dev.purepoint/person-only": {"plan": ["Pay 5 €", "Send it"]}});
+    let arguments = json!({"says": ["Do = it?"], "offers": ["once"], "mark": mark});
+    call.arguments = arguments.as_object().unwrap().clone();
+    let mut calling = daemon.dial().await;
+    let credential = run_with(engine, RUN, &mine, "permissions: [read]");
+    calling.say(&with_credential(credential)).await;
+    calling.say(&Request::OwnToolCall { call }).await;
+    assert_eq!(got(&mut calling).await, yes());
+
+    engine.agents_audit().written(Duration::from_secs(5)).await;
+    let audit = Request::Audit {
+        about: Some(mine.clone()),
+        since: None,
+        limit: 100,
+    };
+    let Response::Audit { entries, .. } = engine.handle_request(audit).await else {
+        panic!("no audit")
+    };
+    let mut entries = entries.iter().map(|entry| &entry.fields);
+    let entry = entries.find(|it| it["op"] == "never_ask").expect("written");
+    assert_eq!(entry["on"], "hand");
+    assert_eq!(entry["asked"], "Do = it?");
+    assert_eq!(entry["plan"], "Pay 5 €\nSend it");
+    assert_eq!(entry["outcome"], "allowed");
 }
 
 /// An agent in a terminal has the tools and no chat. Neither it nor what is

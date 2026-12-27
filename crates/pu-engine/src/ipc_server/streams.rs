@@ -1340,6 +1340,14 @@ pub(super) async fn handle_tool_call(
                     // There is no chat to ask in, which it hears from this.
                     _ => drop(ask),
                 },
+                // The person said yes to everything meanwhile.
+                () = async { there.as_mut().expect("checked").1.closed().await }, if there.is_some() => {
+                    let (person_question, _) = there.take().expect("checked");
+                    let asked = Response::OwnToolAsked { person_question };
+                    if write_response(writer, &asked).await.is_err() {
+                        break None;
+                    }
+                }
                 () = async { here.as_mut().as_pin_mut().expect("checked").await }, if here.is_some() => {
                     here.set(None);
                 }

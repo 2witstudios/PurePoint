@@ -646,6 +646,7 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     match carried(request) {
         Request::RoleApprove { .. } => Some(not_the_person()),
         Request::ComputerTrustSet { .. }
+        | Request::NeverAskSet { .. }
         | Request::RoleTrustSet { .. }
         | Request::ComputerRuleAdd { .. }
         | Request::ComputerRuleRemove { .. } => Some(not_the_persons_choice()),
@@ -664,13 +665,14 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
 /// Letting a phone or a machine in isn't among them: a Mac without a screen
 /// joins over SSH. Nor is a "never" for good, which only ever takes away, and
 /// which the app has no page to make. One that ends would take the place of a
-/// rule that doesn't.
+/// rule that doesn't. Nor is being asked again: it only takes away too.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn the_app_proves(request: &Request) -> bool {
     match carried(request) {
         Request::ComputerRuleAdd { rule } => {
             rule.answer != pu_core::roles::Answer::Never || rule.until.is_some()
         }
+        Request::NeverAskSet { on } => *on,
         Request::RoleApprove { .. }
         | Request::AppProof
         | Request::ComputerTrustSet { .. }

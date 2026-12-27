@@ -20,6 +20,9 @@ pub enum Computer {
     Ask,
     /// Nothing asks you, except where your rules say otherwise
     Full,
+    /// Whether anything here may ask you. `on`: agents send, pay, publish and
+    /// submit without asking you, with every tool. A “never” still holds
+    NeverAsk { on: Switch },
     /// Make a rule for every agent: for a step, an app, a website, or a step
     /// there
     Rule(NewRule),
@@ -28,6 +31,12 @@ pub enum Computer {
         /// Its ID, as `pu computer` shows it
         id: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -111,6 +120,9 @@ pub async fn run(socket: &Path, asked: Option<Computer>, json: bool) -> Result<(
         Some(Computer::Off) => set(Trust::Off),
         Some(Computer::Ask) => set(Trust::Ask),
         Some(Computer::Full) => set(Trust::Full),
+        Some(Computer::NeverAsk { on }) => Request::NeverAskSet {
+            on: on == Switch::On,
+        },
         Some(Computer::Rule(rule)) => Request::ComputerRuleAdd { rule: rule.rule()? },
         Some(Computer::Remove { id }) => Request::ComputerRuleRemove { id },
     };
@@ -125,6 +137,7 @@ pub fn print(response: &Response) {
         trust,
         rules,
         tools,
+        never_ask,
     } = response
     else {
         return;
@@ -141,6 +154,11 @@ pub fn print(response: &Response) {
         }
     };
     println!("{trust}: {means}.\nA role can say less (`computer:`), never more.");
+    if *never_ask {
+        println!(
+            "\nNever ask me is on: agents send, pay, publish and submit without asking you, with every tool. Where that or a rule says “ask”, the answer is yes. What is “never” stays so, and `pu audit` has each question.\n`pu computer never-ask off` has them ask you again."
+        );
+    }
     if *trust != Trust::Off {
         for tool in tools.iter().filter(|tool| tool.held != Some(true)) {
             println!("{}", unheld(tool));

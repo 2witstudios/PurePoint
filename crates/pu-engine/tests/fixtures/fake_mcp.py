@@ -128,7 +128,7 @@ class Chat:
                 raise ValueError("a state that it never gave")
             answers = params.get("inputResponses")
             if not answers:
-                asks = {"method": "elicitation/create", "params": {
+                asks = {"method": "elicitation/create", "params": arguments.get("asks") or {
                     "mode": "form",
                     "message": "Sure?",
                     "requestedSchema": {"type": "object", "properties": {}},
@@ -202,6 +202,7 @@ class Chat:
                 return asks if "forgets" in arguments else asks | {"requestState": json.dumps(got)}
         log("got " + json.dumps(got))
         log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
+        time.sleep(arguments.get("waits", 0))
         # It can't know what it went by in a request that it forgot.
         end = {"used": {}} if "forgets" in arguments else arguments
         return text(json.dumps(got)) | used(end)

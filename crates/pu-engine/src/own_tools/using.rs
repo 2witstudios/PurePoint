@@ -95,10 +95,12 @@ impl OwnTools {
                 using.push(app.clone());
             }
         }
+        let never_ask = self.never_asks();
         Response::ConversationComputer {
-            revision: digest(&json!([level, using]).to_string()),
+            revision: digest(&json!([level, using, never_ask]).to_string()),
             level,
             using,
+            never_ask,
         }
     }
 

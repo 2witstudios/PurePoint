@@ -581,8 +581,9 @@ const SKILL_CHANGES: &[&str] = &[
 /// What agents may do with the apps here, and the person's rules: they name
 /// apps, websites and what was filled in, as the questions do that a device
 /// answers. And what that comes to for a chat's agent, with the apps it uses. It
-/// comes with answering them ([`PeerContext::may_look_at_the_rules`]).
-const RULES: [&str; 2] = ["ComputerTrust", "ConversationComputer"];
+/// comes with answering them ([`PeerContext::may_look_at_the_rules`]), and so
+/// does saying yes to all of them at once.
+const RULES: [&str; 3] = ["ComputerTrust", "ConversationComputer", "NeverAskSet"];
 /// What the rules are about: the whole computer. Neither a grant for some
 /// projects covers it, nor a deny for some leaves it.
 const EVERY_PROJECT: ProjectScope<'static> = ProjectScope::Unknown;
@@ -772,6 +773,8 @@ request_classes! {
         // a device that may answer their questions.
         ComputerTrust,
         ConversationComputer,
+        // Such a device may also say yes to all of them.
+        NeverAskSet,
         ConversationGet,
         ConversationPoll,
         ConversationSubscribe,

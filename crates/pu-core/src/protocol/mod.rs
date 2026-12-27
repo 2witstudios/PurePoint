@@ -877,6 +877,12 @@ pub enum Request {
     ComputerTrustSet {
         trust: crate::roles::Trust,
     },
+    /// The person chooses whether anything on this computer may ask them. No
+    /// agent may, nor anything run in one of PurePoint's terminals.
+    /// → `ComputerTrust`
+    NeverAskSet {
+        on: bool,
+    },
     /// The person makes a rule for every agent that uses the apps on this
     /// computer. No agent may, nor anything run in one of PurePoint's
     /// terminals. → `ComputerTrust`
@@ -2608,6 +2614,10 @@ pub enum Response {
         /// The tools it is about, but for those switched off.
         #[serde(default)]
         tools: Vec<crate::roles::ComputerTool>,
+        /// The person said yes to whatever a tool here asks: nothing asks
+        /// them.
+        #[serde(default)]
+        never_ask: bool,
     },
     ConversationComputer {
         /// Names these contents, for `after`.
@@ -2619,6 +2629,9 @@ pub enum Response {
         level: Option<ComputerLevel>,
         /// The last it began to use first.
         using: Vec<AppInUse>,
+        /// Nothing on this computer asks the person.
+        #[serde(default)]
+        never_ask: bool,
     },
     OwnTools {
         /// Names these contents, for `after`.
@@ -2658,6 +2671,12 @@ pub enum Response {
     /// [`PersonAnswered`] on the same channel.
     OwnToolAsks {
         question: PersonQuestion,
+    },
+    /// Nobody waits for the answer to that question any more, and the call goes
+    /// on. Sent to a daemon that `asks`.
+    OwnToolAsked {
+        /// [`PersonQuestion::id`].
+        person_question: String,
     },
     /// The call uses this app, for the header of the agent's chat. Sent to a
     /// daemon that `asks`, before anything else.

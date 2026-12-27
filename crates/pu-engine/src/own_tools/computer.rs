@@ -73,6 +73,8 @@ pub struct Calling {
     pub job: Option<String>,
     /// What the server says it went by, for the audit.
     pub used: Used,
+    /// Where it is written what the person's setting answered.
+    pub answers: crate::audit::Answers,
     /// Set once the call ended because the person allows less: what the chat
     /// of the agent says of it.
     pub stopped: Arc<OnceLock<String>>,
@@ -290,12 +292,18 @@ impl OwnTools {
     pub fn computer(&self) -> Response {
         let now = Utc::now();
         let read = self.store(|store| {
-            let Computer { level, rules, .. } = store.computer().clone();
+            let Computer {
+                level,
+                never_ask,
+                rules,
+                ..
+            } = store.computer().clone();
             let rules = rules.into_iter().filter(|kept| !kept.rule.has_ended(now));
             Response::ComputerTrust {
                 trust: level,
                 rules: rules.map(ShownRule::from).collect(),
                 tools: tools_for_it(store),
+                never_ask,
             }
         });
         match read {
@@ -308,6 +316,37 @@ impl OwnTools {
     /// them.
     pub fn set_computer(&self, trust: Trust) -> Response {
         self.change_computer(|store| store.set_computer(trust).map(|()| true))
+    }
+
+    /// The person chose whether anything here may ask them. Whoever calls this
+    /// made sure that it was them.
+    pub fn set_never_ask(&self, on: bool) -> Response {
+        match self.store(|store| store.set_never_ask(on)) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return super::failed(error),
+            Err(refusal) => return *refusal,
+        }
+        tracing::info!(on, "the person chose whether tools may ask them");
+        // Also answers what is open.
+        self.tell();
+        self.computer()
+    }
+
+    /// Whether the person said yes to whatever is asked here.
+    pub(super) fn never_asks(&self) -> bool {
+        // What can't be read allows nothing.
+        self.store(|store| store.computer().never_ask)
+            .unwrap_or(false)
+    }
+
+    /// Completes once they have.
+    pub(super) async fn until_never_asks(&self) {
+        let mut changed = self.changed.subscribe();
+        while !self.never_asks() {
+            if changed.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
     }
 
     /// The person made `rule` for every agent. Whoever calls this made sure

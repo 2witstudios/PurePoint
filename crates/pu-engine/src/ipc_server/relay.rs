@@ -360,7 +360,7 @@ impl Questions<'_> {
     /// Pass on every line of `from` but the app that the call uses, which is
     /// for the chat here, and the questions, whose answers go to `answers`.
     /// One that is open when `from` ends is withdrawn, and so is one that
-    /// another follows.
+    /// another follows or that nobody waits for any more.
     async fn pass(
         &self,
         from: impl tokio::io::AsyncRead + Unpin,
@@ -371,6 +371,7 @@ impl Questions<'_> {
         let mut line = Vec::new();
         let mut whole = true;
         let mut open = std::pin::pin!(None);
+        let mut asked = String::new();
         // Until the call ends.
         let mut _in_use = None;
         loop {
@@ -384,7 +385,15 @@ impl Questions<'_> {
                     let meant = (whole && ends).then(|| for_this_daemon(&line)).flatten();
                     whole = ends;
                     match meant {
-                        Some(ForThisDaemon::Asks(asked)) => open.set(Some(self.ask(*asked))),
+                        Some(ForThisDaemon::Asks(question)) => {
+                            asked.clone_from(&question.id);
+                            open.set(Some(self.ask(*question)));
+                        }
+                        Some(ForThisDaemon::Asked(question)) => {
+                            if question == asked {
+                                open.set(None);
+                            }
+                        }
                         Some(ForThisDaemon::Uses(app)) => {
                             let tools = self.engine.own_tools();
                             _in_use = tools.uses(self.agent, &app, Some(self.machine));
@@ -429,6 +438,8 @@ impl Questions<'_> {
 enum ForThisDaemon {
     /// A question to the person.
     Asks(Box<PersonQuestion>),
+    /// Nobody waits for that one any more.
+    Asked(String),
     /// The app that the call uses.
     Uses(String),
 }
@@ -436,6 +447,9 @@ enum ForThisDaemon {
 fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
     match serde_json::from_slice(line) {
         Ok(Response::OwnToolAsks { question }) => Some(ForThisDaemon::Asks(Box::new(question))),
+        Ok(Response::OwnToolAsked { person_question }) => {
+            Some(ForThisDaemon::Asked(person_question))
+        }
         Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
         _ => None,
     }

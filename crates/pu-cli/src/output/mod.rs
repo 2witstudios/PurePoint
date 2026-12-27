@@ -552,6 +552,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::OwnToolCatalog { .. }
         | Response::OwnToolProgress { .. }
         | Response::OwnToolAsks { .. }
+        | Response::OwnToolAsked { .. }
         | Response::OwnToolUses { .. }
         | Response::OwnToolResult { .. } => crate::commands::tool::print(response),
         Response::RoleList { roles } => crate::commands::role::print(roles),
