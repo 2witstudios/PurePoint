@@ -375,8 +375,7 @@ impl PeerContext {
     /// would read what passes. That it may answer questions is checked apart.
     fn may_look_at_the_rules(&self, grants: Option<&Grants>) -> bool {
         let denied = grants.is_none_or(|grants| {
-            let (op, all) = (snake(RULES), ProjectScope::None);
-            policy::denied_locally(&grants.local, &self.cert, &op, all)
+            policy::denied_locally(&grants.local, &self.cert, &snake(RULES), EVERY_PROJECT)
         });
         self.cert.kind == MemberKind::Device
             && self.relay.is_none()
@@ -578,6 +577,9 @@ const SKILL_CHANGES: &[&str] = &[
 /// apps, websites and what was filled in, as the questions do that a device
 /// answers. It comes with answering them ([`PeerContext::may_look_at_the_rules`]).
 const RULES: &str = "ComputerTrust";
+/// What the rules are about: the whole computer. Neither a grant for some
+/// projects covers it, nor a deny for some leaves it.
+const EVERY_PROJECT: ProjectScope<'static> = ProjectScope::Unknown;
 
 /// Whether a grant naming `op` can allow anything: an operation's name, or
 /// one of C42's group names (a grant hint is offered only for these).
@@ -921,8 +923,7 @@ impl Principal {
             return Err(Denied::NotGranted);
         }
         if matches!(request, Request::ComputerTrust) {
-            // Never narrowed to a project: the rules are the whole computer's.
-            self.holds("conversation_respond", grants, ProjectScope::None)?;
+            self.holds("conversation_respond", grants, EVERY_PROJECT)?;
             return match peer.may_look_at_the_rules(grants) {
                 true => Ok(()),
                 false => Err(Denied::NotGranted),

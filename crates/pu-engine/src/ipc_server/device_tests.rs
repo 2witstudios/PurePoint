@@ -391,14 +391,19 @@ async fn as_device(
     device: &str,
     request: Request,
 ) -> Response {
-    let (ours, theirs) = conn::channel().await;
-    let served = tokio::spawn(IpcServer::serve_peer_channel(ours, engine.clone(), relay));
-    let (read, mut write) = tokio::io::split(theirs);
-    let mut line = serde_json::to_vec(&Request::AsDevice {
+    let request = Request::AsDevice {
         device: device.into(),
         request: Box::new(request),
-    })
-    .unwrap();
+    };
+    on_peer_channel(engine, relay, request).await
+}
+
+/// The first line that `peer` gets for `request` on a channel of its own.
+async fn on_peer_channel(engine: &Arc<Engine>, peer: Principal, request: Request) -> Response {
+    let (ours, theirs) = conn::channel().await;
+    let served = tokio::spawn(IpcServer::serve_peer_channel(ours, engine.clone(), peer));
+    let (read, mut write) = tokio::io::split(theirs);
+    let mut line = serde_json::to_vec(&request).unwrap();
     line.push(b'\n');
     write.write_all(&line).await.unwrap();
     let mut reply = String::new();
@@ -542,9 +547,39 @@ async fn given_a_computer_that_relays_should_not_show_the_rules_for_the_apps_her
         job: None,
         request: Box::new(Request::ComputerTrust),
     };
-    let (_, response, _) =
-        super::principal_tests::dispatch_on(engine, studio, &as_the_person).await;
+    let response = on_peer_channel(&engine, studio, as_the_person).await;
     assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+}
+
+/// Over a real session of the device, and as this computer's own denies
+/// change: one for some projects counts, as the rules are about all of them.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_deny_here_should_not_show_the_rules_for_the_apps_to_the_device() {
+    let (mesh, engine, open, _close) = device_session(&["conversation_respond"]);
+    let mut client = channel(&engine, &open.id).await;
+    let seen = client.call(&Request::ComputerTrust).await;
+    assert!(matches!(seen, Response::ComputerTrust { .. }), "{seen:?}");
+
+    let from = &open_member(&engine, &open.id);
+    for deny in [
+        serde_json::json!({"from": from, "ops": ["conversation_respond"], "projects": ["p-a"]}),
+        serde_json::json!({"from": from, "projects": ["p-a"]}),
+        serde_json::json!({"from": from, "ops": ["conversation_respond"]}),
+        serde_json::json!({"from": from, "ops": ["computer_trust"]}),
+    ] {
+        pu_core::private_fs::write_private_file(
+            &pu_core::mesh::store::mesh_dir(&mesh.home).join("local.json"),
+            serde_json::json!({"deny": [deny]}).to_string().as_bytes(),
+        )
+        .unwrap();
+        let refused = client.call(&Request::ComputerTrust).await;
+        assert_eq!(code(&refused), Some(NOT_GRANTED), "{deny}: {refused:?}");
+    }
+}
+
+fn open_member(engine: &Engine, session: &str) -> String {
+    let sessions = engine.mesh_device_sessions();
+    sessions.get(session).unwrap().cert.member_id
 }
 
 /// MESH-AGG: the computer gets no more by naming a device than the device
