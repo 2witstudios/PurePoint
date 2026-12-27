@@ -67,6 +67,15 @@ async fn written_down(
     agent: &str,
     fits: impl Fn(&AuditEntry) -> bool,
 ) -> AuditEntry {
+    written_down_as(engine, agent, "own_tool_call", fits).await
+}
+
+async fn written_down_as(
+    engine: &Engine,
+    agent: &str,
+    op: &str,
+    fits: impl Fn(&AuditEntry) -> bool,
+) -> AuditEntry {
     let read = async {
         loop {
             let audit = Request::Audit {
@@ -78,7 +87,7 @@ async fn written_down(
                 panic!("no audit")
             };
             let mut calls = entries.into_iter().rev();
-            if let Some(entry) = calls.find(|it| it.fields["op"] == "own_tool_call" && fits(it)) {
+            if let Some(entry) = calls.find(|it| it.fields["op"] == op && fits(it)) {
                 break entry;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -535,17 +544,8 @@ async fn given_a_person_who_never_wants_to_be_asked_should_write_down_each_quest
     calling.say(&Request::OwnToolCall { call }).await;
     assert_eq!(got(&mut calling).await, yes());
 
-    engine.agents_audit().written(Duration::from_secs(5)).await;
-    let audit = Request::Audit {
-        about: Some(mine.clone()),
-        since: None,
-        limit: 100,
-    };
-    let Response::Audit { entries, .. } = engine.handle_request(audit).await else {
-        panic!("no audit")
-    };
-    let mut entries = entries.iter().map(|entry| &entry.fields);
-    let entry = entries.find(|it| it["op"] == "never_ask").expect("written");
+    let entry = written_down_as(engine, &mine, "never_ask", |_| true).await;
+    let entry = entry.fields;
     assert_eq!(entry["on"], "hand");
     assert_eq!(entry["asked"], "Do = it?");
     assert_eq!(entry["plan"], "Pay 5 €\nSend it");
