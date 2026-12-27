@@ -11,6 +11,7 @@ mod browser;
 mod chat;
 mod define;
 mod list;
+mod mesh;
 mod own;
 mod place;
 mod places;
@@ -150,9 +151,13 @@ impl Source for PurePoint {
                 "definition_list" => session.run(call.arguments, places::definitions).await,
                 "definition_change" => session.run(call.arguments, define::change).await,
                 "checks_list" => session.run(call.arguments, places::checks).await,
+                "checks_change" => session.run(call.arguments, places::change_check).await,
                 "project_list" => session.run(call.arguments, places::projects).await,
                 "project_change" => session.run(call.arguments, project::change).await,
                 "audit_read" => session.run(call.arguments, audit::read).await,
+                "mesh_show" => session.run(call.arguments, mesh::show).await,
+                "mesh_change" => session.run(call.arguments, mesh::change).await,
+                "machine_change" => session.run(call.arguments, mesh::care).await,
                 "machine_list" => session.run(call.arguments, places::machines).await,
                 "trigger_list" => session.run(call.arguments, automate::list).await,
                 "trigger_change" => session.run(call.arguments, automate::change).await,
@@ -330,8 +335,8 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Delete,
             "worktree_remove",
             "Remove a worktree",
-            "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call. A branch on the git host stays.",
-            acts().destructive(true).idempotent(true),
+            "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call.",
+            acts().destructive(true).idempotent(true).open_world(true),
         ),
         tool::<places::Definitions>(
             Permission::Read,
@@ -353,6 +358,13 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "List checks",
             "List the commands that have to succeed before a commit or push in this project.",
             reads(),
+        ),
+        tool::<places::ChangeCheck>(
+            Permission::Configure,
+            "checks_change",
+            "Turn a check on or off",
+            "Turn one of the commands in checks_list on or off, on this machine. Do it when the person wants that, not to get past a check that fails.",
+            acts().destructive(true).idempotent(true),
         ),
         tool::<places::Projects>(
             Permission::Read,
@@ -381,6 +393,27 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "List machines",
             "List the person's machines: how busy each is, which agents it can run, and where this project is on it. To choose one for `machine` of agent_spawn.",
             reads(),
+        ),
+        tool::<mesh::Show>(
+            Permission::Admin,
+            "mesh_show",
+            "Show the mesh",
+            "Show which machines and phones belong together, who may do what on which, and who waits to join.",
+            reads(),
+        ),
+        tool::<mesh::Change>(
+            Permission::Admin,
+            "mesh_change",
+            "Change the mesh",
+            "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
+            acts().destructive(true),
+        ),
+        tool::<mesh::Machine>(
+            Permission::Admin,
+            "machine_change",
+            "Look after machines",
+            "Restart, update or wake one of the person's machines, or see to a phone's notifications.",
+            acts().destructive(true).open_world(true),
         ),
         tool::<automate::List>(
             Permission::Read,
@@ -751,6 +784,9 @@ fn next(code: &str) -> &'static str {
         }
         "ROLE_NOT_APPROVED" => {
             "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
+        }
+        "RECOVERY_KEY_NEEDED" => {
+            "Only the person has the recovery key, which has no place in a chat. Ask them to do this themselves, with `pu mesh revoke` in a terminal."
         }
         "ROLE_NOT_FOUND" => "definition_list with kind `roles` shows them.",
         "BUSY" | "WORKTREE_BUSY" => "Call again in a few seconds.",

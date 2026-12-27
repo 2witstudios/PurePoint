@@ -1222,6 +1222,7 @@ fn given_a_granted_action_should_allow_what_comes_with_it_and_nothing_else() {
             ]
             .as_slice(),
         ),
+        ("delete_worktree", &["host_branch"]),
         ("conversation_get", &["agent_triggers_get"]),
         (
             "conversation_submit",

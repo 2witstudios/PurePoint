@@ -99,7 +99,8 @@ jobs:
   windows:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    # A green run takes 20 to 29 minutes, depending on the runner.
+    timeout-minutes: 45
     env:
       # Every workspace crate passes natively on Windows (WIN-3.12, WIN-4.5).
       WINDOWS_CRATES: --workspace

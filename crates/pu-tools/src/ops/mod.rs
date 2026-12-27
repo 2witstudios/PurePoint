@@ -4,6 +4,7 @@ pub mod agent;
 pub mod browser;
 pub mod chat;
 pub mod list;
+pub mod mesh;
 pub mod own;
 pub mod project;
 pub mod send;

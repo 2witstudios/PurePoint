@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use pu_core::protocol::{Request, Response, SKILL_BUILTIN, SkillConflict, SkillInfo};
+use pu_core::types::CommitCheckPhase;
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -238,6 +239,42 @@ pub async fn checks(session: Session, _: Checks) -> Outcome {
     let place = session.place(None).await?;
     let request = Request::CommitChecksGet {
         project_root: place.project.clone(),
+    };
+    match place.daemon().ask(&request).await? {
+        Response::CommitChecks(checks) => Ok(json!(checks)),
+        other => Err(unexpected("the checks", &other).into()),
+    }
+}
+
+/// Turn a check on or off.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct ChangeCheck {
+    when: When,
+    /// The command, exactly as checks_list shows it.
+    command: String,
+    on: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    BeforeCommit,
+    BeforePush,
+}
+
+pub async fn change_check(session: Session, args: ChangeCheck) -> Outcome {
+    let place = session.place(None).await?;
+    let request = Request::CommitCheckSet {
+        project_root: place.project.clone(),
+        phase: match args.when {
+            When::BeforeCommit => CommitCheckPhase::BeforeCommit,
+            When::BeforePush => CommitCheckPhase::BeforePush,
+        },
+        command: args.command,
+        enabled: args.on,
     };
     match place.daemon().ask(&request).await? {
         Response::CommitChecks(checks) => Ok(json!(checks)),

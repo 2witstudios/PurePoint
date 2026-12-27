@@ -13,7 +13,7 @@ use pu_tools::tools::{Caller, Tool};
 
 /// Every chat pays for the list in every turn, except where the agent keeps
 /// tools behind a search, as Claude does. It is about 12,000 tokens.
-const MOST_BYTES: usize = 47 * 1024;
+const MOST_BYTES: usize = 52 * 1024;
 
 async fn tools() -> Vec<Tool> {
     let here = Here {
@@ -47,7 +47,7 @@ async fn given_the_tools_should_be_the_reviewed_list_and_small() {
 }
 
 /// They only look, though what they look at takes a permission of its own.
-const LOOK: &str = "browser_tabs browser_snapshot browser_screenshot browser_wait \
+const LOOK: &str = "mesh_show browser_tabs browser_snapshot browser_screenshot browser_wait \
     sim_list sim_snapshot sim_logs sim_wait";
 
 /// An operation says which tool reaches it: that has to be true (MCP-10).
