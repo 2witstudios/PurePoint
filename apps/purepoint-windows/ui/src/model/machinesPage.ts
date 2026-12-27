@@ -377,7 +377,7 @@ export const PAGE_WORDS = {
   roleFounding: 'Admin, can only be removed with the recovery key',
   roleNone: 'Not an admin',
   adminBadge: 'Admin',
-  letInBadge: 'By an agent',
+  letInShort: 'By an agent',
   letInAgent: 'The agent “<name>”',
   letInSomeAgent: 'An agent',
   letInMember:

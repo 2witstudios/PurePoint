@@ -106,9 +106,8 @@ struct MachinesView: View {
         MachinesGroupHeader(title: "Machines", count: machines.count)
         ForEach(machines) { item in
             MachinesListRow(
-                name: item.name, line: item.line, symbol: "desktopcomputer", color: appState.machineColor(item.name),
-                tone: item.status.tone, isYou: item.isThis, isAdmin: item.row?.admin == true,
-                byAnAgent: isLetIn(item.id), selected: item.id == selected
+                name: item.name, line: line(item.line, of: item.id), symbol: "desktopcomputer", color: appState.machineColor(item.name),
+                tone: item.status.tone, isYou: item.isThis, isAdmin: item.row?.admin == true, selected: item.id == selected
             ) { page.select(item.id) }
                 .accessibilityIdentifier("machines-row-\(item.id)")
         }
@@ -121,15 +120,17 @@ struct MachinesView: View {
         }
         ForEach(devices) { item in
             MachinesListRow(
-                name: item.name, line: item.line, symbol: "iphone", color: Color(nsColor: Theme.brandAccent),
-                tone: item.sessions.isEmpty ? nil : .ok, byAnAgent: isLetIn(item.id), selected: item.id == selected
+                name: item.name, line: line(item.line, of: item.id), symbol: "iphone", color: Color(nsColor: Theme.brandAccent),
+                tone: item.sessions.isEmpty ? nil : .ok, selected: item.id == selected
             ) { page.select(item.id) }
                 .accessibilityIdentifier("machines-row-\(item.id)")
         }
     }
 
-    private func isLetIn(_ member: String) -> Bool {
-        appState.meshRoster.letIn.contains { $0.member == member }
+    /// `line`, after that an agent let `member` in.
+    private func line(_ line: String, of member: String) -> String {
+        let byAnAgent = appState.meshRoster.letIn.contains { $0.member == member }
+        return byAnAgent ? "\(MachinesPage.Words.letInShort) · \(line)" : line
     }
 
     /// What is selected, while it is still listed; else this Mac.

@@ -205,7 +205,7 @@ struct MachinesPageFixtureTests {
             "roleAdded": Words.roleAdded,
             "roleFounding": Words.roleFounding,
             "roleNone": Words.roleNone,
-            "letInBadge": Words.letInBadge,
+            "letInShort": Words.letInShort,
             "letInAgent": Words.letInAgent,
             "letInSomeAgent": Words.letInSomeAgent,
             "letInMember": Words.letInMember,

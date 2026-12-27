@@ -270,7 +270,10 @@ async fn given_a_role_that_cannot_be_signed_should_keep_the_join_and_say_why() {
     let joined = a.engine.mesh_envelope().unwrap();
     let b = &others[0].member_id;
     let key = check.keys[b].clone();
-    let answer = a.engine.joined_as_admin(joined, &check, b, &key).await;
+    let answer = a
+        .engine
+        .joined_as_admin(joined, &check, b, &key, None)
+        .await;
     let Response::MeshPolicyResult {
         admin_error: Some(error),
         ..

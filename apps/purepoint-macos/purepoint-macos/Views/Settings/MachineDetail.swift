@@ -404,7 +404,7 @@ private struct LetInNotices: View {
 
     var body: some View {
         ForEach(appState.meshRoster.letInByAgents(member), id: \.self) {
-            SettingsNotice(title: MachinesPage.Words.letInBadge, text: $0, tone: .warn)
+            SettingsNotice(title: MachinesPage.Words.letInShort, text: $0, tone: .warn)
         }
     }
 }

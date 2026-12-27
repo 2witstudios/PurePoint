@@ -15,10 +15,11 @@ use std::time::Duration;
 use pu_core::mesh::join::SignedJoinRequest;
 use pu_core::mesh::policy::{Envelope, Policy};
 use pu_core::mesh::root::MemberKind;
-use pu_core::mesh::store::{MeshAdmin, MeshStore};
-use pu_core::protocol::{ErrorDetail, MeshAdminError, MeshAdmins, Request, Response};
+use pu_core::mesh::store::{ByAgent, MeshAdmin, MeshStore};
+use pu_core::protocol::{ErrorDetail, LetInAs, MeshAdminError, MeshAdmins, Request, Response};
 
 use super::Engine;
+use super::let_in::by_agent;
 use super::mesh::{Refusal, mesh_error_box, policy_result};
 use super::mesh_devices::{mesh_refusal, refusal};
 use crate::engine_state::codes;
@@ -110,7 +111,10 @@ impl Engine {
         request: Request,
     ) -> Response {
         let answer = match request {
-            Request::MeshAddAdmin { member, anyway } => self.add_admin(&member, anyway).await,
+            Request::MeshAddAdmin { member, anyway } => {
+                let by = by_agent(principal);
+                self.add_admin(&member, anyway, by.as_ref()).await
+            }
             Request::MeshAdminCheck => {
                 self.check_admins(None)
                     .await
@@ -189,7 +193,12 @@ impl Engine {
     }
 
     /// `MeshAddAdmin` (plan A20).
-    async fn add_admin(&self, member: &str, anyway: bool) -> Result<Response, Refusal> {
+    async fn add_admin(
+        &self,
+        member: &str,
+        anyway: bool,
+        by: Option<&ByAgent>,
+    ) -> Result<Response, Refusal> {
         let store = self.role_store()?.clone();
         let stops = self.admin_stops();
         self.catch_up_to_add_admin().await?;
@@ -224,7 +233,7 @@ impl Engine {
                 }),
             ));
         };
-        let envelope = self.sign_admin(&store, &check, &entry.id, key).await?;
+        let envelope = self.sign_admin(&store, &check, &entry.id, key, by).await?;
         policy_result(envelope, Vec::new())
     }
 
@@ -237,6 +246,7 @@ impl Engine {
         check: &Check,
         member: &str,
         key: &[u8],
+        by: Option<&ByAgent>,
     ) -> Result<Envelope, Refusal> {
         let me = self.mesh_identity()?.me.member_id;
         let envelope = {
@@ -262,7 +272,9 @@ impl Engine {
                     format!("{names} joined the mesh meanwhile. Try again."),
                 ));
             }
-            store.add_admin(key, unix_now()).map_err(mesh_error_box)?
+            self.letting_in(by, member, LetInAs::Admin, || {
+                store.add_admin(key, unix_now()).map_err(mesh_error_box)
+            })?
         };
         self.invalidate_mesh_edge();
         self.join_audit("admin_add", member);
@@ -324,9 +336,10 @@ impl Engine {
         check: &Check,
         member: &str,
         key: &[u8],
+        by: Option<&ByAgent>,
     ) -> Result<Response, Refusal> {
         let store = self.role_store()?.clone();
-        let refused = match self.sign_admin(&store, check, member, key).await {
+        let refused = match self.sign_admin(&store, check, member, key, by).await {
             Ok(envelope) => return policy_result(envelope, Vec::new()),
             Err(refused) => refused,
         };

@@ -1,7 +1,7 @@
 use pu_core::identity::MachineIdentity as _;
 use pu_core::mesh::join::MeshJoinRequest;
 use pu_core::mesh::root::MemberKind;
-use pu_core::mesh::store::PendingJoin;
+use pu_core::mesh::store::{ByAgent, PendingJoin};
 use pu_core::protocol::{LetIn, LetInAs, Request, Response};
 use pu_core::roles::{Access, Role, Who};
 use serde_json::json;
@@ -165,4 +165,95 @@ async fn given_no_way_to_write_it_down_should_let_nobody_in() {
     // The person themselves still can.
     let done = mesh.engine.handle_request(approve(&phone)).await;
     assert_eq!(code(&done), "", "{done:?}");
+}
+
+/// What the reply says isn't always what became of it.
+#[tokio::test]
+async fn given_a_step_that_fails_should_show_only_who_is_in() {
+    let mesh = MeshComputer::create();
+    let engine = &mesh.engine;
+    never_ask(engine, true);
+    let by = |agent: &str| ByAgent {
+        agent: agent.into(),
+        agent_name: Some("Build".into()),
+    };
+    let failed = || Box::new(Response::error("MESH", "no answer"));
+    let (first, second) = (by("ag-1"), by("ag-2"));
+    let how = LetInAs::Member;
+
+    let phone = hold(&mesh, "phone-1");
+    let none: Result<(), _> = engine.letting_in(Some(&first), &phone, how, || Err(failed()));
+    assert_eq!(code(&none.unwrap_err()), "MESH");
+    assert_eq!(shown(engine).await, []);
+
+    // It was signed, and only then went wrong.
+    let entry = mesh.store.pending_get(&phone, crate::mesh::unix_now());
+    let request = entry.unwrap().unwrap().request().unwrap();
+    let signed: Result<(), _> = engine.letting_in(Some(&first), &phone, how, || {
+        let now = crate::mesh::unix_now();
+        mesh.store.approve_member(&request, vec![], now).unwrap();
+        Err(failed())
+    });
+    assert!(signed.is_err());
+    let entries = shown(engine).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].agent, "ag-1");
+
+    // Another that fails later didn't let them in.
+    let again: Result<(), _> = engine.letting_in(Some(&second), &phone, how, || Err(failed()));
+    assert!(again.is_err());
+    assert_eq!(shown(engine).await, entries);
+
+    // Turned off since the agent asked: nothing is signed any more.
+    never_ask(engine, false);
+    let late: Result<(), _> =
+        engine.letting_in(Some(&second), &phone, how, || panic!("it was signed"));
+    assert_eq!(code(&late.unwrap_err()), PERSON_ONLY);
+    engine.letting_in(None, &phone, how, || Ok(())).unwrap();
+    assert_eq!(shown(engine).await, []);
+}
+
+/// While a step is under way, a look at the status can't drop its note.
+#[tokio::test]
+async fn given_a_look_while_somebody_is_let_in_should_keep_their_note() {
+    let mesh = MeshComputer::create();
+    let engine = &mesh.engine;
+    never_ask(engine, true);
+    let phone = hold(&mesh, "phone-1");
+    let request = mesh.store.pending_get(&phone, crate::mesh::unix_now());
+    let request = request.unwrap().unwrap().request().unwrap();
+    let by = ByAgent {
+        agent: "ag-1".into(),
+        agent_name: None,
+    };
+    let edit = engine.mesh_edits.lock().await;
+    engine
+        .letting_in(Some(&by), &phone, LetInAs::Member, || {
+            assert_eq!(engine.whom_agents_let_in(), []);
+            let now = crate::mesh::unix_now();
+            mesh.store.approve_member(&request, vec![], now).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    drop(edit);
+    assert_eq!(shown(engine).await.len(), 1);
+}
+
+/// Who is still in the mesh is shown again to a computer that comes back.
+#[tokio::test]
+async fn given_a_computer_that_leaves_should_keep_whom_its_agents_let_in() {
+    let mesh = MeshComputer::create();
+    let engine = &mesh.engine;
+    never_ask(engine, true);
+    let agent = agent_caller("ag-1", "/nowhere");
+    let phone = hold(&mesh, "phone-1");
+    let done = engine.handle_request_as(&agent, approve(&phone)).await;
+    assert_eq!(code(&done), "", "{done:?}");
+    let file = mesh.store.dir().join(super::FILE);
+    let before = std::fs::read(&file).unwrap();
+    let leave = Request::MeshLeave { forget_root: true };
+    let left = engine.handle_request_as(&agent, leave).await;
+    assert_eq!(code(&left), "", "{left:?}");
+    assert_eq!(shown(engine).await, []);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
 }

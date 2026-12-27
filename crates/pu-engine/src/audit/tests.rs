@@ -419,3 +419,34 @@ fn given_who_is_let_in_or_which_role_is_approved_should_name_it_but_no_code() {
         assert_eq!(named(&request).as_deref(), name, "{request:?}");
     }
 }
+
+#[tokio::test]
+async fn given_many_lines_should_still_say_whom_an_agent_let_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    for _ in 0..LINES {
+        audit
+            .asked(Some(&caller()), kill("ag-3"))
+            .answered_with(&Response::Ok);
+    }
+    let approve = |member: &str| Asked::new(&approve(member), None, None);
+    for member in ["d-1", "d-2"] {
+        audit
+            .asked(Some(&caller()), approve(member))
+            .answered_with(&Response::Ok);
+    }
+    // One that comes to nothing can name anything, as often as it likes.
+    audit
+        .asked(Some(&caller()), approve("d-3"))
+        .answered_with(&Response::error("MESH", "no"));
+    audit.flush(Duration::from_secs(5)).await;
+    let entries = written(&audit, &dir).await;
+    let left = entries.iter().filter(|it| get(it, "op") == "mesh_approve");
+    let mut left: Vec<_> = left.map(|it| get(it, "on")).collect();
+    left.sort_unstable();
+    assert_eq!(left, ["", "d-1", "d-2"]);
+}
+
+fn approve(member: &str) -> Request {
+    serde_json::from_value(serde_json::json!({"type": "mesh_approve", "member": member})).unwrap()
+}

@@ -5,23 +5,41 @@
 use std::sync::{Mutex, PoisonError};
 
 use pu_core::mesh::policy::Policy;
+use pu_core::mesh::root::MeshError;
+use pu_core::mesh::store::ByAgent;
 use pu_core::private_fs::write_private_file;
-use pu_core::protocol::{LetIn, LetInAs, Request, Response};
+use pu_core::protocol::{LetIn, LetInAs};
 use serde::{Deserialize, Serialize};
 
 use super::Engine;
-use crate::principal::{AgentCaller, Principal};
+use super::mesh::Refusal;
+use crate::principal::Principal;
 
-/// In the mesh's own folder, so it goes where the mesh goes.
+/// In the mesh's folder. It stays there when this computer leaves: whom an
+/// agent let in may still be in when it comes back.
 const FILE: &str = "let-in.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Note {
+    /// The mesh they are in.
+    mesh: String,
     #[serde(flatten)]
     let_in: LetIn,
-    /// It went through. Until then nobody may be in yet.
-    #[serde(default)]
-    done: bool,
+}
+
+impl Note {
+    fn is_of(&self, mesh: &str, member: &str, how: LetInAs) -> bool {
+        self.mesh == mesh && self.let_in.member == member && self.let_in.how == how
+    }
+
+    fn holds(&self, policy: &Policy) -> bool {
+        is_in(policy, &self.let_in.member, self.let_in.how)
+    }
+}
+
+fn is_in(policy: &Policy, member: &str, how: LetInAs) -> bool {
+    let entry = policy.member(member);
+    entry.is_some_and(|entry| entry.admin || how != LetInAs::Admin)
 }
 
 /// One change of the file at a time.
@@ -32,134 +50,138 @@ pub(super) struct Notes(Mutex<()>);
 #[path = "let_in_tests.rs"]
 mod tests;
 
+/// The agent that asks as `principal`, if one does.
+pub(super) fn by_agent(principal: &Principal) -> Option<ByAgent> {
+    let agent = principal.agent()?;
+    Some(ByAgent {
+        agent: agent.agent_id.clone(),
+        agent_name: super::push::agent_name(&agent.agent_id, &agent.project_root),
+    })
+}
+
 impl Engine {
-    /// Carry out `request`, which lets somebody into the mesh, takes this
-    /// computer into one, or out of it.
-    pub(super) async fn let_in(&self, principal: &Principal, request: Request) -> Response {
-        let lets_in = self.whom(&request);
-        let agent = principal.agent();
-        if let Some(agent) = agent
-            && !lets_in.is_empty()
-            && let Err(error) = self.note(agent, &lets_in)
-        {
-            tracing::error!(%error, "could not note whom an agent lets in");
-            return Response::error(
-                "IO_ERROR",
-                "nobody was let in: PurePoint couldn't write down that an agent did it, and the person has to be able to see that",
-            );
+    /// `sign` what lets `member` in, `by` an agent or else the person. The
+    /// caller holds the edit lock. That an agent did it is written before.
+    pub(super) fn letting_in<T>(
+        &self,
+        by: Option<&ByAgent>,
+        member: &str,
+        how: LetInAs,
+        sign: impl FnOnce() -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        // The person may have turned it off since it was asked for.
+        if by.is_some() && !self.own_tools().never_asks() {
+            return Err(Box::new(crate::roles::not_theirs_to_let_in()));
         }
-        let leaves = matches!(
-            request,
-            Request::MeshLeave { .. } | Request::MeshCreate { .. }
-        );
-        let response = match request {
-            Request::MeshJoin { code } => self.mesh_join(code).await,
-            request @ Request::MeshAddAdmin { .. } => {
-                self.handle_mesh_role(principal, request).await
-            }
-            request @ Request::MeshApprove { .. } => {
-                self.handle_mesh_devices(principal, request).await
-            }
-            request => self.handle_mesh(request).await,
+        let policy = || self.mesh_store_if_any()?.policy().ok().flatten();
+        let Some(mesh) = policy().map(|policy| policy.mesh_id) else {
+            return sign();
         };
-        let failed = matches!(response, Response::Error { .. });
-        let kept = self.change_notes(|notes| match (agent, failed) {
-            _ if leaves => {
-                if !failed {
-                    notes.clear();
-                }
-            }
-            (Some(_), false) => {
-                for note in notes.iter_mut().filter(|note| is_of(note, &lets_in)) {
-                    note.done = true;
-                }
-            }
-            // It never went in: what an earlier one did stays.
-            (Some(_), true) => notes.retain(|note| note.done || !is_of(note, &lets_in)),
-            // Now they are in by the person.
-            (None, false) => notes.retain(|note| !is_of(note, &lets_in)),
-            (None, true) => {}
-        });
-        if let Err(error) = kept {
-            tracing::warn!(%error, "could not note whom an agent let in");
-        }
-        response
-    }
-
-    /// Whom `request` lets in, and as what.
-    fn whom(&self, request: &Request) -> Vec<(String, LetInAs)> {
-        match request {
-            // Its ID can be another by the time it is in.
-            Request::MeshJoin { .. } => vec![(String::new(), LetInAs::Here)],
-            Request::MeshApprove { member, admin, .. } => {
-                let mut lets_in = vec![(member.clone(), LetInAs::Member)];
-                lets_in.extend(admin.then(|| (member.clone(), LetInAs::Admin)));
-                lets_in
-            }
-            Request::MeshAddAdmin { member, .. } => {
-                let policy = self.mesh_policy();
-                let entry = policy.and_then(|policy| {
-                    let entry = policy.resolve_member(member, "name").ok()?;
-                    // Nothing changes for one that is an admin.
-                    (!entry.admin).then(|| entry.id.clone())
-                });
-                entry.map(|id| (id, LetInAs::Admin)).into_iter().collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn note(&self, agent: &AgentCaller, lets_in: &[(String, LetInAs)]) -> std::io::Result<()> {
-        let name = super::push::agent_name(&agent.agent_id, &agent.project_root);
-        let at = chrono::Utc::now().timestamp();
-        self.change_notes(|notes| {
-            for (member, how) in lets_in {
-                let it = (member.clone(), *how);
-                if notes
-                    .iter()
-                    .any(|note| is_of(note, std::slice::from_ref(&it)))
-                {
-                    continue;
-                }
-                notes.push(Note {
-                    let_in: LetIn {
-                        member: it.0,
-                        how: it.1,
-                        agent: agent.agent_id.clone(),
-                        agent_name: name.clone(),
-                        at,
-                    },
-                    done: false,
-                });
+        self.noted(by, &mesh, member, how, sign, || {
+            policy().is_some_and(|policy| is_in(&policy, member, how))
+        })
+        .map_err(|error| match error {
+            Unsigned::Refused(refusal) => refusal,
+            Unsigned::NotNoted(error) => {
+                tracing::error!(%error, "could not note whom an agent lets in");
+                Box::new(pu_core::protocol::Response::error("IO_ERROR", NOT_NOTED))
             }
         })
     }
 
-    /// Whom agents let in, of those that are in by `policy`, for the member
-    /// `me`. Whoever is out again is forgotten.
-    pub(super) fn whom_agents_let_in(&self, policy: Option<&Policy>, me: &str) -> Vec<LetIn> {
-        let is_in = |note: &Note| {
-            let id = match note.let_in.how {
-                LetInAs::Here => me,
-                _ => &note.let_in.member,
-            };
-            let entry = policy.and_then(|policy| policy.member(id));
-            entry.is_some_and(|entry| entry.admin || note.let_in.how != LetInAs::Admin)
+    /// `join` the mesh `mesh` as `me`, which `by` an agent or else the person
+    /// was asked for.
+    pub(super) fn joining_by<T>(
+        &self,
+        by: Option<&ByAgent>,
+        mesh: &str,
+        me: &str,
+        join: impl FnOnce() -> Result<T, MeshError>,
+    ) -> Result<T, MeshError> {
+        let is_in = || {
+            let store = self.mesh_store_if_any();
+            store.is_some_and(|store| matches!(store.pinned_root(), Ok(Some(_))))
         };
-        let mut shown = Vec::new();
-        let kept = self.change_notes(|notes| {
-            // This computer can wait for an admin before it is in.
-            notes.retain(|note| !note.done || note.let_in.how == LetInAs::Here || is_in(note));
-            shown.extend(notes.iter().filter(|note| is_in(note)).map(|note| {
-                let mut let_in = note.let_in.clone();
-                if let_in.how == LetInAs::Here {
-                    me.clone_into(&mut let_in.member);
+        self.noted(by, mesh, me, LetInAs::Here, join, is_in)
+            .map_err(|error| match error {
+                Unsigned::Refused(error) => error,
+                Unsigned::NotNoted(error) => {
+                    tracing::error!(%error, "could not note that an agent joined");
+                    MeshError::Key(NOT_NOTED.into())
                 }
-                let_in
-            }));
+            })
+    }
+
+    fn noted<T, E>(
+        &self,
+        by: Option<&ByAgent>,
+        mesh: &str,
+        member: &str,
+        how: LetInAs,
+        sign: impl FnOnce() -> Result<T, E>,
+        is_in: impl Fn() -> bool,
+    ) -> Result<T, Unsigned<E>> {
+        let forget = |notes: &mut Vec<Note>| notes.retain(|note| !note.is_of(mesh, member, how));
+        let Some(by) = by else {
+            let signed = sign().map_err(Unsigned::Refused)?;
+            // Now they are in by the person.
+            if let Err(error) = self.change_notes(forget) {
+                tracing::warn!(%error, "could not note that the person let somebody in");
+            }
+            return Ok(signed);
+        };
+        let was_in = is_in();
+        let mut before = Vec::new();
+        self.change_notes(|notes| {
+            before.clone_from(notes);
+            forget(notes);
+            notes.push(Note {
+                mesh: mesh.to_owned(),
+                let_in: LetIn {
+                    member: member.to_owned(),
+                    how,
+                    agent: by.agent.clone(),
+                    agent_name: by.agent_name.clone(),
+                    at: chrono::Utc::now().timestamp(),
+                },
+            });
+        })
+        .map_err(Unsigned::NotNoted)?;
+        sign().map_err(|refused| {
+            // A failure can come after it was signed: then the note stays.
+            if (was_in || !is_in())
+                && let Err(error) = self.change_notes(|notes| *notes = before)
+            {
+                tracing::warn!(%error, "could not take a note back");
+            }
+            Unsigned::Refused(refused)
+        })
+    }
+
+    /// Whom agents of this computer let in, of those that are in.
+    pub(super) fn whom_agents_let_in(&self) -> Vec<LetIn> {
+        let mut shown = Vec::new();
+        // While somebody is let in, their note is there before they are: no
+        // note is dropped then, nor by a policy read before.
+        let edit = self.mesh_edits.try_lock();
+        let store = self.mesh_store_if_any();
+        let Some(policy) = store.and_then(|store| store.policy().ok().flatten()) else {
+            return shown;
+        };
+        let read = self.change_notes(|notes| {
+            let holds = |note: &Note| note.mesh == policy.mesh_id && note.holds(&policy);
+            shown.extend(
+                notes
+                    .iter()
+                    .filter(|note| holds(note))
+                    .map(|note| note.let_in.clone()),
+            );
+            if edit.is_ok() {
+                notes.retain(|note| note.mesh != policy.mesh_id || holds(note));
+            }
         });
-        if let Err(error) = kept {
-            tracing::warn!(%error, "could not read whom agents let in");
+        if let Err(error) = read {
+            tracing::error!(%error, "could not read whom agents let in");
         }
         shown
     }
@@ -188,8 +210,9 @@ impl Engine {
     }
 }
 
-fn is_of(note: &Note, lets_in: &[(String, LetInAs)]) -> bool {
-    lets_in
-        .iter()
-        .any(|(member, how)| *member == note.let_in.member && *how == note.let_in.how)
+const NOT_NOTED: &str = "nobody was let in: PurePoint couldn't write down that an agent did it, and the person has to be able to see that";
+
+enum Unsigned<E> {
+    Refused(E),
+    NotNoted(std::io::Error),
 }

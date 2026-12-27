@@ -654,7 +654,7 @@ fn answers_for_the_person(request: &Request) -> bool {
 /// Whether an agent may do it for a person who chose never to be asked
 /// (HAND-5.12). Not among it is what the choice itself is about: the level,
 /// the rules and that choice. Nor is what shows or takes the recovery key.
-fn is_let_do(request: &Request) -> bool {
+pub(crate) fn is_let_do(request: &Request) -> bool {
     matches!(
         request,
         Request::RoleApprove { .. }
@@ -740,7 +740,7 @@ pub(crate) fn not_the_persons_choice() -> Response {
 
 /// Letting a phone or a machine in, asked from where an agent could be
 /// asking.
-fn not_theirs_to_let_in() -> Response {
+pub(crate) fn not_theirs_to_let_in() -> Response {
     Response::error(
         PERSON_ONLY,
         "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app, or in a terminal outside PurePoint",

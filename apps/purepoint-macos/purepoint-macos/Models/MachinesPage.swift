@@ -42,7 +42,7 @@ nonisolated enum MachinesPage {
         static let roleFounding = "Admin, can only be removed with the recovery key"
         static let roleNone = "Not an admin"
         static let adminBadge = "Admin"
-        static let letInBadge = "By an agent"
+        static let letInShort = "By an agent"
         static let letInAgent = "The agent “<name>”"
         static let letInSomeAgent = "An agent"
         static let letInMember =

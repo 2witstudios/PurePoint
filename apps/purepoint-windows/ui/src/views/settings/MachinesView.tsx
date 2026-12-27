@@ -838,7 +838,9 @@ export function MachinesView({
     />
   );
 
-  const isLetIn = (id: string) => roster.letIn.some(({ member }) => member === id);
+  /** `line`, after that an agent let `id` in. */
+  const lineOf = (id: string, line: string) =>
+    roster.letIn.some(({ member }) => member === id) ? `${PAGE_WORDS.letInShort} · ${line}` : line;
 
   return (
     <div className="settings-section" data-testid="settings-machines">
@@ -879,10 +881,9 @@ export function MachinesView({
                 icon="desktopcomputer"
                 tone="ok"
                 name={thisPc.name}
-                line={roster.hub?.isHub === true ? 'This PC · hub' : 'This PC'}
+                line={lineOf(thisPc.id, roster.hub?.isHub === true ? 'This PC · hub' : 'This PC')}
                 you
                 admin={thisPc.admin}
-                byAnAgent={isLetIn(thisPc.id)}
                 selected={device === undefined && machine === undefined}
                 onSelect={select}
               />
@@ -894,9 +895,8 @@ export function MachinesView({
                 icon="desktopcomputer"
                 tone={machineStatus(row, isDisconnected(row)).tone}
                 name={row.name}
-                line={machineLine(row, isDisconnected(row), nowSeconds)}
+                line={lineOf(row.id, machineLine(row, isDisconnected(row), nowSeconds))}
                 admin={row.admin}
-                byAnAgent={isLetIn(row.id)}
                 selected={row === machine}
                 onSelect={select}
               />
@@ -910,8 +910,10 @@ export function MachinesView({
                 icon="iphone"
                 tone={isActive(row) ? 'ok' : 'off'}
                 name={row.name}
-                line={deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row))}
-                byAnAgent={isLetIn(row.id)}
+                line={lineOf(
+                  row.id,
+                  deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row)),
+                )}
                 selected={row === device}
                 onSelect={select}
               />
@@ -996,7 +998,6 @@ function ListRow({
   line,
   you = false,
   admin = false,
-  byAnAgent = false,
   selected,
   onSelect,
 }: {
@@ -1007,8 +1008,6 @@ function ListRow({
   line: string;
   you?: boolean;
   admin?: boolean;
-  /** An agent let it in. */
-  byAnAgent?: boolean;
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -1030,7 +1029,6 @@ function ListRow({
         <span className="machines-row-name">{name}</span>
         <small>{line}</small>
       </span>
-      {byAnAgent && <span className="machines-you">{PAGE_WORDS.letInBadge}</span>}
       {admin && <span className="machines-you">{PAGE_WORDS.adminBadge}</span>}
       {you && <span className="machines-you">You</span>}
     </button>

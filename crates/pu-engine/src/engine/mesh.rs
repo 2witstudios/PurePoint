@@ -604,11 +604,11 @@ impl Engine {
     }
 
     /// `MeshJoin` (V8): the join once another machine holds it, or why not.
-    pub(super) async fn mesh_join(&self, code: String) -> Response {
+    pub(super) async fn mesh_join(&self, principal: &Principal, code: String) -> Response {
         let Some(engine) = self.mesh_arc() else {
             return Response::error("MESH", "the mesh edge is not running");
         };
-        match crate::mesh::join::start(engine, code).await {
+        match crate::mesh::join::start(engine, code, super::let_in::by_agent(principal)).await {
             Ok(joining) => Response::MeshJoinResult { joining },
             Err(failure) => failure.into(),
         }
@@ -691,12 +691,12 @@ impl Engine {
                 ));
             }
             let (_, spki) = joining.request.verify_key()?;
-            store.join(
-                bundle,
-                &spki,
-                Some((&joining.via, &joining.endpoints)),
-                now(),
-            )?;
+            let mesh = pu_core::mesh::root::mesh_id_of_root(&root)?;
+            let me = &joining.request.request.member_id;
+            self.joining_by(joining.by_agent.as_ref(), &mesh, me, || {
+                let inviter = (&*joining.via, &*joining.endpoints);
+                store.join(bundle, &spki, Some(inviter), now())
+            })?;
             if let Ok(Some(policy)) = store.policy() {
                 self.refuse_members(&revoked_members(&policy.revoked, Some(&policy), None));
             }
@@ -2141,14 +2141,10 @@ impl Engine {
                     })
                     .map_err(mesh_error)?;
                 let policy = store.policy().map_err(mesh_error)?;
-                let let_in = match &mesh {
-                    Some(mesh) => self.whom_agents_let_in(policy.as_ref(), &mesh.member_id),
-                    None => Vec::new(),
-                };
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
-                    let_in,
+                    let_in: self.whom_agents_let_in(),
                     admins: policy.as_ref().map(pu_core::mesh::store::MeshAdmin::all),
                     policy: policy.map(Box::new),
                     sessions: Some(self.mesh_session_list()),

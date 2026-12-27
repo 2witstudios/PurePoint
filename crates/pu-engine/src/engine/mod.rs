@@ -1390,12 +1390,10 @@ impl Engine {
                     .await
             }
             Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
-            request @ (Request::MeshJoin { .. }
-            | Request::MeshApprove { .. }
-            | Request::MeshAddAdmin { .. }
-            | Request::MeshCreate { .. }
-            | Request::MeshLeave { .. }) => self.let_in(principal, request).await,
-            request @ (Request::MeshStatus
+            Request::MeshJoin { code } => self.mesh_join(principal, code).await,
+            request @ (Request::MeshCreate { .. }
+            | Request::MeshStatus
+            | Request::MeshLeave { .. }
             | Request::MeshGrant { .. }
             | Request::MeshUngrant { .. }
             | Request::MeshRevoke { .. }
@@ -1418,11 +1416,12 @@ impl Engine {
             | Request::ReportAppUpdate { .. }
             | Request::Wake { .. }) => self.handle_mesh_admin(principal, request).await,
             Request::MeshEffectiveGrants { member } => self.mesh_effective_grants(&member),
-            request @ (Request::MeshAdminCheck | Request::MeshRootKeyGet) => {
-                self.handle_mesh_role(principal, request).await
-            }
+            request @ (Request::MeshAddAdmin { .. }
+            | Request::MeshAdminCheck
+            | Request::MeshRootKeyGet) => self.handle_mesh_role(principal, request).await,
             request @ (Request::MeshInvite { .. }
             | Request::MeshPending
+            | Request::MeshApprove { .. }
             | Request::MeshRefuse { .. }
             | Request::MeshJoinAnnounce { .. }
             | Request::MeshJoinClaim { .. }

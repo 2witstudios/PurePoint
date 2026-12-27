@@ -176,7 +176,7 @@ These stay with the person, always:
 
 An approved role can carry a higher `computer:` level than before. The machine's own level and the person's "Never" still hold above it.
 
-What is let in stays after it is turned off. So the daemon writes down who did it before it does it (`let-in.json` in the mesh's folder), and lets nobody in when it can't. `mesh_status` has it as `let_in` on that machine, until the member is out: Settings › Machines & devices and `pu mesh status` show it. Each step is also a line in `pu audit`, with the member's ID or the role's name.
+What is let in stays after it is turned off. So the daemon writes down who did it before it signs it (`let-in.json` in the mesh's folder), and lets nobody in when it can't. `mesh_status` has it as `let_in` on that machine, until the member is out, also after the machine left the mesh and came back: Settings › Machines & devices and `pu mesh status` show it. Turning it off also stops an approval that isn't signed yet. Each step is also a line in `pu audit`, with the member's ID or the role's name.
 
 ### Across machines
 

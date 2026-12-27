@@ -185,6 +185,7 @@ impl AgentsAudit {
             target,
             tool: _,
             apps,
+            lets_in,
         } = &entry.asked;
         if *quiet && matches!(outcome, "ok" | "unanswered") {
             return;
@@ -202,7 +203,8 @@ impl AgentsAudit {
             None => &mut window.lines,
         };
         if *lines == LINES {
-            let what = format!("{op}{}", apps.as_deref().unwrap_or_default());
+            let named = Some(&**target).filter(|_| *lets_in && outcome == "ok");
+            let what = format!("{op}{}", apps.as_deref().or(named).unwrap_or_default());
             self.leave_out(window, what, outcome);
             return;
         }
@@ -371,6 +373,9 @@ pub(crate) struct Asked {
     /// ` on=… trust=…`, for one that uses the apps here: what is still said
     /// of it where it has no line of its own.
     apps: Option<String>,
+    /// It let somebody in or approved a role, once it went through: no line
+    /// is left out then without saying whom or which.
+    lets_in: bool,
 }
 
 impl Asked {
@@ -399,6 +404,7 @@ impl Asked {
                 _ => None,
             },
             apps: None,
+            lets_in: crate::roles::is_let_do(request),
         }
     }
 
@@ -421,6 +427,7 @@ impl Asked {
             target: String::new(),
             tool: None,
             apps: None,
+            lets_in: false,
         }
     }
 }

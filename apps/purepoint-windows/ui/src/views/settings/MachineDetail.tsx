@@ -133,7 +133,7 @@ function LetInNotices({ roster, member }: { roster: MeshRoster; member: string }
   return letInByAgents(roster, member).map((sentence) => (
     <div key={sentence} className="machines-notice" role="note" data-testid="machines-let-in">
       <p>
-        <strong>{PAGE_WORDS.letInBadge}.</strong> {sentence}
+        <strong>{PAGE_WORDS.letInShort}.</strong> {sentence}
       </p>
     </div>
   ));
