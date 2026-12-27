@@ -516,9 +516,35 @@ function PlanEnd({ onSeen }: { onSeen: () => void }) {
 }
 
 /**
+ * The whole text of the line `line` of a plan, in a frame of its own: it is somebody's text, not
+ * what will be done.
+ */
+function WholeText({ line, text }: { line: number; text: string }) {
+  const [shown, setShown] = useState(false);
+  const label = shown ? 'Hide the whole text' : 'Show the whole text';
+  return (
+    <>
+      <button
+        type="button"
+        className="agent-chat-plan-unfold"
+        aria-expanded={shown}
+        aria-label={`${label} of line ${String(line)}`}
+        onClick={() => {
+          setShown(!shown);
+        }}
+      >
+        {label}
+      </button>
+      {shown && <div className="agent-chat-plan-whole">{text}</div>}
+    </>
+  );
+}
+
+/**
  * PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
  * "Allow once" only once the last of them has been in view (a screen reader scrolls to what it
- * reads). The ways to say no work at once, also before the plan is here.
+ * reads). The ways to say no work at once, also before the plan is here. A line with a longer text
+ * behind it can be unfolded, which the yes doesn't wait for.
  */
 function PlanQuestionCard({
   request,
@@ -586,9 +612,15 @@ function PlanQuestionCard({
           >
             <QuietScrollLayer axis="y" />
             <ol>
-              {asked.plan.map((line, index) => (
-                <li key={index}>{line}</li>
-              ))}
+              {asked.plan.map((line, index) => {
+                const whole = asked.texts.find((text) => text.line === index + 1);
+                return (
+                  <li key={index}>
+                    {line}
+                    {whole && <WholeText line={whole.line} text={whole.text} />}
+                  </li>
+                );
+              })}
             </ol>
             <PlanEnd onSeen={onSeen} />
           </div>

@@ -50,6 +50,9 @@ nonisolated extension AgentChatPlanQuestion {
     /// The number of lines is told before the person has scrolled to the last.
     var heading: String { "What it will do, in the tool's words (\(plan.count))" }
 
+    /// What the line `number` stands for, whole; nil where the line is all there is.
+    func whole(_ number: Int) -> String? { texts?.first { $0.line == number }?.text }
+
     static let maxListHeight: CGFloat = 320
 
     static func listHeight(content: CGFloat) -> CGFloat { min(content, maxListHeight) }

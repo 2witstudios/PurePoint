@@ -216,7 +216,21 @@ final class AgentChatApprovalTests: XCTestCase {
             """)
         XCTAssertEqual(asked.plan, ["Replace the description, en-US", "And **de-DE**"])
         XCTAssertEqual(asked.heading, "What it will do, in the tool's words (2)")
+        XCTAssertNil(asked.whole(1), "a plan without longer texts")
         XCTAssertEqual(AgentChatApproval(request: asked.request).buttons.map(\.role), [.primary, .deny])
+    }
+
+    func testALineOfAPlanHasTheWholeTextThatIsAboutIt() {
+        let asked = decode(
+            AgentChatPlanQuestion.self,
+            """
+            {"type":"conversation_plan","plan":["Replace the name","Replace the description"],
+             "texts":[{"line":2,"text":"First **line**\\nSecond line"}],
+             "request":{"id":"person:plan:rq-3","kind":"tool","title":"Replace the page?","status":"pending",
+             "options":[]}}
+            """)
+        XCTAssertNil(asked.whole(1))
+        XCTAssertEqual(asked.whole(2), "First **line**\nSecond line")
     }
 
     func testAPlanIsReadOnceItsEndHasBeenInView() {

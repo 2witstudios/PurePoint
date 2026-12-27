@@ -1644,6 +1644,7 @@ export const responseOutputs: Response[] = [
       status: 'pending',
     },
     plan: ['Replace the description, en-US'],
+    texts: [{ line: 1, text: 'A page\nfor everyone' }],
   },
   {
     type: 'conversation_items',

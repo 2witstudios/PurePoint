@@ -1318,6 +1318,26 @@ button.agent-chat-tool-line:focus-visible {
   user-select: text;
 }
 
+.agent-chat-plan-unfold {
+  display: block;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ac-accent-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agent-chat-plan-whole {
+  margin: 2px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 8px;
+  background: var(--ac-surface);
+}
+
 .agent-chat-plan-end {
   display: block;
   height: 1px;

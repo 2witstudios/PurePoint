@@ -47,6 +47,7 @@ import type { PeerHint } from './PeerHint';
 import type { PendingMember } from './PendingMember';
 import type { PersonQuestion } from './PersonQuestion';
 import type { Picture } from './Picture';
+import type { PlanText } from './PlanText';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
@@ -443,6 +444,11 @@ export type Response =
        * What it will do, in the tool's words: all of it, as plain text.
        */
       plan: Array<string>;
+      /**
+       * The whole text behind some of these lines. Plain text too, and of
+       * what nobody sees only the line breaks are left as they are.
+       */
+      texts?: Array<PlanText>;
     }
   | { type: 'data_chunk'; part: DataPart; data_base64: string }
   | {

@@ -1111,6 +1111,36 @@ describe('AgentChatView: approvals', () => {
       });
     });
 
+    it('should unfold the whole text of a line, which the yes does not wait for', async () => {
+      const text = 'First **line**\nSecond line';
+      const { client } = daemon(
+        () => ({ ...snapshot, requests: [standIn] }),
+        (request) =>
+          request.type === 'conversation_plan'
+            ? { ...asked, texts: [{ line: 2, text }] }
+            : undefined,
+      );
+      renderChat(client);
+      const list = await screen.findByRole('region', { name: /What it will do/ });
+      act(() => {
+        seen.forEach((see) => {
+          see();
+        });
+      });
+      const allow = screen.getByRole('button', { name: 'Allow once' });
+      expect(allow).toBeEnabled();
+      expect(list).not.toHaveTextContent('Second line');
+      // Only the line that has one.
+      const unfold = within(list).getByRole('button', { name: 'Show the whole text of line 2' });
+      fireEvent.click(unfold);
+      // In plain text, with its line breaks.
+      const whole = within(list).getByText((_, node) => node?.textContent === text);
+      expect(whole).toBeVisible();
+      expect(allow).toBeEnabled();
+      fireEvent.click(within(list).getByRole('button', { name: 'Hide the whole text of line 2' }));
+      expect(whole).not.toBeInTheDocument();
+    });
+
     it('should offer only a no while it is not here, and ask for it again', async () => {
       let answers = false;
       const { client } = daemon(

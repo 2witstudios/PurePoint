@@ -165,6 +165,7 @@ export type * from './PersonQuestion';
 export type * from './Picture';
 export type * from './PlanEntry';
 export type * from './PlanStatus';
+export type * from './PlanText';
 export type * from './Policy';
 export type * from './PresenceEntry';
 export type * from './ProjectGitIdentity';

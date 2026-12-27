@@ -714,7 +714,8 @@ private struct AgentChatUnprovenNotice: View {
 
 /// PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
 /// "Allow once" only once the last of them has been in view, or VoiceOver has reached it. The
-/// ways to say no work at once.
+/// ways to say no work at once. A line with a longer text behind it can be unfolded, which the yes
+/// doesn't wait for.
 struct AgentChatPlanQuestionCard: View {
     let request: ConversationRequest
     let enabled: Bool
@@ -728,6 +729,8 @@ struct AgentChatPlanQuestionCard: View {
     @State private var attempt = 0
     @State private var listHeight: CGFloat = 0
     @State private var sawEnd = false
+    /// The lines whose whole text is shown.
+    @State private var unfolded: Set<Int> = []
     @AccessibilityFocusState private var onLastLine: Bool
 
     private static let space = "plan"
@@ -749,7 +752,7 @@ struct AgentChatPlanQuestionCard: View {
                 Text(asked.heading)
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(AgentChatTheme.textSecondary)
                     .accessibilityAddTraits(.isHeader)
-                list(asked.plan)
+                list(asked)
                 if canAct, !sawEnd {
                     hint("There is more below. Scroll to the end to allow this.")
                 }
@@ -782,12 +785,12 @@ struct AgentChatPlanQuestionCard: View {
         Text(text).font(.system(size: 13)).foregroundStyle(AgentChatTheme.textSecondary)
     }
 
-    private func list(_ plan: [String]) -> some View {
+    private func list(_ asked: AgentChatPlanQuestion) -> some View {
         ScrollView(.vertical) {
             // Not lazy: its whole height says where the end is.
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(plan.enumerated()), id: \.offset) { index, line in
-                    row(index + 1, line, isLast: index == plan.count - 1)
+                ForEach(Array(asked.plan.enumerated()), id: \.offset) { index, line in
+                    row(index + 1, of: asked.plan.count, line, whole: asked.whole(index + 1))
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
@@ -803,16 +806,55 @@ struct AgentChatPlanQuestionCard: View {
         .onChange(of: onLastLine) { _, reached in if reached { sawEnd = true } }
     }
 
-    @ViewBuilder
-    private func row(_ number: Int, _ line: String, isLast: Bool) -> some View {
-        let row = HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(number).").foregroundStyle(AgentChatTheme.textSecondary).monospacedDigit()
-            Text(verbatim: line).foregroundStyle(AgentChatControlsStyle.codeText).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+    private func row(_ number: Int, of count: Int, _ line: String, whole: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let told = numbered("\(number).", of: count) {
+                Text(verbatim: line).foregroundStyle(AgentChatControlsStyle.codeText).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            if number == count { told.accessibilityFocused($onLastLine) } else { told }
+            if let whole {
+                numbered("", of: count) { unfolding(number, whole) }
+            }
         }
         .font(.system(size: 13.5))
-        .accessibilityElement(children: .combine)
-        if isLast { row.accessibilityFocused($onLastLine) } else { row }
+    }
+
+    /// Every number takes the room of the widest, so that all lines begin at the same place.
+    private func numbered(_ number: String, of count: Int, @ViewBuilder _ content: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(count).").hidden()
+                .overlay(alignment: .trailing) { Text(number).foregroundStyle(AgentChatTheme.textSecondary) }
+                .monospacedDigit()
+            content()
+        }
+    }
+
+    /// The whole text of the line `number`, in a frame of its own: it is somebody's text, not
+    /// what will be done.
+    private func unfolding(_ number: Int, _ whole: String) -> some View {
+        let isShown = unfolded.contains(number)
+        let label = isShown ? "Hide the whole text" : "Show the whole text"
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if isShown { unfolded.remove(number) } else { unfolded.insert(number) }
+            } label: {
+                Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(AgentChatTheme.accentText)
+                    .padding(.vertical, 2).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(label) of line \(number)")
+            if isShown {
+                Text(verbatim: whole).foregroundStyle(AgentChatControlsStyle.codeText).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AgentChatTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .outline(AgentChatControlsStyle.cardBorder, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
     }
 
     private func buttons(_ buttons: [AgentChatApproval.Button]) -> some View {
