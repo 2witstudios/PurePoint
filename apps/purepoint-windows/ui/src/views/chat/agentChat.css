@@ -1318,7 +1318,7 @@ button.agent-chat-tool-line:focus-visible {
   user-select: text;
 }
 
-.agent-chat-plan-unfold {
+.agent-chat button.agent-chat-plan-unfold {
   display: block;
   padding: 4px 0;
   border: 0;
