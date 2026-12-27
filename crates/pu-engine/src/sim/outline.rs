@@ -157,6 +157,22 @@ pub fn may_hold(value: &str, text: &str) -> bool {
     !value.is_empty() && (read.is_empty() || text.is_empty() || read.contains(&text))
 }
 
+/// Whether a field that reads `value` holds only some of what was typed as `text`: all it
+/// has is from there, in order, and more was typed. One that hides or cuts what it shows, or
+/// writes it differently, tells nothing.
+pub fn holds_part(value: &str, text: &str) -> bool {
+    if value.contains(['•', '●', '*', '…']) {
+        return false;
+    }
+    let plain = |text: &str| -> Vec<char> {
+        let kept = text.chars().filter(|c| c.is_alphanumeric());
+        kept.flat_map(char::to_lowercase).collect()
+    };
+    let (read, text) = (plain(value), plain(text));
+    let mut rest = text.iter();
+    !read.is_empty() && read.len() < text.len() && read.iter().all(|c| rest.any(|t| t == c))
+}
+
 /// The element `target` means, among those on the screen `now`; `None` for a point.
 /// `shown` is what the agent last saw.
 pub fn find<'a>(

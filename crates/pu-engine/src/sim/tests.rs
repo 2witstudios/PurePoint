@@ -1291,6 +1291,33 @@ async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
         assert_eq!(error.code, "SIM_FAILED");
         assert!(error.message.contains("did not arrive"), "{error:?}");
     }
+    // From the middle, the start or the end.
+    for value in ["5534", "1234", "555-1"] {
+        set(value);
+        let error = w.run(A, &ag, into).await.unwrap_err();
+        assert_eq!(error.code, "SIM_FAILED");
+        assert!(error.message.contains("only part"), "{error:?}");
+        assert!(!error.message.contains(value), "{error:?}");
+    }
+}
+
+#[test]
+fn given_a_field_should_tell_lost_text_from_what_it_shows_differently() {
+    let part = outline::holds_part;
+    assert!(part("i1!", "it's -- \"Ok\" #1!"));
+    assert!(part("t's here", "It's here"));
+    for (value, text) in [
+        ("HELLO", "hello"),
+        ("(555) 1234", "555-1234"),
+        ("•••• 3456", "1234567890123456"),
+        ("the quick…", "the quick brown fox"),
+        ("the", "teh"),
+        ("before hello", "hello"),
+        ("", "hello"),
+        ("😀", "a 😀"),
+    ] {
+        assert!(!part(value, text), "{value} {text}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -1572,7 +1572,8 @@ impl SimManager {
         Ok(outline::find(target, &shown, &nodes)?.cloned())
     }
 
-    /// Fails if `field`, as it was before `text` was typed into it, still reads the same.
+    /// Fails if `field`, as it was before `text` was typed into it, still reads the same, or
+    /// has only part of the text.
     /// One that is gone, or cannot be read, tells nothing.
     async fn check_typed(&self, sim: &Sim, field: &Node, text: &str) -> SimResult<()> {
         let deadline = Instant::now() + ARRIVES_IN;
@@ -1581,14 +1582,20 @@ impl SimManager {
             let Some(now) = outline::again(field, &nodes) else {
                 return Ok(());
             };
-            if now.value != field.value || outline::may_hold(&now.value, text) {
+            let same = now.value == field.value && !outline::may_hold(&now.value, text);
+            let part = outline::holds_part(&now.value, text);
+            if !same && !part {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(SimError::new(
-                    "SIM_FAILED",
-                    "the text did not arrive: the field still reads as it did before",
-                ));
+                // What it reads may be a secret, so that is not said.
+                let why = if part {
+                    "the field has only part of the text: some was lost, or the field does not \
+                     take all of it; take a snapshot to see what it has"
+                } else {
+                    "the text did not arrive: the field still reads as it did before"
+                };
+                return Err(SimError::new("SIM_FAILED", why));
             }
             tokio::time::sleep(LOOK_EVERY).await;
         }
