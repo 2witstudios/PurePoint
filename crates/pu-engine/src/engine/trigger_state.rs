@@ -503,7 +503,9 @@ pub(super) fn reported(
     match stuck {
         Some(reason) => pause(stored, PauseReason::Stuck, reason, at_ms),
         None if stored.trigger.spec.repeat == TriggerRepeat::UntilPasses => {
-            return Err("this loop ends when its check passes; use `pu trigger stuck` if it can't");
+            return Err(
+                "this loop ends when its check passes; if it can't, say that you are stuck",
+            );
         }
         None => finish(stored, TriggerOutcome::Done, at_ms),
     }

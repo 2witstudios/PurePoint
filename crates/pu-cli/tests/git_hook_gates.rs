@@ -255,7 +255,7 @@ async fn given_remote_branch_deletion_should_check_its_git_tuple_and_skip_local_
         .await
         .unwrap();
     assert!(!fixture.root.join("pre-push-ran").exists());
-    pu_engine::git::delete_remote_branch(&fixture.root, "remove-remotely")
+    pu_engine::git::delete_remote_branch(&fixture.root, "remove-remotely", None)
         .await
         .unwrap();
     assert!(fixture.root.join("pre-push-ran").exists());

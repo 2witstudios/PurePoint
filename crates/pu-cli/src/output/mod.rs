@@ -4,6 +4,7 @@ pub mod conversation;
 mod definitions;
 mod execution;
 mod formatters;
+pub mod hint;
 mod skills;
 pub mod system;
 mod triggers;
@@ -661,6 +662,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::ConversationActionResult { .. }
         | Response::ConversationReviewSources { .. }
         | Response::WorktreeChanges { .. }
+        | Response::HostBranch { .. }
         | Response::Pictures { .. }
         | Response::FsWriteResult { .. }
         | Response::FsSubscribed

@@ -1,6 +1,6 @@
-#if DEBUG
 import Foundation
 
+#if DEBUG
 nonisolated extension AsyncThrowingStream where Element == AgentMachine, Failure == Error {
     /// Machines in memory, all answering at once.
     static func answers(_ read: @escaping @Sendable () async throws -> AgentInventory) -> Self {
@@ -14,9 +14,10 @@ nonisolated extension AsyncThrowingStream where Element == AgentMachine, Failure
         }
     }
 }
+#endif
 
 /// A daemon that answers from a script, in memory: each request line goes to `answer`, which writes
-/// what the daemon would. For the acceptance fixture and the tests.
+/// what the daemon would. For the demo, the acceptance fixture and the tests.
 nonisolated final class ScriptedDaemon: DaemonTransport, @unchecked Sendable {
     final class Connection: DaemonByteStream, @unchecked Sendable {
         private let lock = NSLock()
@@ -94,4 +95,3 @@ nonisolated final class ScriptedDaemon: DaemonTransport, @unchecked Sendable {
 
     func openStream(cancellable: Bool) async throws -> any DaemonByteStream { Connection(answer) }
 }
-#endif

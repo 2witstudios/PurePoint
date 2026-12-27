@@ -460,7 +460,15 @@ export type Request =
       base_commit?: string | null;
     }
   | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
-  | { type: 'delete_worktree'; project_root: string; worktree_id: string }
+  | {
+      type: 'delete_worktree';
+      project_root: string;
+      worktree_id: string;
+      /**
+       * As in `DeleteWorktreeLocal`.
+       */
+      agreed?: AgreedLoss | null;
+    }
   | {
       type: 'delete_worktree_local';
       project_root: string;
@@ -472,7 +480,16 @@ export type Request =
       agreed?: AgreedLoss | null;
     }
   | { type: 'list_templates'; project_root: string }
-  | { type: 'get_template'; project_root: string; name: string }
+  | {
+      type: 'get_template';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_template';
       project_root: string;
@@ -485,7 +502,16 @@ export type Request =
     }
   | { type: 'delete_template'; project_root: string; name: string; scope: string }
   | { type: 'list_agent_defs'; project_root: string }
-  | { type: 'get_agent_def'; project_root: string; name: string }
+  | {
+      type: 'get_agent_def';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_agent_def';
       project_root: string;
@@ -522,7 +548,16 @@ export type Request =
   | { type: 'own_tool_call'; call: OwnToolCall }
   | { type: 'delete_agent_def'; project_root: string; name: string; scope: string }
   | { type: 'list_swarm_defs'; project_root: string }
-  | { type: 'get_swarm_def'; project_root: string; name: string }
+  | {
+      type: 'get_swarm_def';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_swarm_def';
       project_root: string;
@@ -600,7 +635,16 @@ export type Request =
       remove?: boolean;
     }
   | { type: 'list_trigger_presets'; project_root: string }
-  | { type: 'get_trigger_preset'; project_root: string; name: string }
+  | {
+      type: 'get_trigger_preset';
+      project_root: string;
+      name: string;
+      /**
+       * `local` or `global` for only the one kept there. Default: the one
+       * the project uses.
+       */
+      scope?: string | null;
+    }
   | {
       type: 'save_trigger_preset';
       project_root: string;
@@ -739,6 +783,7 @@ export type Request =
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'worktree_changes'; project_root: string; worktree_id: string; file?: string | null }
+  | { type: 'host_branch'; project_root: string; worktree_id: string }
   | { type: 'pulse'; project_root: string }
   | {
       type: 'fs_list';

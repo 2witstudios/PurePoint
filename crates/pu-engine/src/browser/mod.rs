@@ -181,12 +181,7 @@ impl Tabs {
                 .rev()
                 .find(|tab| mine(tab))
                 .cloned()
-                .ok_or_else(|| {
-                    BrowserError::new(
-                        "BROWSER_NO_TAB",
-                        "no open tab; open one with `pu browser open <url>`",
-                    )
-                })?,
+                .ok_or_else(|| BrowserError::new("BROWSER_NO_TAB", "you have no open tab"))?,
         };
         tabs.shift_remove(&tab.id);
         tabs.insert(tab.id.clone(), tab.clone());
