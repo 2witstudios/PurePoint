@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   levelChoices,
+  NEVER_ASK,
   type RoleProject,
   ruleWords,
   toolsToAsk,
@@ -17,14 +18,22 @@ import {
   describeRequestError,
   localDaemonClient,
 } from '../../services/daemonConnection.ts';
+import { AddComputerRule } from './SettingsComputerRule.tsx';
 import { ComputerRoles, ConfirmFull } from './SettingsComputerRoles.tsx';
-import { Card } from './settingsParts.tsx';
-import { SettingsCaption } from './SettingsGroup.tsx';
+import { Card, Dialog, DialogButtons } from './settingsParts.tsx';
+import { SettingsCaption, SettingsToggle } from './SettingsGroup.tsx';
 
 type ComputerUse = Extract<Response, { type: 'computer_trust' }>;
 type ComputerRequest = Extract<
   Request,
-  { type: 'computer_trust' | 'computer_trust_set' | 'computer_rule_remove' }
+  {
+    type:
+      | 'computer_trust'
+      | 'computer_trust_set'
+      | 'never_ask_set'
+      | 'computer_rule_add'
+      | 'computer_rule_remove';
+  }
 >;
 
 const COMPUTER = 'this PC';
@@ -67,6 +76,8 @@ export function SettingsComputerUseView({
   const [asking, setAsking] = useState(false);
   /** Full waits for a yes of its own. */
   const [confirmsFull, setConfirmsFull] = useState(false);
+  const [confirmsNeverAsk, setConfirmsNeverAsk] = useState(false);
+  const [addsRule, setAddsRule] = useState(false);
   const ids = useId();
   /** Counts requests, so an answer that a newer one overtook doesn't show. */
   const asked = useRef(0);
@@ -199,10 +210,44 @@ export function SettingsComputerUseView({
             </SettingsCaption>
           </div>
           <div className="computer-use-part">
-            <Card title="Your rules">
+            <Card title="Questions">
+              <div className="computer-use-never-ask">
+                <SettingsToggle
+                  label={NEVER_ASK.title}
+                  checked={current.never_ask}
+                  disabled={changing}
+                  onChange={(on) => {
+                    if (on) setConfirmsNeverAsk(true);
+                    else change({ type: 'never_ask_set', on: false });
+                  }}
+                />
+                <small>{NEVER_ASK.means}</small>
+              </div>
+            </Card>
+            <SettingsCaption>{NEVER_ASK.details(COMPUTER)}</SettingsCaption>
+          </div>
+          <div className="computer-use-part">
+            <Card
+              title="Your rules"
+              action={
+                unheld === undefined && (
+                  <button
+                    type="button"
+                    className="settings-button"
+                    disabled={changing}
+                    onClick={() => {
+                      setAddsRule(true);
+                    }}
+                  >
+                    Add a rule…
+                  </button>
+                )
+              }
+            >
               {current.rules.length === 0 && (
                 <p className="machines-text">
-                  No rules yet. When an agent asks, “Always” and “Never” add one here.
+                  No rules yet. When an agent asks, “Always” and “Never” add one here. You can add
+                  one yourself too.
                 </p>
               )}
               {current.rules.map((rule) => {
@@ -248,6 +293,37 @@ export function SettingsComputerUseView({
             />
           )}
         </>
+      )}
+      {confirmsNeverAsk && (
+        <Dialog
+          title={`Never be asked on ${COMPUTER}?`}
+          description={`${NEVER_ASK.means} ${NEVER_ASK.details(COMPUTER)}`}
+          testId="computer-use-never-ask"
+          onCancel={() => {
+            setConfirmsNeverAsk(false);
+          }}
+        >
+          <DialogButtons
+            confirm={NEVER_ASK.confirm}
+            onConfirm={() => {
+              setConfirmsNeverAsk(false);
+              change({ type: 'never_ask_set', on: true });
+            }}
+            onCancel={() => {
+              setConfirmsNeverAsk(false);
+            }}
+          />
+        </Dialog>
+      )}
+      {addsRule && (
+        <AddComputerRule
+          add={async (rule) => {
+            setCurrent(await ask(client, { type: 'computer_rule_add', rule }));
+          }}
+          onClose={() => {
+            setAddsRule(false);
+          }}
+        />
       )}
       {confirmsFull && (
         <ConfirmFull

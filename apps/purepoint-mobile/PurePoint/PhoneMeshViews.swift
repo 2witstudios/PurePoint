@@ -92,6 +92,10 @@ struct PhoneMeshSections: View {
                     agents.machines.first { $0.id == computer.id }, connected: agents.connected, reason: mesh.reasons[computer.id])
             }
             .listRowBackground(Theme.surface)
+            if let machine = agents.machines.first(where: { agents.isConnected(to: $0.id) }) {
+                PhoneNeverAskSection(name: machine.name, daemon: { [agents] in agents.daemon(for: machine.id) })
+                    .id(machine.id)
+            }
         } else if membership.isJoining || membership.phase != .idle {
             Section {
                 Button(action: showJoin) {
@@ -116,6 +120,64 @@ struct PhoneMeshSections: View {
         case .ended: "Join ended"
         case .idle: "Joining a mesh"
         }
+    }
+}
+
+/// "Never ask me" (HAND-5.11) on the machine this iPhone is connected to. Another one can't be told
+/// through it, and a machine that doesn't let this iPhone answer its agents tells it nothing.
+private struct PhoneNeverAskSection: View {
+    let name: String
+    let daemon: () -> DaemonClient?
+    /// Nil until the machine told it.
+    @State private var isOn: Bool?
+    @State private var confirms = false
+    @State private var isChanging = false
+    @State private var failure: String?
+
+    var body: some View {
+        Section {
+            if let isOn {
+                Toggle(isOn: Binding(get: { isOn }, set: { on in
+                    if on { confirms = true } else { Task { await set(false) } }
+                })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(NeverAsk.title).foregroundStyle(Theme.ink)
+                        Text(NeverAsk.means).font(.footnote).foregroundStyle(Theme.muted)
+                    }
+                }
+                .tint(Theme.accent).disabled(isChanging)
+                .accessibilityIdentifier("devices-never-ask")
+                if let failure { Text(verbatim: "That wasn’t saved. \(failure)").foregroundStyle(Theme.danger).textSelection(.enabled) }
+            }
+        } header: {
+            if isOn != nil { Text("Questions from \(name)") }
+        } footer: {
+            if isOn != nil { Text(NeverAsk.details(on: name)) }
+        }
+        .listRowBackground(Theme.surface)
+        .task { if case .computerTrust(let use)? = try? await ask(.computerTrust) { isOn = use.neverAsk } }
+        .alert("Never be asked on \(name)?", isPresented: $confirms) {
+            Button("Cancel", role: .cancel) {}
+            Button(NeverAsk.confirm) { Task { await set(true) } }
+        } message: {
+            Text("\(NeverAsk.means) \(NeverAsk.details(on: name))")
+        }
+    }
+
+    private func set(_ on: Bool) async {
+        isChanging = true
+        defer { isChanging = false }
+        do {
+            let answer = try await ask(.neverAskSet(on))
+            guard case .computerTrust(let use) = answer else { throw AgentControlFailure(answer) }
+            isOn = use.neverAsk
+            failure = nil
+        } catch { failure = error.localizedDescription }
+    }
+
+    private func ask(_ request: DaemonRequest) async throws -> DaemonResponse {
+        guard let client = daemon() else { throw ComputerIsRelayed() }
+        return try await ReplyDeadline.within(8) { try await client.send(request) }
     }
 }
 

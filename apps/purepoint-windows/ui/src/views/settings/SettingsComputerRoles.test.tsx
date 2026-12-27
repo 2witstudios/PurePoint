@@ -52,7 +52,13 @@ function renderRoles(
         Promise.resolve({ type: 'error', code: 'X', message });
       if (request.type === 'computer_trust') {
         const tools = [{ name: 'hand', held }];
-        return Promise.resolve({ type: 'computer_trust', trust, rules: [], tools });
+        return Promise.resolve({
+          type: 'computer_trust',
+          trust,
+          rules: [],
+          tools,
+          never_ask: false,
+        });
       }
       if (request.type === 'role_list') {
         if (request.project_root === daemon.unreadable) return refused('No such folder.');

@@ -8,7 +8,7 @@ import Observation
 final class ComputerUseState {
     /// What went wrong last, and what to do again.
     struct Failure: Equatable {
-        enum Step: Equatable { case load, choose(ComputerTrust), remove(id: String) }
+        enum Step: Equatable { case load, choose(ComputerTrust), neverAsk(Bool), add(NewComputerRule), remove(id: String) }
         let step: Step
         let message: String
         /// A change was refused or lost, so what is shown still counts.
@@ -62,6 +62,15 @@ final class ComputerUseState {
     }
 
     func choose(_ trust: ComputerTrust) async { await change(.choose(trust)) }
+    func neverAsk(_ on: Bool) async { await change(.neverAsk(on)) }
+    /// Why it wasn't added, for the form that asked; nil when it was.
+    func add(_ rule: NewComputerRule) async -> String? {
+        guard !isChanging else { return "Another change is being saved. Try again in a moment." }
+        await change(.add(rule))
+        guard let refused = failure, refused.step == .add(rule) else { return nil }
+        failure = nil
+        return refused.message
+    }
     func remove(ruleId: String) async { await change(.remove(id: ruleId)) }
 
     /// What failed, once more.
@@ -85,6 +94,8 @@ final class ComputerUseState {
             switch step {
             case .load: .computerTrust
             case .choose(let trust): .computerTrustSet(trust)
+            case .neverAsk(let on): .neverAskSet(on)
+            case .add(let rule): .computerRuleAdd(rule)
             case .remove(let id): .computerRuleRemove(id: id)
             }
         do {

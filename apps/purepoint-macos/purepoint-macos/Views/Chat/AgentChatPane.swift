@@ -115,6 +115,7 @@ struct AgentChatPane: View {
         computer.openSettings = { [appState] in appState.openSettings(.computerUse) }
         #else
         let tells = true
+        computer.changedIn = "Settings › Machines & devices"
         #endif
         await computer.follow(
             agentId, on: project.isRemote ? SidebarMenus.machineName(of: project) : "this Mac", ask: tells ? ask : nil)

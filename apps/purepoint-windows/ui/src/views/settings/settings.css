@@ -1408,6 +1408,40 @@
   line-height: 1.4;
 }
 
+.computer-use-never-ask .settings-toggle {
+  padding: 9px 16px 2px;
+  font-weight: 600;
+}
+
+.computer-use-never-ask {
+  border-top: 1px solid var(--settings-border);
+}
+
+.computer-use-never-ask small {
+  display: block;
+  padding: 0 16px 11px;
+  color: var(--secondary-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.computer-use-field {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.computer-use-field > span {
+  overflow-wrap: anywhere;
+}
+
+.computer-use-failure {
+  margin: 10px 0 0;
+  color: var(--settings-error);
+}
+
 .computer-use-rule {
   display: grid;
   grid-template-columns: 62px minmax(0, 1fr) auto;

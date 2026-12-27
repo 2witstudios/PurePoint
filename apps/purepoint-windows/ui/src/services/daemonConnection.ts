@@ -765,6 +765,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   own_tool_catalog: passthrough(),
   own_tool_progress: passthrough(),
   own_tool_asks: passthrough(),
+  own_tool_asked: passthrough(),
   own_tool_uses: passthrough(),
   own_tool_result: passthrough(),
   // Agent skills (the Agents & skills page's Skills section).

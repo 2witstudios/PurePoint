@@ -77,6 +77,63 @@ struct ComputerRuleRow: View {
     }
 }
 
+/// Whether anything on a computer may ask the person (HAND-5.11).
+struct NeverAskCard: View {
+    let isOn: Bool
+    /// "this Mac", or a machine's name.
+    let computer: String
+    var isChanging = false
+    /// Why it wasn't saved, unless the page says so itself.
+    var failure: String?
+    let set: (Bool) async -> Void
+    /// Turning it on waits for a yes of its own.
+    @State private var confirms = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsCard(title: "Questions") {
+                SettingsCardSection {
+                    Toggle(isOn: Binding(get: { isOn }, set: { on in
+                        if on { confirms = true } else { Task { await set(false) } }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(NeverAsk.title).font(.system(size: 13, weight: .semibold))
+                            Text(NeverAsk.means).font(.system(size: 12)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.switch)
+                    .disabled(isChanging)
+                    .accessibilityIdentifier("computer-use-never-ask")
+                    if let failure {
+                        Text(verbatim: "That wasn’t saved. \(failure)").font(.system(size: 12))
+                            .foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            SettingsCaption(NeverAsk.details(on: computer))
+        }
+        .sheet(isPresented: $confirms) {
+            SettingsSheet(title: "Never be asked on \(computer)?") {
+                Text(NeverAsk.means).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                Text(NeverAsk.details(on: computer)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } buttons: {
+                // No default: Return alone never turns it on.
+                Button("Cancel") { confirms = false }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("computer-use-never-ask-cancel")
+                Button(NeverAsk.confirm) {
+                    confirms = false
+                    Task { await set(true) }
+                }
+                .buttonStyle(SettingsButtonStyle(kind: .primary))
+                .accessibilityIdentifier("computer-use-never-ask-confirm")
+            }
+        }
+    }
+}
+
 extension ComputerUse.Rule.Answer {
     var color: Color {
         switch self {

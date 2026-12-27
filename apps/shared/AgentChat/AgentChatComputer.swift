@@ -38,6 +38,18 @@ nonisolated struct ChatComputerAnswer: Decodable, Equatable, Sendable {
     /// Nil while no level can be promised.
     var level: ComputerLevel? = nil
     let using: [AppInUse]
+    /// Nothing on that computer asks the person.
+    let neverAsk: Bool
+
+    private enum CodingKeys: String, CodingKey { case revision, level, using, neverAsk = "never_ask" }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try container.decode(String.self, forKey: .revision)
+        level = try container.decodeIfPresent(ComputerLevel.self, forKey: .level)
+        using = try container.decode([AppInUse].self, forKey: .using)
+        neverAsk = try container.decodeIfPresent(Bool.self, forKey: .neverAsk) ?? false
+    }
 }
 
 /// The computer isn't the one this device is connected to. One that relays for the device would read
@@ -53,10 +65,14 @@ final class AgentChatComputer {
 
     private(set) var level: ComputerLevel?
     private(set) var using: [AppInUse] = []
+    /// Nothing on the computer asks the person, whatever the level.
+    private(set) var neverAsks = false
     /// The computer the agent runs on: "this Mac", or a machine's name.
     private(set) var name = "this Mac"
     /// Shows Settings › Computer use; nil where this app doesn't have it.
     @ObservationIgnored var openSettings: (() -> Void)?
+    /// Where "Never ask me" is changed, in an app without that page; nil otherwise.
+    @ObservationIgnored var changedIn: String?
 
     /// After a lost connection, and to look whether the device is connected to that computer by now.
     @ObservationIgnored private let again: Duration
@@ -72,6 +88,12 @@ final class AgentChatComputer {
 
     /// What the header shows. At Off the agent doesn't have the apps, and there is nothing to say.
     var shownLevel: ComputerLevel? { level?.trust == .off ? nil : level }
+
+    /// What the header says: "Ask me first", "Full · Never asks" or "Never asks"; nil for nothing.
+    var headline: String? {
+        let words = [shownLevel?.trust.title, neverAsks ? NeverAsk.chip : nil].compactMap(\.self)
+        return words.isEmpty ? nil : words.joined(separator: " · ")
+    }
 
     /// "Safari on this Mac", for each app in use; nil when there is none.
     var appsInUse: String? {
@@ -106,6 +128,7 @@ final class AgentChatComputer {
         clearing?.cancel()
         clearing = nil
         if level != answer?.level { level = answer?.level }
+        if neverAsks != (answer?.neverAsk ?? false) { neverAsks.toggle() }
         let next = answer?.using ?? []
         guard next.isEmpty, level != nil, !using.isEmpty else {
             if using != next { using = next }

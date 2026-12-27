@@ -172,7 +172,16 @@ private struct MachinesPageView: View {
                 }
             }
         }
-        if let computerUse { MachineComputerUse(current: computerUse, name: item.name) }
+        if let computerUse, let machine = item.machine {
+            MachineComputerUse(current: computerUse, name: item.name) { on in
+                // Only to the machine itself: another one can't say this for the person.
+                guard MeshMachineSessions.shared.isOpen(to: machine.machine.meshMemberId) else { throw ComputerIsRelayed() }
+                let answer = try await ReplyDeadline.within(8) { try await machine.endpoint.makeClient().send(.neverAskSet(on)) }
+                guard case .computerTrust(let use) = answer else { throw AgentControlFailure(answer) }
+                self.computerUse = use
+            }
+            .id(item.id)
+        }
         SettingsCard(title: "About") {
             let roster = appState.meshRoster
             SettingsCardRow(name: MachinesPage.Words.role, value: roster.roleLine(item.id), detail: roster.makeAdminElsewhere(item.id))

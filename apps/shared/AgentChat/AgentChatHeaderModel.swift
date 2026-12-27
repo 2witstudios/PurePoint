@@ -876,7 +876,7 @@ nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
 
     init(
         tier: AgentChatHeaderTier, context: AgentChatContextUsage?, cost: String?, plan: AgentChatPlanProgress?,
-        shells: AgentChatShells?, triggers: TriggersChip? = nil, computer: (name: String, trust: ComputerTrust)? = nil
+        shells: AgentChatShells?, triggers: TriggersChip? = nil, computer: (name: String, headline: String)? = nil
     ) {
         guard !tier.showsSecondaryChips else {
             items = []
@@ -884,7 +884,7 @@ nonisolated struct AgentChatHeaderOverflow: Equatable, Sendable {
         }
         var items = [Item]()
         if let computer {
-            items.append(Item(kind: .computer, title: "Apps on \(computer.name)", detail: computer.trust.title))
+            items.append(Item(kind: .computer, title: "Apps on \(computer.name)", detail: computer.headline))
         }
         let usage = [context?.percent.map { "\($0)%" }, cost].compactMap { $0 }.joined(separator: " · ")
         items.append(Item(kind: .usage, title: "Usage…", detail: usage.isEmpty ? nil : usage))

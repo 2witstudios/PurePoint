@@ -343,6 +343,18 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     let trust: ComputerTrust
     let rules: [Rule]
     let tools: [Tool]
+    /// Nothing on that computer asks the person.
+    let neverAsk: Bool
+
+    private enum CodingKeys: String, CodingKey { case trust, rules, tools, neverAsk = "never_ask" }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        trust = try container.decode(ComputerTrust.self, forKey: .trust)
+        rules = try container.decode([Rule].self, forKey: .rules)
+        tools = try container.decode([Tool].self, forKey: .tools)
+        neverAsk = try container.decodeIfPresent(Bool.self, forKey: .neverAsk) ?? false
+    }
 
     /// The first that a level says nothing of. While there is one, the app promises none.
     var unheld: Tool? { tools.first { $0.held == false } ?? tools.first { $0.held == nil } }
@@ -356,6 +368,92 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
         tool.held == false
             ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both.")
             : ("PurePoint couldn’t ask thirdhand whether it can be held to a level", "Until it can, no level and no rule counts.")
+    }
+}
+
+/// "Never ask me" (HAND-5.11): the same words wherever it is shown. The Windows app's counterpart is
+/// `NEVER_ASK` in model/computerUse.ts.
+nonisolated enum NeverAsk {
+    static let title = "Never ask me"
+    /// Beside the level, in a chat's header.
+    static let chip = "Never asks"
+    static let means = "Agents send, pay, publish and submit without asking you."
+    static let confirm = "Never Ask Me"
+
+    /// `computer`: "this Mac", or a machine's name.
+    static func details(on computer: String) -> String {
+        "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
+            + "Your “Never” rules and the limits of a role still count. The audit keeps every question it answers."
+    }
+}
+
+/// A rule that the person writes for every agent, as `computer_rule_add` takes it. "Always" isn't
+/// among them: it comes from a question, where the person sees what it allows.
+nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
+    enum Answer: String, Encodable, CaseIterable, Sendable {
+        case ask, never
+        var title: String { self == .ask ? "Ask first" : "Never" }
+    }
+
+    /// What a step does. The daemon has two more, which only a tool can tell.
+    enum Step: String, Encodable, CaseIterable, Sendable {
+        case send, delete, pay, publish, install, share, upload
+        case signIn = "sign_in"
+        case change
+
+        var title: String {
+            switch self {
+            case .send: "Send something"
+            case .delete: "Delete something"
+            case .pay: "Pay"
+            case .publish: "Publish"
+            case .install: "Install"
+            case .share: "Share something"
+            case .upload: "Upload files"
+            case .signIn: "Sign in"
+            case .change: "Change anything"
+            }
+        }
+    }
+
+    enum Place: Equatable, Sendable {
+        case anywhere
+        /// The system's own name for it, and what people call it.
+        case app(id: String, name: String)
+        case site(String)
+    }
+
+    var answer: Answer
+    /// Nil: using the place at all.
+    var what: Step?
+    var place: Place
+
+    private enum CodingKeys: String, CodingKey { case answer, about }
+    private enum AboutKeys: String, CodingKey { case what, app, site, appName = "app_name" }
+
+    func encode(to encoder: Encoder) throws {
+        var rule = encoder.container(keyedBy: CodingKeys.self)
+        try rule.encode(answer, forKey: .answer)
+        var about = rule.nestedContainer(keyedBy: AboutKeys.self, forKey: .about)
+        try about.encodeIfPresent(what, forKey: .what)
+        switch place {
+        case .anywhere: break
+        case .app(let id, let name):
+            try about.encode(id, forKey: .app)
+            try about.encode(name, forKey: .appName)
+        case .site(let site): try about.encode(site, forKey: .site)
+        }
+    }
+
+    /// The website that `text` names: a host, or an address copied from a browser. What isn't one
+    /// stays as it is, and the daemon says why it can't be used.
+    static func site(_ text: String) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let address = URLComponents(string: text.contains("://") ? text : "https://\(text)"),
+            let host = address.encodedHost, !host.isEmpty
+        else { return text }
+        let port = address.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
+        return host.lowercased() + port
     }
 }
 

@@ -1,8 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, ShownComputerRule } from '../../protocol';
+import { pickProgram } from '../../services/dialog.ts';
 import { SettingsComputerUseView } from './SettingsComputerUseView.tsx';
 
+vi.mock('../../services/dialog.ts', () => ({ pickProgram: vi.fn() }));
+
+const PROGRAM = 'C:\\Program Files\\Example\\Example.exe';
 const NO_PROJECTS: [] = [];
 
 type ComputerUse = Extract<Response, { type: 'computer_trust' }>;
@@ -28,7 +32,7 @@ function renderView(
   rules: ShownComputerRule[] = [],
   held?: (boolean | undefined)[],
 ) {
-  let now: ComputerUse = { type: 'computer_trust', trust, rules, tools: [] };
+  let now: ComputerUse = { type: 'computer_trust', trust, rules, tools: [], never_ask: false };
   /** What the tool says each time it is asked, from what is known first. */
   const answers = held === undefined ? null : [...held];
   if (answers !== null) now = { ...now, tools: tool(answers.shift()) };
@@ -45,6 +49,15 @@ function renderView(
         return Promise.resolve({ type: 'error', code: 'X', message: 'Not read.' });
       }
       if (request.type === 'computer_trust_set') now = { ...now, trust: request.trust };
+      if (request.type === 'never_ask_set') now = { ...now, never_ask: request.on };
+      if (request.type === 'computer_rule_add') {
+        const { rule } = request;
+        if (rule.about.site === 'no site') {
+          return Promise.resolve({ type: 'error', code: 'X', message: '`no site` is no website.' });
+        }
+        const added = { kept: { id: 'cr-9', rule }, about: 'the new one', whose: 'every agent' };
+        now = { ...now, rules: [...now.rules, added] };
+      }
       if (request.type === 'computer_rule_remove') {
         now = { ...now, rules: now.rules.filter(({ kept }) => kept.id !== request.id) };
       }
@@ -158,5 +171,74 @@ describe('Settings › Computer use', () => {
       expect(screen.queryByText('Delete anywhere')).toBeNull();
     });
     expect(sent.at(-1)).toEqual({ type: 'computer_rule_remove', id: 'cr-1' });
+  });
+
+  it('should turn “Never ask me” on only after it was confirmed, and off at once', async () => {
+    const { sent } = renderView('ask');
+    const never = await screen.findByRole('switch', { name: 'Never ask me' });
+    fireEvent.click(never);
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+      /^Agents send, pay, publish and submit without asking you\./,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(never).not.toBeChecked();
+    expect(sent).toHaveLength(1);
+
+    fireEvent.click(never);
+    fireEvent.click(screen.getByRole('button', { name: 'Never Ask Me' }));
+    await waitFor(() => {
+      expect(never).toBeChecked();
+    });
+    expect(sent.at(-1)).toEqual({ type: 'never_ask_set', on: true });
+
+    fireEvent.click(never);
+    await waitFor(() => {
+      expect(never).not.toBeChecked();
+    });
+    expect(sent.at(-1)).toEqual({ type: 'never_ask_set', on: false });
+  });
+
+  it('should add a rule that asks first, and keep the form when it can’t be added', async () => {
+    const { sent } = renderView('full');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a rule…' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'What' }), { target: { value: 'pay' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Where' }), {
+      target: { value: 'site' },
+    });
+    const add = screen.getByRole('button', { name: 'Add Rule' });
+    expect(add).toBeDisabled();
+    const site = screen.getByRole('textbox', { name: 'Website' });
+    fireEvent.change(site, { target: { value: 'no site' } });
+    fireEvent.click(add);
+    expect(await screen.findByRole('alert')).toHaveTextContent('`no site` is no website.');
+
+    fireEvent.change(site, { target: { value: 'https://Example.com/cart' } });
+    fireEvent.click(add);
+    expect(await screen.findByText('The new one')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(sent.at(-1)).toEqual({
+      type: 'computer_rule_add',
+      rule: { answer: 'ask', about: { what: 'pay', site: 'example.com' } },
+    });
+  });
+
+  it('should add a rule about one app, by its program', async () => {
+    vi.mocked(pickProgram).mockResolvedValue(PROGRAM);
+    const { sent } = renderView('full');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a rule…' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Rule' }), {
+      target: { value: 'never' },
+    });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Where' }), { target: { value: 'app' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'What' }), { target: { value: 'use' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose…' }));
+    expect(await screen.findByText('Example')).toHaveAttribute('title', PROGRAM);
+    fireEvent.click(screen.getByRole('button', { name: 'Add Rule' }));
+    await waitFor(() => {
+      expect(sent.at(-1)).toEqual({
+        type: 'computer_rule_add',
+        rule: { answer: 'never', about: { app: PROGRAM, app_name: 'Example' } },
+      });
+    });
   });
 });

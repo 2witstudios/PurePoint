@@ -113,10 +113,26 @@ final class AgentChatComputerTests: XCTestCase {
         task.cancel()
     }
 
+    /// It goes on when the level is Off or can't be promised: other tools ask too.
+    func testNeverAsksIsSaidWhereTheLevelIs() async throws {
+        let off = #""level":{"trust":"off","computer":"off"}"#
+        for (level, never, headline) in [
+            ("\(ask),", true, "Ask me first · Never asks"), ("\(ask),", false, "Ask me first"), ("\(off),", true, "Never asks"),
+            ("", true, "Never asks"), ("", false, nil),
+        ] {
+            let daemon = Daemon([.success(try answer(#"{"revision":"1",\#(level)"using":[],"never_ask":\#(never)}"#)), .success(nil)])
+            let computer = AgentChatComputer()
+            let task = Task { await computer.follow("ag-1", on: "this Mac", ask: daemon.ask) }
+            await until("told") { !daemon.asked.isEmpty && computer.headline == headline }
+            await until("no longer told") { daemon.asked.count == 2 && computer.headline == nil }
+            task.cancel()
+        }
+    }
+
     func testANarrowHeaderMovesTheLevelIntoMore() {
         func items(_ tier: AgentChatHeaderTier) -> [AgentChatHeaderOverflow.Item] {
             AgentChatHeaderOverflow(
-                tier: tier, context: nil, cost: nil, plan: nil, shells: nil, computer: ("this Mac", .ask)).items
+                tier: tier, context: nil, cost: nil, plan: nil, shells: nil, computer: ("this Mac", "Ask me first")).items
         }
         XCTAssertEqual(items(.compact), [])
         XCTAssertEqual(items(.tight).first?.accessibilityLabel, "Apps on this Mac, Ask me first")

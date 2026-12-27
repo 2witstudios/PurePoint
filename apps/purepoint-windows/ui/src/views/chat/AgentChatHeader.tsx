@@ -26,7 +26,13 @@ import {
   type UsageRow,
   type UsageSummary,
 } from '../../model/agentChatSession.ts';
-import { appsInUse, TRUST_TITLES, trustSentence, whyLevel } from '../../model/computerUse.ts';
+import {
+  appsInUse,
+  levelHeadline,
+  NEVER_ASK,
+  trustSentence,
+  whyLevel,
+} from '../../model/computerUse.ts';
 import { roleEnforcement } from '../../model/roles.ts';
 import type { ComputerLevel } from '../../protocol';
 import type { ChatComputer } from '../../state/chatComputer.ts';
@@ -430,13 +436,19 @@ const COMPUTER = 'this PC';
 
 /** How much the agent may do with the apps here; it opens what that means, and why. */
 function ComputerLevelChip({
+  title,
   level,
+  neverAsks,
   chip,
   open,
   setOpen,
   openSettings,
 }: {
-  level: ComputerLevel;
+  /** What `levelHeadline` says. */
+  title: string;
+  /** Null where there is none to promise. */
+  level: ComputerLevel | null;
+  neverAsks: boolean;
   /** False where the row has no room: ⋯ opens it then. */
   chip: boolean;
   open: boolean;
@@ -457,7 +469,6 @@ function ComputerLevelChip({
       document.removeEventListener('mousedown', outside);
     };
   }, [open, setOpen]);
-  const title = TRUST_TITLES[level.trust];
   return (
     <span className="agent-chat-menu-anchor" ref={anchor}>
       {chip && (
@@ -490,8 +501,21 @@ function ComputerLevelChip({
           }}
         >
           <strong>{title}</strong>
-          <p>{trustSentence(level.trust, COMPUTER)}</p>
-          <p className="agent-chat-level-why">{whyLevel(level, COMPUTER)}</p>
+          {level !== null && (
+            <>
+              {/* "Agents ask you" isn't so while nothing does. */}
+              {(!neverAsks || level.trust !== 'ask') && (
+                <p>{trustSentence(level.trust, COMPUTER)}</p>
+              )}
+              <p className="agent-chat-level-why">{whyLevel(level, COMPUTER)}</p>
+            </>
+          )}
+          {neverAsks && (
+            <>
+              <p>{NEVER_ASK.means}</p>
+              <p className="agent-chat-level-why">{NEVER_ASK.details(COMPUTER)}</p>
+            </>
+          )}
           {openSettings !== undefined && (
             <button
               type="button"
@@ -660,6 +684,8 @@ export function AgentChatHeader({
   const secondary = showsSecondaryChips(tier);
   // At Off it doesn't have them, and there is nothing to say.
   const level = computer?.level?.trust === 'off' ? null : (computer?.level ?? null);
+  const neverAsks = computer?.neverAsks ?? false;
+  const headline = levelHeadline(level, neverAsks);
   const using = computer?.using ?? [];
   const runningShells = shells != null && shells.shells.length > 0 ? shells : null;
   const overflow: ChatMenuItem[] = headerOverflow({
@@ -687,11 +713,11 @@ export function AgentChatHeader({
         } else openFrom('usage', opener);
       },
     }));
-  if (level !== null && !secondary) {
+  if (headline !== null && !secondary) {
     overflow.unshift({
       id: 'overflow-computer',
       label: `Apps on ${COMPUTER}`,
-      detail: TRUST_TITLES[level.trust],
+      detail: headline,
       onSelect: () => {
         setLevelOpen(true);
       },
@@ -718,9 +744,11 @@ export function AgentChatHeader({
       </div>
       {/* Sized to their words on one line: the title gives way, never these. */}
       <div className="agent-chat-header-controls">
-        {level !== null && (
+        {headline !== null && (
           <ComputerLevelChip
+            title={headline}
             level={level}
+            neverAsks={neverAsks}
             chip={secondary}
             open={levelOpen}
             setOpen={setLevelOpen}

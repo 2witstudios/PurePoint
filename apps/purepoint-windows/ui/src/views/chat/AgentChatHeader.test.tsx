@@ -2,6 +2,7 @@
 // items shorten and move into ⋯, and the bottom border shows the context in use.
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NEVER_ASK } from '../../model/computerUse.ts';
 import type { ChatComputer } from '../../state/chatComputer.ts';
 import { contextLine } from '../../model/agentChatSession.ts';
 import type { ChatStatus } from '../../model/agentChatSession.ts';
@@ -288,7 +289,7 @@ describe('the apps on the computer in AgentChatHeader', () => {
 
   it('should show the level, what it means and why', () => {
     const openComputerUse = vi.fn();
-    render(header({ level, using: [] }, openComputerUse));
+    render(header({ level, using: [], neverAsks: false }, openComputerUse));
     const chip = screen.getByRole('button', { name: 'Apps on this PC: Ask me first' });
     fireEvent.click(chip);
     const popover = screen.getByRole('dialog', { name: 'Apps on this PC' });
@@ -305,18 +306,30 @@ describe('the apps on the computer in AgentChatHeader', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('should say wherever nothing asks the person', () => {
+    const full = { trust: 'full', computer: 'full' } as const;
+    const { rerender } = render(header({ level: full, using: [], neverAsks: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apps on this PC: Full · Never asks' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(NEVER_ASK.means);
+    // The level says that agents ask, and they don't.
+    rerender(header({ level, using: [], neverAsks: true }));
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Agents ask you');
+    rerender(header({ level: null, using: [], neverAsks: true }));
+    expect(screen.getByRole('button', { name: 'Apps on this PC: Never asks' })).toBeInTheDocument();
+  });
+
   it('should say which app it uses, and where', () => {
     const using = [{ app: 'Mail' }, { app: 'Edge', machine: 'studio' }];
-    const { rerender } = render(header({ level, using }));
+    const { rerender } = render(header({ level, using, neverAsks: false }));
     expect(screen.getByText('Using Mail on this PC and Edge on studio')).toBeInTheDocument();
-    rerender(header({ level, using: [] }));
+    rerender(header({ level, using: [], neverAsks: false }));
     expect(screen.queryByText(/^Using/)).toBeNull();
   });
 
   it.each([
     undefined,
-    { level: null, using: [] },
-    { level: { ...level, trust: 'off' as const }, using: [] },
+    { level: null, using: [], neverAsks: false },
+    { level: { ...level, trust: 'off' as const }, using: [], neverAsks: false },
   ])('should show no level where there is none to promise (%#)', (computer) => {
     render(header(computer));
     expect(screen.queryByRole('button', { name: /^Apps on/ })).toBeNull();

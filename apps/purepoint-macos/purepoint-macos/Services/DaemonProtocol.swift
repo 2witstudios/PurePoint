@@ -335,6 +335,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// person can make and only there, answer `computerTrust`.
     case computerTrust
     case computerTrustSet(ComputerTrust)
+    case neverAskSet(Bool)
+    case computerRuleAdd(NewComputerRule)
     case computerRuleRemove(id: String)
     case getGlobalAgentSettings
     /// `commands` and `launchArgs` map agent type to its machine-level command and launch args
@@ -921,6 +923,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .computerTrustSet(let trust):
             try container.encode("computer_trust_set", forKey: .key("type"))
             try container.encode(trust, forKey: .key("trust"))
+        case .neverAskSet(let on):
+            try container.encode("never_ask_set", forKey: .key("type"))
+            try container.encode(on, forKey: .key("on"))
+        case .computerRuleAdd(let rule):
+            try container.encode("computer_rule_add", forKey: .key("type"))
+            try container.encode(rule, forKey: .key("rule"))
         case .computerRuleRemove(let id):
             try container.encode("computer_rule_remove", forKey: .key("type"))
             try container.encode(id, forKey: .key("id"))

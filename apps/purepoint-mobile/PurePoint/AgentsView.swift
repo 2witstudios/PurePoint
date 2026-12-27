@@ -1483,6 +1483,7 @@ struct AgentScreen: View {
         }
         .task(id: ComputerFollow(scope: model.conversation?.scope, isShown: scenePhase != .background)) {
             guard scenePhase != .background, let conversation = model.conversation else { return }
+            computer.changedIn = "Devices"
             await computer.follow(
                 conversation.scope, on: machine?.name ?? "this machine",
                 ask: { after in
@@ -1694,16 +1695,16 @@ struct AgentScreen: View {
                     project: target.projectName, branch: target.branch, machine: target.machineName)]).joined(separator: ", "))
                 .accessibilityHint("Shows usage")
                 .accessibilityIdentifier("managed-chat-context")
-                if isDisplayingAgent, model.conversation != nil, let level = computer.shownLevel {
+                if isDisplayingAgent, model.conversation != nil, let headline = computer.headline {
                     Button { levelPresented = true } label: {
-                        Text(level.trust.title)
+                        Text(headline)
                             .font(.caption.weight(.semibold)).foregroundStyle(Theme.ink)
                             .lineLimit(1).fixedSize()
                             .padding(.horizontal, 8).frame(minWidth: 44, minHeight: contextRowHeight)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Apps on \(computer.name): \(level.trust.title)")
+                    .accessibilityLabel("Apps on \(computer.name): \(headline)")
                     .accessibilityIdentifier("managed-chat-level")
                 }
                 if isDisplayingAgent, let summary = model.conversation?.triggers?.summary {

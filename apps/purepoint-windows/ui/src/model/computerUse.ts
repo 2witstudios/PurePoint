@@ -3,7 +3,10 @@
 // Models/Roles.swift.
 import type {
   AppInUse,
+  ComputerAbout,
   ComputerLevel,
+  ComputerRule,
+  ComputerStep,
   ComputerTool,
   ComputerTrust,
   RoleInfo,
@@ -30,6 +33,30 @@ export function trustSentence(trust: ComputerTrust, computer: string): string {
     case 'full':
       return 'Agents use your apps for anything, without asking you, except where your rules say otherwise.';
   }
+}
+
+/** "Never ask me" (HAND-5.11): the same words wherever it is shown. Swift's counterpart is `NeverAsk`. */
+export const NEVER_ASK = {
+  title: 'Never ask me',
+  /** Beside the level, in a chat's header. */
+  chip: 'Never asks',
+  means: 'Agents send, pay, publish and submit without asking you.',
+  confirm: 'Never Ask Me',
+  /** `computer`: "this PC". */
+  details: (computer: string): string =>
+    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. Your “Never” rules and the limits of a role still count. The audit keeps every question it answers.`,
+} as const;
+
+/**
+ * What a chat's header says: "Ask me first", "Full · Never asks" or "Never asks"; null for nothing.
+ * At Off the agent doesn't have the apps, and there is nothing to say of them.
+ */
+export function levelHeadline(level: ComputerLevel | null, neverAsks: boolean): string | null {
+  const words = [
+    ...(level === null || level.trust === 'off' ? [] : [TRUST_TITLES[level.trust]]),
+    ...(neverAsks ? [NEVER_ASK.chip] : []),
+  ];
+  return words.length === 0 ? null : words.join(' · ');
 }
 
 /** The first tool that a level says nothing of. While there is one, the app promises none. */
@@ -87,6 +114,63 @@ const ANSWER_WORDS = { allow: 'Allow', ask: 'Ask first', never: 'Never' } as con
 
 const untilWords = (until: string): string =>
   `until ${new Date(until).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`;
+
+/** What a step does, in a rule that the person writes. Only a tool can tell the other two. */
+export const RULE_STEPS: readonly (readonly [ComputerStep, string])[] = [
+  ['send', 'Send something'],
+  ['delete', 'Delete something'],
+  ['pay', 'Pay'],
+  ['publish', 'Publish'],
+  ['install', 'Install'],
+  ['share', 'Share something'],
+  ['upload', 'Upload files'],
+  ['sign_in', 'Sign in'],
+  ['change', 'Change anything'],
+];
+
+/**
+ * A rule that the person writes for every agent. "Always" isn't among them: it comes from a
+ * question, where the person sees what it allows.
+ */
+export interface NewRule {
+  readonly answer: 'ask' | 'never';
+  /** Null: using the place at all. */
+  readonly what: ComputerStep | null;
+  readonly place: 'anywhere' | 'app' | 'site';
+  /** The path of its program; empty while none is chosen. */
+  readonly app: string;
+  readonly site: string;
+}
+
+/**
+ * The website that `text` names: a host, or an address copied from a browser. What isn't one stays
+ * as it is, and the daemon says why it can't be used.
+ */
+export function siteOf(text: string): string {
+  const typed = text.trim();
+  try {
+    return new URL(typed.includes('://') ? typed : `https://${typed}`).host || typed;
+  } catch {
+    return typed;
+  }
+}
+
+/** "Example" of `C:\\Program Files\\Example\\Example.exe`. */
+export const programName = (path: string): string =>
+  (path.split(/[\\/]/).at(-1) ?? path).replace(/\.exe$/i, '');
+
+/** As the daemon takes it; null while something is missing. */
+export function newRule({ answer, what, place, app, site }: NewRule): ComputerRule | null {
+  const step: ComputerAbout = what === null ? {} : { what };
+  switch (place) {
+    case 'anywhere':
+      return what === null ? null : { answer, about: step };
+    case 'app':
+      return app === '' ? null : { answer, about: { ...step, app, app_name: programName(app) } };
+    case 'site':
+      return site.trim() === '' ? null : { answer, about: { ...step, site: siteOf(site) } };
+  }
+}
 
 export interface RuleWords {
   readonly says: string;

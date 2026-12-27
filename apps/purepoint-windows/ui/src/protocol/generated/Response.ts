@@ -541,6 +541,11 @@ export type Response =
        * The tools it is about, but for those switched off.
        */
       tools: Array<ComputerTool>;
+      /**
+       * The person said yes to whatever a tool here asks: nothing asks
+       * them.
+       */
+      never_ask: boolean;
     }
   | {
       type: 'conversation_computer';
@@ -557,6 +562,10 @@ export type Response =
        * The last it began to use first.
        */
       using: Array<AppInUse>;
+      /**
+       * Nothing on this computer asks the person.
+       */
+      never_ask: boolean;
     }
   | {
       type: 'own_tools';
@@ -584,6 +593,13 @@ export type Response =
     }
   | { type: 'own_tool_progress'; progress: number; total?: number; message?: string }
   | { type: 'own_tool_asks'; question: PersonQuestion }
+  | {
+      type: 'own_tool_asked';
+      /**
+       * [`PersonQuestion::id`].
+       */
+      person_question: string;
+    }
   | { type: 'own_tool_uses'; app: string }
   | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }

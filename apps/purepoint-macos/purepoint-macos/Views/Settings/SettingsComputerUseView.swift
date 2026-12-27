@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Settings › Computer use (HAND-5.7): how much agents may do with the apps on this computer, and the
 /// person's own rules.
@@ -7,6 +8,7 @@ struct SettingsComputerUseView: View {
     @Environment(AppState.self) private var appState
     /// Full waits for a yes of its own.
     @State private var confirmsFull = false
+    @State private var addsRule = false
 
     var body: some View {
         let state = appState.computerUseState
@@ -24,6 +26,9 @@ struct SettingsComputerUseView: View {
             if let current = state.current {
                 if let tool = current.unheld { unheld(tool, state) }
                 levels(current, state)
+                NeverAskCard(isOn: current.neverAsk, computer: "this Mac", isChanging: state.isChanging) {
+                    await state.neverAsk($0)
+                }
                 rules(current, state)
                 if current.unheld == nil { ComputerRolesCard(state: state.roles, trust: current.trust) }
             } else if state.failure == nil {
@@ -32,6 +37,7 @@ struct SettingsComputerUseView: View {
         }
         .task(id: ObjectIdentifier(state)) { await state.load() }
         .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
+        .sheet(isPresented: $addsRule) { AddComputerRuleSheet { await state.add($0) } }
     }
 
     /// What is chosen here isn't taken, and neither are the answers in a chat.
@@ -99,9 +105,14 @@ struct SettingsComputerUseView: View {
         let rules = current.rules
         return VStack(alignment: .leading, spacing: 8) {
             SettingsCard(title: "Your rules") {
+                if current.unheld == nil {
+                    Button("Add a rule…") { addsRule = true }.buttonStyle(SettingsButtonStyle())
+                        .disabled(state.isChanging).accessibilityIdentifier("computer-rule-add")
+                }
+            } content: {
                 if rules.isEmpty {
                     SettingsCardSection {
-                        Text("No rules yet. When an agent asks, “Always” and “Never” add one here.")
+                        Text("No rules yet. When an agent asks, “Always” and “Never” add one here. You can add one yourself too.")
                             .font(.system(size: 12.5)).foregroundStyle(.secondary)
                     }
                 }
@@ -115,6 +126,111 @@ struct SettingsComputerUseView: View {
                     ? "They count at every level. If two rules disagree, the stricter one counts."
                     : "None of them counts while thirdhand can’t be held to them.")
         }
+    }
+}
+
+/// A rule of the person's own, for every agent: what asks them first, and what never happens.
+struct AddComputerRuleSheet: View {
+    /// Why it couldn't be added; nil when it was.
+    let add: (NewComputerRule) async -> String?
+
+    private enum Place: CaseIterable {
+        case anywhere, app, site
+        var title: String {
+            switch self {
+            case .anywhere: "Everywhere"
+            case .app: "One app"
+            case .site: "One website"
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var answer = NewComputerRule.Answer.ask
+    @State private var place = Place.anywhere
+    @State private var what: NewComputerRule.Step? = .send
+    @State private var app: (id: String, name: String)?
+    @State private var site = ""
+    @State private var failure: String?
+    @State private var isSaving = false
+
+    /// Nil while something is missing.
+    private var rule: NewComputerRule? {
+        switch place {
+        case .anywhere: what.map { NewComputerRule(answer: answer, what: $0, place: .anywhere) }
+        case .app: app.map { NewComputerRule(answer: answer, what: what, place: .app(id: $0.id, name: $0.name)) }
+        case .site:
+            site.trimmingCharacters(in: .whitespaces).isEmpty
+                ? nil : NewComputerRule(answer: answer, what: what, place: .site(NewComputerRule.site(site)))
+        }
+    }
+
+    var body: some View {
+        SettingsSheet(title: "Add a rule for every agent") {
+            Picker("Rule", selection: $answer) {
+                ForEach(NewComputerRule.Answer.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).accessibilityIdentifier("computer-rule-answer")
+            Picker("Where", selection: $place) {
+                ForEach(Place.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("computer-rule-place")
+            switch place {
+            case .anywhere: EmptyView()
+            case .app:
+                LabeledContent("App") {
+                    Text(verbatim: app?.name ?? "None chosen").foregroundStyle(app == nil ? .secondary : .primary)
+                    Button("Choose…", action: chooseApp).buttonStyle(SettingsButtonStyle())
+                        .accessibilityIdentifier("computer-rule-app")
+                }
+            case .site:
+                TextField("Website", text: $site, prompt: Text("github.com")).textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("computer-rule-site")
+            }
+            Picker("What", selection: $what) {
+                if place != .anywhere { Text(place == .app ? "Use this app at all" : "Use this website at all").tag(NewComputerRule.Step?.none) }
+                ForEach(NewComputerRule.Step.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+            }
+            .accessibilityIdentifier("computer-rule-what")
+            if let failure {
+                Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("computer-rule-failure")
+            }
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Add Rule", action: save).buttonStyle(SettingsButtonStyle(kind: .primary))
+                .keyboardShortcut(.defaultAction).disabled(rule == nil || isSaving)
+                .accessibilityIdentifier("computer-rule-save")
+        }
+        .onChange(of: place) {
+            failure = nil
+            // Everywhere, a rule needs something that is done.
+            if place == .anywhere { what = what ?? .send }
+        }
+    }
+
+    private func save() {
+        guard let rule else { return }
+        isSaving = true
+        Task {
+            failure = await add(rule)
+            isSaving = false
+            if failure == nil { dismiss() }
+        }
+    }
+
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let id = Bundle(url: url)?.bundleIdentifier else {
+            failure = "This app has no ID that a rule could name."
+            return
+        }
+        app = (id, url.deletingPathExtension().lastPathComponent)
+        failure = nil
     }
 }
 

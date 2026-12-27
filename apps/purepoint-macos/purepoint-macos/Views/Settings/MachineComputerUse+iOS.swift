@@ -2,12 +2,24 @@
 import SwiftUI
 
 /// What agents may do with the apps on one machine, and the person's rules there (HAND-5.7): only to
-/// look. Nothing is shown where no level can be promised.
+/// look, but for "Never ask me". No level is shown where none can be promised.
 struct MachineComputerUse: View {
     let current: ComputerUse
     let name: String
+    /// Asks that machine; what it answers comes back through `current`.
+    let set: (Bool) async throws -> Void
+    @State private var failure: String?
+    @State private var isChanging = false
 
     var body: some View {
+        NeverAskCard(isOn: current.neverAsk, computer: name, isChanging: isChanging, failure: failure) { on in
+            isChanging = true
+            do {
+                try await set(on)
+                failure = nil
+            } catch { failure = error.localizedDescription }
+            isChanging = false
+        }
         if !current.tools.isEmpty, current.unheld == nil {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsCard(title: "Apps on \(name)") {
@@ -17,7 +29,7 @@ struct MachineComputerUse: View {
                             isChosen: trust == current.trust)
                     }
                 }
-                SettingsCaption("You can change this only in PurePoint on \(name).")
+                SettingsCaption("You can change the level only in PurePoint on \(name).")
             }
             if !current.rules.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {

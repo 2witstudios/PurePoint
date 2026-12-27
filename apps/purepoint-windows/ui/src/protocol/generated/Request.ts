@@ -519,6 +519,7 @@ export type Request =
     }
   | { type: 'computer_trust' }
   | { type: 'computer_trust_set'; trust: ComputerTrust }
+  | { type: 'never_ask_set'; on: boolean }
   | { type: 'computer_rule_add'; rule: ComputerRule }
   | { type: 'computer_rule_remove'; id: string }
   | { type: 'own_tool_list'; after?: string }

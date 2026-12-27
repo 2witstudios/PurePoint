@@ -81,7 +81,7 @@ struct AgentChatHeaderBar: View {
             .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsLevelFromMenu) { levelPanel })
             // Sized to their words on one line: the title gives way, never these.
             HStack(spacing: AgentChatTheme.space8) {
-                if tier.showsSecondaryChips || isCompact, let level = computer?.shownLevel { levelButton(level) }
+                if tier.showsSecondaryChips || isCompact, let headline = computer?.headline { levelButton(headline) }
                 AgentChatStatusPill(
                     turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0,
                     activity: snapshot?.session.activity,
@@ -125,15 +125,16 @@ struct AgentChatHeaderBar: View {
             tier: isCompact ? .full : tier, context: AgentChatContextUsage(usage: snapshot.session.usage),
             cost: AgentChatUsageSummary.cost(snapshot), plan: plan,
             shells: AgentChatShells(snapshot: snapshot, nowMs: ConversationSnapshot.nowMs()), triggers: triggersChip,
-            computer: computer.flatMap { computer in computer.shownLevel.map { (computer.name, $0.trust) } })
+            computer: computer.flatMap { computer in computer.headline.map { (computer.name, $0) } })
     }
 
-    /// "Ask me first": how much the agent may do with the apps on its computer.
-    private func levelButton(_ level: ComputerLevel) -> some View {
-        Button(level.trust.title) { showsLevel = true }
+    /// "Ask me first": how much the agent may do with the apps on its computer, and whether anything
+    /// there asks the person.
+    private func levelButton(_ headline: String) -> some View {
+        Button(headline) { showsLevel = true }
             .buttonStyle(AgentChatChipButtonStyle())
             .lineLimit(1)
-            .accessibilityLabel("Apps on \(computer?.name ?? ""): \(level.trust.title)")
+            .accessibilityLabel("Apps on \(computer?.name ?? ""): \(headline)")
             .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsLevel) { levelPanel })
     }
 
@@ -297,10 +298,20 @@ struct AgentChatLevelPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let level = computer.shownLevel {
-                Text(level.trust.title).font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text(level.trust.sentence(on: computer.name)).foregroundStyle(AgentChatTheme.textSecondary)
-                Text(level.why(on: computer.name))
+            if let headline = computer.headline {
+                Text(headline).font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if let level = computer.shownLevel {
+                    // "Agents ask you" isn't so while nothing does.
+                    if !computer.neverAsks || level.trust != .ask {
+                        Text(level.trust.sentence(on: computer.name)).foregroundStyle(AgentChatTheme.textSecondary)
+                    }
+                    Text(level.why(on: computer.name))
+                }
+                if computer.neverAsks {
+                    Text(NeverAsk.means).fontWeight(.medium)
+                    Text(NeverAsk.details(on: computer.name)).foregroundStyle(AgentChatTheme.textSecondary)
+                    if let place = computer.changedIn { Text("You can turn it off in \(place).") }
+                }
                 if let openSettings = computer.openSettings {
                     Button("Computer use settings…") {
                         close()

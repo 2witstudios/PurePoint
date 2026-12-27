@@ -9,9 +9,11 @@ export interface ChatComputer {
   /** Null while no level can be promised. */
   readonly level: ComputerLevel | null;
   readonly using: readonly AppInUse[];
+  /** Nothing on the computer asks the person, whatever the level. */
+  readonly neverAsks: boolean;
 }
 
-const NOTHING: ChatComputer = { level: null, using: [] };
+const NOTHING: ChatComputer = { level: null, using: [], neverAsks: false };
 /** After a lost connection. */
 const AGAIN_MS = 5000;
 /** A step takes a moment and the next one follows: the line stays between them. */
@@ -38,7 +40,11 @@ async function follow(
       await later(AGAIN_MS);
     } else if (answer.type === 'conversation_computer') {
       after = answer.revision;
-      show({ level: answer.level ?? null, using: answer.using });
+      show({
+        level: answer.level ?? null,
+        using: answer.using,
+        neverAsks: answer.never_ask,
+      });
     } else {
       show(NOTHING);
       return;

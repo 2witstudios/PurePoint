@@ -28,6 +28,67 @@ struct ComputerUseTests {
         #expect(try json(.computerRuleRemove(id: "cr-1")) == ["type": "computer_rule_remove", "id": "cr-1"])
     }
 
+    @Test func aRuleIsWrittenAsTheDaemonReadsIt() throws {
+        struct Sent: Decodable, Equatable {
+            struct Rule: Decodable, Equatable { let answer: String; let about: [String: String] }
+            let type: String
+            let rule: Rule
+        }
+        let github = NewComputerRule.Place.site(NewComputerRule.site(" https://GitHub.com/pulls "))
+        let notes = NewComputerRule.Place.app(id: "com.apple.Notes", name: "Notes")
+        for (rule, answer, about) in [
+            (NewComputerRule(answer: .ask, what: .send, place: .anywhere), "ask", ["what": "send"]),
+            (NewComputerRule(answer: .ask, what: .signIn, place: github), "ask", ["what": "sign_in", "site": "github.com"]),
+            (NewComputerRule(answer: .never, what: nil, place: notes), "never", ["app": "com.apple.Notes", "app_name": "Notes"]),
+        ] {
+            let sent = try JSONDecoder().decode(Sent.self, from: JSONEncoder().encode(DaemonRequest.computerRuleAdd(rule)))
+            #expect(sent == Sent(type: "computer_rule_add", rule: .init(answer: answer, about: about)))
+        }
+    }
+
+    @Test(arguments: [
+        ("github.com", "github.com"), ("*.github.com", "*.github.com"), ("localhost:3000", "localhost:3000"),
+        ("https://example.com:443/a?b", "example.com"), ("müller.de", "xn--mller-kva.de"), ("*", "*"), ("two words", "two words"),
+    ])
+    func aWebsiteIsNamedByItsHost(typed: String, site: String) {
+        #expect(NewComputerRule.site(typed) == site)
+    }
+
+    @Test func neverAskMeIsReadAndSent() async throws {
+        var on = false
+        var sent: [DaemonRequest] = []
+        let state = ComputerUseState { request in
+            sent.append(request)
+            if case .neverAskSet(let chosen) = request { on = chosen }
+            let line = #"{"type":"computer_trust","trust":"ask","rules":[],"tools":[],"never_ask":\#(on)}"#
+            return try JSONDecoder().decode(DaemonResponse.self, from: Data(line.utf8))
+        }
+        await state.load()
+        #expect(state.current?.neverAsk == false)
+        await state.neverAsk(true)
+        #expect(state.current?.neverAsk == true)
+        let request = try JSONEncoder().encode(#require(sent.last))
+        #expect(String(decoding: request, as: UTF8.self).contains(#""on":true"#))
+        await state.neverAsk(false)
+        #expect(state.current?.neverAsk == false)
+    }
+
+    /// The form that asked says it, and the page has nothing to try again.
+    @Test func aRuleThatIsRefusedLeavesThePageAsItIs() async throws {
+        var refuses = true
+        let state = ComputerUseState { request in
+            if case .computerRuleAdd = request, refuses { return .error(code: "X", message: "No website.", detail: nil) }
+            return try Self.reply("full", rules: refuses ? "" : Self.never)
+        }
+        await state.load()
+        let rule = NewComputerRule(answer: .never, what: .delete, place: .anywhere)
+        #expect(await state.add(rule) == "No website.")
+        #expect(state.failure == nil)
+        refuses = false
+        #expect(await state.add(rule) == nil)
+        #expect(state.current?.rules.count == 1)
+    }
+
     @Test func aRolesLevelIsSentAsItWasSeen() throws {
         let trust = { (level: ComputerTrust?) in
             try json(.roleTrustSet(projectRoot: "/code/shop", name: "mail", digest: "d1", trust: level))

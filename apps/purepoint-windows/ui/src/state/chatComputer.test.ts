@@ -10,6 +10,7 @@ const shown = (revision: string, using: Shown['using'] = []): Shown => ({
   revision,
   level: { trust: 'ask', computer: 'full', role: 'mail' },
   using,
+  never_ask: false,
 });
 
 /** Each request waits until it is answered here. */
@@ -45,7 +46,7 @@ describe('useChatComputer', () => {
   it('should ask for what comes after what it has, and show it', async () => {
     const { client, sent, answer } = daemon();
     const { result } = renderHook(() => useChatComputer(client, 'ag-1'));
-    expect(result.current).toEqual({ level: null, using: [] });
+    expect(result.current).toEqual({ level: null, using: [], neverAsks: false });
     await answer(shown('r1'));
     expect(result.current.level?.trust).toBe('ask');
     expect(sent).toEqual([
@@ -74,7 +75,7 @@ describe('useChatComputer', () => {
     const { result } = renderHook(() => useChatComputer(client, 'ag-1'));
     await answer(shown('r1', [{ app: 'Mail' }]));
     await answer(new Error('gone'));
-    expect(result.current).toEqual({ level: null, using: [] });
+    expect(result.current).toEqual({ level: null, using: [], neverAsks: false });
     expect(sent).toHaveLength(2);
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(sent[2]).toEqual({ type: 'conversation_computer', agent_id: 'ag-1' });
