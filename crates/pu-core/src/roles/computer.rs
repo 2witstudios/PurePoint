@@ -126,6 +126,8 @@ pub const EVERY: &str = "*";
 
 /// The longest name of an app or a button.
 const LONGEST: usize = 200;
+/// The longest ID of an app: on Windows it can be the path of a program.
+const LONGEST_ID: usize = 2048;
 /// The longest [`About::control`] and [`About::exactly`], in characters: as
 /// much as a person reads on a card. Agreed with thirdhand.
 const LONGEST_TEXT: usize = 1000;
@@ -179,7 +181,7 @@ pub fn hidden(c: char) -> bool {
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{13430}'..='\u{1345f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e0fff}')
 }
 
@@ -190,21 +192,34 @@ fn shapes(c: char) -> bool {
 }
 
 /// Whether a person would see all of `name` in one line, and nothing else.
-fn is_name(name: &str) -> bool {
+fn is_clear(name: &str, longest: usize) -> bool {
     let mut before = 'a';
     let seen = name.chars().all(|c| {
         let follows = std::mem::replace(&mut before, c);
         !hidden(c) && (!shapes(c) || !follows.is_ascii())
     });
-    seen && !name.is_empty() && name.trim() == name && name.chars().count() <= LONGEST
+    seen && !name.is_empty() && name.trim() == name && name.chars().count() <= longest
 }
 
-/// The same for the ID of an app, which has no need of any of them.
+fn is_name(name: &str) -> bool {
+    is_clear(name, LONGEST)
+}
+
+/// What ends a name in quotes, or looks like it: a sign of the first alone,
+/// two of the second together. The server refuses every call with a rule about
+/// an app whose ID has them, so both sides have the same.
+const DOUBLE: &str = "“”„‟❝❞〝〞〟＂ˮ״″‴⁗‶‷«»ʺ˝〃🙶🙷🙸❠˶";
+const SINGLE: &str = "'’‘‚‛′‵`´ʹʻʼʽʾʿˈˊˋ＇׳❛❜❟΄᾽᾿‹›❮❯";
+
+/// The same for the ID of an app, which has no need of any of them. It can be
+/// a path: `C:\Program Files\Example\example.exe`.
 fn is_id(id: &str) -> bool {
-    is_name(id)
-        && !id
-            .chars()
-            .any(|c| shapes(c) || (c.is_whitespace() && c != ' '))
+    let mut single = false;
+    is_clear(id, LONGEST_ID)
+        && !id.chars().any(|c| {
+            let before = std::mem::replace(&mut single, SINGLE.contains(c));
+            shapes(c) || (c.is_whitespace() && c != ' ') || DOUBLE.contains(c) || (before && single)
+        })
 }
 
 /// `text` in one line, with a mark for whatever a reader wouldn't see or
@@ -327,6 +342,15 @@ impl About {
             return Err("`app_name` goes with the ID of an app".into());
         }
         self.site.as_deref().map_or(Ok(()), check_site)
+    }
+
+    /// Whether `other` is about the same thing. As the server reads them,
+    /// capitals don't tell two apps or two buttons apart.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let lower = |text: &Option<String>| text.as_ref().map(|text| text.to_lowercase());
+        (self.what, &self.site, &self.exactly) == (other.what, &other.site, &other.exactly)
+            && lower(&self.app) == lower(&other.app)
+            && lower(&self.control) == lower(&other.control)
     }
 
     /// Whether it is about a place, whatever is done there.

@@ -721,3 +721,56 @@ fn given_a_rule_about_a_button_should_allow_only_all_of_it_and_forbid_it_by_name
     let pay = without(|it| (it.control, it.exactly) = (None, None));
     assert_eq!(pay.never(), pay);
 }
+
+#[test]
+fn given_the_id_of_an_app_should_take_a_path_and_refuse_what_the_server_does() {
+    let app = |id: &str| About {
+        app: Some(id.to_owned()),
+        ..About::default()
+    };
+    let long = format!("C:\\{}.exe", "a".repeat(2041));
+    for id in [
+        "com.apple.mail",
+        "Example.Notes_8wekyb3d8bbwe!App",
+        r"C:\Program Files (x86)\Bob's Übung\例 [2].exe",
+        &long,
+    ] {
+        assert_eq!(app(id).check(), Ok(()), "{id}");
+    }
+    let longer = format!("{long}e");
+    for id in [
+        "",
+        " a",
+        "a ",
+        "a\nb",
+        "a\u{200b}b",
+        "a\u{200d}b",
+        "a\u{a0}b",
+        "a\u{13430}b",
+        "a“b",
+        "a»b",
+        "a''b",
+        "a``b",
+        "a’'b",
+        &longer,
+    ] {
+        assert!(app(id).check().is_err(), "{id:?}");
+    }
+}
+
+#[test]
+fn given_other_capitals_should_be_about_the_same_app_and_button() {
+    let about = |app: &str, control: &str| About {
+        app: Some(app.to_owned()),
+        control: Some(control.to_owned()),
+        ..About::default()
+    };
+    let one = about(r"C:\Apps\Über.exe", "Send");
+    assert!(one.is_same(&about(r"c:\apps\über.EXE", "SEND")));
+    assert!(!one.is_same(&about(r"C:\Apps\Uber.exe", "Send")));
+    let filled = |text: &str| About {
+        exactly: Some(text.to_owned()),
+        ..one.clone()
+    };
+    assert!(!filled("Hi").is_same(&filled("hi")));
+}
