@@ -85,6 +85,18 @@ struct ComputerRolesCard: View {
     }
 }
 
+extension ListedRole {
+    /// That an agent approved it, and what the person had set. `computer`: "this Mac".
+    func approvedByAgent(computer: String) -> String? {
+        guard let by = role.approvedBy, role.approved else { return nil }
+        let agent = by.agentName.map { "The agent “\(Roles.plainText($0))”" } ?? "An agent"
+        let says = "\(agent) approved it on \(MeshDeviceText.day(by.at)), while “Never ask me” was on."
+        guard let had = by.raisedFrom else { return says }
+        let now = role.role?.level.map(\.title) ?? "as much as \(computer) allows"
+        return "\(says) You had set \(had.title), now it says \(now)."
+    }
+}
+
 private struct ComputerRoleRow: View {
     let listed: ListedRole
     let trust: ComputerTrust
@@ -111,6 +123,13 @@ private struct ComputerRoleRow: View {
                     level
                 }
                 outcome.fixedSize(horizontal: false, vertical: true)
+                if let says = listed.approvedByAgent(computer: "this Mac") {
+                    Label { Text(verbatim: says) } icon: {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("computer-role-by-agent-\(role.name)")
+                }
                 HStack(spacing: 14) {
                     if !rules.isEmpty {
                         Button { showsRules.toggle() } label: {

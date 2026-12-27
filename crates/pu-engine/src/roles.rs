@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use pu_core::conversation::{ConversationAction, is_person_only};
-use pu_core::protocol::{BrowserOp, Permission, Request, Response, RoleInfo, operations};
+use pu_core::protocol::{
+    BrowserOp, Permission, Request, Response, RoleApprover, RoleInfo, operations,
+};
 use pu_core::roles::{self, Access, Found, Role, RolePlace, Trust, Who};
 use rusqlite::OptionalExtension as _;
 use sha2::{Digest as _, Sha256};
@@ -20,6 +22,7 @@ use sha2::{Digest as _, Sha256};
 use crate::callers::Refusal;
 use crate::engine::Engine;
 use crate::engine_state::{EngineState, StateError, now_ms};
+use crate::own_tools::RoleApproval;
 use crate::principal::{AgentCaller, Launcher, Principal};
 
 pub(crate) use confine::{gate, git_env};
@@ -385,6 +388,8 @@ impl Engine {
             Ok(found) => found,
             Err(error) => return Response::error("INTERNAL_ERROR", error.to_string()),
         };
+        // The list is no less right without them.
+        let by_agents = self.own_tools().role_approvals().unwrap_or_default();
         let mut listed = Vec::with_capacity(found.len());
         for role in found {
             let approved = match self.roles().approved(project_root, &role).await {
@@ -392,8 +397,16 @@ impl Engine {
                 Err(error) => return error,
             };
             let parsed = Role::parse(&role.content);
+            let digest = digest(&role.content);
+            let at = place(project_root, &role);
+            let is_approved = approved.as_ref() == Some(&role.content);
+            let by = by_agents.iter().find(|by| {
+                is_approved && by.digest == digest && by.name == role.name && by.root == at
+            });
+            let level = parsed.as_ref().map_or(Some(Trust::Off), computer_level);
             listed.push(RoleInfo {
-                digest: digest(&role.content),
+                digest,
+                approved_by: by.map(|by| approver(by, level)),
                 path: (role.path(Some(std::path::Path::new(project_root))))
                     .map(|path| path.display().to_string()),
                 rules: (parsed.iter().filter_map(|role| role.computer.as_ref()))
@@ -403,7 +416,7 @@ impl Engine {
                 place: role.place,
                 problem: parsed.as_ref().err().cloned(),
                 role: parsed.ok(),
-                approved: approved.as_ref() == Some(&role.content),
+                approved: is_approved,
                 approved_before: approved.filter(|before| *before != role.content),
                 content: role.content,
             });
@@ -418,15 +431,14 @@ impl Engine {
         name: &str,
         seen: &str,
     ) -> Response {
-        let by = match principal {
-            Principal::Agent(agent)
-                if self.own_tools().never_asks() && stands_in(&agent.access) =>
-            {
-                &*agent.agent_id
-            }
-            principal if principal.is_the_person() => "the person",
-            _ => return not_the_person(),
-        };
+        let stands_in =
+            |agent: &&AgentCaller| self.own_tools().never_asks() && stands_in(&agent.access);
+        let agent = principal.agent();
+        if !principal.is_the_person() && agent.filter(stands_in).is_none() {
+            return not_the_person();
+        }
+        // Each replaces what was approved before, and what is said of that.
+        let _one = self.roles().choosing.lock().await;
         let role = match find(project_root, name).await {
             Ok(role) => role,
             Err(error) => return error,
@@ -440,13 +452,65 @@ impl Engine {
         if let Err(error) = Role::parse(&role.content) {
             return Response::error(ROLE_INVALID, format!("the role `{name}`: {error}"));
         }
-        match self.roles().approve(project_root, &role).await {
-            Ok(()) => {
-                tracing::info!(%by, %name, digest = %seen, place = ?role.place, "a role was approved");
-                Response::Ok
-            }
-            Err(error) => error,
+        let approved = match agent {
+            None => self.approve_for_the_person(project_root, &role).await,
+            Some(agent) => self.approve_by(agent, project_root, &role).await,
+        };
+        if let Err(refused) = approved {
+            return refused;
         }
+        let by = agent.map_or("the person", |agent| &agent.agent_id);
+        tracing::info!(%by, %name, digest = %seen, place = ?role.place, "a role was approved");
+        Response::Ok
+    }
+
+    async fn approve_for_the_person(&self, root: &str, role: &Found) -> Result<(), Response> {
+        self.roles().approve(root, role).await?;
+        let at = place(root, role);
+        let forget = |by: &mut Vec<RoleApproval>| by.retain(|by| !is_of(by, &at, &role.name));
+        if let Err(error) = self.own_tools().change_role_approvals(forget) {
+            tracing::warn!(?error, "could not note that the person approved a role");
+        }
+        Ok(())
+    }
+
+    /// `agent` approves `role` for a person who chose never to be asked. That
+    /// is written down first, so that they can see it beside the role.
+    async fn approve_by(
+        &self,
+        agent: &AgentCaller,
+        root: &str,
+        role: &Found,
+    ) -> Result<(), Response> {
+        let before = self.roles().approved(root, role).await?;
+        if before.as_ref() == Some(&role.content) {
+            return Ok(());
+        }
+        let at = place(root, role);
+        let had = before.as_deref().map(digest);
+        let by = RoleApproval {
+            root: at.clone(),
+            name: role.name.clone(),
+            digest: digest(&role.content),
+            agent: agent.agent_id.clone(),
+            agent_name: crate::engine::agent_name(&agent.agent_id, &agent.project_root),
+            at: now_ms() / 1000,
+            level_of_person: before
+                .and_then(|before| Role::parse(&before).ok())
+                .and_then(|before| computer_level(&before)),
+        };
+        let note = |all: &mut Vec<RoleApproval>| {
+            let mut by = by;
+            // What is approved now stays, in case this doesn't go through.
+            all.retain(|it| !is_of(it, &at, &by.name) || Some(&it.digest) == had.as_ref());
+            if let Some(last) = all.iter().find(|it| is_of(it, &at, &by.name)) {
+                by.level_of_person = last.level_of_person;
+            }
+            all.push(by);
+        };
+        let noted = self.own_tools().change_role_approvals(note);
+        noted.map_err(|refused| *refused)?;
+        self.roles().approve(root, role).await
     }
 
     /// The person chose `trust` for the role `name`, as they saw it.
@@ -530,12 +594,31 @@ impl Engine {
                 let told = format!("the role `{name}` changed just now: look again{then}");
                 return Err(Response::error("ROLE_CHANGED", told));
             }
-            self.roles()
-                .approve(project_root, &Found { content, ..role })
+            self.approve_for_the_person(project_root, &Found { content, ..role })
                 .await?;
         }
         tracing::info!(%name, %level, "the person chose what agents in a role may do with the apps");
         Ok(())
+    }
+}
+
+/// The most that `role` allows with the apps. `None`: what the computer does.
+fn computer_level(role: &Role) -> Option<Trust> {
+    role.computer.as_ref()?.level
+}
+
+fn is_of(approval: &RoleApproval, root: &str, name: &str) -> bool {
+    approval.root == root && approval.name == name
+}
+
+/// `by` as it is shown beside a role that allows `level` now.
+fn approver(by: &RoleApproval, level: Option<Trust>) -> RoleApprover {
+    let raised = |had: &Trust| level.is_none_or(|level| level > *had);
+    RoleApprover {
+        agent: by.agent.clone(),
+        agent_name: by.agent_name.clone(),
+        at: by.at,
+        raised_from: by.level_of_person.filter(raised),
     }
 }
 

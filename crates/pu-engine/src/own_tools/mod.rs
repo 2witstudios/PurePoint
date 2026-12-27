@@ -45,6 +45,7 @@ pub use computer::Calling;
 pub(crate) use import::Harness;
 use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
+pub(crate) use store::RoleApproval;
 use store::{Kept, Offer, Store};
 
 /// How far a call is, on its way to whoever made it.

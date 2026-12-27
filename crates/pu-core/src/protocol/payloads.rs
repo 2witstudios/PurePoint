@@ -44,6 +44,24 @@ pub struct AgentDefInfo {
     pub role: Option<String>,
 }
 
+/// An agent that approved a role for a person who chose never to be asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RoleApprover {
+    pub agent: String,
+    /// What it was called then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_name: Option<String>,
+    /// Unix seconds.
+    pub at: i64,
+    /// The level for the apps on a computer that the person had approved,
+    /// when the role allows more now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub raised_from: Option<crate::roles::Trust>,
+}
+
 /// A role as its file is now, for choosing and approving it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -63,6 +81,10 @@ pub struct RoleInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub approved_before: Option<String>,
+    /// The agent that approved this, if the person didn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_by: Option<RoleApprover>,
     /// Names these contents, for `RoleApprove`.
     pub digest: String,
     /// The file.

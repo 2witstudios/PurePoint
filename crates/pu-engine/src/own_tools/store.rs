@@ -101,6 +101,27 @@ pub(super) struct Computer {
     /// How often the person lowered a role here.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub lowerings: u64,
+    /// Roles that agents approved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<RoleApproval>,
+}
+
+/// That an agent approved a role, for a person who chose never to be asked.
+/// It counts for as long as `digest` is what is approved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RoleApproval {
+    /// Whose role it is: a project's, or with nothing this machine's.
+    pub root: String,
+    pub name: String,
+    pub digest: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Unix seconds.
+    pub at: i64,
+    /// The level that the person approved last, whatever agents did since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_of_person: Option<Trust>,
 }
 
 impl Computer {
@@ -248,6 +269,18 @@ impl Store {
     pub fn set_never_ask(&mut self, on: bool) -> io::Result<()> {
         let computer = Computer {
             never_ask: on,
+            ..self.computer.clone()
+        };
+        self.change_computer(computer, false)
+    }
+
+    /// Keep `approvals`, and none but these.
+    pub fn set_approvals(&mut self, approvals: Vec<RoleApproval>) -> io::Result<()> {
+        if approvals == self.computer.approvals {
+            return Ok(());
+        }
+        let computer = Computer {
+            approvals,
             ..self.computer.clone()
         };
         self.change_computer(computer, false)

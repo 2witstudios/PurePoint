@@ -115,4 +115,20 @@ struct ComputerRolesTests {
         await state.load([Self.site])
         #expect(state.roles == nil)
     }
+
+    @Test func givenARoleThatAnAgentApprovedShouldSayWhatThePersonHadSet() throws {
+        func says(_ level: String, _ by: String, approved: Bool = true) throws -> String? {
+            let json = #"{"name":"up","place":"project","role":{"description":""\#(level)},"approved":\#(approved),"approved_by":{"agent":"ag-1",\#(by)"at":1790000000},"digest":"d","content":"x"}"#
+            let role = try JSONDecoder().decode(RoleInfo.self, from: Data(json.utf8))
+            return ListedRole(role: role, projectRoot: "/code", place: "").approvedByAgent(computer: "this Mac")
+        }
+        let day = MeshDeviceText.day(1_790_000_000)
+        let full = #","computer":{"level":"full"}"#
+        #expect(try says(full, #""agent_name":"Build","raised_from":"ask","#)
+            == "The agent “Build” approved it on \(day), while “Never ask me” was on. You had set Ask me first, now it says Full.")
+        #expect(try says("", #""raised_from":"off","#)
+            == "An agent approved it on \(day), while “Never ask me” was on. You had set Off, now it says as much as this Mac allows.")
+        #expect(try says(full, "") == "An agent approved it on \(day), while “Never ask me” was on.")
+        #expect(try says(full, "", approved: false) == nil)
+    }
 }

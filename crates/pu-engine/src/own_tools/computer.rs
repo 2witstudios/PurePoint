@@ -20,7 +20,7 @@ use pu_core::roles::{
 use serde_json::{Map, Value, json};
 
 use super::server::Server;
-use super::store::{Computer, Store};
+use super::store::{Computer, RoleApproval, Store};
 use super::{GoesOn, OwnTools, Refusal, lock, refused};
 use crate::principal::Principal;
 
@@ -353,6 +353,24 @@ impl OwnTools {
         // What can't be read allows nothing.
         self.store(|store| store.computer().never_ask)
             .unwrap_or(false)
+    }
+
+    /// The roles that agents approved.
+    pub(crate) fn role_approvals(&self) -> Result<Vec<RoleApproval>, Refusal> {
+        self.store(|store| store.computer().approvals.clone())
+    }
+
+    /// Change what is kept of them.
+    pub(crate) fn change_role_approvals(
+        &self,
+        change: impl FnOnce(&mut Vec<RoleApproval>),
+    ) -> Result<(), Refusal> {
+        let kept = self.store(|store| {
+            let mut approvals = store.computer().approvals.clone();
+            change(&mut approvals);
+            store.set_approvals(approvals)
+        })?;
+        kept.map_err(|error| Box::new(super::failed(error)))
     }
 
     /// Whether a rule that holds for `caller` here says never to what `asked`

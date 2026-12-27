@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   COMPUTER_TRUSTS,
   levelThatCounts,
+  approvedByAgent,
   listedRoles,
   type ListedRole,
   type RoleProject,
@@ -304,6 +305,7 @@ function RoleRow({
   const level = role.role?.computer?.level;
   const counts = levelThatCounts(trust, level);
   const trouble = roleTrouble(role);
+  const byAgent = approvedByAgent(role, computer);
   const same = `Same as ${computer}`;
   return (
     <div className="computer-use-role" role="group" aria-label={`The role ${name}`}>
@@ -350,6 +352,11 @@ function RoleRow({
           data-tone={trouble.look === undefined ? 'error' : 'waits'}
         >
           <strong>{trouble.title}</strong> {trouble.text}
+        </p>
+      )}
+      {byAgent !== null && (
+        <p className="computer-use-role-says" data-tone="waits" data-testid="role-by-agent">
+          {byAgent}
         </p>
       )}
       {(rules.length > 0 || path !== undefined) && (

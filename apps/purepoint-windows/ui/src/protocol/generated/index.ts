@@ -207,6 +207,7 @@ export type * from './ReviewTarget';
 export type * from './Revoked';
 export type * from './RewindOption';
 export type * from './Role';
+export type * from './RoleApprover';
 export type * from './RoleComputer';
 export type * from './RoleComputerRule';
 export type * from './RoleInfo';

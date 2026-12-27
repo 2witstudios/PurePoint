@@ -173,7 +173,7 @@ The [roles](../guide/roles.md) an agent can be started in.
 
 **Request**: `{"type": "role_list", "project_root": "/path"}`
 
-**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this. A role that isn't built in has the `path` of its file. `rules` are its rules for the apps on a computer in words, each with `answer`, `about` ("pay anywhere") and perhaps `until`.
+**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this. `approved_by` is there when an [agent approved it](person-only-questions.md#what-an-agent-may-do-then) as it is: `agent`, `agent_name`, `at` and perhaps `raised_from`. A role that isn't built in has the `path` of its file. `rules` are its rules for the apps on a computer in words, each with `answer`, `about` ("pay anywhere") and perhaps `until`.
 
 **Request**: `{"type": "role_approve", "project_root": "/path", "name": "fixer", "digest": "…"}`
 

@@ -73,6 +73,8 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     var approved: Bool
     /// What the person approved of this name before, when it is not this.
     var approvedBefore: String? = nil
+    /// The agent that approved this, if the person didn't.
+    var approvedBy: Approver? = nil
     /// Names these contents, to approve them.
     let digest: String
     /// The file.
@@ -81,9 +83,25 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     var path: String? = nil
     var rules: [Rule]? = nil
 
+    struct Approver: Decodable, Equatable, Sendable {
+        let agent: String
+        /// What it was called then.
+        var agentName: String?
+        let at: Int64
+        /// The level that the person had approved, when the role allows more now.
+        var raisedFrom: ComputerTrust?
+
+        private enum CodingKeys: String, CodingKey {
+            case agent, at
+            case agentName = "agent_name"
+            case raisedFrom = "raised_from"
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case name, place, role, problem, approved, digest, content, path, rules
         case approvedBefore = "approved_before"
+        case approvedBy = "approved_by"
     }
 }
 

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { levelThatCounts, listedRoles } from '../../model/computerUse.ts';
+import { meshDay } from '../../model/meshDeviceText.ts';
 import type { ComputerTrust, Request, Response, RoleInfo } from '../../protocol';
 import { SettingsComputerUseView } from './SettingsComputerUseView.tsx';
 
@@ -109,6 +110,32 @@ describe('Settings › Computer use › Roles', () => {
       'reviewer: Built in',
     ]);
     expect(listedRoles([{ project: SHOP, roles: [builtIn('reviewer')] }])).toEqual([]);
+  });
+
+  it('should say that an agent approved a role, and what the person had set', async () => {
+    const at = 1_790_000_000;
+    const by = { agent: 'ag-1', at };
+    renderRoles('ask', {
+      [SHOP.projectRoot]: [
+        roleInfo('uploader', 'full', {
+          approved_by: { ...by, agent_name: 'Build', raised_from: 'ask' },
+        }),
+        roleInfo('fixer', undefined, { approved_by: { ...by, raised_from: 'off' } }),
+        roleInfo('quiet', 'off', { approved_by: by }),
+        roleInfo('mine', 'full'),
+      ],
+    });
+    const when = `approved it on ${meshDay(at)}, while “Never ask me” was on.`;
+    const said = async (name: string) =>
+      within(await row(name)).queryByTestId('role-by-agent')?.textContent;
+    expect(await said('uploader')).toBe(
+      `The agent “Build” ${when} You had set Ask me first, now it says Full.`,
+    );
+    expect(await said('fixer')).toBe(
+      `An agent ${when} You had set Off, now it says as much as this PC allows.`,
+    );
+    expect(await said('quiet')).toBe(`An agent ${when}`);
+    expect(await said('mine')).toBeUndefined();
   });
 
   it('should let the stricter of a role and the computer count', () => {

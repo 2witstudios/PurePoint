@@ -55,7 +55,7 @@ pub(super) fn by_agent(principal: &Principal) -> Option<ByAgent> {
     let agent = principal.agent()?;
     Some(ByAgent {
         agent: agent.agent_id.clone(),
-        agent_name: super::push::agent_name(&agent.agent_id, &agent.project_root),
+        agent_name: super::agent_name(&agent.agent_id, &agent.project_root),
     })
 }
 

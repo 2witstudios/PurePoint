@@ -717,3 +717,70 @@ async fn given_a_pipe_for_a_role_should_refuse_it_at_once() {
     }
     assert_eq!(code(&found.expect("it waits").unwrap_err()), ROLE_INVALID);
 }
+
+/// What an agent approved is said beside the role, with the level that the
+/// person had set, until they approve it themselves.
+#[tokio::test]
+async fn given_a_role_that_an_agent_approved_should_say_so_and_what_the_person_had_set() {
+    let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let root = project.path().to_str().unwrap();
+    let dir = project.path().join(".pu/roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |content: &str| {
+        let content = format!("permissions: [read]\n{content}");
+        std::fs::write(dir.join("builder.yaml"), content).unwrap();
+    };
+    let set = engine.own_tools().set_never_ask(true);
+    assert!(matches!(
+        set,
+        Response::ComputerTrust {
+            never_ask: true,
+            ..
+        }
+    ));
+    let listed = async || {
+        let Response::RoleList { roles } = engine.handle_role_list(root).await else {
+            panic!("no roles");
+        };
+        roles
+            .into_iter()
+            .find(|role| role.name == "builder")
+            .unwrap()
+    };
+    let agent = |id: &str| crate::test_helpers::agent_caller(id, root);
+    let approve = async |who: &Principal, content: &str| {
+        write(content);
+        let digest = listed().await.digest;
+        let answer = engine.handle_role_approve(who, root, "builder", &digest);
+        let answer = answer.await;
+        assert!(matches!(answer, Response::Ok), "{content}: {answer:?}");
+        let role = listed().await;
+        assert!(role.approved);
+        role.approved_by.map(|by| (by.agent, by.raised_from))
+    };
+    let (ask, full) = ("computer: {level: ask}", "computer: {level: full}");
+    let by = |agent: &str, from| Some((agent.to_owned(), from));
+
+    // Nothing of the person's was there before.
+    assert_eq!(approve(&agent("ag-0"), full).await, by("ag-0", None));
+    assert_eq!(approve(&Principal::Local, ask).await, None);
+    // To approve what is approved changes nothing.
+    assert_eq!(approve(&agent("ag-1"), ask).await, None);
+    let less = "computer: {level: off}";
+    assert_eq!(approve(&agent("ag-1"), less).await, by("ag-1", None));
+    // It is their level that counts, not what another agent made of it.
+    let was = Some(Trust::Ask);
+    assert_eq!(approve(&agent("ag-2"), full).await, by("ag-2", was));
+    let open = "description: As much as the computer allows";
+    assert_eq!(approve(&agent("ag-3"), open).await, by("ag-3", was));
+
+    // It isn't said of a file that changed since, nor of what they approve.
+    write("description: Else");
+    assert_eq!(listed().await.approved_by, None);
+    write(open);
+    assert!(listed().await.approved_by.is_some());
+    assert_eq!(approve(&Principal::Local, full).await, None);
+    assert_eq!(engine.own_tools().role_approvals().unwrap(), []);
+}

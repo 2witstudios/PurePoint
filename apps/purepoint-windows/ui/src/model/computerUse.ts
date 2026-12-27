@@ -13,6 +13,7 @@ import type {
   ShownComputerRule,
   ShownRoleRule,
 } from '../protocol';
+import { meshDay } from './meshDeviceText.ts';
 import { FULL_ROLE, plainText } from './roles.ts';
 
 export const COMPUTER_TRUSTS: readonly ComputerTrust[] = ['off', 'ask', 'full'];
@@ -245,6 +246,21 @@ export const whyLevel = (
 /** "Safari on this PC", for each app in use. The agent named it. */
 export const appsInUse = (using: readonly AppInUse[], computer: string): string =>
   using.map(({ app, machine }) => `${plainText(app)} on ${machine ?? computer}`).join(' and ');
+
+/** That an agent approved a role, and what the person had set. `computer`: "this PC". */
+export function approvedByAgent(
+  { approved, approved_by: by, role }: RoleInfo,
+  computer: string,
+): string | null {
+  if (by === undefined || !approved) return null;
+  const agent =
+    by.agent_name === undefined ? 'An agent' : `The agent “${plainText(by.agent_name)}”`;
+  const says = `${agent} approved it on ${meshDay(by.at)}, while “Never ask me” was on.`;
+  if (by.raised_from === undefined) return says;
+  const level = role?.computer?.level;
+  const now = level === undefined ? `as much as ${computer} allows` : TRUST_TITLES[level];
+  return `${says} You had set ${TRUST_TITLES[by.raised_from]}, now it says ${now}.`;
+}
 
 /** What stands in the way of a role, in place of what comes out for it; null for one that counts. */
 export function roleTrouble({

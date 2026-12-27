@@ -42,6 +42,7 @@ mod project_settings;
 mod projects_push;
 mod pty_operations;
 mod push;
+pub(crate) use push::agent_name;
 mod ssh_removal;
 pub(crate) mod workspace_context;
 pub(crate) use launch_runs::RunLauncher;
