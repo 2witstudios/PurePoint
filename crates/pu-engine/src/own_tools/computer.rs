@@ -406,7 +406,10 @@ impl OwnTools {
         let mut caller = json!({"machine": calling.machine, "layers": layers});
         if let Some(agent) = &calling.agent {
             caller["agent"] = json!(agent.agent_id);
-            caller["name"] = json!(agent.name);
+            // An empty one makes the server refuse the call.
+            if !agent.name.trim().is_empty() {
+                caller["name"] = json!(agent.name);
+            }
         }
         // It is what that agent is at.
         if let Some(job) = calling.job.as_ref().filter(|_| calling.agent.is_some()) {

@@ -1375,6 +1375,36 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     }
 }
 
+#[tokio::test]
+async fn given_an_agent_renamed_to_nothing_should_leave_its_name_out() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    world.offers("fake echo").await;
+    for (name, said) in [("", None), (" ", None), ("Fixer", Some("Fixer"))] {
+        let calling = Calling {
+            agent: Some(AddedBy {
+                agent_id: "ag-1".into(),
+                name: name.into(),
+            }),
+            ..Calling::default()
+        };
+        let mut report = |_: Update| {};
+        let echo = call("echo", json!({}));
+        let caller = held_to(&[None], "");
+        let answer = world
+            .tools
+            .call(&caller, echo, &mut report, &nobody(), &calling)
+            .await;
+        let Response::OwnToolResult { result } = answer else {
+            panic!("{name:?}: {answer:?}")
+        };
+        let caller = echoed(&result)["caller"].take();
+        assert_eq!(caller["agent"], "ag-1", "{name:?}");
+        assert_eq!(caller.get("name").and_then(Value::as_str), said, "{name:?}");
+    }
+}
+
 fn about(value: Value) -> pu_core::roles::About {
     serde_json::from_value(value).unwrap()
 }

@@ -31,7 +31,7 @@ For an agent on one machine that uses the apps of another, the layer of the **ot
 | `answer` | `allow`, `ask` or `never` |
 | `what` | What the step does: `see`, `change`, `send`, `delete`, `pay`, `publish`, `install`, `share`, `upload`, `sign_in`, `front` (it needs the front of the screen) or `unclear` (nobody can tell). Left out, the rule is about using the place at all |
 | `app` | The system's own name for an app: its bundle ID on the Mac, thirdhand's `key` on Windows. Never the name it shows, which any program can choose. `*` is every app without a rule of its own |
-| `site` | An exact host in lower case, other letters as `xn--…`, with `:port` if it isn't 443. `*.example.com` is every host under it, and not `example.com` itself. `*` is every website without a rule of its own. Without a port, an `allow` holds only on https and its usual port, and an `ask` or `never` on every port, also without encryption. With a port, any answer holds on that port alone, so an unencrypted page is `example.com:80`. Such an `allow` can only be written by hand |
+| `site` | An exact host in lower case, other letters as `xn--…`, with `:port` if it isn't 443. `*.example.com` is every host under it, and not `example.com` itself. An address is written in full: `127.0.0.1`, not `127.1`. `*` is every website without a rule of its own. Without a port, an `allow` holds only on https and its usual port, and an `ask` or `never` on every port, also without encryption. With a port, any answer holds on that port alone, so an unencrypted page is `example.com:80`. Such an `allow` can only be written by hand |
 | `control` | One button, by the name the app shows, such as `Send`. Capitals and spaces around it don't matter. Only with a place. It counts for any control of that name the step reaches, by click, key or menu. At most 1000 characters |
 | `exactly` | Everything that was filled in, chosen and selected around `control`, as the tool wrote it in its question: `with “Name”: “Bob”, in “New contact”`. An `allow` with `control` needs it, and `what`. `ask` and `never` can't have it. Only from a question, never written by hand. At most 1000 characters (Unicode code points). Compared letter by letter, and never cut or changed |
 | `until` | When it ends, in UTC |
@@ -101,7 +101,7 @@ In the `_meta` of each `tools/call`:
 - **If the tool can't read a layer or a rule, it refuses the call.** One it skipped could have been a "never".
 - `until` is checked again at the moment of acting.
 - `times` is always 1 here, however often the rule still counts: PurePoint lends each request one time, and takes it off the rule before it sends the request. So nothing can use it twice, not even two copies of the tool at once. Use it for one step, and ask about the next.
-- `agent` and `name` say who calls, and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `layers` say.
+- `agent` and `name` say who calls (`name` is left out if the agent has none), and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `layers` say.
 - `job` is what the agent is working on: the turn of its chat, from the person's message to the end of the agent's answer. An "Allow for this job" is good for this `agent` on this `machine` with this `job`, and for nothing else. Without `job`, there is nothing to allow it for: don't offer it.
 - When the person has answered a question, the same call comes again with a `caller` of its own. Take that one, not the one before.
 
@@ -144,6 +144,8 @@ They lower the level, make a rule with `ask` or `never`, or take back one with `
 | A question to the person is open | Withdraws the card. A yes that comes later counts for nothing, and the call isn't made again |
 | An "Allow for this job" was given | It is gone with the connection |
 | The next call | Is refused at `off`, and otherwise comes over a new connection, with the layers as they are now |
+
+**A "Never" pressed on a card is different.** The call that asked hears the no. Other calls that are already running go on with the rules they came with, also those of the same role. The rule holds from the next call on.
 
 For the tool that means:
 

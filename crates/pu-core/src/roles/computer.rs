@@ -262,6 +262,18 @@ fn check_site(site: &str) -> Result<(), String> {
             "`{site}` is not a website's name, such as `github.com`: only its host, in lower case, with other letters as `xn--…`"
         ));
     }
+    // The server refuses every call with a rule that it can't keep.
+    let last = host.rsplit('.').next().unwrap_or(host);
+    let number = last.starts_with("0x") || last.bytes().all(|b| b.is_ascii_digit());
+    if number && host.parse::<std::net::Ipv4Addr>().is_err() {
+        // A browser reads `127.1` as 127.0.0.1, so it would never hold.
+        return Err(format!(
+            "`{site}`: write an address in full, such as `127.0.0.1`"
+        ));
+    }
+    if number && site.starts_with("*.") {
+        return Err(format!("`{site}`: nothing is under an address"));
+    }
     let Some(port) = port else { return Ok(()) };
     match port.parse::<u16>() {
         // One rule, one spelling. Port 80 is another place: without a port, only

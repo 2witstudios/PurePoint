@@ -516,6 +516,12 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
         ("{site: 'x.com:443', answer: never}", "usual port"),
         ("{site: 'x.com:0', answer: never}", "not a port"),
         ("{site: 'x.com:08080', answer: never}", "not a port"),
+        ("{site: '127.1', answer: never}", "address in full"),
+        ("{site: '2130706433', answer: never}", "address in full"),
+        ("{site: '0x7f.1', answer: never}", "address in full"),
+        ("{site: 'x.0x7f:3000', answer: never}", "address in full"),
+        ("{site: '127.0.0.01', answer: never}", "address in full"),
+        ("{site: '*.127.0.0.1', answer: never}", "under an address"),
     ] {
         let yaml = format!("permissions: []\ncomputer: {{level: ask, rules: [{rule}]}}");
         let error = Role::parse(&yaml).unwrap_err();
@@ -525,6 +531,8 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
         "localhost:3000",
         "x.com:80",
         "*.x.com:8443",
+        "127.0.0.1:3000",
+        "1.example.com",
         "xn--exmple-cua.com",
         "*.example.com",
         "127.0.0.1",
