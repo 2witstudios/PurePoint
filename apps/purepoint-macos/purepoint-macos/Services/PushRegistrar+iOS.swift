@@ -52,11 +52,12 @@ import UserNotifications
 
     var isAvailable: Bool { config != nil }
 
-    /// Launch, or the person changed a push setting: ask for a token when push is wanted, and
-    /// bring every running machine up to date either way.
+    /// Launch, this iPad joined a mesh, or the person changed a push setting: ask for a token when
+    /// push is wanted and there are computers to hear from, and bring every running machine up to
+    /// date either way.
     func refresh() {
         guard config != nil else { return }
-        if PushSettings.load(defaults).wantsPush {
+        if appState?.deviceMesh.membership.membership != nil, PushSettings.load(defaults).wantsPush {
             Task {
                 let granted = (try? await UNUserNotificationCenter.current()
                     .requestAuthorization(options: [.alert, .badge, .sound])) ?? false

@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use pu_core::protocol::{ChangedFile, SubmoduleWork, WorktreeChanges};
+use pu_core::protocol::{ChangedFile, HostBranch, SubmoduleWork, WorktreeChanges};
 use pu_core::types::{CommitCheckPhase, CommitHooks};
 
 #[cfg(windows)]
@@ -1728,9 +1728,58 @@ fn parse_diff_stat(stat: &str) -> (usize, usize, usize) {
     (files, ins, del)
 }
 
-pub async fn delete_remote_branch(repo_root: &Path, branch: &str) -> Result<(), std::io::Error> {
-    run_git(&["push", "origin", "--delete", branch], repo_root).await?;
+/// Delete `branch` on the git host. With `tip`, only while it is at that
+/// commit: the host itself refuses otherwise.
+pub async fn delete_remote_branch(
+    repo_root: &Path,
+    branch: &str,
+    tip: Option<&str>,
+) -> Result<(), std::io::Error> {
+    let lease = tip.map(|tip| format!("--force-with-lease=refs/heads/{branch}:{tip}"));
+    let mut args = vec!["push"];
+    args.extend(lease.as_deref());
+    args.extend(["origin", "--delete", branch]);
+    run_git(&args, repo_root).await?;
     Ok(())
+}
+
+/// `branch` on the git host as it is now, not as it was last fetched.
+pub async fn host_branch(repo_root: &Path, branch: &str) -> Result<HostBranch, std::io::Error> {
+    let origin = git_succeeds(&["remote", "get-url", "origin"], repo_root).await?;
+    if origin.is_none() {
+        return Ok(HostBranch::default());
+    }
+    let name = format!("refs/heads/{branch}");
+    let listed = run_git(&["ls-remote", "origin", &name], repo_root).await?;
+    // It lists every ref that ends like this one.
+    let mut refs = listed.lines().filter_map(|line| line.split_once('\t'));
+    let Some((tip, _)) = refs.find(|(_, listed)| *listed == name) else {
+        return Ok(HostBranch::default());
+    };
+    let commit = format!("{tip}^{{commit}}");
+    let known = ["rev-parse", "--verify", "--quiet", &commit];
+    let commits_only_there = match git_succeeds(&known, repo_root).await? {
+        None => None,
+        Some(_) => {
+            let here = format!("--exclude={branch}");
+            let there = format!("--exclude=origin/{branch}");
+            let only = [
+                "rev-list",
+                "--count",
+                tip,
+                "--not",
+                &here,
+                "--branches",
+                &there,
+                "--remotes",
+            ];
+            Some(count(&only, repo_root).await?)
+        }
+    };
+    Ok(HostBranch {
+        tip: Some(tip.into()),
+        commits_only_there,
+    })
 }
 
 #[cfg(test)]
@@ -3141,13 +3190,77 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn given_a_push_since_it_was_looked_at_should_keep_the_branch_on_the_host() {
+        let (host, here) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let git = async |args: &[&str]| run_git(args, here.path()).await.unwrap();
+        run_git(&["init", "-q", "--bare"], host.path())
+            .await
+            .unwrap();
+        git(&["init", "-q", "-b", "main"]).await;
+        let looked = async || host_branch(here.path(), "pu/one").await.unwrap();
+        assert_eq!(looked().await, HostBranch::default(), "no git host at all");
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ];
+        git(&commit).await;
+        git(&["remote", "add", "origin", host.path().to_str().unwrap()]).await;
+        assert_eq!(looked().await, HostBranch::default(), "never pushed");
+        git(&["checkout", "-q", "-b", "pu/one"]).await;
+        git(&commit).await;
+        git(&["push", "-q", "origin", "pu/one"]).await;
+        // Its own branch here and as last fetched are no other place.
+        let seen = looked().await;
+        assert_eq!(seen.commits_only_there, Some(1));
+
+        // From another computer, so this one never saw the commit.
+        let tree = run_git(&["rev-parse", "pu/one^{tree}"], host.path()).await;
+        let other = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit-tree",
+            "-p",
+            "pu/one",
+            "-m",
+            "two",
+            &tree.unwrap(),
+        ];
+        let newer = run_git(&other, host.path()).await.unwrap();
+        run_git(&["update-ref", "refs/heads/pu/one", &newer], host.path())
+            .await
+            .unwrap();
+        let now = looked().await;
+        assert_eq!(
+            (now.tip.as_deref(), now.commits_only_there),
+            (Some(&*newer), None)
+        );
+
+        let delete = async |tip: &Option<String>| {
+            delete_remote_branch(here.path(), "pu/one", tip.as_deref()).await
+        };
+        delete(&seen.tip).await.unwrap_err();
+        assert_eq!(looked().await, now);
+        delete(&now.tip).await.unwrap();
+        assert_eq!(looked().await, HostBranch::default());
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn given_no_remote_should_fail_delete_remote_branch() {
         let tmp = TempDir::new().unwrap();
         init_git_repo(tmp.path());
 
         // No remote configured, so this should fail
-        let result = delete_remote_branch(tmp.path(), "pu/no-remote").await;
+        let result = delete_remote_branch(tmp.path(), "pu/no-remote", None).await;
         assert!(result.is_err());
     }
 

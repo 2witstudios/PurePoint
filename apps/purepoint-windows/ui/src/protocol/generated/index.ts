@@ -100,6 +100,7 @@ export type * from './Goal';
 export type * from './GoalState';
 export type * from './Grant';
 export type * from './HookOutcome';
+export type * from './HostBranch';
 export type * from './Hunk';
 export type * from './InventoryCounts';
 export type * from './InventoryKind';

@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
-use pu_core::protocol::{Request, Response};
-use rmcp::schemars::{self, JsonSchema};
+use pu_core::protocol::{Request, Response, SKILL_BUILTIN, SkillConflict, SkillInfo};
+use pu_core::types::CommitCheckPhase;
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -44,6 +45,8 @@ pub enum Kind {
     Agents,
     /// Several agents started together by swarm_run.
     Swarms,
+    /// Guides that every agent can load.
+    Skills,
 }
 
 pub async fn definitions(session: Session, args: Definitions) -> Outcome {
@@ -59,14 +62,55 @@ pub async fn definitions(session: Session, args: Definitions) -> Outcome {
         return one(&place, kind, &name).await;
     }
     let mut value = json!({});
-    for kind in [Kind::Roles, Kind::Templates, Kind::Agents, Kind::Swarms] {
-        if args.kind.is_some_and(|only| only != kind) {
+    for kind in [
+        Kind::Roles,
+        Kind::Templates,
+        Kind::Agents,
+        Kind::Swarms,
+        Kind::Skills,
+    ] {
+        // The harness lists the skills itself.
+        if args.kind.map_or(kind == Kind::Skills, |only| only != kind) {
             continue;
         }
         let (name, rows) = all(&place, kind).await?;
         value[name] = json!(rows);
     }
+    if args.kind == Some(Kind::Skills) {
+        let conflicts = skill_conflicts(&place).await?;
+        if !conflicts.is_empty() {
+            value["conflicts"] = json!(conflicts);
+            value["next"] = json!(
+                "Several skills have one name. Ask the person which to keep, then definition_change with `settle_skill`."
+            );
+        }
+    }
     Ok(value)
+}
+
+async fn skills(place: &Place) -> Result<(Vec<SkillInfo>, Vec<SkillConflict>), Failure> {
+    let request = Request::SkillsList {
+        project_root: Some(place.project.clone()),
+    };
+    match place.daemon().ask(&request).await? {
+        Response::SkillList { skills, conflicts } => Ok((skills, conflicts)),
+        other => Err(unexpected("the skills", &other).into()),
+    }
+}
+
+/// The names that several skills have, and where each copy is.
+async fn skill_conflicts(place: &Place) -> Result<Vec<Value>, Failure> {
+    let (_, conflicts) = skills(place).await?;
+    let row = |it: &SkillConflict| {
+        let copies = std::iter::once(&it.current).chain(&it.parked);
+        let copies = copies.map(|copy| json!({"from": copy.source, "path": copy.path}));
+        let mut copies: Vec<_> = copies.collect();
+        if it.builtin {
+            copies.push(json!({"from": SKILL_BUILTIN, "is": "PurePoint's own"}));
+        }
+        json!({"id": it.id, "name": it.name, "copies": copies})
+    };
+    Ok(conflicts.iter().map(row).collect())
 }
 
 async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Failure> {
@@ -76,6 +120,14 @@ async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Fa
         Kind::Templates => Request::ListTemplates { project_root },
         Kind::Agents => Request::ListAgentDefs { project_root },
         Kind::Swarms => Request::ListSwarmDefs { project_root },
+        Kind::Skills => {
+            let (skills, _) = skills(place).await?;
+            let row = |it: &SkillInfo| {
+                let about = clip(&it.description, ABOUT);
+                json!({"name": it.name, "about": about, "of": it.scope})
+            };
+            return Ok(("skills", skills.iter().map(row).collect()));
+        }
     };
     Ok(match place.daemon().ask(&request).await? {
         Response::RoleList { roles } => {
@@ -145,9 +197,25 @@ async fn one(place: &Place, kind: Kind, name: &str) -> Outcome {
                 )
             });
         }
-        Kind::Templates => Request::GetTemplate { project_root, name },
-        Kind::Agents => Request::GetAgentDef { project_root, name },
-        Kind::Swarms => Request::GetSwarmDef { project_root, name },
+        Kind::Templates => Request::GetTemplate {
+            project_root,
+            name,
+            scope: None,
+        },
+        Kind::Agents => Request::GetAgentDef {
+            project_root,
+            name,
+            scope: None,
+        },
+        Kind::Swarms => Request::GetSwarmDef {
+            project_root,
+            name,
+            scope: None,
+        },
+        Kind::Skills => Request::SkillRead {
+            name,
+            project_root: Some(project_root),
+        },
     };
     let answer = place.daemon().ask(&request).await?;
     let mut value = json!(answer);
@@ -156,7 +224,7 @@ async fn one(place: &Place, kind: Kind, name: &str) -> Outcome {
     };
     fields.remove("type");
     fields.retain(|_, value| !value.is_null());
-    for text in ["body", "inline_prompt"] {
+    for text in ["body", "inline_prompt", "content"] {
         if let Some(Value::String(text)) = fields.get_mut(text) {
             *text = clip(text, READ_SIZE);
         }
@@ -174,6 +242,42 @@ pub async fn checks(session: Session, _: Checks) -> Outcome {
     let place = session.place(None).await?;
     let request = Request::CommitChecksGet {
         project_root: place.project.clone(),
+    };
+    match place.daemon().ask(&request).await? {
+        Response::CommitChecks(checks) => Ok(json!(checks)),
+        other => Err(unexpected("the checks", &other).into()),
+    }
+}
+
+/// Turn a check on or off.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct ChangeCheck {
+    when: When,
+    /// The command, exactly as checks_list shows it.
+    command: String,
+    on: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    BeforeCommit,
+    BeforePush,
+}
+
+pub async fn change_check(session: Session, args: ChangeCheck) -> Outcome {
+    let place = session.place(None).await?;
+    let request = Request::CommitCheckSet {
+        project_root: place.project.clone(),
+        phase: match args.when {
+            When::BeforeCommit => CommitCheckPhase::BeforeCommit,
+            When::BeforePush => CommitCheckPhase::BeforePush,
+        },
+        command: args.command,
+        enabled: args.on,
     };
     match place.daemon().ask(&request).await? {
         Response::CommitChecks(checks) => Ok(json!(checks)),
@@ -230,8 +334,13 @@ pub struct Machines {}
 pub async fn machines(session: Session, _: Machines) -> Outcome {
     let all = everywhere(&session.shared.socket).await?;
     let ask = |machine: crate::machines::Machine| async move {
-        match machine.daemon.ask(&Request::MachineStats).await? {
-            Response::MachineStats(stats) => Ok(stats),
+        let (stats, health) = tokio::join!(
+            machine.daemon.ask(&Request::MachineStats),
+            machine.daemon.ask(&Request::Health)
+        );
+        match stats? {
+            // An older one may not say how its daemon is.
+            Response::MachineStats(stats) => Ok((stats, health.ok())),
             other => Err(unexpected("how busy it is", &other)),
         }
     };
@@ -250,7 +359,7 @@ pub async fn machines(session: Session, _: Machines) -> Outcome {
     let places = places.unwrap_or_default();
     let gigabytes = |bytes: u64| bytes / (1 << 30);
     let mut rows = Vec::new();
-    for (machine, stats) in &answers {
+    for (machine, (stats, health)) in &answers {
         let mut row = json!({
             "machine": if machine.local { "local" } else { &*machine.name },
             "cpus": stats.cpu_count,
@@ -268,6 +377,19 @@ pub async fn machines(session: Session, _: Machines) -> Outcome {
         }
         if let Some(os) = &stats.os {
             row["os"] = json!(os);
+        }
+        if let Some(Response::HealthReport {
+            daemon_version,
+            uptime_seconds,
+            machine_identity_error,
+            ..
+        }) = health
+        {
+            row["purepoint"] = json!(daemon_version);
+            row["up_hours"] = json!(uptime_seconds / 3600);
+            if let Some(problem) = machine_identity_error {
+                row["problem"] = json!(problem);
+            }
         }
         if stats.on_battery == Some(true) {
             row["on_battery"] = json!(true);

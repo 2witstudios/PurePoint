@@ -14,7 +14,7 @@ returns policy decisions. Research lives in `docs/research/agent-state-signals/`
 | --- | --- | --- |
 | Claude Code (verified on 2.1.300) | Read-only native `sessions/<owned-pid>.json` registry plus incremental exact root transcript; no polling subprocesses or injected hooks/settings | Exact owned PID/session/cwd/interactive kind/start epoch; the CLI version is recorded, not gated. Native busy means Working only for an accepted root user turn that has not settled; native waiting category is joined to a single unresolved native tool-use ID for Question or Permission. Native idle plus structural assistant end_turn/API-error metadata on the current parent chain means Completed/Errored. Out-of-order native parent edges retain only bounded IDs/projected facts until the accepted root is proven; retired branches cannot affect a later root. Rejected submit attempts cannot create/revive Working; delayed older-branch output cannot close a newer turn. Ambiguous/missing IDs, child/foreign records and incomplete/mixed views withdraw observation. Real interactive CLI plus local fake Anthropic provider passed question→answer→completion, manual Write approval→completion, and API400→error through the production observer; no real credentials or config copied. Public Engine Spawn→Working→Question/Permission→raw Input→Completed and API error→Errored passed, including real bridge and Mac/phone model decoding. Native cancellation withdraws Working without inventing a terminal result; a subsequent accepted prompt was verified to complete. Native permission denial/question dismissal and subsequent-turn recovery, public suspend/resume with native session preserved/new launch identity, and real git worktree launch also passed. Concurrent dialogs, MCP elicitation and native-app route qualification remain open. |
 | pi (verified on 1.3.0) | Launch-only `--extension`; first private frame must match owned PTY PID before exact native session binding | Native agent_start, final settled outcome, UI prompt pairs. Generic confirm means question, never permission. RPC confirm/select/input pairs observed with this extension/helper, no model credentials; model lifecycle/terminal notification routes not qualified. Native session changes within a process are not silently rebound. |
-| OpenCode (verified on v2.0.28) | Read-only authenticated queries of the existing managed service; exact launch-assigned root session | Private owner-mode0600 XDG state registration, loopback URL, service PID and self-consistent version, root ID and directory. GET-only active/session/permission/form snapshots project Working, native terminal outcomes and pending request IDs; execution/session views are checked around the query. No plugin injection, service start/restart, --standalone, ownership migration or user configuration changes. Production observer passed real interactive Write approval→actual sandbox file→completion, question→native First answer→completion, and API400→error with a local fake provider. Harness services use distinct disposable config ports. Public Engine Spawn→Working→Question/Permission→raw Input→Completed and API error→Errored passed, including real bridge and Mac/phone model decoding. Native double-Escape interruption projects Interrupted. Native permission rejection (write absent), question dismissal and subsequent-turn recovery, public suspend/resume and real git worktree launch also passed. Native child-session and native-app route qualification remain open. Explicit custom --server/--standalone routes are not yet observed. |
+| OpenCode (verified on v2.1.3) | Read-only authenticated queries of the server PurePoint starts for each terminal (`engine/opencode_server.rs`); exact launch-assigned root session | The URL and password the launch names, loopback only, root ID and directory. GET-only active/session/permission/form snapshots project Working, native terminal outcomes and pending request IDs; execution/session views are checked around the query. No plugin injection, ownership migration or user configuration changes. Production observer passed real interactive Write approval→actual sandbox file→completion, question→native First answer→completion, and API400→error with a local fake provider. Public Engine Spawn→Working→Question/Permission→raw Input→Completed and API error→Errored passed, including real bridge and Mac/phone model decoding. Native double-Escape interruption projects Interrupted. Native permission rejection (write absent), question dismissal and subsequent-turn recovery, public suspend/resume and real git worktree launch also passed. Native child-session and native-app route qualification remain open. A person's own --server is observed when it is on this computer; --standalone, which tells nobody its address, is not. |
 | Gemini 0.64.0 | Fixture-only normalizer | Pin 4a0749aceac5643e6f85a36d7420314d85e13b52. Start/end boundaries and ToolPermission subtype intents; no proved launch-only settings/exact root session installation or universal resolution/error hooks. |
 | Codex CLI (verified on 0.163.0) | Existing PTY OSC7501 plus incremental rollout held by the exact owned native PID; no hook/config/ownership changes | Actual native idle/working/blocked packets, exact CLI root/session/cwd and native turn/call IDs. Working requires an accepted native task_started record; definitive typed terminal outcomes remain settled despite later auxiliary UI activity. Generic blocked is classified only with one outstanding known root call; unknown or concurrent calls fail closed. Native task_complete.error distinguishes API failure from completion. Native causal turn metadata prevents delayed calls/results with reused call IDs from changing a newer turn. Explicit root terminal records resolve requests; source truncation/replacement/byte loss invalidates observation. Production observer passed real isolated interactive permission→approval→completion, question→answer→completion, and API400→error using a local fake provider and a disclosed raw-PTY-to-OutputBuffer test seam. A spoofed OSC packet in assistant content was stripped by the native UI. Public Engine Spawn→Working→Question/Permission→raw Input→Completed and API error→Errored passed, including real bridge and Mac/phone model decoding without the test seam. Native Escape interruption projects Interrupted. Native permission denial/question dismissal and subsequent-turn recovery, public suspend/resume and real git worktree launch also passed. Native child-session and native-app routes still require qualification. |
 | Cursor | Fixture-only stop-boundary normalizer | CLI parity and install/timeout unknown; no ACP ownership, no generic IDE hooks presented as CLI proof. |
@@ -105,18 +105,9 @@ not merely that the old file still exists. A different root latches observation
 lost without rebinding the native session; a temporarily unavailable check
 withdraws observation until the original root is proved again.
 
-OpenCode observers of the same private service registration share a 500ms
-sampling group: two health reads and two active-map reads per batch, plus four
-root-specific reads per agent (4 + 4N requests, rather than 8N). Each root's
-metadata is checked before and after the shared active-map bracket; unrelated
-root changes do not invalidate a stable root. Root reads have at most 32 concurrent
-requests, with existing per-request limits and a 2-second whole-batch deadline.
-A service group accepts at most 256 launch registrations. Failures are cached at
-the same bounded cadence; cached native timestamps never renew source freshness.
-Registration guards remove finished launches, weak service entries are reclaimed,
-and registration epochs prevent cache reuse after replacement. Samplers belong to
-the Engine, not a global singleton or new service; they do not start processes,
-change PTYs, write native config or migrate native session ownership.
+OpenCode is polled every 500ms, each poll with a 2-second deadline: the active map
+before and after the session, its permissions and its forms, and the session once
+more. A view in which the session changed meanwhile is dropped, not mixed.
 
 On resume, the exact root file's inode and complete-line EOF are captured before
 the new process starts (500ms preparation deadline). Only subsequently appended
@@ -152,27 +143,27 @@ transcript never uses this fallback. Claude and Codex parse complete prefixes
 while appends are in progress and retain the greatest observed file length so
 even truncation of unread data invalidates observation.
 
-OpenCode's empty landing session is not yet materialized in the native service.
+OpenCode's empty landing session is not yet materialized in its server.
 Only matching native SessionNotFoundError responses for the exact assigned root,
-permissions and forms, a stable absent root execution, and a verified service
-PID/version establish initial Idle. Authentication, timeout, arbitrary 404,
+permissions and forms, and a stable absent root execution establish initial
+Idle. Authentication, timeout, arbitrary 404,
 mixed views and malformed responses do not establish Idle. After any complete
 root view, or on resume, disappearance cannot fall back to initial Idle.
 
 Claude resume uses the same pre-spawn inode/complete-line EOF boundary, with no
 accepted turn, pending requests, replay history or terminal outcome inherited.
 This also avoids exhausting the new launch's bounded history on old sessions.
-OpenCode resume samples its existing service before spawn (500ms preparation
+OpenCode resume samples its new server before spawn (500ms preparation
 deadline) and captures the native `time.idle` terminal revision. Native v2.0.28
 advances this revision strictly, even for same-millisecond terminals and clock
 rollback. Unchanged prior outcomes are suppressed; a new active execution raises
 the minimum terminal revision, so its predecessor cannot reappear when active
 clears. If the prelaunch service view is unavailable, the first complete native
 view establishes the baseline rather than claiming an old outcome as new work.
-Activity and pending requests are different: the managed service reports current
-execution and live pending conditions of that same native session. A resumed TUI
-can observe work still executing in that service without submitting a new prompt.
-Do not hide real current work/requests or restart the service to force a new epoch.
+Activity and pending requests are different: the server reports current execution
+and live pending conditions of that same native session. PurePoint's own server ends
+with its terminal, but one the person chose with `--server` can still be working
+when the terminal comes back, and that is shown.
 
 ## Checks and reproduction
 
@@ -185,7 +176,7 @@ python3 crates/pu-engine/tests/agent_signals_pi_harness.py \
 ```
 
 For the public Engine route, compile a standalone runner from exact Cargo artifact
-paths, then select one native tool and scenario (question, permission, error, interrupt, permission_deny, question_cancel, resume, worktree or question_hold; Codex also supports resume_pending, Claude/Codex support image):
+paths, then select one native tool and scenario (question, permission, error, interrupt, permission_deny, question_cancel, resume, worktree or question_hold; Codex and OpenCode also support resume_pending, Claude/Codex support image):
 
 ```sh
 python3 crates/pu-engine/verification/build-engine-signals-probe.py /tmp/pp-signals-proof
@@ -208,18 +199,16 @@ Quiescent resume cases check idle/Unknown with no inherited outcome before new i
 `resume_error` checks a prior API error followed by resume and a successful turn.
 Codex `session_switch` exercises actual `/new`, requires a distinct native root
 and verifies old facts are unavailable without changing PurePoint session ownership.
-OpenCode `resume_live_work` is the explicit exception to idle-resume setup: the
-native service continues a real model request after its old TUI exits. The local
-provider holds that request, the resumed TUI/source must show Working without new
-input, and releasing the provider must produce Finished. Static past outcomes
-remain suppressed; live session conditions are freshly observed, not replayed.
+OpenCode `resume_pending` suspends at an actual pending permission, which ends the
+agent's server and the turn with it: the resumed session must be idle, without the
+old request, and complete a new turn.
 
 Use `claude` or `opencode` with its pinned absolute binary path for the other
 adapters. The driver verifies runner provenance, uses fresh private HOME/config
 and a local fake provider, then invokes public Engine Spawn/Input/Status/Inventory
 and captures status events. OpenCode waits for its actual input UI before typing.
 It retains captures under the printed private `/tmp/ppqa-*` directory, kills the
-exact owned agent, and stops only its isolated native OpenCode service. No app or
+exact owned agent, and its OpenCode server ends with it. No app or
 system daemon is installed. This root-session proof does not cover child sessions,
 OS notification taps, or a real provider's model behavior.
 
@@ -332,12 +321,11 @@ python3 crates/pu-engine/verification/check-opencode-signals.py \
 # Repeat with permission, error, or completion.
 ```
 
-This creates fresh HOME/XDG roots and a native managed-service configuration with
-an isolated loopback port. The ordinary native CLI starts its own managed service;
-the production adapter only discovers and queries that service. Permission proof
-checks the actual sandbox file, and question proof checks the native First answer
-returned to the fake provider. Cleanup targets only that sandbox's owned CLI and
-registered service. It never changes the real user's OpenCode configuration.
+This creates fresh HOME/XDG roots and starts a server and a terminal showing it, as
+PurePoint does. Permission proof checks the actual sandbox file, and question proof
+checks the native First answer returned to the fake provider. Cleanup targets only
+that sandbox's owned CLI and its server. It never changes the real user's OpenCode
+configuration.
 
 ### Native adapter qualification tuples
 

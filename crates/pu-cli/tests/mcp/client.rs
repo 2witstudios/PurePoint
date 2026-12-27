@@ -63,6 +63,10 @@ impl Project {
         engine = engine.with_own_tools_for(&socket);
         // Receipts, so that a repeated start is one start.
         engine.init_engine_state(&base.join("home")).await.unwrap();
+        // A key in a file: a test must not reach for this computer's own.
+        let key = pu_core::identity::BackendChoice::File;
+        engine.init_machine_identity(&base.join("home"), Some(key));
+        engine.init_mesh(&base.join("home"));
         let server = IpcServer::bind(&socket, engine).unwrap();
         let server = tokio::spawn(async move { server.run().await.unwrap() });
         let project = Self {

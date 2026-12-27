@@ -27,6 +27,7 @@ import type { ErrorDetail } from './ErrorDetail';
 import type { Event } from './Event';
 import type { FoundTool } from './FoundTool';
 import type { FsEntry } from './FsEntry';
+import type { HostBranch } from './HostBranch';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
 import type { KeptComputerRule } from './KeptComputerRule';
@@ -611,6 +612,7 @@ export type Response =
   | { type: 'gate_result'; passed: boolean; output: string }
   | { type: 'diff_result'; diffs: Array<WorktreeDiffEntry> }
   | { type: 'worktree_changes'; changes: WorktreeChanges }
+  | { type: 'host_branch'; branch: HostBranch }
   | {
       type: 'pulse_report';
       worktrees: Array<WorktreePulseEntry>;
