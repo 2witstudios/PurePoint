@@ -84,11 +84,7 @@ export interface RuleWords {
 
 export function ruleWords({ kept, about, whose }: ShownComputerRule): RuleWords {
   const { answer, until, times } = kept.rule;
-  const says = {
-    allow: kept.said_of === undefined ? 'Allow' : 'Always',
-    ask: 'Ask first',
-    never: 'Never',
-  }[answer];
+  const says = { allow: 'Allow', ask: 'Ask first', never: 'Never' }[answer];
   const counts = [capitalized(whose)];
   if (until !== undefined) {
     const when = new Date(until);

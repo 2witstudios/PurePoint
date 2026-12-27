@@ -172,7 +172,6 @@ fn unheld(ComputerTool { name, held }: &ComputerTool) -> String {
 fn line(ShownRule { kept, about, whose }: &ShownRule) -> String {
     let rule = &kept.rule;
     let says = match rule.answer {
-        Answer::Allow if kept.said_of.is_some() => "always",
         Answer::Allow => "allow",
         Answer::Ask => "ask",
         Answer::Never => "never",
@@ -408,7 +407,7 @@ mod tests {
         };
         assert_eq!(
             line(&kept(Answer::Allow).into()),
-            "cr-1  always (an agent in the role “reviewer” that you started yourself): publish on github.com"
+            "cr-1  allow (an agent in the role “reviewer” that you started yourself): publish on github.com"
         );
         assert_eq!(
             line(&kept(Answer::Never).into()),

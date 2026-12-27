@@ -34,7 +34,7 @@ struct ComputerUseTests {
             return
         }
         #expect(use.trust == .full)
-        #expect(use.rules.map(\.says) == ["Always", "Never"])
+        #expect(use.rules.map(\.says) == ["Allow", "Never"])
         #expect(use.rules.map(\.title) == ["Send in “Mail”", "Delete anywhere"])
         #expect(use.rules[0].until == Date(timeIntervalSince1970: 1_798_740_000))
         #expect(use.rules[0].counts.hasSuffix(" · once more"))
