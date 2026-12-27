@@ -1382,7 +1382,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
         assert_eq!(got[0]["_meta"]["dev.purepoint/unanswered"], "invalid");
 
         // One that never stops is ended.
-        let forever = json!({"says": vec!["Again?"; 1002]});
+        let forever = json!({"says": vec!["Again?"; 1001]});
         let (got, result, _) = with_the_person(&world, forever, &[]).await;
         assert_eq!(got[1000]["_meta"]["dev.purepoint/unanswered"], "limit");
         assert!(
@@ -1418,7 +1418,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
         (page, "Sign in", "sign-in"),
     ] {
         let result = world.call("ask_plainly", json!({"asks": asks})).await;
-        assert_eq!(result["resultType"], json!(null), "{result}");
+        assert_eq!(result["resultType"], "complete", "{result}");
         let told = result["content"][0]["text"].as_str().unwrap();
         assert!(told.contains(says) && told.contains(why), "{told}");
         assert!(told.contains("never to be asked"), "{told}");

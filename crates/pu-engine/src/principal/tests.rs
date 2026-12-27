@@ -961,8 +961,10 @@ fn given_the_phones_requests_should_all_be_granted_by_manage() {
                 | "reorder_projects" | "remove_project" => "projects",
                 "open_machine_home" | "spawn_machine_home" | "spawn_shell" => "machine_home",
                 "push_unregister" => "push_register",
-                // Read by whoever may answer the questions about it.
-                "conversation_computer" => "conversation_respond",
+                // For whoever may answer the questions about it.
+                "conversation_computer" | "computer_trust" | "never_ask_set" => {
+                    "conversation_respond"
+                }
                 // The most a skill change takes; a project's is `fs_write`.
                 "skill_create" | "skill_duplicate" | "skill_delete" | "skill_resolve_conflict" => {
                     "machine_home"

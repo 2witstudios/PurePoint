@@ -548,7 +548,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_write_down_each_quest
     let entry = entry.fields;
     assert_eq!(entry["on"], "hand");
     assert_eq!(entry["asked"], "Do = it?");
-    assert_eq!(entry["plan"], "Pay 5 €\nSend it");
+    assert_eq!(entry["plan"], r"Pay 5 €\x0aSend it");
     assert_eq!(entry["outcome"], "allowed");
 }
 
