@@ -456,6 +456,8 @@ impl Engine {
         store
             .check_may_approve()
             .map_err(|e| Box::new(mesh_error(e)))?;
+        // Nor may a name that no machine has hold it up.
+        let grants = grants_by_id(store, grants).map_err(|e| Box::new(mesh_error(e)))?;
         let _deciding = self.deciding(member)?;
         let now = now();
         // Held here: decide it in place.
@@ -790,6 +792,19 @@ impl Engine {
             pu_core::audit::field(&me)
         ));
     }
+}
+
+/// `grants` with the machine that each reaches named by its ID.
+fn grants_by_id(
+    store: &pu_core::mesh::store::MeshStore,
+    mut grants: Vec<Grant>,
+) -> Result<Vec<Grant>, MeshError> {
+    if let Some(policy) = store.policy()? {
+        for grant in &mut grants {
+            grant.to = policy.resolve_end(&grant.to)?;
+        }
+    }
+    Ok(grants)
 }
 
 #[cfg(test)]
