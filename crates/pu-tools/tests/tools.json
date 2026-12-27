@@ -113,6 +113,11 @@
           "description": "ID of the worktree to put the new one under.",
           "type": "string"
         },
+        "plan_first": {
+          "default": false,
+          "description": "Start it in plan mode: it changes nothing until its plan is approved.",
+          "type": "boolean"
+        },
         "project": {
           "description": "Full path of another project. With `machine`, its path there.",
           "type": "string"
@@ -282,6 +287,11 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "changes": {
+          "default": false,
+          "description": "Also count the files and lines changed in each since it left its base branch, without files Git doesn't know. Takes longer.",
+          "type": "boolean"
+        },
         "cursor": {
           "description": "`next_cursor` of the page before.",
           "type": "string"
@@ -592,13 +602,18 @@
   {
     "name": "worktree_remove",
     "title": "Remove a worktree",
-    "description": "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call. A branch on the git host stays.",
+    "description": "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "confirm": {
           "description": "`confirm` of the call before, once you know that what it lists may be lost.",
           "type": "string"
+        },
+        "remote_branch": {
+          "default": false,
+          "description": "Also delete its branch on the git host.",
+          "type": "boolean"
         },
         "worktree": {
           "description": "Worktree ID.",
@@ -614,13 +629,13 @@
       "readOnlyHint": false,
       "destructiveHint": true,
       "idempotentHint": true,
-      "openWorldHint": false
+      "openWorldHint": true
     }
   },
   {
     "name": "definition_list",
     "title": "List roles and templates",
-    "description": "List what is saved to start agents from: roles, prompt templates, agents and swarms. With `kind` and `name`, one in full.",
+    "description": "List what is saved to start agents from: roles, prompt templates, agents and swarms, or with `kind` the skills. With `kind` and `name`, one in full.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -646,6 +661,11 @@
               "const": "swarms",
               "description": "Several agents started together by swarm_run.",
               "type": "string"
+            },
+            {
+              "const": "skills",
+              "description": "Guides that every agent can load.",
+              "type": "string"
             }
           ]
         },
@@ -666,6 +686,188 @@
     }
   },
   {
+    "name": "definition_change",
+    "title": "Save templates and swarms",
+    "description": "Save, change or delete a prompt template, an agent, a swarm or a trigger preset, for later use here or by the person. Do it when the person wants that. trigger_list shows the presets, definition_list the rest.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "about": {
+          "description": "What it is for. Not for an agent or swarm.",
+          "type": "string"
+        },
+        "action": {
+          "oneOf": [
+            {
+              "enum": [
+                "delete"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "save",
+              "description": "Add it, or change it: what you don't give stays.",
+              "type": "string"
+            },
+            {
+              "const": "settle_skill",
+              "description": "Two skills have one name: keep one of them for every agent. The others are deleted.",
+              "type": "string"
+            }
+          ]
+        },
+        "agent": {
+          "description": "For a template or agent: the program that runs it, such as `claude`.",
+          "type": "string"
+        },
+        "agents": {
+          "description": "For a swarm: who is in each of its worktrees.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agent": {
+                "description": "The name of a saved agent.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many. Default: 1.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "agent"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "all_projects": {
+          "default": false,
+          "description": "It is the person's, for every project, instead of this project's.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "For a template or agent: a command for a terminal instead.",
+          "type": "string"
+        },
+        "keep": {
+          "description": "For `settle_skill`: the `from` of the copy to keep.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "For `save` and `delete`.",
+          "enum": [
+            "template",
+            "agent",
+            "swarm",
+            "trigger_preset"
+          ],
+          "type": "string"
+        },
+        "machine": {
+          "description": "Name of the machine that has it. Default: the one you are on.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name. For `settle_skill`: the skill's `id` in definition_list.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "What the agent is told. In a template, `{{NAME}}` is filled in when an agent is started from it.",
+          "type": "string"
+        },
+        "role": {
+          "description": "For an agent: its role. `full` takes its limits away.",
+          "type": "string"
+        },
+        "tags": {
+          "description": "For an agent: words to find it by.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "template": {
+          "description": "For an agent: the template it gets its prompt from.",
+          "type": "string"
+        },
+        "terminal": {
+          "description": "For a swarm: also a terminal in each.",
+          "type": "boolean"
+        },
+        "triggers": {
+          "description": "For a trigger preset.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "on": {
+                "description": "As in trigger_change, like all of these.",
+                "enum": [
+                  "turn_finished",
+                  "checks_failed",
+                  "checks_passed",
+                  "review",
+                  "conflict",
+                  "closed"
+                ],
+                "type": "string"
+              },
+              "repeat": {
+                "enum": [
+                  "once",
+                  "every",
+                  "until_passes",
+                  "until_done"
+                ],
+                "type": "string"
+              },
+              "run": {
+                "type": "string"
+              },
+              "send": {
+                "type": "string"
+              },
+              "send_on_failure": {
+                "type": "string"
+              },
+              "timeout_seconds": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "worktree_name": {
+          "description": "For a swarm: what they are called. `{index}` is the worktree's number.",
+          "type": "string"
+        },
+        "worktrees": {
+          "description": "For a swarm: how many worktrees. Default: 1.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "name"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "checks_list",
     "title": "List checks",
     "description": "List the commands that have to succeed before a commit or push in this project.",
@@ -675,6 +877,42 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "checks_change",
+    "title": "Turn a check on or off",
+    "description": "Turn one of the commands in checks_list on or off, on this machine. Do it when the person wants that, not to get past a check that fails.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "The command, exactly as checks_list shows it.",
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "when": {
+          "enum": [
+            "before_commit",
+            "before_push"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "command",
+        "on"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
       "openWorldHint": false
     }
   },
@@ -698,6 +936,121 @@
     }
   },
   {
+    "name": "project_change",
+    "title": "Change projects",
+    "description": "Add a project to PurePoint, clone or publish one, take one off the list, or choose which machine its new worktrees go to. Do it when the person wants that.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "enum": [
+                "clone"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "add",
+              "description": "Have PurePoint work in the folder of a Git repository.",
+              "type": "string"
+            },
+            {
+              "const": "publish",
+              "description": "Give a project that is only on this machine a Git host.",
+              "type": "string"
+            },
+            {
+              "const": "remove",
+              "description": "Take it off the list. Its files, agents and worktrees stay, and `add` brings it back.",
+              "type": "string"
+            },
+            {
+              "const": "new_worktrees_on",
+              "description": "Choose the machine that new worktrees go to by default.",
+              "type": "string"
+            }
+          ]
+        },
+        "location": {
+          "description": "For `new_worktrees_on`: a machine's name, or `local`.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "Name of the machine it is on. Default: the one you are on.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The project's full path. For `add` a folder that is there, for `clone` a new one. Default: for `clone` one PurePoint picks, for `publish` and `new_worktrees_on` your project.",
+          "type": "string"
+        },
+        "push": {
+          "default": false,
+          "description": "For `publish`: also push the current branch.",
+          "type": "boolean"
+        },
+        "remote": {
+          "description": "For `clone` and `publish`: address of the Git repository, which has to exist.",
+          "type": "string"
+        },
+        "remote_name": {
+          "description": "For `publish`: what Git calls it. Default: origin.",
+          "type": "string"
+        },
+        "suspend_agents": {
+          "default": false,
+          "description": "For `remove`: suspend its running agents. Without it, a project with running agents isn't removed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "audit_read",
+    "title": "See what was done",
+    "description": "See what agents and the person's other machines did through PurePoint, and what they were refused. What the person did isn't in it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "about": {
+          "description": "Only what this agent did, or what was done to it: an agent's ID.",
+          "type": "string"
+        },
+        "hours": {
+          "description": "Only the last so many hours.",
+          "maximum": 87600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "limit": {
+          "description": "How many, the newest. Default 50.",
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "machine": {
+          "description": "Name of the machine to ask. Default: the one you are on.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "machine_list",
     "title": "List machines",
     "description": "List the person's machines: how busy each is, which agents it can run, and where this project is on it. To choose one for `machine` of agent_spawn.",
@@ -708,6 +1061,217 @@
     "annotations": {
       "readOnlyHint": true,
       "openWorldHint": false
+    }
+  },
+  {
+    "name": "mesh_show",
+    "title": "Show the mesh",
+    "description": "Show which machines and phones belong together, who may do what on which, and who waits to join.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "mesh_change",
+    "title": "Change the mesh",
+    "description": "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "enum": [
+                "rename",
+                "grant",
+                "ungrant",
+                "no_hub",
+                "forget_addresses"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "invite",
+              "description": "Get a code for a new machine, or a phone's. An admin still has to let it in.",
+              "type": "string"
+            },
+            {
+              "const": "refuse",
+              "description": "Turn away one that waits to join.",
+              "type": "string"
+            },
+            {
+              "const": "remove",
+              "description": "Remove a member for good. It has to be invited again to come back.",
+              "type": "string"
+            },
+            {
+              "const": "stop_admin",
+              "description": "End a member's admin role. It stays in the mesh.",
+              "type": "string"
+            },
+            {
+              "const": "hub",
+              "description": "Make `member` the machine the others reach each other through.",
+              "type": "string"
+            },
+            {
+              "const": "add_address",
+              "description": "Keep an address to reach a member at, on this machine.",
+              "type": "string"
+            },
+            {
+              "const": "leave",
+              "description": "Take this machine out of the mesh.",
+              "type": "string"
+            }
+          ]
+        },
+        "addresses": {
+          "description": "For `hub` and `add_address`: `host` or `host:port`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forget_key": {
+          "default": false,
+          "description": "For `leave`, on an admin: also forget the mesh's key. If no other admin has it, only the person's recovery key brings it back.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "For `grant` and `ungrant`: who may do it. Also `*computers` or `*devices`.",
+          "type": "string"
+        },
+        "level": {
+          "description": "For `grant`: `view`, `control` or `manage`, each with what comes before it.",
+          "enum": [
+            "view",
+            "control",
+            "manage"
+          ],
+          "type": "string"
+        },
+        "member": {
+          "description": "Whom it is about: a name or ID from mesh_show. For `refuse` also the code it shows.",
+          "type": "string"
+        },
+        "name": {
+          "description": "For `rename`.",
+          "type": "string"
+        },
+        "operations": {
+          "description": "For `grant` and `ungrant`: single operations, as mesh_show names them. Default for `ungrant`: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phone": {
+          "default": false,
+          "description": "For `invite`: a phone or tablet, not a computer.",
+          "type": "boolean"
+        },
+        "projects": {
+          "description": "For `grant` and `ungrant`: only in these projects.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "And on which machine. Also `*computers`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "machine_change",
+    "title": "Look after machines",
+    "description": "Restart, update or wake one of the person's machines, or see to a phone's notifications.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "const": "restart",
+              "description": "Restart PurePoint there. Its agents stop. Chats can be resumed; plain terminals, and agents with no session to go back to, can't.",
+              "type": "string"
+            },
+            {
+              "const": "update",
+              "description": "Install a release of PurePoint there, then restart it.",
+              "type": "string"
+            },
+            {
+              "const": "update_status",
+              "description": "See how the last update goes.",
+              "type": "string"
+            },
+            {
+              "const": "wake",
+              "description": "Turn on a machine that sleeps.",
+              "type": "string"
+            },
+            {
+              "const": "test_phone",
+              "description": "Send a phone a test notification.",
+              "type": "string"
+            },
+            {
+              "const": "remove_phone",
+              "description": "Send a phone no more notifications from here.",
+              "type": "string"
+            },
+            {
+              "const": "settle_agent",
+              "description": "Look again whether an agent is gone whose end PurePoint couldn't make sure of.",
+              "type": "string"
+            }
+          ]
+        },
+        "agent": {
+          "description": "For `settle_agent`: agent ID.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "The machine's name. For all actions but the last three.",
+          "type": "string"
+        },
+        "phone": {
+          "description": "For the phone's: its `id` under `phones_notified_from_here` in mesh_show.",
+          "type": "string"
+        },
+        "version": {
+          "description": "For `update`: which version. Default: the newest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
     }
   },
   {
@@ -1204,10 +1768,15 @@
   {
     "name": "browser_screenshot",
     "title": "See a page",
-    "description": "Get a picture of a page, to check how it looks. To read it or act on it, browser_snapshot says more for less.",
+    "description": "Get a picture of a page, to check how it looks, or save one. To read it or act on it, browser_snapshot says more for less.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "file": {
+          "default": false,
+          "description": "Instead of showing it to you, save it as a PNG in PurePoint's folder for screenshots and return its path.",
+          "type": "boolean"
+        },
         "full_page": {
           "default": false,
           "description": "The whole page from top to bottom, in up to four pictures, instead of the part in view.",
@@ -1225,6 +1794,59 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "browser_hand_over",
+    "title": "Hand over a page",
+    "description": "Give a page to the person, as for a step only they can do, or take it back. Or have them sign in to a site, which only they may do.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "enum": [
+                "take_back"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "to_person",
+              "description": "The person uses the page, and agents can't until it is given back.",
+              "type": "string"
+            },
+            {
+              "const": "sign_in",
+              "description": "Open a window on this machine for the person to sign in to a site. Until it is closed, no agent can use the browser.",
+              "type": "string"
+            },
+            {
+              "const": "signed_in",
+              "description": "The person says they have signed in: close that window.",
+              "type": "string"
+            }
+          ]
+        },
+        "tab": {
+          "description": "Tab ID. For `sign_in`, `url` does as well.",
+          "type": "string"
+        },
+        "url": {
+          "description": "For `sign_in`: the page to sign in on. Default: the tab's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
       "openWorldHint": false
     }
   },
@@ -1344,7 +1966,7 @@
   {
     "name": "sim_power",
     "title": "Turn a simulator on or off",
-    "description": "Start a phone or tablet and take it for yourself, let go of it, or turn it off. The person sees it beside your chat.",
+    "description": "Start a phone or tablet and take it for yourself, let go of it, turn it off, or hand it to the person and back. The person sees it beside your chat.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1352,6 +1974,7 @@
           "oneOf": [
             {
               "enum": [
+                "take_back",
                 "shutdown"
               ],
               "type": "string"
@@ -1364,6 +1987,11 @@
             {
               "const": "close",
               "description": "Let go of it. It turns off by itself once idle.",
+              "type": "string"
+            },
+            {
+              "const": "to_person",
+              "description": "The person uses it, and you can't until it is given back.",
               "type": "string"
             }
           ]
@@ -1551,12 +2179,21 @@
       "properties": {
         "action": {
           "description": "Default: `picture`. `stop_recording` returns the path of the film.",
-          "enum": [
-            "picture",
-            "start_recording",
-            "stop_recording"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "enum": [
+                "picture",
+                "start_recording",
+                "stop_recording"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "picture_file",
+              "description": "Save a PNG in PurePoint's folder for screenshots and return its path.",
+              "type": "string"
+            }
+          ]
         },
         "sim": {
           "description": "Simulator ID. Default: the one you opened.",
@@ -1831,7 +2468,7 @@
   {
     "name": "tool_change",
     "title": "Change the person's tools",
-    "description": "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
+    "description": "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Also brings in the servers a harness has, and has the person sign in to one. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1841,7 +2478,8 @@
               "enum": [
                 "add",
                 "on",
-                "off"
+                "off",
+                "sign_out"
               ],
               "type": "string"
             },
@@ -1858,6 +2496,21 @@
             {
               "const": "remove",
               "description": "Its secrets and sign-in go too.",
+              "type": "string"
+            },
+            {
+              "const": "find",
+              "description": "List the MCP servers that Claude Code, Codex and OpenCode have.",
+              "type": "string"
+            },
+            {
+              "const": "import",
+              "description": "Add one of those, with its secrets.",
+              "type": "string"
+            },
+            {
+              "const": "sign_in",
+              "description": "Open the sign-in of a `web` server in the person's browser.",
               "type": "string"
             }
           ]
@@ -1902,11 +2555,11 @@
           ]
         },
         "machine": {
-          "description": "Name of the machine it runs on. Default: the one that has it, or for a new one the best.",
+          "description": "Name of the machine it runs on. Default: the one that has it, or for a new one the best. `find` and `import` look on yours.",
           "type": "string"
         },
         "name": {
-          "description": "The tool's name, such as `linear`.",
+          "description": "The tool's name, such as `linear`. All but `find` take it.",
           "type": "string"
         },
         "new_name": {
@@ -1936,8 +2589,7 @@
         }
       },
       "required": [
-        "action",
-        "name"
+        "action"
       ],
       "type": "object"
     },

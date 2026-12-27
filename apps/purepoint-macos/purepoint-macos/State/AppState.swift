@@ -429,7 +429,12 @@ final class AppState {
             NSApplication.shared.activate(ignoringOtherApps: true)
             return true
         }
+        #if os(iOS)
+        // The demo's agents aren't worth a badge or an alert, or asking permission for one.
+        signalNotifications.update(deviceMesh.demo == nil ? agents : [], foregroundIdentity: foreground)
+        #else
         signalNotifications.update(agents, foregroundIdentity: foreground)
+        #endif
     }
 
     // MARK: - Project Management

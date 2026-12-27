@@ -54,10 +54,11 @@ import UserNotifications
         UNUserNotificationCenter.current().delegate = self
     }
 
-    /// Launch, or the person changed a push setting.
+    /// Launch, this iPhone joined a mesh, or the person changed a push setting. iOS asks for
+    /// permission only once there are computers to hear from.
     func refresh() {
         guard config != nil else { return }
-        if PushSettings.load(defaults).wantsPush {
+        if mesh?.membership.membership != nil, PushSettings.load(defaults).wantsPush {
             Task {
                 let granted = (try? await UNUserNotificationCenter.current()
                     .requestAuthorization(options: [.alert, .badge, .sound])) ?? false

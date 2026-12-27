@@ -103,10 +103,11 @@ impl Raw {
         write_json(&mut self.write, control).await.unwrap();
     }
 
-    /// Sends a line the refusal must never read: once it has read all it
-    /// takes, it closes the session, so this write may find the session
-    /// already ended (MESH-ISSUE.66). Either way the line goes unread.
-    async fn send_past_the_end(&mut self, control: &Control) {
+    /// Sends the last line the refusal reads, or one it must never read: once
+    /// it has read all it takes, it closes the session, which may end this
+    /// write too, even if the line was read (MESH-ISSUE.66). What the test
+    /// looks at next says whether it was.
+    async fn send_to_the_end(&mut self, control: &Control) {
         if let Err(error) = write_json(&mut self.write, control).await {
             // The session ended (ConnectionAborted), or the channel closed
             // under it (BrokenPipe): the mux writer's two kinds of "closed".
@@ -302,7 +303,7 @@ async fn given_a_member_that_ignores_not_the_hub_should_still_hand_on_its_policy
         }
     };
     assert_eq!(asked, Some(Control::PolicyGet));
-    raw.send(&Control::Policy { envelope }).await;
+    raw.send_to_the_end(&Control::Policy { envelope }).await;
     until("R learns it", || version(&r) == mine + 1).await;
     assert!(raw.closed(Duration::from_secs(2)).await, "closed, no link");
     assert!(!r.engine.mesh_hub_links().is_linked(&m.member_id));
@@ -330,7 +331,7 @@ async fn offered(make: impl AsyncFnOnce(&MeshComputer, &MeshComputer) -> Envelop
     let claimed = envelope.policy["version"].as_u64().unwrap();
     let mut raw = dial(&m, &r, address, claimed).await.unwrap();
     raw.asked(mine).await;
-    raw.send(&Control::Policy { envelope }).await;
+    raw.send_to_the_end(&Control::Policy { envelope }).await;
     assert!(raw.closed(Duration::from_secs(2)).await);
     assert_eq!(version(&r), mine, "refused");
     assert!(!r.engine.is_mesh_hub());
@@ -450,7 +451,8 @@ async fn given_a_revoked_member_should_get_no_exchange() {
     match dial(&m, &r, address, mine + 1).await {
         Err(_) => {}
         Ok(mut raw) => {
-            raw.send(&Control::Policy { envelope: newer }).await;
+            raw.send_to_the_end(&Control::Policy { envelope: newer })
+                .await;
             assert_eq!(raw.next().await, None, "nothing said");
         }
     }
@@ -532,8 +534,9 @@ async fn given_a_second_policy_on_a_refusal_should_ignore_it() {
     forged.policy["hub"] = serde_json::json!(r.member_id);
     let mut raw = dial(&m, &r, address, mine + 1).await.unwrap();
     raw.asked(mine).await;
-    raw.send(&Control::Policy { envelope: forged }).await;
-    raw.send_past_the_end(&Control::Policy { envelope: valid })
+    raw.send_to_the_end(&Control::Policy { envelope: forged })
+        .await;
+    raw.send_to_the_end(&Control::Policy { envelope: valid })
         .await;
     assert!(raw.closed(Duration::from_secs(2)).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -567,7 +570,7 @@ async fn given_presence_on_a_refusal_should_take_none_of_it() {
     .await;
     raw.send(&presence).await;
     // The fourth line: the three above use up the refusal's bound.
-    raw.send_past_the_end(&Control::Policy { envelope: valid })
+    raw.send_to_the_end(&Control::Policy { envelope: valid })
         .await;
     assert!(raw.closed(Duration::from_secs(2)).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -600,7 +603,8 @@ async fn given_join_pending_lines_on_a_refusal_should_still_take_the_policy() {
         })
         .await;
     }
-    raw.send(&Control::Policy { envelope: valid }).await;
+    raw.send_to_the_end(&Control::Policy { envelope: valid })
+        .await;
     until("R learns it", || version(&r) == mine + 1).await;
     assert!(raw.closed(Duration::from_secs(2)).await);
 }

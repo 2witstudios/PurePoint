@@ -414,7 +414,11 @@ async fn preset(socket: &Path, command: PresetCommand) -> Result<(), CliError> {
             let project_root = commands::project_root_string()?;
             send(
                 socket,
-                &Request::GetTriggerPreset { project_root, name },
+                &Request::GetTriggerPreset {
+                    project_root,
+                    name,
+                    scope: None,
+                },
                 json,
             )
             .await

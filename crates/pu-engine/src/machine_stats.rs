@@ -94,11 +94,14 @@ pub fn sample_host(worktrees: &Path, heavy_lock: Option<&Path>) -> Host {
 
 fn cpu_and_memory() -> (u32, f64, u64, u64) {
     use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
-    let mut system = System::new_with_specifics(
+    let system = System::new_with_specifics(
         RefreshKind::nothing()
             .with_cpu(CpuRefreshKind::nothing())
             .with_memory(MemoryRefreshKind::nothing().with_ram()),
     );
+    let Ok(mut system) = system else {
+        return (0, 0.0, 0, 0);
+    };
     let cpu_count = u32::try_from(system.cpus().len()).unwrap_or(u32::MAX);
     let total = system.total_memory();
     // Used is what is not available to a new process (caches it can
@@ -110,7 +113,7 @@ fn cpu_and_memory() -> (u32, f64, u64, u64) {
         system.refresh_cpu_usage();
         f64::from(system.global_cpu_usage()) / 100.0 * f64::from(cpu_count)
     } else {
-        System::load_average().one
+        System::load_average().map_or(0.0, |load| load.one)
     };
     (cpu_count, load, total, used)
 }
