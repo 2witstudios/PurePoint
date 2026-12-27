@@ -1127,13 +1127,12 @@ pub(crate) fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Take terminal control codes out of every text.
 fn clean(value: &mut Value) {
     match value {
-        Value::String(text) => {
+        Value::String(text)
             if text
                 .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t')
-            {
-                *text = pu_core::read::clean_text(text);
-            }
+                .any(|c| c.is_control() && c != '\n' && c != '\t') =>
+        {
+            *text = pu_core::read::clean_text(text);
         }
         Value::Array(values) => values.iter_mut().for_each(clean),
         Value::Object(object) => object.values_mut().for_each(clean),

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use pu_core::mesh::machine_address::IdKind;
 use pu_core::protocol::{Request, Response};
 use pu_core::template::{self, Template};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;

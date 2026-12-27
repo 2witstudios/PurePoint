@@ -6,7 +6,7 @@ use std::path::Path;
 
 use pu_core::protocol::own_tools::{SEPARATOR, key};
 use pu_core::protocol::{FoundTool, OwnToolInfo, OwnToolState, Request, Response, Secrets};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

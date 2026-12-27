@@ -2,7 +2,7 @@
 //! a skill agents use.
 
 use pu_core::protocol::{Request, Response, SwarmRosterEntryPayload};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 

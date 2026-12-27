@@ -1,7 +1,7 @@
 //! `agent_send`.
 
 use pu_core::conversation::{Delivery, DeliveryState, SteerOutcome};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 

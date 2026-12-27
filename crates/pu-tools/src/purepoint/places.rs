@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use pu_core::protocol::{Request, Response, SKILL_BUILTIN, SkillConflict, SkillInfo};
 use pu_core::types::CommitCheckPhase;
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

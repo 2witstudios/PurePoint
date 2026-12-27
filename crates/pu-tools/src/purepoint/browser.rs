@@ -8,7 +8,7 @@ use pu_core::protocol::{
     BrowserConsoleEntry, BrowserDriver, BrowserHistory, BrowserOp, BrowserTabInfo, Request,
     Response,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

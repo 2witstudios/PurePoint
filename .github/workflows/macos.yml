@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.91"
+          toolchain: "1.95"
           components: rustfmt, clippy
       - name: Isolate Rust output
         run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -225,7 +225,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.91"
+          toolchain: "1.95"
 
       - name: Isolate macOS artifact Rust output
         run: printf 'CARGO_TARGET_DIR=%s/macos-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -412,7 +412,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.91"
+          toolchain: "1.95"
           components: rustfmt, clippy
       - name: Set isolated Rust output
         run: printf 'CARGO_TARGET_DIR=%s/rust-tests-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"

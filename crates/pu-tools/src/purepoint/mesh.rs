@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use pu_core::mesh::policy::Grant;
 use pu_core::mesh::root::MemberKind;
 use pu_core::protocol::{Request, Response};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

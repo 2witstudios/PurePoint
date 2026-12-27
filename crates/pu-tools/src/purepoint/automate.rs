@@ -6,7 +6,7 @@ use pu_core::protocol::{AgentTriggers, Request, Response, TriggerReport, Trigger
 use pu_core::types::{
     MessageDraft, Trigger, TriggerAction, TriggerDraft, TriggerEvent, TriggerRepeat,
 };
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

@@ -1,7 +1,7 @@
 //! `project_change`: which repositories PurePoint works in.
 
 use pu_core::protocol::{Request, Response};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
