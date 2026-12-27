@@ -79,6 +79,10 @@ pub(super) struct Offer {
     pub tools: Vec<Value>,
 }
 
+fn is_zero(times: &u64) -> bool {
+    *times == 0
+}
+
 /// What agents may do with the apps here.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +96,7 @@ pub(super) struct Computer {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lowered: Vec<Lowered>,
     /// How often the person lowered a role here.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub lowerings: u64,
 }
 
