@@ -16,6 +16,9 @@ pub(super) struct Caller {
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
+    /// The request that it still has to prove to be the app's.
+    #[cfg(any(target_os = "macos", test))]
+    proving: Option<crate::app_proof::Proving>,
 }
 
 /// What a line from the caller comes to.
@@ -38,6 +41,8 @@ impl Caller {
         Self {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
+            #[cfg(any(target_os = "macos", test))]
+            proving: None,
         }
     }
 
@@ -83,7 +88,7 @@ impl Caller {
         #[cfg(any(target_os = "macos", test))]
         if self.principal == Principal::Local
             && let Ok(request) = &request
-            && let Err(refusal) = engine.proven(line, request).await
+            && let Err(refusal) = engine.proven(&mut self.proving, line, request).await
         {
             return Said::Unreadable(refusal, None);
         }

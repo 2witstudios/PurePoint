@@ -129,6 +129,7 @@ fn admin_samples() -> Vec<Request> {
         // Who calls this machine, and what they did (ROLE-1, ROLE-3).
         json!({"type": "identify"}),
         json!({"type": "who_am_i"}),
+        json!({"type": "app_proof"}),
         json!({"type": "audit", "limit": 1}),
         // How much agents may do with the apps here (HAND-5.1).
         json!({"type": "computer_trust_set", "trust": "ask"}),

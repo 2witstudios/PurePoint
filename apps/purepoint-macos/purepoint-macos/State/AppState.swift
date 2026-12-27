@@ -272,6 +272,10 @@ final class AppState {
             guard let self, revision == self.localDaemonRevision else { return }
             if case .healthReport(_, _, let version, _)? = response { self.noteLocalDaemonProtocol(version) }
         }
+        #if os(macOS)
+        AgentChatAppProof.shared.check = AppProof.check
+        Task { await AgentChatAppProof.shared.tryAgain() }
+        #endif
     }
 
     /// Records the protocol this computer's daemon reported.

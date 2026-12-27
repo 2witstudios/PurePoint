@@ -25,6 +25,7 @@ use pu_core::protocol::{ErrorDetail, ProveApp, Request, Response};
 use rand::RngExt as _;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::audit::Entry;
@@ -42,10 +43,11 @@ const GOOD_FOR: Duration = Duration::from_secs(10);
 
 /// How long a request that comes again waits for its proof, which takes
 /// another way than the request.
-const PROOF_WITHIN: Duration = Duration::from_secs(5);
+const ARRIVES_WITHIN: Duration = Duration::from_secs(5);
 
-/// The most requests that wait for a proof at once.
-const MOST: usize = 64;
+/// How long it takes to look at the app behind a proof, at the most. The first
+/// time, all of its files are read.
+const CHECKED_WITHIN: Duration = Duration::from_secs(20);
 
 type Hash = [u8; 32];
 
@@ -55,23 +57,61 @@ pub(crate) struct AppProofs {
     /// The Mach service that takes the proofs. No other daemon has this name.
     service: String,
     wanted: Mutex<Vec<Wanted>>,
-    proven: Notify,
+    changed: Notify,
 }
 
 #[derive(Debug)]
 struct Wanted {
-    request: Hash,
-    /// What the app has to send for it.
+    /// What the app has to send. Nobody else can know it.
     proof: Hash,
     until: Instant,
-    proven: bool,
+    state: State,
     /// Its line in the audit, written if nobody proves it.
-    _refused: Refused,
+    refused: Refused,
+}
+
+#[derive(Debug, PartialEq)]
+enum State {
+    Wanted,
+    /// Whoever sent it is looked at.
+    Arrived,
+    Proven,
+    /// It isn't the app's, and why.
+    Unproven(String),
+}
+
+/// The request of one connection that has to be proven: it alone can come
+/// back with the proof, so no other caller can use it or keep the app from
+/// it. Once this is gone, so is the request.
+#[derive(Debug)]
+pub(crate) struct Proving {
+    proofs: Arc<AppProofs>,
+    request: Hash,
+    proof: Hash,
+    /// Ends it when its time is over.
+    ends: AbortHandle,
+}
+
+impl Drop for Proving {
+    fn drop(&mut self) {
+        self.ends.abort();
+        // Not while the lock is held: it may write to the audit.
+        let gone = self.proofs.remove(&self.proof);
+        drop(gone);
+    }
 }
 
 /// Written to the audit when dropped before the request was proven.
 #[derive(Debug, Default)]
 struct Refused(Option<(Entry, Response)>);
+
+impl Refused {
+    fn not_written(mut self) {
+        if let Some((entry, _)) = self.0.take() {
+            entry.not_written();
+        }
+    }
+}
 
 impl Drop for Refused {
     fn drop(&mut self) {
@@ -97,7 +137,7 @@ impl AppProofs {
         Arc::new(Self {
             service,
             wanted: Mutex::default(),
-            proven: Notify::new(),
+            changed: Notify::new(),
         })
     }
 
@@ -133,89 +173,137 @@ impl AppProofs {
 
     #[cfg(test)]
     pub(crate) fn proven_by_the_app(&self, prove: &ProveApp, line: &str) {
-        self.prove(&proof_of(prove, line));
+        self.looked_at(&proof_of(prove, line), Ok(()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn not_the_apps(&self, prove: &ProveApp, line: &str, why: &str) {
+        self.looked_at(&proof_of(prove, line), Err(why.into()));
     }
 
     fn wanted(&self) -> MutexGuard<'_, Vec<Wanted>> {
-        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        self.wanted.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn remove(&self, proof: &Hash) -> Option<Wanted> {
+        let mut wanted = self.wanted();
+        let at = wanted.iter().position(|one| one.proof == *proof)?;
+        Some(wanted.swap_remove(at))
+    }
+
+    /// `proof` came. Whether it is one that is waited for: then
+    /// [`Self::looked_at`] says whose it is.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn arrived(&self, proof: &Hash) -> bool {
         let now = Instant::now();
-        wanted.retain(|one| one.until > now);
-        wanted
+        let mut wanted = self.wanted();
+        let waits = |one: &&mut Wanted| {
+            one.proof == *proof && one.state == State::Wanted && one.until > now
+        };
+        let Some(one) = wanted.iter_mut().find(waits) else {
+            return false;
+        };
+        one.state = State::Arrived;
+        one.until = now + CHECKED_WITHIN;
+        drop(wanted);
+        self.changed.notify_waiters();
+        true
     }
 
-    /// Whether `proof` is one that is waited for.
+    /// Whether whoever sent `proof` is the app, or why not.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    fn waits_for(&self, proof: &Hash) -> bool {
-        self.wanted().iter().any(|one| one.proof == *proof)
-    }
-
-    /// The app has sent `proof`.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    fn prove(&self, proof: &Hash) {
-        if let Some(one) = self.wanted().iter_mut().find(|one| one.proof == *proof) {
-            one.proven = true;
+    fn looked_at(&self, proof: &Hash, whose: Result<(), String>) {
+        let now = Instant::now();
+        let mut wanted = self.wanted();
+        let theirs = |one: &&mut Wanted| one.proof == *proof && one.until > now;
+        if let Some(one) = wanted.iter_mut().find(theirs) {
+            one.state = whose.map_or_else(State::Unproven, |()| State::Proven);
         }
-        self.proven.notify_waiters();
+        drop(wanted);
+        self.changed.notify_waiters();
+    }
+
+    /// Whether `proof` was the app's, once that is known, or why not.
+    async fn outcome(&self, proof: &Hash) -> Result<(), String> {
+        let arrives = Instant::now() + ARRIVES_WITHIN;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let (until, late) = {
+                let now = Instant::now();
+                let wanted = self.wanted();
+                let one = wanted.iter().find(|one| one.proof == *proof);
+                match one.filter(|one| one.until > now) {
+                    None => return Err("its proof came too late".into()),
+                    Some(one) => match &one.state {
+                        State::Proven => return Ok(()),
+                        State::Unproven(why) => return Err(why.clone()),
+                        State::Wanted => (arrives.min(one.until), "its proof didn't arrive"),
+                        State::Arrived => (one.until, "looking at its signature took too long"),
+                    },
+                }
+            };
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                return Err(late.into());
+            }
+        }
     }
 
     /// Take the proof for `line`, which says `request`. Without one, the
-    /// refusal says how to give it. `refused` is the line of the audit.
+    /// refusal says how to give it, and `proving`, which is the connection's,
+    /// keeps what it has to be. `refused` is the line of the audit.
     pub(crate) async fn take(
         self: &Arc<Self>,
+        proving: &mut Option<Proving>,
         line: &str,
         request: &Request,
         refused: Entry,
     ) -> Result<(), Box<Response>> {
         let line = line.trim();
         let hash: Hash = Sha256::digest(line).into();
-        let deadline = Instant::now() + PROOF_WITHIN;
-        let mut asked_before = false;
-        loop {
-            let proven = self.proven.notified();
-            tokio::pin!(proven);
-            proven.as_mut().enable();
-            {
-                let mut wanted = self.wanted();
-                let same = |one: &Wanted| one.request == hash;
-                if let Some(at) = wanted.iter().position(|one| same(one) && one.proven) {
-                    let mut one = wanted.swap_remove(at);
-                    one._refused.0 = None;
-                    drop(wanted);
-                    refused.not_written();
-                    return Ok(());
-                }
-                if !wanted.iter().any(same) {
-                    break;
-                }
+        if let Some(mine) = proving.take().filter(|mine| mine.request == hash) {
+            let outcome = self.outcome(&mine.proof).await;
+            // One line in the audit is enough, or none.
+            if let Some(one) = self.remove(&mine.proof) {
+                one.refused.not_written();
             }
-            asked_before = true;
-            if tokio::time::timeout_at(deadline, proven).await.is_err() {
-                break;
-            }
-        }
-        let refusal = refusal(request);
-        // It had its chance, or too many wait.
-        if asked_before || self.wanted().len() >= MOST {
+            let Err(why) = outcome else {
+                refused.not_written();
+                return Ok(());
+            };
+            let refusal = refusal(request, Some(&why));
             refused.answered_with(&refusal);
-            return Err(Box::new(refusal));
+            return Err(Box::new(refusal.with_detail(ErrorDetail {
+                unproven: Some(why),
+                ..ErrorDetail::default()
+            })));
         }
+        let refusal = refusal(request, None);
         let once: Hash = rand::rng().random();
         let prove = ProveApp {
             service: self.service.clone(),
             once: once.iter().map(|b| format!("{b:02x}")).collect(),
         };
+        let proof = proof_of(&prove, line);
         self.wanted().push(Wanted {
-            request: hash,
-            proof: proof_of(&prove, line),
+            proof,
             until: Instant::now() + GOOD_FOR,
-            proven: false,
-            _refused: Refused(Some((refused, refusal.clone()))),
+            state: State::Wanted,
+            refused: Refused(Some((refused, refusal.clone()))),
         });
-        // The audit has a refusal that nobody came back for.
+        // The audit has a refusal that nobody came back for, also when the
+        // connection stays open.
         let proofs = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::time::sleep(GOOD_FOR).await;
-            drop(proofs.wanted());
+        let ends = tokio::spawn(async move {
+            tokio::time::sleep(GOOD_FOR + CHECKED_WITHIN).await;
+            drop(proofs.remove(&proof));
+        });
+        *proving = Some(Proving {
+            proofs: Arc::clone(self),
+            request: hash,
+            proof,
+            ends: ends.abort_handle(),
         });
         Err(Box::new(refusal.with_detail(ErrorDetail {
             prove: Some(prove),
@@ -224,24 +312,28 @@ impl AppProofs {
     }
 }
 
-/// Says where the person does it instead.
-fn refusal(request: &Request) -> Response {
+/// Says where the person does it instead, and `why` the proof wasn't taken.
+fn refusal(request: &Request, why: Option<&str>) -> Response {
     let place = match crate::roles::carried(request) {
         Request::ConversationRespond { .. } => {
             "answer it in the PurePoint app, or on a paired phone"
         }
         Request::ComputerRuleAdd { .. } => {
-            "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never can be made here"
+            "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never, for good, can be made here"
         }
         Request::RoleApprove { .. } => "approve it in the PurePoint app",
+        Request::AppProof => "it is how the PurePoint app finds out whether it can",
         _ => "choose it in the PurePoint app, under Settings › Computer use",
     };
-    Response::error(
-        APP_ONLY,
-        format!(
+    let told = match why {
+        Some(why) => format!(
+            "the daemon of this Mac couldn't tell that it is the PurePoint app that asks: {why}. Quit PurePoint and open it again. Until it works, agents' questions can be answered on a paired phone"
+        ),
+        None => format!(
             "on a Mac, this can't be done in a terminal, because an agent could do it there too: {place}"
         ),
-    )
+    };
+    Response::error(APP_ONLY, told)
 }
 
 #[cfg(test)]

@@ -532,7 +532,9 @@ pub(crate) fn only_reads(request: &Request) -> bool {
     match request {
         Request::Browser { op, .. } => matches!(op, BrowserOp::List | BrowserOp::Snapshot { .. }),
         Request::Sim { op, .. } => matches!(op, SimOp::List | SimOp::Snapshot { .. }),
-        Request::Health | Request::WhoAmI | Request::OwnToolCatalog { .. } => true,
+        Request::Health | Request::WhoAmI | Request::AppProof | Request::OwnToolCatalog { .. } => {
+            true
+        }
         _ => operations::operation(request).needs == Some(Permission::Read),
     }
 }
@@ -620,6 +622,7 @@ request_classes! {
         // computer proves itself, and has an audit of its own.
         Identify,
         WhoAmI,
+        AppProof,
         Audit,
         // Daemon lifecycle.
         Shutdown,

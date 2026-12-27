@@ -178,6 +178,24 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.role), [.primary, .secondary, .secondary, .deny, .deny])
     }
 
+    @MainActor
+    func testAnAppThatCantProveItselfSaysWhyUntilItCan() async {
+        let proof = AgentChatAppProof()
+        var answers: [String?] = ["it was changed on disk", nil]
+        proof.check = {
+            XCTAssertTrue(proof.isChecking)
+            proof.failure = answers.removeFirst()
+        }
+        await proof.tryAgain()
+        XCTAssertFalse(proof.isChecking)
+        XCTAssertEqual(
+            proof.failure.map(AgentChatAppProof.told),
+            "This Mac can’t tell that it’s PurePoint that answers, so the answer is no: it was changed on disk. "
+                + "Answer on your paired phone, or quit PurePoint and open it again.")
+        await proof.tryAgain()
+        XCTAssertNil(proof.failure)
+    }
+
     func testAQuestionWithAPlanIsHereOnlyInItsStandIn() {
         let standIn = decode(
             ConversationRequest.self,

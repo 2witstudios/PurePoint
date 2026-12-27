@@ -44,13 +44,17 @@ struct AgentChatRequestCard: View {
     @Environment(\.openURL) private var openURL
 
     private var model: AgentChatApproval { AgentChatApproval(request: request, items: items) }
-    private var enabled: Bool { canAct && !isAnswering }
+    private var enabled: Bool { mayAnswer && !isAnswering }
+    /// Why this app's answer wouldn't count.
+    private var unproven: String? { canAct && request.isPersonOnly ? AgentChatAppProof.shared.failure : nil }
+    private var mayAnswer: Bool { canAct && unproven == nil }
 
     static let previewLines = 12
 
     var body: some View {
         if request.bringsPlan {
-            AgentChatPlanQuestionCard(request: request, enabled: enabled, canAct: canAct, fetch: fetchPlan, onDecide: onDecide)
+            AgentChatPlanQuestionCard(
+                request: request, enabled: enabled, canAct: mayAnswer, unproven: unproven, fetch: fetchPlan, onDecide: onDecide)
         } else {
             card
         }
@@ -68,11 +72,11 @@ struct AgentChatRequestCard: View {
                     .padding(.horizontal, 14).padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-                if canAct { buttonRow(model.buttons) }
+                if mayAnswer { buttonRow(model.buttons) }
             case .edit(let path, let added, let removed, let lines):
                 editBody(title: model.title, reason: model.reason, path: path, added: added, removed: removed, lines: lines, buttons: model.buttons)
             case .questions(let questions):
-                AgentChatQuestionCard(questions: questions, isAnswering: isAnswering, canAct: canAct, onDecide: onDecide)
+                AgentChatQuestionCard(questions: questions, isAnswering: isAnswering, canAct: mayAnswer, onDecide: onDecide)
             case .plan(let steps):
                 heading(model)
                 VStack(alignment: .leading, spacing: 4) {
@@ -84,7 +88,7 @@ struct AgentChatRequestCard: View {
                     }
                 }
                 .font(.system(size: 14.5)).lineSpacing(5).textSelection(.enabled)
-                if canAct { buttonRow(model.buttons, denyAtEnd: false) }
+                if mayAnswer { buttonRow(model.buttons, denyAtEnd: false) }
             case .other(let detail):
                 heading(model)
                 if !detail.isEmpty {
@@ -96,14 +100,15 @@ struct AgentChatRequestCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
                 }
-                if canAct { buttonRow(model.buttons) }
+                if mayAnswer { buttonRow(model.buttons) }
             case .mcpForm(let mcp, let fields):
-                AgentChatQuestionCard(questions: fields, mcp: mcp, isAnswering: isAnswering, canAct: canAct, onDecide: onDecide)
+                AgentChatQuestionCard(questions: fields, mcp: mcp, isAnswering: isAnswering, canAct: mayAnswer, onDecide: onDecide)
             case .signIn(let mcp, let url):
                 mcpTitle(mcp)
                 signInBody(url: url)
-                if canAct { signInButtons(model.buttons, url: url) }
+                if mayAnswer { signInButtons(model.buttons, url: url) }
             }
+            if let unproven { AgentChatUnprovenNotice(failure: unproven) }
         }
         .padding(drawsOwnPadding(model) ? 0 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -687,6 +692,26 @@ struct AgentChatQuestionCard: View {
     }
 }
 
+/// Why the card has no buttons: this app's answer wouldn't count.
+private struct AgentChatUnprovenNotice: View {
+    let failure: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(AgentChatAppProof.told(failure))
+                .font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Button("Try again") { Task { await AgentChatAppProof.shared.tryAgain() } }
+                .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
+                .disabled(AgentChatAppProof.shared.isChecking)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("app-proof-failure")
+    }
+}
+
 /// PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
 /// "Allow once" only once the last of them has been in view, or VoiceOver has reached it. The
 /// ways to say no work at once.
@@ -694,6 +719,7 @@ struct AgentChatPlanQuestionCard: View {
     let request: ConversationRequest
     let enabled: Bool
     let canAct: Bool
+    let unproven: String?
     let fetch: ((String) async -> AgentChatPlanQuestion?)?
     let onDecide: (ConversationDecision) -> Void
 
@@ -733,6 +759,7 @@ struct AgentChatPlanQuestionCard: View {
                 hint("Loading…")
             }
             if canAct { buttons(model.buttons) }
+            if let unproven { AgentChatUnprovenNotice(failure: unproven) }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

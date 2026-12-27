@@ -73,6 +73,8 @@ nonisolated extension DaemonRequest {
 
 nonisolated enum DaemonRequest: Encodable, Sendable {
     case health
+    /// Whether the daemon of this Mac takes this app's proof that it asks (`AppProof.check`).
+    case appProof
     /// A device's first request on its `pu-device/3` session: this app's protocol version.
     case deviceHello(protocolVersion: Int = DaemonProtocol.version)
     /// What this device may do on the machine; with `subscribe`, again on every change.
@@ -912,6 +914,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .getConfig(let projectRoot):
             try container.encode("get_config", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
+        case .appProof:
+            try container.encode("app_proof", forKey: .key("type"))
         case .computerTrust:
             try container.encode("computer_trust", forKey: .key("type"))
         case .computerTrustSet(let trust):

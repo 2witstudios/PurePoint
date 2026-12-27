@@ -22,6 +22,29 @@ struct AppProofTests {
         #expect(detail?.prove == .init(service: "s", once: "1"))
     }
 
+    @Test func givenAProofThatDoesntCountShouldSayWhy() {
+        let refused = { (detail: MeshErrors.Detail) in
+            AppProof.failure(in: .error(code: "APP_ONLY", message: "in the app", detail: detail))
+        }
+        var detail = MeshErrors.Detail()
+        #expect(refused(detail) == "in the app")
+        detail.prove = .init(service: "s", once: "1")
+        #expect(refused(detail) == "its proof can’t reach the daemon")
+        detail.prove = nil
+        detail.unproven = "it was changed on disk"
+        #expect(refused(detail) == "it was changed on disk")
+        #expect(AppProof.failure(in: .ok) == nil)
+        // A daemon from before it doesn't know the question.
+        #expect(AppProof.failure(in: .error(code: "PARSE_ERROR", message: "unknown variant")) == nil)
+
+        let line = #"{"type":"error","code":"APP_ONLY","message":"m","detail":{"unproven":"why"}}"#
+        #expect(AppProof.failure(in: DaemonClient.parse(Data(line.utf8))) == "why")
+    }
+
+    @Test func givenTheQuestionWhetherItsProofCountsShouldAskItAsTheDaemonReadsIt() throws {
+        #expect(String(decoding: try JSONEncoder().encode(DaemonRequest.appProof), as: UTF8.self) == #"{"type":"app_proof"}"#)
+    }
+
     @Test func givenNoSuchDaemonShouldSayThatItWasNotTold() {
         #expect(!AppProof.send(for: Data("{}".utf8), as: .init(service: "com.example.nobody", once: "1")))
     }

@@ -79,12 +79,12 @@ unsafe extern "C" {
 /// Take proofs for `proofs` under its name, on a thread of its own, for as
 /// long as this process runs.
 pub(super) fn serve(proofs: &Arc<AppProofs>, mut app: TheApp) -> io::Result<()> {
-    serve_from(proofs, move |token| app.is(token))
+    serve_from(proofs, move |token| app.check(token))
 }
 
 pub(super) fn serve_from(
     proofs: &Arc<AppProofs>,
-    mut is_the_app: impl FnMut(&Token) -> bool + Send + 'static,
+    mut whose: impl FnMut(&Token) -> Result<(), String> + Send + 'static,
 ) -> io::Result<()> {
     let name = CString::new(proofs.service.as_str())?;
     let mut port = 0;
@@ -101,10 +101,9 @@ pub(super) fn serve_from(
                 // Looking at a signature takes a while, so only for a proof
                 // that is waited for.
                 if let Some((proof, token)) = received
-                    && proofs.waits_for(&proof)
-                    && is_the_app(&token)
+                    && proofs.arrived(&proof)
                 {
-                    proofs.prove(&proof);
+                    proofs.looked_at(&proof, whose(&token));
                 }
             }
             tracing::error!("the port for the app's proofs is gone");

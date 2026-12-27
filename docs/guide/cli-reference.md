@@ -508,7 +508,7 @@ pu spawn "review PR 42" --role reviewer
 
 Each change to a role's file has to be approved again. Only you can do that: `approve` is refused from an agent, another machine, and a terminal inside PurePoint.
 
-**On a Mac, use the app** to approve a role or change `pu computer`: a terminal is refused, because an agent can start a program that looks as if you had. Looking works everywhere, and so does `pu computer rule never …`, which only takes away.
+**On a Mac, use the app** to approve a role or change `pu computer`: a terminal is refused, because an agent can start a program that looks as if you had. Looking works everywhere, and so does `pu computer rule never …` without `--until`, which only takes away.
 
 ## tool
 

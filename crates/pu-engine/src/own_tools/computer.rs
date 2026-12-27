@@ -100,6 +100,8 @@ impl Used {
 pub(super) struct Sent {
     ids: Vec<String>,
     lent: Vec<String>,
+    /// What its caller might do then.
+    access: Access,
     tools: Weak<OwnTools>,
 }
 
@@ -407,22 +409,46 @@ impl OwnTools {
         self.store(|store| access.held(&store.computer().lowered))
     }
 
-    /// Completes when the person lowers the role of whoever has `access`, with
-    /// what the chat says of it.
-    pub(crate) async fn role_lowered(&self, access: &Access) -> String {
+    /// Completes once whoever has `access` is held to less than `had`, because
+    /// the person lowered its role, with what the chat says of it.
+    pub(crate) async fn role_lowered(&self, access: &Access, had: &Access) -> String {
         let mut changed = self.changed.subscribe();
-        let read = || self.held(access);
-        let Ok(had) = read() else {
-            return std::future::pending().await;
-        };
-        while changed.changed().await.is_ok() {
-            if let Ok(now) = read()
+        loop {
+            if let Ok(now) = self.held(access)
                 && now.computer() < had.computer()
             {
-                return stopped(lowered_role(&had, &now));
+                return stopped(lowered_role(had, &now));
+            }
+            if changed.changed().await.is_err() {
+                return std::future::pending().await;
             }
         }
-        std::future::pending().await
+    }
+
+    /// Keep `waiting` as `id` until its question is answered. If the person
+    /// lowered its role since its server was told, that ends it: then, what
+    /// the chat says of it.
+    pub(super) fn wait_for(
+        &self,
+        id: String,
+        waiting: super::Waiting,
+    ) -> Result<Option<String>, Refusal> {
+        let mut waiting = Some(waiting);
+        // In one step with `lower_role`, which ends those that wait. What ends
+        // here is dropped after it, since that needs the store.
+        self.store(|store| {
+            let it = waiting.as_ref()?;
+            let computer = store.computer();
+            let had = it.sent.as_ref().map(|sent| &sent.access);
+            let less =
+                had.filter(|had| computer.allows(&it.access) < computer.level.min(had.computer()));
+            if let Some(had) = less {
+                let now = it.access.held(&computer.lowered);
+                return Some(stopped(lowered_role(had, &now)));
+            }
+            lock(&self.waiting).insert(id, waiting.take()?);
+            None
+        })
     }
 
     /// How often the person has lowered a role here: what an agent that starts
@@ -441,14 +467,16 @@ impl OwnTools {
             let before: BTreeMap<_, _> = before.collect();
             store.lower_role(who, level)?;
             // A question that anybody may answer holds its call open.
-            waiting.retain(|id, it| {
+            let over = waiting.extract_if(|id, it| {
                 let less = had(store, it) < before[id];
                 let uses = store.get(&it.entry);
-                !(less && uses.is_some_and(|kept| store.uses_computer(&kept.tool)))
+                less && uses.is_some_and(|kept| store.uses_computer(&kept.tool))
             });
-            Ok::<_, std::io::Error>(())
+            Ok::<_, std::io::Error>(over.map(|(_, it)| it).collect::<Vec<_>>())
         });
-        kept?.map_err(|error| Box::new(super::failed(error)))?;
+        // Each needs the store as it ends, to settle the rules it was lent.
+        let over = kept?.map_err(|error| Box::new(super::failed(error)))?;
+        drop(over);
         self.tell();
         Ok(())
     }
@@ -506,6 +534,7 @@ impl OwnTools {
         let sent = Sent {
             ids,
             lent,
+            access,
             tools: self.me.clone(),
         };
         let mut caller = json!({"machine": calling.machine, "layers": layers});
@@ -553,11 +582,21 @@ mod tests {
         }
     }
 
-    /// The IDs of the rules in each layer, and of the “Always”.
+    /// The IDs of the rules in each layer, and of the “Always”. Whoever reads
+    /// one knows which rule it is: no two rules share one, though the same rule
+    /// may stand in several layers, and none of the “Always” is in a layer.
     fn ids(computer: &Computer, access: &Access) -> (Vec<Vec<String>>, Vec<String>) {
         let at = (Utc::now(), Some(System::Mac));
         let (layers, always) = layers(computer, "here", access, at);
         let id = |rule: &Value| rule["id"].as_str().unwrap().to_owned();
+        let mut all = BTreeMap::new();
+        for rule in layers.iter().flat_map(|it| it["rules"].as_array().unwrap()) {
+            let same = all.entry(id(rule)).or_insert(rule);
+            assert_eq!(*same, rule);
+        }
+        for rule in &always {
+            assert_eq!(all.insert(id(rule), rule), None);
+        }
         let rules = |layer: &Value| layer["rules"].as_array().unwrap().iter().map(id).collect();
         let layers = layers.iter().map(rules).collect();
         (layers, always.iter().map(id).collect())
@@ -665,6 +704,34 @@ mod tests {
             [vec![], vec!["a/1".to_owned()], vec!["a(2)/2".to_owned()]]
         );
         assert_eq!(below.chain[0].rules[0].what, Some(Step::Pay));
+    }
+
+    /// Two of one name, and nobody noted whose the upper one is: a “Never” may
+    /// have been said of either. The nearer one allows that place itself, so
+    /// it is the upper layer that keeps the “Never”.
+    #[test]
+    fn given_a_never_that_two_layers_count_should_be_in_both() {
+        let parse = |rules: &str| {
+            Role::parse(&format!(
+                "permissions: [start]\ncomputer: {{rules: [{rules}]}}"
+            ))
+            .unwrap()
+        };
+        let above = Who::Unknown { name: "a".into() };
+        let above = parse("").within(above, &Access::full());
+        let below = parse("{site: bank.example, answer: allow}").within(of("a", "/p"), &above);
+        let never = SaidOf {
+            who: of("a", "/p"),
+            above: Vec::new(),
+        };
+        let computer = Computer {
+            level: Trust::Full,
+            rules: vec![kept("never-a", Answer::Never, "*", Some(never))],
+            ..Computer::default()
+        };
+        let (layers, always) = ids(&computer, &below);
+        assert_eq!(layers, [vec![], vec!["a/1", "never-a"], vec!["never-a"]]);
+        assert_eq!(always, Vec::<String>::new());
     }
 
     #[test]

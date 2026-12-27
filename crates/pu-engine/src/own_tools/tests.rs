@@ -2034,6 +2034,52 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
 }
 
+/// Someone copied a rule in the file, ID and all.
+#[tokio::test]
+async fn given_two_rules_with_one_id_should_give_the_second_its_own_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let callers = Arc::<Callers>::default();
+    let never = |site: &str| Rule::new(Answer::Never, about(json!({"site": site})));
+    let tools = open(dir.path(), &callers);
+    for site in ["a.com", "b.com", "c.com"] {
+        tools.add_computer_rule(never(site));
+    }
+    let made = rules_of(&tools);
+    let file = dir.path().join("kept/computer.json");
+    let written = std::fs::read_to_string(&file).unwrap();
+    let written = written.replace(&made[1].id, &made[0].id);
+    std::fs::write(&file, written.replace(&made[2].id, "role/1")).unwrap();
+
+    let read = rules_of(&open(dir.path(), &callers));
+    assert_eq!(read[0], made[0]);
+    let ids: std::collections::BTreeSet<_> = read.iter().map(|kept| &kept.id).collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.iter().all(|id| id.starts_with("cr-")), "{ids:?}");
+    // They count as before, and keep the new ones.
+    let rules = |all: &[pu_core::roles::KeptRule]| {
+        all.iter().map(|kept| kept.rule.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(rules(&read), rules(&made));
+    assert_eq!(rules_of(&open(dir.path(), &callers)), read);
+}
+
+/// What a terminal may add leaves room for what is said on a card.
+#[tokio::test]
+async fn given_all_the_rules_for_every_agent_should_still_keep_what_is_said_on_a_card() {
+    let mut store = Store::in_memory();
+    let never = |n: usize| {
+        let site = format!("s{n}.example");
+        Rule::new(Answer::Never, about(json!({"site": site})))
+    };
+    for n in 0..1000 {
+        store.add_rule(never(n), None).unwrap();
+    }
+    assert!(store.add_rule(never(1000), None).is_err());
+    let said_of = SaidOf::of(&held_to(&[None], "").access().chain);
+    assert!(said_of.is_some());
+    store.add_rule(never(1000), said_of).unwrap();
+}
+
 /// An agent of another computer uses an “Always” that was said here of
 /// agents here. No card offers one for an agent there, so none was ever said.
 #[tokio::test]
@@ -2336,6 +2382,79 @@ async fn given_a_question_about_a_place_alone_should_ask_it_in_purepoints_words(
             assert_eq!(kept["app_name"], Value::Null);
         }
     }
+}
+
+/// A question holds its call open, and with it what the call was lent of a
+/// rule. Whatever ends it gives that back, and hangs nothing.
+#[test]
+fn given_a_question_with_a_lent_rule_should_end_without_hanging() {
+    let (done, is_done) = std::sync::mpsc::channel();
+    // On a thread of its own: one that hangs can't be timed out from within.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            for ends in ["lowered", "less here", "shut down"] {
+                let world = World::new();
+                world.tools.set_computer(Trust::Full);
+                world.save(uses_the_computer(&world, "old"));
+                world.tools.add_computer_rule(Rule {
+                    times: Some(2),
+                    ..Rule::new(Answer::Allow, about(json!({"site": "a.com"})))
+                });
+                let caller = held_to(&[None], "");
+                let asked = world.call_as(&caller, call("ask", json!({}))).await;
+                assert_eq!(asked["resultType"], "input_required", "{asked}");
+                assert_eq!(lock(&world.tools.waiting).len(), 1);
+                match ends {
+                    "lowered" => {
+                        let held = pu_core::roles::Who::role_here("held");
+                        world.tools.lower_role(held, Trust::Ask).unwrap();
+                    }
+                    "less here" => drop(world.tools.set_computer(Trust::Ask)),
+                    _ => world.tools.shutdown(Duration::from_millis(100)).await,
+                }
+                assert_eq!(lock(&world.tools.waiting).len(), 0, "{ends}");
+                // It may have been used.
+                assert_eq!(rules_of(&world.tools)[0].rule.times, Some(1), "{ends}");
+            }
+        });
+        done.send(()).unwrap();
+    });
+    is_done
+        .recv_timeout(Duration::from_secs(30))
+        .expect("it ends");
+}
+
+/// The person lowers the role after its server was told, and before the
+/// question that came of it waits.
+#[tokio::test]
+async fn given_a_question_that_comes_as_its_role_is_lowered_should_not_wait() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "old"));
+    let caller = held_to(&[None], "");
+    world.call_as(&caller, call("ask", json!({}))).await;
+    let mut all: Vec<_> = lock(&world.tools.waiting).drain().collect();
+    let (id, waiting) = all.pop().unwrap();
+    let held = pu_core::roles::Who::role_here("held");
+    world.tools.lower_role(held, Trust::Ask).unwrap();
+    let ended = world.tools.wait_for(id, waiting).unwrap();
+    let why = "Stopped: the role held may do less now";
+    assert_eq!(ended.as_deref(), Some(why));
+    assert!(lock(&world.tools.waiting).is_empty());
+}
+
+/// It was lowered while the way to the other computer was made.
+#[tokio::test]
+async fn given_a_role_lowered_before_anyone_waits_for_it_should_say_so_at_once() {
+    let world = World::new();
+    let access = held_to(&[None], "").access();
+    let told = world.tools.held(&access).unwrap();
+    let held = pu_core::roles::Who::role_here("held");
+    world.tools.lower_role(held, Trust::Off).unwrap();
+    let ends = world.tools.role_lowered(&access, &told);
+    let why = tokio::time::timeout(Duration::from_secs(5), ends).await;
+    assert_eq!(why.unwrap(), "Stopped: the role held may do less now");
 }
 
 /// Lowering a role holds the agents that have it by now, and nobody else.

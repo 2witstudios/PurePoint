@@ -54,4 +54,8 @@ export type ErrorDetail = {
    * program. Left out when it can't any more.
    */
   prove?: ProveApp;
+  /**
+   * On `APP_ONLY`: why the proof that was given doesn't count.
+   */
+  unproven?: string;
 };

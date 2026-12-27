@@ -685,7 +685,11 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
             rule: serde_json::from_value(rule).unwrap(),
         }
     };
-    // It only takes away.
+    // One that ends could take the place of one that doesn't.
+    let ends = json!({"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "pay"}, "until": "2000-01-01T00:00:00Z"}});
+    let ends = daemon.ask(&serde_json::from_value(ends).unwrap()).await;
+    assert_eq!(code(&ends), "APP_ONLY");
+    // For good, it only takes away.
     assert!(matches!(
         daemon.ask(&rule("never")).await,
         Response::ComputerTrust { .. }
@@ -693,6 +697,7 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
     let role = json!({"type": "role_trust_set", "project_root": "/work", "name": "x", "digest": "y", "trust": "ask"});
     for asked in [
         set(Trust::Full),
+        Request::AppProof,
         rule("allow"),
         rule("ask"),
         Request::ComputerRuleRemove { id: "x".into() },
@@ -732,6 +737,35 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
     assert_eq!(trust(engine).await, Trust::Ask);
     // Not once more.
     assert_eq!(code(&app.ask(&set(Trust::Ask)).await), "APP_ONLY");
+
+    // The app learns that it can, or why not.
+    let me = serde_json::to_string(&Request::AppProof).unwrap();
+    for whose in [Ok(()), Err("it was changed on disk")] {
+        let Response::Error { detail, .. } = app.ask(&Request::AppProof).await else {
+            panic!("no refusal")
+        };
+        let prove = detail.unwrap().prove.unwrap();
+        match whose {
+            Ok(()) => proofs.proven_by_the_app(&prove, &me),
+            Err(why) => proofs.not_the_apps(&prove, &me, why),
+        }
+        match (whose, app.ask(&Request::AppProof).await) {
+            (Ok(()), Response::Ok) => {}
+            (
+                Err(why),
+                Response::Error {
+                    code,
+                    detail: Some(detail),
+                    message,
+                },
+            ) => {
+                assert_eq!(code, "APP_ONLY");
+                assert_eq!(detail.unproven.as_deref(), Some(why));
+                assert!(message.contains(why), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     // Letting a machine in still works in a terminal.
     let join = json!({"type": "mesh_join", "code": "pu-x"});

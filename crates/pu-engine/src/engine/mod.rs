@@ -1247,6 +1247,8 @@ impl Engine {
                 health
             }
             Request::WhoAmI => self.who_am_i(principal),
+            // It came this far.
+            Request::AppProof => Response::Ok,
             Request::Audit {
                 about,
                 since,

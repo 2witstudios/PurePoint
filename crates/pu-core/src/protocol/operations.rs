@@ -170,7 +170,7 @@ operations! {
             Input { submit } => if *submit { SUBMIT } else { KEYS };
         }
 
-        Anyone, App("a client says and learns who it is"): [Identify, WhoAmI, CheckGrant];
+        Anyone, App("a client says and learns who it is"): [Identify, WhoAmI, AppProof, CheckGrant];
         Anyone, Cli("how the daemon is, for looking after it"): [Health];
         Anyone, Cli("Git calls these as it commits and pushes"): [EvaluateGate, EvaluateHookGate];
 
@@ -475,6 +475,7 @@ mod tests {
         let expected = [
             "Identify",
             "WhoAmI",
+            "AppProof",
             "CheckGrant",
             "Health",
             "EvaluateGate",

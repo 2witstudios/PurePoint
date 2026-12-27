@@ -47,7 +47,7 @@ impl Engine {
     ) -> Option<Entry> {
         let caller = principal.agent()?;
         // `pu mcp` starting: it does nothing yet.
-        if matches!(request, Some(Request::WhoAmI)) {
+        if matches!(request, Some(Request::WhoAmI | Request::AppProof)) {
             return None;
         }
         let asked = match request {
@@ -128,14 +128,20 @@ impl Engine {
 
     /// Whether `line`, which says `request` and seems to come from the
     /// person, may be answered: the refusal, if the app has to prove it.
+    /// `proving` is what its connection has to prove already.
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) async fn proven(&self, line: &str, request: &Request) -> Result<(), Box<Response>> {
+    pub(crate) async fn proven(
+        &self,
+        proving: &mut Option<crate::app_proof::Proving>,
+        line: &str,
+        request: &Request,
+    ) -> Result<(), Box<Response>> {
         match self.app_proofs.get() {
             Some(proofs) if crate::roles::the_app_proves(request) => {
                 let refused = self
                     .agents_audit
                     .asked(None, Asked::new(request, None, None));
-                proofs.take(line, request, refused).await
+                proofs.take(proving, line, request, refused).await
             }
             _ => Ok(()),
         }

@@ -40,7 +40,8 @@ pub(crate) struct Roles {
     state: OnceLock<EngineState>,
     /// `None`: what is stored for it can't be read.
     limited: Mutex<HashMap<String, Option<Arc<Access>>>>,
-    /// Held while the person's choice for a role is written into its file.
+    /// Held while the person's choice for a role is written into its file, and
+    /// while an agent that starts reads what its role allows.
     choosing: tokio::sync::Mutex<()>,
 }
 
@@ -54,6 +55,11 @@ fn unsaved(error: &StateError) -> Response {
 impl Roles {
     fn limited(&self) -> MutexGuard<'_, HashMap<String, Option<Arc<Access>>>> {
         self.limited.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Until it is dropped, the person's choice for a role isn't half made.
+    pub(crate) async fn none_is_chosen(&self) -> impl Drop {
+        self.choosing.lock().await
     }
 
     /// Read what earlier daemons kept in `state`, and keep it there from now
@@ -291,6 +297,24 @@ impl Roles {
             .await
             .map_err(|error| unsaved(&error))
     }
+
+    /// Nothing of the name of `role` is approved any more.
+    async fn withdraw(&self, root: &str, role: &Found) -> Result<(), Response> {
+        let Some(state) = self.state.get() else {
+            return Ok(());
+        };
+        let (root, name) = (place(root, role), role.name.clone());
+        state
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM approved_roles WHERE root = ?1 AND name = ?2",
+                    [root, name],
+                )?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| unsaved(&error))
+    }
 }
 
 /// Which roles an approval is for: a project's, or this machine's.
@@ -474,26 +498,37 @@ impl Engine {
             project: Some(place(project_root, &role)).filter(|root| !root.is_empty()),
             machine: None,
         };
-        // First: whatever fails after it, nobody has more than was chosen.
+        // First: whatever fails after it, no agent that runs has more than was
+        // chosen, and none starts with what the file said.
         let level = trust.unwrap_or(Trust::Full);
+        let mut then = "";
         if level < had {
             let lowered = self.own_tools().lower_role(who, level);
             lowered.map_err(|refused| *refused)?;
+            self.roles().withdraw(project_root, &role).await?;
+            then = ". Agents that run are held to what you chose, and none can start in this role until you approve it again";
         }
         if content != role.content {
-            let text = content.clone();
+            let (before, text) = (role.content.clone(), content.clone());
             let write = tokio::task::spawn_blocking(move || {
-                // A link stays one.
+                // A link stays one. What it leads to by now is what they saw,
+                // or nothing is written.
                 let path = path.canonicalize()?;
-                pu_core::private_fs::write_file(&path, text.as_bytes())
+                let same = std::fs::read(&path)? == before.as_bytes();
+                if same {
+                    pu_core::private_fs::write_file(&path, text.as_bytes())?;
+                }
+                Ok::<_, std::io::Error>(same)
             });
             let written = write.await.unwrap_or_else(|error| Err(error.into()));
-            written.map_err(|error| {
-                Response::error(
-                    "IO_ERROR",
-                    format!("can't write the role `{name}`: {error}"),
-                )
+            let written = written.map_err(|error| {
+                let told = format!("can't write the role `{name}`: {error}{then}");
+                Response::error("IO_ERROR", told)
             })?;
+            if !written {
+                let told = format!("the role `{name}` changed just now: look again{then}");
+                return Err(Response::error("ROLE_CHANGED", told));
+            }
             self.roles()
                 .approve(project_root, &Found { content, ..role })
                 .await?;
@@ -632,13 +667,17 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
 
 /// Whether PurePoint's app has to prove that it asks for `request`, on a Mac.
 /// Letting a phone or a machine in isn't among them: a Mac without a screen
-/// joins over SSH. Nor is a "never", which only ever takes away, and which
-/// the app has no page to make.
+/// joins over SSH. Nor is a "never" for good, which only ever takes away, and
+/// which the app has no page to make. One that ends would take the place of a
+/// rule that doesn't.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn the_app_proves(request: &Request) -> bool {
     match carried(request) {
-        Request::ComputerRuleAdd { rule } => rule.answer != pu_core::roles::Answer::Never,
+        Request::ComputerRuleAdd { rule } => {
+            rule.answer != pu_core::roles::Answer::Never || rule.until.is_some()
+        }
         Request::RoleApprove { .. }
+        | Request::AppProof
         | Request::ComputerTrustSet { .. }
         | Request::RoleTrustSet { .. }
         | Request::ComputerRuleRemove { .. } => true,

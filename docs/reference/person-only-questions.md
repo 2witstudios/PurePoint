@@ -134,7 +134,7 @@ The tool's own result. When the answer wasn't a yes, PurePoint puts a line befor
 
 ## 5. Who can answer
 
-The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here. On a Mac, the app proves that it is the one that answers ([how](../architecture/daemon-engine.md)). On Windows and Linux, PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
+The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here. On a Mac, the app proves that it is the one that answers ([how](../architecture/daemon-engine.md)). If that fails, the card has no buttons and says why; the person answers on a paired phone, and until then the answer is no. On Windows and Linux, PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
 
 - an agent, through `agent_respond`, `pu approve` or the socket, for itself or another agent, here or on another machine;
 - anything the daemon started, also a terminal of the person's, because agents can type there;
