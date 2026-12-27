@@ -2,6 +2,8 @@
 // rule reads. The same wherever the app shows a level; Swift's counterpart is `ComputerTrust` in
 // Models/Roles.swift.
 import type {
+  AppInUse,
+  ComputerLevel,
   ComputerTool,
   ComputerTrust,
   RoleInfo,
@@ -161,6 +163,19 @@ export const levelThatCounts = (
   role !== undefined && COMPUTER_TRUSTS.indexOf(role) < COMPUTER_TRUSTS.indexOf(computer)
     ? role
     : computer;
+
+/** Why an agent has its level. `computer`: "this PC". */
+export const whyLevel = (
+  { trust, computer: here, role }: ComputerLevel,
+  computer: string,
+): string =>
+  role === undefined
+    ? `That is the level of ${computer}.`
+    : `${capitalized(computer)} allows ${TRUST_TITLES[here]}, and the role ${role} ${TRUST_TITLES[trust]}. The stricter one counts.`;
+
+/** "Safari on this PC", for each app in use. The agent named it. */
+export const appsInUse = (using: readonly AppInUse[], computer: string): string =>
+  using.map(({ app, machine }) => `${plainText(app)} on ${machine ?? computer}`).join(' and ');
 
 /** What stands in the way of a role, in place of what comes out for it; null for one that counts. */
 export function roleTrouble({

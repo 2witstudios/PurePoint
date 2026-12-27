@@ -15,6 +15,7 @@ mod program;
 mod server;
 mod sign_in;
 mod store;
+mod using;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -92,6 +93,8 @@ pub struct OwnTools {
     trouble: Mutex<HashMap<String, Trouble>>,
     /// Calls that wait for the person's answer.
     waiting: Mutex<HashMap<String, Waiting>>,
+    /// The apps that agents use now.
+    using: Mutex<using::Using>,
     signing_in: sign_in::Begun,
     /// Held while the sign-in of an entry is renewed, by [`key`].
     refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -195,6 +198,7 @@ impl OwnTools {
             copies: Mutex::default(),
             trouble: Mutex::default(),
             waiting: Mutex::default(),
+            using: Mutex::default(),
             signing_in: sign_in::Begun::default(),
             refreshing: Mutex::default(),
             changed: watch::channel(0).0,
@@ -248,14 +252,23 @@ impl OwnTools {
 
     /// The same, once it is something else than `after`.
     pub async fn list_after(&self, after: &str) -> Response {
+        self.once_other(after, || self.list()).await
+    }
+
+    /// What `read` answers, once its revision isn't `after`, or after a while.
+    async fn once_other(&self, after: &str, read: impl Fn() -> Response) -> Response {
         let until = Instant::now() + LIST_WAIT;
         let mut changed = self.changed.subscribe();
         loop {
             changed.borrow_and_update();
-            let list = self.list();
-            let is_same = matches!(&list, Response::OwnTools { revision, .. } if revision == after);
+            let answer = read();
+            let is_same = matches!(
+                &answer,
+                Response::OwnTools { revision, .. } | Response::ConversationComputer { revision, .. }
+                    if revision == after
+            );
             if !is_same || Instant::now() >= until {
-                return list;
+                return answer;
             }
             // A server that starts or ends changes no tools, and tells nobody.
             let next = (Instant::now() + LIST_LOOK).min(until);

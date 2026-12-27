@@ -356,8 +356,8 @@ struct Questions<'a> {
 }
 
 impl Questions<'_> {
-    /// Pass on every line of `from` but the questions, whose answers go to
-    /// `answers`. One that is open when `from` ends is withdrawn, and so is
+    /// Pass on every line of `from` but the app that the call uses, which is
+    /// for the chat here, and the questions, whose answers go to `answers`. One that is open when `from` ends is withdrawn, and so is
     /// one that another follows.
     async fn pass(
         &self,
@@ -369,6 +369,8 @@ impl Questions<'_> {
         let mut line = Vec::new();
         let mut whole = true;
         let mut open = std::pin::pin!(None);
+        // Until the call ends.
+        let mut _in_use = None;
         loop {
             tokio::select! {
                 read = read_part(&mut from, &mut line, super::SHORT_LINE) => {
@@ -377,10 +379,14 @@ impl Questions<'_> {
                         return Ok(());
                     }
                     let ends = line.ends_with(b"\n");
-                    let asked = (whole && ends).then(|| question(&line)).flatten();
+                    let meant = (whole && ends).then(|| for_this_daemon(&line)).flatten();
                     whole = ends;
-                    match asked {
-                        Some(asked) => open.set(Some(self.ask(asked))),
+                    match meant {
+                        Some(ForThisDaemon::Asks(asked)) => open.set(Some(self.ask(asked))),
+                        Some(ForThisDaemon::Uses(app)) => {
+                            let tools = self.engine.own_tools();
+                            _in_use = tools.uses(self.agent, &app, Some(self.machine));
+                        }
                         None => {
                             to.write_all(&line).await?;
                             to.flush().await?;
@@ -417,10 +423,18 @@ impl Questions<'_> {
     }
 }
 
-/// The question to the person that `line` is, if it is one.
-fn question(line: &[u8]) -> Option<PersonQuestion> {
+/// What the daemon at the other end says to this one, and not to the agent.
+enum ForThisDaemon {
+    /// A question to the person.
+    Asks(PersonQuestion),
+    /// The app that the call uses.
+    Uses(String),
+}
+
+fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
     match serde_json::from_slice(line) {
-        Ok(Response::OwnToolAsks { question }) => Some(question),
+        Ok(Response::OwnToolAsks { question }) => Some(ForThisDaemon::Asks(question)),
+        Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
         _ => None,
     }
 }

@@ -1286,6 +1286,21 @@ pub(super) async fn handle_tool_call(
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
     let calling = engine.calling(principal).await;
+    // For the chat of the agent that called, here or there.
+    let app = engine.own_tools().app_of(&principal.access(), &call);
+    let _in_use = match (principal, app) {
+        (Principal::Agent(agent), Some(app)) => {
+            engine.own_tools().uses(&agent.agent_id, &app, None)
+        }
+        (Principal::Peer(peer), Some(app)) if peer.within.asks => {
+            let uses = Response::OwnToolUses { app };
+            if write_response(writer, &uses).await.is_err() {
+                return false;
+            }
+            None
+        }
+        _ => None,
+    };
     let result = {
         let tools = engine.own_tools();
         let call = tools.call(principal, call, &mut report, &asks, &calling);

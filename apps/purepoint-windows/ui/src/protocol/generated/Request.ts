@@ -245,6 +245,7 @@ export type Request =
       limit?: number | null;
       queue_preview?: boolean;
     }
+  | { type: 'conversation_computer'; agent_id: string; after?: string }
   | { type: 'agent_health'; project_root: string }
   | {
       type: 'conversation_subscribe';

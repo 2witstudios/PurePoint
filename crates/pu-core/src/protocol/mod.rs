@@ -366,6 +366,15 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         queue_preview: bool,
     },
+    /// What a chat's agent may do with the apps on the computer it runs on,
+    /// and which it is using now: at once, or once that is something else than
+    /// at revision `after`, or after a while. → `ConversationComputer`
+    ConversationComputer {
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after: Option<String>,
+    },
     /// Whether each configured agent is installed, signed in and usable as a
     /// chat. Runs only quick, passive commands: it never opens a session.
     AgentHealth {
@@ -2596,6 +2605,17 @@ pub enum Response {
         #[serde(default)]
         tools: Vec<crate::roles::ComputerTool>,
     },
+    ConversationComputer {
+        /// Names these contents, for `after`.
+        revision: String,
+        /// `None`: there is no tool for it here, one that can't be held to a
+        /// level, or no such chat is running. Then nothing can be promised.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        level: Option<ComputerLevel>,
+        /// The last it began to use first.
+        using: Vec<AppInUse>,
+    },
     OwnTools {
         /// Names these contents, for `after`.
         revision: String,
@@ -2634,6 +2654,11 @@ pub enum Response {
     /// [`PersonAnswered`] on the same channel.
     OwnToolAsks {
         question: PersonQuestion,
+    },
+    /// The call uses this app, for the header of the agent's chat. Sent to a
+    /// daemon that `asks`, before anything else.
+    OwnToolUses {
+        app: String,
     },
     /// MCP's own result, or its question for the person.
     OwnToolResult {

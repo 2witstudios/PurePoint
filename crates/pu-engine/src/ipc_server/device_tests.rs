@@ -493,7 +493,7 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
     let everything = pu_core::mesh::policy::presets::ops("view").unwrap();
     let mut everything: Vec<&str> = everything.iter().map(String::as_str).collect();
     // Its own name allows nothing.
-    everything.push("computer_trust");
+    everything.extend(["computer_trust", "conversation_computer"]);
     for (why, ops, projects, kind) in [
         ("only looks", everything.as_slice(), None, device),
         (
@@ -504,8 +504,14 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
         ),
         ("a computer", &["conversation_respond"], None, computer),
     ] {
-        let refused = ask(ops, projects, kind, &look).await;
-        assert_eq!(code(&refused), Some(NOT_GRANTED), "{why}: {refused:?}");
+        let level = Request::ConversationComputer {
+            agent_id: "ag-1".into(),
+            after: None,
+        };
+        for look in [&look, &level] {
+            let refused = ask(ops, projects.clone(), kind, look).await;
+            assert_eq!(code(&refused), Some(NOT_GRANTED), "{why}: {refused:?}");
+        }
     }
 
     let rule = serde_json::from_value(serde_json::json!({

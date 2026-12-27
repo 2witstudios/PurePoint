@@ -414,7 +414,9 @@ impl Asked {
 pub(crate) fn is_followed(request: &Request) -> bool {
     matches!(
         request,
-        Request::OwnToolCatalog { .. } | Request::OwnToolList { after: Some(_) }
+        Request::OwnToolCatalog { .. }
+            | Request::OwnToolList { after: Some(_) }
+            | Request::ConversationComputer { after: Some(_), .. }
     )
 }
 

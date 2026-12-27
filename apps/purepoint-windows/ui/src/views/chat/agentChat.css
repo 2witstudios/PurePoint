@@ -261,6 +261,44 @@
   gap: 6px;
 }
 
+/* The app the agent is using, in the accent's tint under the header. */
+.agent-chat-in-use > span {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--ac-border);
+  background: var(--ac-accent-soft);
+  color: var(--ac-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat-in-use > span::before {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ac-accent);
+  content: '';
+}
+
+.agent-chat-level {
+  width: 310px;
+  outline: none;
+  font-size: 13px;
+}
+
+.agent-chat-level p {
+  margin: 6px 0 10px;
+  color: var(--ac-text-2);
+  line-height: 1.45;
+}
+
+.agent-chat-level .agent-chat-level-why {
+  color: var(--ac-text);
+}
+
 /* A role's name is short: the title gives way. */
 .agent-chat-role {
   flex: none;

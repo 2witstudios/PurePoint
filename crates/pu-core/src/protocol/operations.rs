@@ -200,6 +200,7 @@ operations! {
         Read, App("the apps show settings"): [GetGlobalAgentSettings, GetConfig];
         Read, App("agents read files themselves"): [FsList, FsStat, FsRead, SubscribeFs];
         Read, App("the apps' review sheet"): [ConversationReviewSources];
+        Read, App("the header of a chat"): [ConversationComputer];
 
         // Working with agents.
         Message, Tool("agent_send"): [

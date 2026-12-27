@@ -2399,6 +2399,14 @@ async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
     for caller in [&started, &later, &below] {
         assert_eq!(trust(caller), Some(Trust::Off));
     }
+    // Its chat names the role that allows less.
+    let shown = world.tools.in_chat("ag-1", || Some(started.access()), None);
+    let Response::ConversationComputer { level, .. } = shown.await else {
+        panic!("no level")
+    };
+    let level = level.expect("a level");
+    assert_eq!((level.trust, level.computer), (Trust::Off, Trust::Full));
+    assert_eq!(level.role.as_deref(), Some("held"));
     // Whatever it is given then, who runs already doesn't get it.
     let last = world.tools.lowerings().unwrap();
     assert_eq!(trust(&since(last)), Some(Trust::Full));

@@ -491,6 +491,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::ListTriggerPresets { .. }
             | Request::GetTriggerPreset { .. }
             | Request::ConversationReviewSources { .. }
+            | Request::ConversationComputer { .. }
             | Request::ConversationDelivery { .. }
             | Request::MeshProjectSettingsGet
             | Request::SkillsList { .. }
@@ -1957,6 +1958,11 @@ impl Engine {
                 Response::error("INVALID_REQUEST", "a call takes a connection of its own")
             }
             Request::ComputerTrust => self.own_tools().computer(),
+            Request::ConversationComputer { agent_id, after } => {
+                let access = || self.live_chat(&agent_id).map(|chat| chat.access());
+                let tools = self.own_tools();
+                tools.in_chat(&agent_id, access, after.as_deref()).await
+            }
             Request::ComputerTrustSet { trust } => match principal.is_the_person() {
                 true => self.own_tools().set_computer(trust),
                 false => crate::roles::not_the_persons_choice(),

@@ -2644,6 +2644,7 @@ pub(crate) fn addressed_agent(request: &Request) -> Option<&str> {
         | Request::ConversationSetSetting { agent_id, .. }
         | Request::ConversationAction { agent_id, .. }
         | Request::ConversationReviewSources { agent_id, .. }
+        | Request::ConversationComputer { agent_id, .. }
         | Request::ConversationSteer { agent_id, .. }
         | Request::ConversationSteerTracked { agent_id, .. }
         | Request::ConversationUnqueue { agent_id, .. }

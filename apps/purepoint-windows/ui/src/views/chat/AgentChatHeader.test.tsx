@@ -2,6 +2,7 @@
 // items shorten and move into ⋯, and the bottom border shows the context in use.
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatComputer } from '../../state/chatComputer.ts';
 import { contextLine } from '../../model/agentChatSession.ts';
 import type { ChatStatus } from '../../model/agentChatSession.ts';
 import type { BackgroundTask } from '../../protocol';
@@ -267,5 +268,57 @@ describe('the role in AgentChatHeader', () => {
     expect(badge.title).toContain('not by a sandbox');
     rerender(header(null));
     expect(screen.queryByText('reviewer')).toBeNull();
+  });
+});
+
+describe('the apps on the computer in AgentChatHeader', () => {
+  const header = (computer?: ChatComputer, openComputerUse?: () => void) => (
+    <AgentChatHeader
+      title="Upload the app"
+      subtitle="Claude"
+      computer={computer}
+      openComputerUse={openComputerUse}
+      status={working}
+      usage={null}
+      cost={null}
+      contextLine={null}
+    />
+  );
+  const level = { trust: 'ask', computer: 'full', role: 'app-release' } as const;
+
+  it('should show the level, what it means and why', () => {
+    const openComputerUse = vi.fn();
+    render(header({ level, using: [] }, openComputerUse));
+    const chip = screen.getByRole('button', { name: 'Apps on this PC: Ask me first' });
+    fireEvent.click(chip);
+    const popover = screen.getByRole('dialog', { name: 'Apps on this PC' });
+    expect(popover).toHaveTextContent('Agents ask you before they use an app or website');
+    expect(popover).toHaveTextContent(
+      'This PC allows Full, and the role app-release Ask me first. The stricter one counts.',
+    );
+    fireEvent.keyDown(popover, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(chip).toHaveFocus();
+    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole('button', { name: 'Computer use settings…' }));
+    expect(openComputerUse).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('should say which app it uses, and where', () => {
+    const using = [{ app: 'Mail' }, { app: 'Edge', machine: 'studio' }];
+    const { rerender } = render(header({ level, using }));
+    expect(screen.getByText('Using Mail on this PC and Edge on studio')).toBeInTheDocument();
+    rerender(header({ level, using: [] }));
+    expect(screen.queryByText(/^Using/)).toBeNull();
+  });
+
+  it.each([
+    undefined,
+    { level: null, using: [] },
+    { level: { ...level, trust: 'off' as const }, using: [] },
+  ])('should show no level where there is none to promise (%#)', (computer) => {
+    render(header(computer));
+    expect(screen.queryByRole('button', { name: /^Apps on/ })).toBeNull();
   });
 });

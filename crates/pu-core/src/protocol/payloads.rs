@@ -137,6 +137,33 @@ pub struct AgentStatusReport {
     pub run: AgentRunState,
 }
 
+/// How much a chat's agent may do with the apps on the computer it runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerLevel {
+    /// What comes out: the strictest of the computer, the agent's role and the
+    /// roles above it.
+    pub trust: crate::roles::Trust,
+    /// What the computer allows.
+    pub computer: crate::roles::Trust,
+    /// The role that allows less than the computer, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
+}
+
+/// An app that an agent is using through a tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AppInUse {
+    /// As the agent named it.
+    pub app: String,
+    /// The machine it is on, by name. `None`: the one the agent runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<String>,
+}
+
 /// An agent's current run and control state from the engine database (C11).
 /// Additive: every field is optional and omitted when unknown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

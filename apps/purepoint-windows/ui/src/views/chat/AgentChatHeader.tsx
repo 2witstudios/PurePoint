@@ -26,7 +26,10 @@ import {
   type UsageRow,
   type UsageSummary,
 } from '../../model/agentChatSession.ts';
+import { appsInUse, TRUST_TITLES, trustSentence, whyLevel } from '../../model/computerUse.ts';
 import { roleEnforcement } from '../../model/roles.ts';
+import type { ComputerLevel } from '../../protocol';
+import type { ChatComputer } from '../../state/chatComputer.ts';
 import { type ChatMenuItem, ChatIcon } from './agentChatParts.tsx';
 import { AgentChatShells, type ShellsProps, ShellsList } from './AgentChatShells.tsx';
 import { AgentChatTriggers, type TriggersProps } from './AgentChatTriggers.tsx';
@@ -422,6 +425,91 @@ function UsageAnchor({
   );
 }
 
+/** Every chat that shows this has its agent on this PC. */
+const COMPUTER = 'this PC';
+
+/** How much the agent may do with the apps here; it opens what that means, and why. */
+function ComputerLevelChip({
+  level,
+  chip,
+  open,
+  setOpen,
+  openSettings,
+}: {
+  level: ComputerLevel;
+  /** False where the row has no room: ⋯ opens it then. */
+  chip: boolean;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  openSettings: (() => void) | undefined;
+}) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    popover.current?.focus();
+    const outside = (event: MouseEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', outside);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+    };
+  }, [open, setOpen]);
+  const title = TRUST_TITLES[level.trust];
+  return (
+    <span className="agent-chat-menu-anchor" ref={anchor}>
+      {chip && (
+        <button
+          ref={button}
+          type="button"
+          className="agent-chat-context"
+          aria-label={`Apps on ${COMPUTER}: ${title}`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          {title}
+        </button>
+      )}
+      {open && (
+        <div
+          ref={popover}
+          className="agent-chat-popover agent-chat-level"
+          role="dialog"
+          aria-label={`Apps on ${COMPUTER}`}
+          tabIndex={-1}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            setOpen(false);
+            button.current?.focus();
+          }}
+        >
+          <strong>{title}</strong>
+          <p>{trustSentence(level.trust, COMPUTER)}</p>
+          <p className="agent-chat-level-why">{whyLevel(level, COMPUTER)}</p>
+          {openSettings !== undefined && (
+            <button
+              type="button"
+              className="agent-chat-outline-button agent-chat-small-button"
+              onClick={() => {
+                setOpen(false);
+                openSettings();
+              }}
+            >
+              Computer use settings…
+            </button>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
 export function StatusPill({ status, tier = 'full' }: { status: ChatStatus; tier?: HeaderTier }) {
   const label = statusLabel(status, tier);
   return (
@@ -519,6 +607,8 @@ export function AgentChatHeader({
   title,
   subtitle,
   role = null,
+  computer,
+  openComputerUse,
   status,
   usage,
   cost,
@@ -531,6 +621,10 @@ export function AgentChatHeader({
   subtitle: string;
   /** The role the agent is held to; null when it may do everything. */
   role?: string | null;
+  /** What it may do with the apps here, and which it is using. */
+  computer?: ChatComputer | undefined;
+  /** Show Settings › Computer use. */
+  openComputerUse?: (() => void) | undefined;
   status: ChatStatus;
   usage: UsagePopoverData | null;
   cost: string | null;
@@ -548,6 +642,7 @@ export function AgentChatHeader({
 }) {
   const { element, tier } = useHeaderTier();
   const [open, setOpen] = useState<UsageOpen>(null);
+  const [levelOpen, setLevelOpen] = useState(false);
   const line = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const [close] = useState(() => (returnFocus: boolean) => {
@@ -563,6 +658,9 @@ export function AgentChatHeader({
     setOpen(value);
   };
   const secondary = showsSecondaryChips(tier);
+  // At Off it doesn't have them, and there is nothing to say.
+  const level = computer?.level?.trust === 'off' ? null : (computer?.level ?? null);
+  const using = computer?.using ?? [];
   const runningShells = shells != null && shells.shells.length > 0 ? shells : null;
   const overflow: ChatMenuItem[] = headerOverflow({
     tier,
@@ -589,7 +687,17 @@ export function AgentChatHeader({
         } else openFrom('usage', opener);
       },
     }));
-  return (
+  if (level !== null && !secondary) {
+    overflow.unshift({
+      id: 'overflow-computer',
+      label: `Apps on ${COMPUTER}`,
+      detail: TRUST_TITLES[level.trust],
+      onSelect: () => {
+        setLevelOpen(true);
+      },
+    });
+  }
+  const bar = (
     <header
       className="agent-chat-header"
       ref={element}
@@ -610,6 +718,15 @@ export function AgentChatHeader({
       </div>
       {/* Sized to their words on one line: the title gives way, never these. */}
       <div className="agent-chat-header-controls">
+        {level !== null && (
+          <ComputerLevelChip
+            level={level}
+            chip={secondary}
+            open={levelOpen}
+            setOpen={setLevelOpen}
+            openSettings={openComputerUse}
+          />
+        )}
         <StatusPill status={status} tier={tier} />
         {secondary && runningShells !== null && (
           <AgentChatShells {...runningShells} short={tier !== 'full'} />
@@ -648,5 +765,14 @@ export function AgentChatHeader({
         />
       )}
     </header>
+  );
+  return (
+    <>
+      {bar}
+      {/* Always there, so that a screen reader hears what comes into it. */}
+      <div className="agent-chat-in-use" role="status">
+        {using.length > 0 && <span>{`Using ${appsInUse(using, COMPUTER)}`}</span>}
+      </div>
+    </>
   );
 }

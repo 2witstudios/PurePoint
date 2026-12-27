@@ -9,6 +9,7 @@ import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
 import type { AgentTriggers } from './AgentTriggers';
+import type { AppInUse } from './AppInUse';
 import type { AuditEntry } from './AuditEntry';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
@@ -16,6 +17,7 @@ import type { CallingAgent } from './CallingAgent';
 import type { ClonePhase } from './ClonePhase';
 import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
+import type { ComputerLevel } from './ComputerLevel';
 import type { ComputerTool } from './ComputerTool';
 import type { ComputerTrust } from './ComputerTrust';
 import type { DataPart } from './DataPart';
@@ -541,6 +543,22 @@ export type Response =
       tools: Array<ComputerTool>;
     }
   | {
+      type: 'conversation_computer';
+      /**
+       * Names these contents, for `after`.
+       */
+      revision: string;
+      /**
+       * `None`: there is no tool for it here, one that can't be held to a
+       * level, or no such chat is running. Then nothing can be promised.
+       */
+      level?: ComputerLevel;
+      /**
+       * The last it began to use first.
+       */
+      using: Array<AppInUse>;
+    }
+  | {
       type: 'own_tools';
       /**
        * Names these contents, for `after`.
@@ -566,6 +584,7 @@ export type Response =
     }
   | { type: 'own_tool_progress'; progress: number; total?: number; message?: string }
   | { type: 'own_tool_asks'; question: PersonQuestion }
+  | { type: 'own_tool_uses'; app: string }
   | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {

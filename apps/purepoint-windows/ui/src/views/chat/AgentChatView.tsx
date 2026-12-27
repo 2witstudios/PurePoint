@@ -92,6 +92,7 @@ import { readPlanQuestion } from '../../services/conversationPlan.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
 import { type AgentConversation, useAgentConversation } from '../../state/agentConversation.ts';
+import { type ChatComputer, useChatComputer } from '../../state/chatComputer.ts';
 import { useChatTriggers } from '../../state/chatTriggers.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
@@ -129,6 +130,10 @@ export interface AgentChatHost {
   readonly projectName?: string | null;
   /** The role the agent is held to; null when it may do everything. */
   readonly role?: string | null;
+  /** What it may do with the apps on this computer, and which it is using. */
+  readonly computer?: ChatComputer;
+  /** Show how much agents may do with them, in Settings. */
+  readonly openComputerUse?: () => void;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
   /** Mesh member names, for messages from another machine or device. */
   readonly meshMemberNames?: MeshMemberNames | undefined;
@@ -204,6 +209,9 @@ export function AgentChatPane({
   const projectRoot = project?.projectRoot ?? null;
   const triggers = agent?.triggers ?? null;
   const role = agent?.role ?? null;
+  // Another computer tells only its own app.
+  const client = app.client(agentId);
+  const computer = useChatComputer(project?.isRemote === false ? client : null, agentId);
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
@@ -233,6 +241,10 @@ export function AgentChatPane({
       machineIdentity: project?.machineId == null ? 'local' : `machine:${project.machineId}`,
       projectName: project?.projectName ?? null,
       role,
+      computer,
+      openComputerUse: () => {
+        app.openSettings('computerUse');
+      },
       agentNames,
       meshMemberNames,
       branch: worktree?.branch ?? null,
@@ -286,13 +298,14 @@ export function AgentChatPane({
     meshMemberNames,
     isListed,
     role,
+    computer,
   ]);
   return (
     <AgentChatView
       agentId={agentId}
       agentName={agent === null ? agentId : agent.name === '' ? agent.id : agent.name}
       agentType={agent?.agentType ?? ''}
-      client={app.client(agentId)}
+      client={client}
       autoFocus={autoFocus}
       onFocus={onFocus}
       host={host}
@@ -961,6 +974,8 @@ export function AgentChatView({
         title={header.title}
         subtitle={header.subtitle}
         role={host.role ?? null}
+        computer={host.computer}
+        openComputerUse={host.openComputerUse}
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}

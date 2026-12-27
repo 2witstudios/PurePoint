@@ -1,6 +1,7 @@
 //! What agents may do with the apps on a computer, over real sockets
 //! (HAND-5.1): an agent tries what it can to raise it.
 
+use pu_core::protocol::{AppInUse, ComputerLevel};
 use pu_core::roles::Trust;
 
 use super::*;
@@ -36,6 +37,27 @@ async fn trust(engine: &Engine) -> Trust {
         Response::ComputerTrust { trust, .. } => trust,
         other => panic!("{other:?}"),
     }
+}
+
+async fn in_use(engine: &Engine, chat: &str) -> Vec<AppInUse> {
+    let look = Request::ConversationComputer {
+        agent_id: chat.into(),
+        after: None,
+    };
+    match engine.handle_request(look).await {
+        Response::ConversationComputer { using, .. } => using,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn nothing_in_use(engine: &Engine, chat: &str) {
+    let ends = async {
+        while !in_use(engine, chat).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let ends = tokio::time::timeout(Duration::from_secs(5), ends).await;
+    ends.expect("still in use");
 }
 
 /// The newest call of a tool by `agent` in the audit that `fits`. A line is
@@ -334,12 +356,21 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
         unreachable!()
     };
     call.tool = "slow".into();
+    call.arguments
+        .insert("app".into(), json!(" Saf\u{202e}ari "));
     calling.say(&Request::OwnToolCall { call }).await;
     let first = calling.next().await.unwrap();
     assert!(
         matches!(first, Response::OwnToolProgress { .. }),
         "{first:?}"
     );
+    // Its chat here shows what it uses, and where.
+    let safari = AppInUse {
+        app: "Safari".into(),
+        machine: Some(here.engine.machine_name(Some(&there.member_id))),
+    };
+    assert_eq!(in_use(&here.engine, &working).await, [safari]);
+    assert_eq!(in_use(&there.engine, &working).await, []);
     let role = pu_core::roles::Who::role_here("held");
     let lowered = here.engine.own_tools().lower_role(role, Trust::Off);
     lowered.unwrap();
@@ -356,11 +387,13 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
         panic!("{answer:?}")
     };
     assert!(result.to_string().contains("person limited"), "{result}");
+    nothing_in_use(&here.engine, &working).await;
     // And the next one is refused there.
     let mut calling = Client::dial(&path).await;
     calling.say(&with_credential(credential)).await;
     assert_eq!(code(&calling.ask(&echo()).await), "COMPUTER_OFF");
 }
+
 /// The person takes a “Never” back, and the agent brings it back by
 /// asking the same again, with nobody asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -561,4 +594,70 @@ async fn given_a_terminal_should_hold_it_to_the_rules_and_take_nothing_for_a_yes
         engine.handle_request(set(Trust::Off)).await;
         assert_eq!(code(&daemon.ask(&echo()).await), "COMPUTER_OFF");
     }
+}
+
+/// The header of a chat: what comes out for its agent, and the app of a call
+/// for as long as that runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_chat_should_say_its_level_and_the_app_it_uses_now() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let look = |after: Option<String>| Request::ConversationComputer {
+        agent_id: mine.clone(),
+        after,
+    };
+    let shown = async |after| match daemon.ask(&look(after)).await {
+        Response::ConversationComputer {
+            revision, level, ..
+        } => (revision, level),
+        other => panic!("{other:?}"),
+    };
+    // No tool, or one that nobody has asked: nothing to promise.
+    daemon.ask(&set(Trust::Ask)).await;
+    assert_eq!(shown(None).await.1, None);
+    give_the_computer(engine);
+    assert_eq!(shown(None).await.1, None);
+    known(engine).await;
+    let ask = ComputerLevel {
+        trust: Trust::Ask,
+        computer: Trust::Ask,
+        role: None,
+    };
+    let (revision, level) = shown(None).await;
+    assert_eq!(level, Some(ask));
+
+    // Waited for, it comes as soon as it is another.
+    let waiting = async { shown(Some(revision.clone())).await };
+    let chosen = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        daemon.ask(&set(Trust::Full)).await;
+    };
+    let both = async { tokio::join!(waiting, chosen).0 };
+    let answer = tokio::time::timeout(Duration::from_secs(5), both).await;
+    let (_, level) = answer.expect("not told of the change");
+    assert_eq!(level.unwrap().trust, Trust::Full);
+
+    let credential = run_with(engine, RUN, &mine, "permissions: [read]");
+    let Request::OwnToolCall { mut call } = echo() else {
+        unreachable!()
+    };
+    call.tool = "slow".into();
+    call.arguments.insert("app".into(), json!("Mail"));
+    let mut calling = daemon.dial().await;
+    calling.say(&with_credential(credential)).await;
+    calling.say(&Request::OwnToolCall { call }).await;
+    let first = calling.next().await.unwrap();
+    assert!(
+        matches!(first, Response::OwnToolProgress { .. }),
+        "{first:?}"
+    );
+    let mail = AppInUse {
+        app: "Mail".into(),
+        machine: None,
+    };
+    assert_eq!(in_use(engine, &mine).await, [mail]);
+    assert_eq!(in_use(engine, "ag-other").await, []);
+    drop(calling);
+    nothing_in_use(engine, &mine).await;
 }

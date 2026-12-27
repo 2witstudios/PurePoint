@@ -375,7 +375,10 @@ impl PeerContext {
     /// would read what passes. That it may answer questions is checked apart.
     fn may_look_at_the_rules(&self, grants: Option<&Grants>) -> bool {
         let denied = grants.is_none_or(|grants| {
-            policy::denied_locally(&grants.local, &self.cert, &snake(RULES), EVERY_PROJECT)
+            let denied = |name: &&str| {
+                policy::denied_locally(&grants.local, &self.cert, &snake(name), EVERY_PROJECT)
+            };
+            RULES.iter().any(denied)
         });
         self.cert.kind == pu_core::mesh::root::MemberKind::Device
             && self.relay.is_none()
@@ -575,8 +578,9 @@ const SKILL_CHANGES: &[&str] = &[
 
 /// What agents may do with the apps here, and the person's rules: they name
 /// apps, websites and what was filled in, as the questions do that a device
-/// answers. It comes with answering them ([`PeerContext::may_look_at_the_rules`]).
-const RULES: &str = "ComputerTrust";
+/// answers. And what that comes to for a chat's agent, with the apps it uses. It
+/// comes with answering them ([`PeerContext::may_look_at_the_rules`]).
+const RULES: [&str; 2] = ["ComputerTrust", "ConversationComputer"];
 /// What the rules are about: the whole computer. Neither a grant for some
 /// projects covers it, nor a deny for some leaves it.
 const EVERY_PROJECT: ProjectScope<'static> = ProjectScope::Unknown;
@@ -589,7 +593,7 @@ pub fn is_grantable(op: &str) -> bool {
         || PEER_OPERATIONS.iter().any(|name| {
             !GROUPED.contains(name)
                 && !SKILL_CHANGES.contains(name)
-                && *name != RULES
+                && !RULES.contains(name)
                 && snake(name) == op
         })
 }
@@ -764,6 +768,7 @@ request_classes! {
         // What agents may do with the apps here: only to look, and only for
         // a device that may answer their questions.
         ComputerTrust,
+        ConversationComputer,
         ConversationGet,
         ConversationPoll,
         ConversationSubscribe,
@@ -923,7 +928,7 @@ impl Principal {
         if SKILL_CHANGES.contains(&variant_name(request)) {
             return Err(Denied::NotGranted);
         }
-        if matches!(request, Request::ComputerTrust) {
+        if RULES.contains(&variant_name(request)) {
             self.holds("conversation_respond", grants, EVERY_PROJECT)?;
             return match peer.may_look_at_the_rules(grants) {
                 true => Ok(()),

@@ -210,6 +210,19 @@ fn off() -> Refusal {
     ))
 }
 
+/// The person's tools that use the apps here, but for those switched off.
+pub(super) fn tools_for_it(store: &Store) -> Vec<ComputerTool> {
+    let tools = store.all().map(|kept| &kept.tool).filter(|tool| {
+        // A program is never given to an agent.
+        !tool.off && !matches!(tool.runs, Runs::Program { .. }) && store.uses_computer(tool)
+    });
+    let tools = tools.map(|tool| ComputerTool {
+        name: tool.name.clone(),
+        held: store.offer(tool).map(|offer| offer.computer),
+    });
+    tools.collect()
+}
+
 impl OwnTools {
     /// What this machine allows any agent, and the rules it keeps.
     pub fn computer(&self) -> Response {
@@ -217,18 +230,10 @@ impl OwnTools {
         let read = self.store(|store| {
             let Computer { level, rules, .. } = store.computer().clone();
             let rules = rules.into_iter().filter(|kept| !kept.rule.has_ended(now));
-            let tools = store.all().map(|kept| &kept.tool).filter(|tool| {
-                // A program is never given to an agent.
-                !tool.off && !matches!(tool.runs, Runs::Program { .. }) && store.uses_computer(tool)
-            });
-            let tools = tools.map(|tool| ComputerTool {
-                name: tool.name.clone(),
-                held: store.offer(tool).map(|offer| offer.computer),
-            });
             Response::ComputerTrust {
                 trust: level,
                 rules: rules.map(ShownRule::from).collect(),
-                tools: tools.collect(),
+                tools: tools_for_it(store),
             }
         });
         match read {
