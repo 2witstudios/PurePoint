@@ -112,6 +112,7 @@ relaunch. If recovery already ran, you're done.
 
 - **Agents in a terminal have PurePoint's tools too, and your own.** Claude Code, Codex, pi, OpenCode, Gemini and Copilot now get them in their own terminal interface as they do in a chat, for that launch only: none of your settings files change. Cursor can't take them in a terminal and keeps to the `pu` commands. The switch in Settings › Agents is now called **PurePoint tools for agents** and covers both. See [PurePoint's tools over MCP](docs/guide/mcp.md#in-purepoint).
 - **The tools do more of what the `pu` commands do.** An agent can save prompt templates, agents, swarms and trigger presets, add, clone, publish and remove projects, hand you a page or a simulator and take it back, have you sign in to a site or to one of your own tools, bring in the MCP servers your harnesses have, and see what agents did (`pu audit`). Codex asks you before it changes any of the saved things or projects.
+- **Try PurePoint on an iPhone or iPad before you connect a computer.** The app opens with two choices: connect a computer, or try a demo with sample machines, projects and agents. You can chat, answer an agent's question and use a terminal in it. The demo runs on the device only, says that it is one, and leaves nothing behind when you exit it or connect a computer.
 
 ### Changed
 
@@ -121,6 +122,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **Two OpenCode agents in terminals are no longer taken for one another.** OpenCode 2 runs the work of all its terminals in one background service, so what the second agent did with `pu` counted as the first one's, and was refused once that one had ended. Each now has a server of its own, which ends with it. Suspending an OpenCode agent therefore stops the turn it is in, as with every other agent. If you start OpenCode with `--server` or `--standalone`, nothing changes.
+- **A short terminal session stays in view on iPhone when the keyboard opens.** The screen used to go blank, because it showed the empty rows below the text.
 - **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key. On Android and iOS, typing into a field that ends up with only part of the text now fails and says so.
 - **Adding or trying a tool that doesn't start always says that it failed.** Now and then it said `starting` instead.
 

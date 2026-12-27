@@ -20,12 +20,11 @@ final class MeshJoinScanTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["PUREPOINT_TEST_SCAN"] = invite()
         app.launch()
-        // Unpaired, the app opens Devices itself; otherwise open it.
+        let connect = app.buttons["welcome-connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10), "with no computer, the app offers to connect one")
+        connect.tap()
         let scan = app.buttons["devices-add-scan"]
-        if !scan.waitForExistence(timeout: 10) {
-            app.buttons["open-devices"].tap()
-            XCTAssertTrue(scan.waitForExistence(timeout: 10))
-        }
+        XCTAssertTrue(scan.waitForExistence(timeout: 10))
         scan.tap()
         let testScan = app.buttons["test-scan"]
         XCTAssertTrue(testScan.waitForExistence(timeout: 10))

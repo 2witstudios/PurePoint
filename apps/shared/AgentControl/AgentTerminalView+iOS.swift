@@ -187,7 +187,9 @@ struct AgentTerminalView: UIViewRepresentable {
         }
         private func scrollToBottom() {
             guard followBottom, let scroll else { return }
-            let maxY = max(0, scroll.contentSize.height - scroll.bounds.height)
+            // Rows below what the agent has drawn are left out, or a short session would show only those.
+            let used = terminal.map { CGFloat($0.getTerminal().usedRows) * cellSize.height * scroll.zoomScale } ?? scroll.contentSize.height
+            let maxY = max(0, min(used, scroll.contentSize.height) - scroll.bounds.height)
             if abs(scroll.contentOffset.y - maxY) > 0.5 { scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: maxY) }
         }
         private func isAtBottom(_ scroll: UIScrollView) -> Bool {
@@ -297,6 +299,15 @@ struct AgentTerminalView: UIViewRepresentable {
         func clipboardCopy(source: TerminalView, content: Data) {}
         func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+    }
+}
+
+extension Terminal {
+    /// The rows from the top to the last one with text or the cursor.
+    var usedRows: Int {
+        let cursor = getCursorLocation().y
+        let text = (0..<rows).last { (getLine(row: $0)?.getTrimmedLength() ?? 0) > 0 } ?? 0
+        return max(cursor, text) + 1
     }
 }
 #endif

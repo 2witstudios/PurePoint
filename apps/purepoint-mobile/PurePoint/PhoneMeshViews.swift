@@ -9,10 +9,7 @@ struct MeshConnectionNotice: View {
     @ObservedObject var mesh: DeviceMesh
 
     var body: some View {
-        if mesh.membership.membership == nil {
-            NoticeBanner(text: "This iPhone isn't in a mesh. Join one in Devices.", systemImage: "wifi.slash")
-                .padding(.horizontal, 4).padding(.top, 6)
-        } else if let problem = MeshSessionCopy.problem(mesh) {
+        if let problem = MeshSessionCopy.problem(mesh) {
             NoticeBanner(text: problem, systemImage: "wifi.slash", actionTitle: "Try again") { mesh.retry(byPerson: true) }
                 .padding(.horizontal, 4).padding(.top, 6)
                 .accessibilityIdentifier("mesh-unreachable")

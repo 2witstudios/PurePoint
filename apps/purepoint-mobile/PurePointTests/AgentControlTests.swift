@@ -461,6 +461,19 @@ extension AgentControlTests {
         XCTAssertTrue(pans.first === terminal.panGestureRecognizer, "Only the view's own scroll pan remains")
     }
 
+    @MainActor func testGivenAShortSessionTheTerminalShouldFollowItsLastUsedRow() {
+        let terminal = ReadOnlyAgentTerminal(frame: CGRect(x: 0, y: 0, width: 800, height: 480))
+        terminal.resize(cols: 80, rows: 30)
+        let term = terminal.getTerminal()
+        XCTAssertEqual(term.usedRows, 1)
+        terminal.feed(text: "one\r\ntwo\r\n$ ")
+        XCTAssertEqual(term.usedRows, 3)
+        terminal.feed(text: "\u{1b}[20;1Hstatus\u{1b}[3;1H")
+        XCTAssertEqual(term.usedRows, 20, "text below the cursor counts")
+        terminal.feed(text: "\u{1b}[30;1H")
+        XCTAssertEqual(term.usedRows, 30, "and so does the cursor")
+    }
+
     @MainActor func testGivenReadOnlyTerminalShouldNotOfferSwiftTermSelectionGestures() {
         let terminal = ReadOnlyAgentTerminal(frame: CGRect(x: 0, y: 0, width: 800, height: 480))
         terminal.disableBuiltInSelection()
