@@ -46,11 +46,23 @@ Then approve it with `pu role approve fixer`, or in the app when you choose it. 
 | `permissions` | What the agent may do through PurePoint, from the list below |
 | `commands` | The only shell commands it may run, by their first words. Left out, its shell isn't limited |
 | `tools` | Which of [your own tools](your-tools.md) and your harness's MCP servers it has, as `name` or `name/tool`. Needs `commands` |
-| `computer` | How much it may do with [the apps on your computer](your-tools.md#apps-on-your-computer): `off`, `ask` or `full`. Left out, what the computer allows, which is also the most a role can give |
-| `apps`, `sites` | The only apps and websites it may use there, such as `[Xcode, Google Chrome]` and `[appstoreconnect.apple.com]`. Left out, any |
+| `computer` | How much it may do with [the apps on your computer](your-tools.md#apps-on-your-computer): a `level` (`off`, `ask` or `full`) and `rules`, [below](#the-apps-on-your-computer). Left out, what the computer allows, which is also the most a role can give |
 | `may_start` | The roles it may start agents in. Left out, only its own. Needs `start` |
 
 A command can also be written as `run`, with `without` (arguments that begin with one of these are refused) and `here: true` (no path outside its folder).
+
+### The apps on your computer
+
+```yaml
+computer:
+  level: ask
+  rules:
+    - {what: delete, answer: never}
+    - {app: {mac: com.apple.dt.Xcode}, answer: allow}
+    - {app: "*", answer: never}
+```
+
+Each rule has an `answer` (`allow`, `ask` or `never`) and says what it is about: `what` a step does, an `app` or a `site`, or a step there. This role may use Xcode and no other app, and delete nothing. An app goes by its ID on each system, and `*` is every app without a rule of its own. The stricter of two rules counts, and a role can't allow what your computer doesn't. thirdhand can't hold an agent to a `site` yet. [All fields](../reference/computer-trust.md#a-rule).
 
 ### Permissions
 

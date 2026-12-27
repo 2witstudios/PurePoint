@@ -1,6 +1,6 @@
 # What agents may do with the apps on a computer
 
-A tool that uses the apps on a person's computer ([your tools](../guide/your-tools.md)) is held to a level that the person chose:
+A tool that uses the apps on a person's computer ([your tools](../guide/your-tools.md)) is held to a level that the person chose, and to rules for single steps, apps and websites:
 
 | Level | What it means |
 |---|---|
@@ -8,19 +8,48 @@ A tool that uses the apps on a person's computer ([your tools](../guide/your-too
 | `ask` | Ordinary steps run. The [person is asked](person-only-questions.md) before one that sends, deletes, pays, publishes or installs |
 | `full` | Nothing asks |
 
-PurePoint settles the level and tells the tool with each call. The tool keeps to it, since only the tool knows what a step does. This page is the contract between the two. Every name here is matched letter by letter.
+PurePoint settles who is held to what and tells the tool with each call. The tool keeps to it, since only the tool knows what a step does. This page is the contract between the two. Every name here is matched letter by letter.
 
-## 1. Which level counts
+**Today nothing in thirdhand can keep `site`** (HAND-2.8). A rule about a website reaches it, and a page can still take an agent somewhere else. Don't rely on one yet.
 
-The lowest of:
+## 1. What counts
 
-- **the setting of the machine whose apps they are**, `off` until the person chooses. A machine that had such a tool before there was a setting starts at `ask`;
+Each of these is a **layer**, a level with rules, and the strictest layer counts:
+
+- **the machine whose apps they are.** Its level is `off` until the person chooses. A machine that had such a tool before there was a setting starts at `ask`;
 - **the agent's role** (`computer:` in [its file](../guide/roles.md));
-- **the roles of those above it**: an agent never gets more than the one that started it.
+- **each role above it**: an agent never gets more than the one that started it.
 
-A role that says nothing adds no limit. So the machine's setting is the most that any agent gets there, whatever its role says. It is settled anew for each call and after each answer of the person, so a setting that is lowered counts at once. Lowering it also ends what the tool is doing.
+A role that says nothing adds no limit. So the machine's layer is the most that any agent gets there, whatever its role says. It is settled anew for each call and after each answer of the person, so what they change counts at once.
 
-For an agent on one machine that uses the apps of another, the setting of the **other** machine counts, with the agent's role from its own.
+For an agent on one machine that uses the apps of another, the layer of the **other** machine counts, with the agent's roles from its own.
+
+### A rule
+
+| Field | |
+|---|---|
+| `answer` | `allow`, `ask` or `never` |
+| `what` | What the step does: `see`, `change`, `send`, `delete`, `pay`, `publish`, `install`, `share`, `upload`, `sign_in`, `front` (it needs the front of the screen) or `unclear` (nobody can tell). Left out, the rule is about using the place at all |
+| `app` | The system's own name for an app: its bundle ID on the Mac, thirdhand's `key` on Windows. Never the name it shows, which any program can choose. `*` is every app without a rule of its own |
+| `site` | An exact host in lower case, other letters as `xn--…`, with `:port` if it isn't the usual one. `*.example.com` is every host under it, and not `example.com` itself. `*` is every website without a rule of its own |
+| `control` | One button, by its whole name. Only with `what` and a place |
+| `until` | When it ends, in UTC |
+| `times` | How often it still counts. Only with `allow`, and not in a role's file |
+
+A rule has `what`, a place, or both, and never `app` and `site` together. "Only these" is `*` with `never`, and the others with `allow`.
+
+### How the layers combine
+
+1. Each layer answers from its level and its rules. Of two rules for the same thing in one layer, the stricter counts. The strictest layer counts.
+2. If that is **ask**, and an "Always" of the person covers it, it is allowed, whichever layer asked. A **never** stays never.
+
+### "Always" and "Never"
+
+The person can answer a question [for good](person-only-questions.md#always-and-never). PurePoint keeps that as a rule on the machine whose apps they are.
+
+- **Always** is kept for the agent's role, or for agents without a role, **and** for the roles that stood above it when the person said it. It counts only while everyone above an agent is among them. So no agent can use another role's Always through a chain that the person never saw. "No role" is one of those too, and an Always for an agent that the person started themselves doesn't count for one that an agent started.
+- **Never** counts for that role whoever starts it, and for each agent it starts.
+- A role is its name and the project its file is in. Another project's role of the same name has nothing of it, and neither has another machine's.
 
 ## 2. Which tools it is about
 
@@ -47,19 +76,44 @@ In the `_meta` of each `tools/call`:
     "name": "Release notes",
     "machine": "studio",
     "job": "turn-…",
-    "trust": "ask",
-    "within": [{"apps": ["Xcode", "Google Chrome"], "sites": ["appstoreconnect.apple.com"]}]
+    "layers": [
+      {"who": "machine", "name": "studio", "level": "ask", "rules": [
+        {"id": "cr-7k2m9x1a", "site": "bank.example", "answer": "never"}
+      ]},
+      {"who": "role", "name": "release", "level": "full", "rules": [
+        {"id": "release/1", "site": "*", "answer": "never"},
+        {"id": "release/2", "site": "github.com", "answer": "allow"},
+        {"id": "release/3", "what": "publish", "answer": "ask"}
+      ]}
+    ],
+    "kept": [
+      {"id": "cr-9x4p2c7d", "what": "publish", "site": "github.com", "answer": "allow", "until": "2026-12-31T18:00:00Z", "times": 3}
+    ]
   }
 }
 ```
 
-- `trust` is `ask` or `full`. A call at `off` never reaches the tool.
-- `agent` and `name` say who calls, and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `trust` says.
-- `job` is what the agent is working on: the turn of its chat, from the person's message to the end of the agent's answer. An "Allow for this job" is good for this `agent` on this `machine` with this `job`, and for nothing else. Without `job`, there is nothing to allow it for: offer only `once`.
-- `within` are the only apps and sites it may use. **Every** entry has to allow a step: they are the lists of its role and of each role above it. An entry without `apps` allows any app, one without `sites` any site. A site is a host name, and stands for itself, not for its subdomains.
+- `layers` has the machine first, always, then the agent's role and each role above it, nearest first. An agent without a role has the machine alone. A `level` is `ask` or `full`: a call at `off` never reaches the tool.
+- `rules` are as above, each with an `id`, for the log and for `used`. The person's "Never" is one too, in the layer it was said for.
+- `kept` are the person's "Always" that count for this agent now. The tool has nothing to check about who started whom. Left out when there are none.
+- A tool can have rules of its own: they are one more layer.
+- **If the tool can't read a layer or a rule, it refuses the call.** One it skipped could have been a "never".
+- `until` is checked again at the moment of acting.
+- `agent` and `name` say who calls, and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `layers` say.
+- `job` is what the agent is working on: the turn of its chat, from the person's message to the end of the agent's answer. An "Allow for this job" is good for this `agent` on this `machine` with this `job`, and for nothing else. Without `job`, there is nothing to allow it for: don't offer it.
 - When the person has answered a question, the same call comes again with a `caller` of its own. Take that one, not the one before.
 
 The agent can't write any of it. What it says itself is in `arguments`, wherever it puts it there.
+
+### What it says back
+
+In the `_meta` of its result, the rules that let a step through or stopped it, and how often:
+
+```json
+{"dev.purepoint/used": {"cr-9x4p2c7d": 1, "release/2": 2}}
+```
+
+PurePoint takes this out before the agent sees the result, writes it to the audit and counts down `times`. Two calls at once could share the last one, so the tool subtracts what it used and hasn't said yet. If a call ends without a result, PurePoint counts one use of each rule with `times` that it was sent.
 
 ### When to believe it
 
@@ -78,35 +132,49 @@ A call from the daemon without `dev.purepoint/caller` is from a version before t
 - Nobody else can send one again. It comes only over the daemon's own connection to the tool, which writes it anew for each call from what it knows itself. An agent never sees it, and there is nothing in it to copy: it is no token, and it proves nothing to a tool that gets it any other way.
 - What the tool gives out can come back from another agent: `requestState` of a question that isn't person-only passes through agents. So a state is good only for the `agent`, `machine`, `job`, tool and arguments it was made for, and only once. With any other, refuse it.
 
-### When the person lowers the level
+### When the person allows less
 
-It counts at once, not from the next call on. Whatever is under way through the tool on that machine ends, at any level it was sent with:
+They lower the level, make a rule with `ask` or `never`, or take back one with `allow`. It counts at once, not from the next call on. Whatever is under way through the tool on that machine ends, whatever it was sent with:
 
 | What is going on | What PurePoint does |
 |---|---|
-| A step runs | Cancels the call (`notifications/cancelled`) and closes the connection. It also ends the tool's process, if PurePoint started it. The agent hears that the person lowered it, and that a part may have been done |
+| A step runs | Cancels the call (`notifications/cancelled`) and closes the connection. It also ends the tool's process, if PurePoint started it. The agent hears that the person limited it, and that a part may have been done |
 | A question to the person is open | Withdraws the card. A yes that comes later counts for nothing, and the call isn't made again |
 | An "Allow for this job" was given | It is gone with the connection |
-| The next call | Is refused at `off`, and otherwise comes over a new connection, with the level as it is now |
+| The next call | Is refused at `off`, and otherwise comes over a new connection, with the layers as they are now |
 
 For the tool that means:
 
 - When a call is cancelled, or the connection closes (stdin or a socket), stop **before the next input**: let go of keys and buttons, and start nothing more. If another process of the tool does the work, it stops too.
 - An "Allow for this job", and every `requestState`, belongs to the connection it was given on. Forget it when that closes, also in a process that goes on, and never keep it on disk.
 
-Raising the level ends nothing. A call keeps the `trust` it came with, until it comes again after the person's answer.
+Allowing more ends nothing, and neither does an answer to a question. A call keeps the `caller` it came with, until it comes again after the person's answer.
 
 ### From another machine
 
-A tool only ever talks to the daemon of its own machine, and takes `trust` from no other. An agent elsewhere reaches it through that daemon. The daemon there sends what the agent's roles allow, never a level that counts by itself, and this one takes the lowest of that and its own machine's setting. So an agent with `full` on another machine gets `ask` on a machine at `ask`, and nothing on one at `off`. The other machine can make it less, never more.
+A tool only ever talks to the daemon of its own machine, and takes `layers` from no other. An agent elsewhere reaches it through that daemon. The daemon there sends what the agent's roles say, never what counts by itself, and this one puts its own machine's layer first. So an agent with `full` on another machine gets `ask` on a machine at `ask`, and nothing on one at `off`. The other machine can make it less, never more.
 
 ## 5. Who chooses
 
-The person: `pu computer`, in a terminal outside PurePoint. An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose it either. Each refusal is a line in `pu audit`. A role's file counts only as the person [approved](../guide/roles.md) it.
+The person: `pu computer`, in a terminal outside PurePoint. It shows the level and each rule with its ID, sets the level, makes a rule for every agent, and takes back any rule, also an "Always" or a "Never". An agent gets `PERSON_ONLY`, with any role, through its shell, its tools or the socket, and so does anything typed into a terminal inside PurePoint, since agents can type there. No other machine or phone can choose here either, except that a phone can answer a question for good. Each refusal is a line in `pu audit`.
+
+A role's file has the same rules, without `id` and `times`, and with an app's ID for each system. It counts only as the person [approved](../guide/roles.md) it:
+
+```yaml
+computer:
+  level: full
+  rules:
+    - {site: "*", answer: never}
+    - {site: github.com, answer: allow}
+    - {what: publish, answer: ask}
+    - {app: {mac: com.tinyspeck.slackmacgap}, answer: never}
+```
+
+`app` is `"*"`, or `mac`, `windows` or both. PurePoint sends the ID for the system the call is on. A rule that names an app of the other system alone isn't sent.
 
 ## 6. The audit
 
-Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` and the tool, also when it was refused at `off`. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
+Each call of an agent is a line in `pu audit` on the machine whose apps they are, with `trust=` (the lowest level of the layers), the tool, and the rules it went by (`used=cr-9x4p2c7d:1,release/2:2`, at most 20 of them). It is there also when the call was refused at `off`. Past 300 such calls in a minute, one agent's are counted instead, by tool and level. A call from another machine names the agent and that machine (`peer=`). The machine that the agent runs on has a line of its own for it, without the level, which it doesn't settle.
 
 ## 7. What this can't stop
 
@@ -115,6 +183,6 @@ Agents run as the person's own user. One with a shell and full access that sets 
 - start the tool itself, or have it in its harness's own MCP settings. The tool then sees that PurePoint isn't asking, and asks in a window of its own;
 - have another do it: an agent with `message` can ask one that may do more, and one with `terminal_input` can type `pu tool call` into a terminal of the person's, which has the machine's level. At `ask`, such a terminal has no chat to ask in, so what needs an answer isn't done. A role without these two closes this;
 - start a process that the daemon can't trace to it (`launchctl`, `cron`, `ssh localhost`, Docker), which then counts as the person;
-- change the file of the setting (`computer.json` beside the daemon's other state), the daemon or the tool.
+- change the file with the level and the rules (`computer.json` beside the daemon's other state), the daemon or the tool.
 
 A role with `commands` keeps an agent from the others. What closes them for every agent is a sandbox (ROLE-10).

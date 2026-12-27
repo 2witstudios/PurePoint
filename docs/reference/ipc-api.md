@@ -179,16 +179,20 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 
 An entry that uses the apps on the computer has `computer`, the most agents may do with them. An agent's call at `off` is refused with `COMPUTER_OFF`.
 
-### ComputerTrust / ComputerTrustSet
+### ComputerTrust / ComputerTrustSet / ComputerRuleAdd / ComputerRuleRemove
 
-What agents may do with [the apps on this computer](computer-trust.md): `off`, `ask` or `full`.
+What agents may do with [the apps on this computer](computer-trust.md): the level (`off`, `ask` or `full`), and the rules kept here.
 
 | Request | Response |
 |---|---|
-| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask"}` |
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […]}` |
 | `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
+| `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
+| `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `NOT_FOUND` if there is none |
 
-Both are local. Setting it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+Each of `rules` has `id`, `rule` (`answer`, `about`, `until`, `times`) and, for an "Always" or a "Never", `said_of`: the role it was said for (`who`) and those above it (`above`).
+
+All are local. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
 
 ### Within
 

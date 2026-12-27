@@ -42,7 +42,7 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 
 - `message` is what will happen, in one line of at most 300 characters. Longer text isn't cut: the question is refused, since a person can't agree to what they weren't shown.
 - `app` is the app it happens in, at most 100 characters. It may be left out.
-- The schema has the one field `allow`. Its `enum` is `["once"]`, or `["once", "job"]` to offer **Allow for this job** too.
+- The schema has the one field `allow`. Its `enum` is `["once"]`, with `"job"` after it to offer **Allow for this job** too, and `"always"` last to offer [**Always** and **Never**](#always-and-never).
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.
 - Several marked questions in one result are asked one after another. A result that mixes marked and unmarked ones is refused.
 - After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
@@ -50,6 +50,24 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 - A mark that isn't as above is refused too. It never becomes a question that an agent can answer.
 
 Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call (older versions) works with the same mark, but such a question doesn't say which call it is about, so PurePoint declines it while the server has more than one.
+
+### Always and Never
+
+A question about the apps on the computer can be answered for good. For that it brings `rule`, what the answer would be about, and `"always"` in `enum`. Either without the other is refused:
+
+```json
+"requestedSchema": {"type": "object", "required": ["allow"], "properties": {
+  "allow": {"type": "string", "enum": ["once", "job", "always"]}}},
+"_meta": {"dev.purepoint/person-only": {
+  "app": "Slack",
+  "rule": {"what": "send", "app": "com.tinyspeck.slackmacgap", "app_name": "Slack"}}}
+```
+
+- `rule` has `what`, `app`, `site` and `control` as in [a rule](computer-trust.md#a-rule), and nothing else. An `app` that is an ID needs `app_name`, what people call it, and nothing else may have one. The card shows both.
+- What the card says about "Always" and "Never" comes from `rule`, in PurePoint's words, with the agents it counts for. The tool's `message` says only what happens this once.
+- For a `rule` about a place alone, PurePoint writes the whole question ("Let “Release notes” use github.com?"). Leave `message` out: it isn't shown.
+- PurePoint keeps the rule the moment the person answers. The same call then comes again, and has it in its `dev.purepoint/caller`. The tool keeps nothing.
+- Where the question is shown on another machine than the one with the apps, it has neither button. Such a rule is made only at the machine it is for, or on a phone.
 
 ## 3. What the tool gets back
 
@@ -59,7 +77,8 @@ For `input_required`, the same call again, with the same arguments, the `request
 |---|---|
 | Allow once | `{"action": "accept", "content": {"allow": "once"}, "_meta": {"dev.purepoint/answered-by": "person"}}` |
 | Allow for this job | the same with `"job"` |
-| Don't allow | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
+| Always | the same with `"always"`. If PurePoint couldn't keep the rule, with `"once"` |
+| Don't allow, Never | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
 | didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
 | can't be asked: the agent has no chat | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |

@@ -60,9 +60,23 @@ pu computer full             # nothing asks
 pu computer off              # agents don't have the tool
 ```
 
-It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, on that computer and in a terminal outside PurePoint. A [role](roles.md) can allow less, and name the only apps and websites its agents may use. An agent never gets more than the one that started it.
+It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, on that computer and in a terminal outside PurePoint. A [role](roles.md#the-apps-on-your-computer) can allow less. An agent never gets more than the one that started it.
 
-At `ask`, the question comes to the agent's chat, and only you can answer it. `pu audit` lists each call with what was allowed. [What this can't stop](../reference/computer-trust.md#7-what-this-cant-stop) says where it ends.
+At `ask`, the question comes to the agent's chat, and only you can answer it. Some questions can be answered for good: **Always** or **Never**. The card says exactly what that would be about and which agents it counts for. You get these two buttons in the app on the computer that has the apps, and on your phone.
+
+You can also make rules yourself, for every agent on that computer:
+
+```sh
+pu computer rule never delete             # nobody deletes anything
+pu computer rule ask --app Slack          # ask before using Slack at all
+pu computer rule allow send --app Mail --until 2026-12-31T18:00:00Z
+pu computer                               # the level, and each rule with its ID
+pu computer remove cr-7k2m9x1a            # take one back, also an Always or a Never
+```
+
+The stricter of two rules counts. A rule can name a website too (`--site github.com`), but thirdhand can't hold an agent to one yet, so don't rely on that.
+
+`pu audit` lists each call with what was allowed. [What this can't stop](../reference/computer-trust.md#7-what-this-cant-stop) says where it ends.
 
 ## Manage them
 
