@@ -77,7 +77,7 @@ At `ask`, the question comes to the agent's chat, and only you can answer it. An
 
 ### Never be asked
 
-If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. On Windows and Linux there is `pu computer never-ask on`.
+If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. Beside the switch you see since when it is on, and from which phone or tablet it was turned on. On Windows and Linux there is `pu computer never-ask on`.
 
 - What you said **Never** to, and what a role may not do, still doesn't happen. **Ask first** means yes while it is on. A tool other than thirdhand has to say what its question is about: if it doesn't, PurePoint can't tell that one of your rules is about it.
 - A question that needs you, such as a form to fill in or a page to sign in on, comes back to the agent at once as not answered, with the reason, so it can go on with something else. A question that was open before you turned it on can still wait for you in a chat.

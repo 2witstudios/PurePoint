@@ -9,6 +9,7 @@ import type {
   ComputerStep,
   ComputerTool,
   ComputerTrust,
+  NeverAskSince,
   RoleInfo,
   ShownComputerRule,
   ShownRoleRule,
@@ -49,6 +50,15 @@ export const NEVER_ASK = {
     `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. What agents let in stays when you turn this off: Settings › Machines & devices there shows it. An agent with a role lets nobody in. Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers.`,
 } as const;
 
+/** "On since Dec 27, 2026, 6:04 PM, turned on from “Phone”." `computer`: "this PC". */
+export function neverAskSince({ at, device }: NeverAskSince, computer: string): string {
+  const when = new Date(at * 1000).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  return `On since ${when}, turned on from ${device === undefined ? computer : `“${plainText(device)}”`}.`;
+}
+
 /**
  * What a chat's header says: "Ask me first", "Full · Never asks" or "Never asks"; null for nothing.
  * At Off the agent doesn't have the apps, and there is nothing to say of them.
@@ -80,7 +90,7 @@ export const unheldNotice = ({ held }: ComputerTool): { title: string; text: str
   held === false
     ? {
         title: 'This thirdhand can’t be held to a level yet',
-        text: 'Your rules don’t count for it either. A newer thirdhand can be held to both.',
+        text: 'Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools.',
       }
     : {
         title: 'PurePoint couldn’t ask thirdhand whether it can be held to a level',

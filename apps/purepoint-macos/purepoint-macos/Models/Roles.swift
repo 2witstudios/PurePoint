@@ -363,8 +363,14 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     let tools: [Tool]
     /// Nothing on that computer asks the person.
     let neverAsk: Bool
+    /// Since when, and from where, while it is on.
+    let neverAskSince: NeverAsk.Since?
 
-    private enum CodingKeys: String, CodingKey { case trust, rules, tools, neverAsk = "never_ask" }
+    private enum CodingKeys: String, CodingKey {
+        case trust, rules, tools
+        case neverAsk = "never_ask"
+        case neverAskSince = "never_ask_since"
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -372,6 +378,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
         rules = try container.decode([Rule].self, forKey: .rules)
         tools = try container.decode([Tool].self, forKey: .tools)
         neverAsk = try container.decodeIfPresent(Bool.self, forKey: .neverAsk) ?? false
+        neverAskSince = try container.decodeIfPresent(NeverAsk.Since.self, forKey: .neverAskSince)
     }
 
     /// The first that a level says nothing of. While there is one, the app promises none.
@@ -384,7 +391,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     /// What the page says of `tool`, which no level holds.
     static func notice(of tool: Tool) -> (title: String, text: String) {
         tool.held == false
-            ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both.")
+            ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools.")
             : ("PurePoint couldn’t ask thirdhand whether it can be held to a level", "Until it can, no level and no rule counts.")
     }
 }
@@ -398,6 +405,19 @@ nonisolated enum NeverAsk {
     static let means = "Agents send, pay, publish and submit without asking you. "
         + "They also let in machines, phones and admins, and approve roles."
     static let confirm = "Never Ask Me"
+
+    struct Since: Decodable, Equatable, Sendable {
+        /// Unix seconds.
+        let at: Int64
+        /// What the phone or tablet was called that it was turned on from. Nil: on that computer.
+        var device: String?
+
+        /// "On since Dec 27, 2026 at 6:04 PM, turned on from “Phone”." `computer`: as in `details`.
+        func says(on computer: String) -> String {
+            let when = Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .abbreviated, time: .shortened)
+            return "On since \(when), turned on from \(device.map { "“\(Roles.plainText($0))”" } ?? computer)."
+        }
+    }
 
     /// `computer`: "this Mac", or a machine's name.
     static func details(on computer: String) -> String {

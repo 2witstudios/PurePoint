@@ -204,11 +204,14 @@ describe('Settings › Computer use', () => {
       const { elsewhere, daemon } = renderView('ask');
       const never = await screen.findByRole('switch', { name: 'Never ask me' });
       expect(never).not.toBeChecked();
-      elsewhere({ never_ask: true });
+      elsewhere({ never_ask: true, never_ask_since: { at: 1_798_740_000, device: 'Pocket' } });
       await vi.advanceTimersByTimeAsync(15_000);
       await waitFor(() => {
         expect(never).toBeChecked();
       });
+      expect(
+        screen.getByText(/^On since .*2026.*, turned on from “Pocket”\.$/),
+      ).toBeInTheDocument();
       // What failed stays until it is tried again.
       daemon.refuses = true;
       fireEvent.click(never);

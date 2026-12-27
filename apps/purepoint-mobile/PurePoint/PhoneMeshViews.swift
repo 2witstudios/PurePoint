@@ -127,6 +127,7 @@ private struct PhoneNeverAskSection: View {
     let daemon: () -> DaemonClient?
     /// Nil until the machine told it.
     @State private var isOn: Bool?
+    @State private var since: NeverAsk.Since?
     @State private var confirms = false
     @State private var isChanging = false
     @State private var failure: String?
@@ -147,6 +148,10 @@ private struct PhoneNeverAskSection: View {
                 }
                 .tint(Theme.accent).disabled(isChanging)
                 .accessibilityIdentifier("devices-never-ask")
+                if isOn, let since {
+                    Text(verbatim: since.says(on: name)).font(.footnote).foregroundStyle(Theme.ink)
+                        .accessibilityIdentifier("devices-never-ask-since")
+                }
                 if let failure { Text(verbatim: "That wasn’t saved. \(failure)").foregroundStyle(Theme.danger).textSelection(.enabled) }
             }
         } header: {
@@ -173,10 +178,15 @@ private struct PhoneNeverAskSection: View {
             guard !Task.isCancelled else { return }
             if before == changes {
                 // What it no longer says isn't shown.
-                if case .computerTrust(let use)? = answer { isOn = use.neverAsk } else { isOn = nil }
+                if case .computerTrust(let use)? = answer { show(use) } else { isOn = nil }
             }
             try? await Task.sleep(for: .seconds(15))
         }
+    }
+
+    private func show(_ use: ComputerUse) {
+        isOn = use.neverAsk
+        since = use.neverAskSince
     }
 
     private func set(_ on: Bool) async {
@@ -187,7 +197,7 @@ private struct PhoneNeverAskSection: View {
             changes += 1
         }
         do {
-            isOn = try await NeverAsk.set(on, ask: ask).neverAsk
+            show(try await NeverAsk.set(on, ask: ask))
             failure = nil
         } catch { failure = error.localizedDescription }
     }

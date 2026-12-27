@@ -6,10 +6,10 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 - **Agents that use your apps go on, at Ask me first.** The first start sets the level for the apps on each computer once: **Ask me first** where a tool of yours runs `thirdhand`, **Off** everywhere else. The thirdhand from before this release can't be held to a level or a rule. Settings › Computer use says so and offers only **Off** and **On, as it is now**: on, it asks you what it asked you before.
 - **Only you make a mesh or let others in.** `pu mesh create`, `join`, `approve`, `admin add` and `recover`, and `revoke` with the recovery key, are refused to agents and in PurePoint's own terminals. Do it in the app, or in a terminal outside PurePoint. If agents or triggers of yours do this, **Never ask me** lets agents without a role join, approve and add admins again.
-- **On a Mac, approve roles in the app.** `pu role approve` is refused in every terminal there. Roles you approved stay approved.
-- **A phone or tablet that may answer your agents' questions in every project can do more**: read the level and your rules for your apps, and turn **Never ask me** on or off. If that is more than you want, change its access in Settings › Machines & devices.
+- **On a Mac, approve roles in the app.** `pu role approve` is refused in every terminal there, also over SSH. Roles you approved stay approved. On a Mac without a screen, open the app over Screen Sharing: another machine or a phone can't approve a role there, or choose the level for the apps.
+- **A phone or tablet that may answer your agents' questions in every project can now turn on Never ask me** for that computer, and then no tool asks you anything there. The phone asks you whether you mean it first, and the computer shows since when it is on and from which device. Such a phone can also read the level and your rules for your apps. You gave it that access before this existed: if that is more than you want, change its access in Settings › Machines & devices.
 - **On a Mac, agents no longer get variables that were set for the app alone**, such as with `launchctl setenv`. The daemon starts with your account's own settings, and agents get what your login shell sets, as before.
-- **If you go back to v0.21, agents with a role stay closed there**: it can't read what is kept of their rights now. Agents without a role go on.
+- **If you go back to v0.21, agents with a role stay closed there.** They are still in the list, but don't open, because v0.21 can't read what is kept of their rights now. Start a new agent in that role, or update again: then they open as before. Agents without a role go on in both.
 
 ## Upgrading from v0.20
 
@@ -127,7 +127,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
-- **Only you can make a mesh, let a phone or a machine in, or make one an admin.** An agent can't, and neither can anything typed in PurePoint's own terminals, where an agent could type it too: a phone you let in can answer for you. Do it in the app, or in a terminal outside PurePoint. With **Never ask me** on, agents without a role can let others in, but never make or recover a mesh: that shows or takes the recovery key.
+- **Only you can make a mesh, let a phone or a machine in, or make one an admin.** An agent can't, and neither can anything typed in PurePoint's own terminals, where an agent could type it too: a phone you let in can answer for you. Neither can an agent outside PurePoint that uses `pu mcp`. Do it in the app, or in a terminal outside PurePoint. With **Never ask me** on, agents without a role can let others in, but never make or recover a mesh: that shows or takes the recovery key.
 
 ### Fixed
 

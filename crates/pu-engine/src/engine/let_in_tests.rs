@@ -54,7 +54,7 @@ async fn shown(engine: &Engine) -> Vec<LetIn> {
 }
 
 fn never_ask(engine: &Engine, on: bool) {
-    let set = engine.own_tools().set_never_ask(on);
+    let set = engine.own_tools().set_never_ask(on, None);
     assert_eq!(code(&set), "", "{set:?}");
 }
 

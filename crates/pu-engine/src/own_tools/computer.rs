@@ -311,6 +311,7 @@ impl OwnTools {
             let Computer {
                 level,
                 never_ask,
+                never_ask_since,
                 rules,
                 ..
             } = store.computer().clone();
@@ -320,6 +321,7 @@ impl OwnTools {
                 rules: rules.map(ShownRule::from).collect(),
                 tools: tools_for_it(store),
                 never_ask,
+                never_ask_since,
             }
         });
         match read {
@@ -335,9 +337,10 @@ impl OwnTools {
     }
 
     /// The person chose whether anything here may ask them. Whoever calls this
-    /// made sure that it was them.
-    pub fn set_never_ask(&self, on: bool) -> Response {
-        match self.store(|store| store.set_never_ask(on)) {
+    /// made sure that it was them, and says the name of their `device`, if it
+    /// was one.
+    pub fn set_never_ask(&self, on: bool, device: Option<String>) -> Response {
+        match self.store(|store| store.set_never_ask(on, device)) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return super::failed(error),
             Err(refusal) => return *refusal,

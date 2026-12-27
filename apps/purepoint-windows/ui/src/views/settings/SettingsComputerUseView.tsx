@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   levelChoices,
   NEVER_ASK,
+  neverAskSince,
   type RoleProject,
   ruleWords,
   toolsToAsk,
@@ -237,6 +238,9 @@ export function SettingsComputerUseView({
                   }}
                 />
                 <small>{NEVER_ASK.means}</small>
+                {current.never_ask && current.never_ask_since !== undefined && (
+                  <small>{neverAskSince(current.never_ask_since, COMPUTER)}</small>
+                )}
               </div>
             </Card>
             <SettingsCaption>{NEVER_ASK.details(COMPUTER)}</SettingsCaption>

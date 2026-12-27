@@ -1987,7 +1987,11 @@ impl Engine {
                 false => crate::roles::not_the_persons_choice(),
             },
             Request::NeverAskSet { on } => match principal.is_the_person() {
-                true => self.own_tools().set_never_ask(on),
+                true => {
+                    let device = principal.peer_member_id();
+                    let device = device.map(|id| self.machine_name(Some(id)));
+                    self.own_tools().set_never_ask(on, device)
+                }
                 false => crate::roles::not_the_persons_choice(),
             },
             Request::ComputerRuleAdd { rule } => match principal.is_the_person() {

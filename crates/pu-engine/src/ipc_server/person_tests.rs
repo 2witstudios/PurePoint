@@ -171,12 +171,13 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
             member: "mini".into(),
             request: Box::new(answer.clone()),
         };
-        // Itself, a friend, and what is typed into one of the person's own
-        // terminals here.
+        // Itself, a friend, what is typed into one of the person's own
+        // terminals here, and a model in a harness outside PurePoint.
         for says_who in [
             with_credential(credential.clone()),
             with_credential(friends.clone()),
             from_shell_of("r-of-another"),
+            from_a_tool_elsewhere(),
         ] {
             for request in [&answer, &elsewhere] {
                 let mut agent = daemon.dial().await;
@@ -223,7 +224,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
     let refusal = format!("conversation_respond error:{PERSON_ONLY}");
     let refusals = daemon.operations().await;
     let refusals = refusals.iter().filter(|line| **line == refusal).count();
-    assert!(refusals >= 3 * 4, "{refusals}");
+    assert!(refusals >= 4 * 4, "{refusals}");
     let by: HashSet<_> = daemon
         .audit()
         .await
@@ -738,12 +739,12 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     calling.say(&with_credential(credential.clone())).await;
     calling.say(&Request::OwnToolCall { call }).await;
     question(&here.engine, &mine).await;
-    there.engine.own_tools().set_never_ask(true);
+    there.engine.own_tools().set_never_ask(true, None);
     until(&here.engine, &mine, |it| open(it).is_none()).await;
     let ended = tokio::time::timeout(Duration::from_millis(50), calling.next()).await;
     assert!(ended.is_err(), "{ended:?}");
     assert_eq!(got(&mut calling).await, yes());
-    there.engine.own_tools().set_never_ask(false);
+    there.engine.own_tools().set_never_ask(false, None);
 
     // A question in a chat there: the person answers it from here, and their
     // agent here doesn't.

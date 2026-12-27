@@ -732,7 +732,7 @@ async fn given_a_role_that_an_agent_approved_should_say_so_and_what_the_person_h
         let content = format!("permissions: [read]\n{content}");
         std::fs::write(dir.join("builder.yaml"), content).unwrap();
     };
-    let set = engine.own_tools().set_never_ask(true);
+    let set = engine.own_tools().set_never_ask(true, None);
     assert!(matches!(
         set,
         Response::ComputerTrust {

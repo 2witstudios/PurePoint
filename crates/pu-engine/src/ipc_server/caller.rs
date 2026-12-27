@@ -123,12 +123,14 @@ impl Caller {
             tracing::error!(%error, "could not tell who is calling");
             Err(crate::callers::unknown())
         })?;
-        let named = match request {
-            Some(Request::Identify { run_id, .. }) => run_id.as_deref(),
-            _ => None,
-        };
+        // A run it comes from, or a tool that a model called: `pu mcp` says so
+        // in any harness, also in one that PurePoint didn't start.
+        let agents = matches!(
+            request,
+            Some(Request::Identify { run_id, call, .. }) if run_id.is_some() || call.is_some()
+        );
         // Nothing says that an agent could be behind it.
-        let person = process.is_the_person() && named.is_none();
+        let person = process.is_the_person() && !agents;
         self.principal = match request {
             Some(Request::Identify {
                 credential,

@@ -28,8 +28,9 @@ pub enum Principal {
     /// The person, on this computer's owner-only socket or pipe.
     Local,
     /// A process that this daemon started for the person, such as a terminal
-    /// of theirs. It may do what they may, but an agent can type there, so
-    /// it isn't enough where only the person will do.
+    /// of theirs, or `pu mcp` in a harness it didn't start. It may do what
+    /// they may, but an agent can type there or calls the tools, so it isn't
+    /// enough where only the person will do.
     Terminal,
     /// One of this daemon's agents, on the same socket, as the daemon
     /// established it ([`crate::callers`]): nothing here is its own claim.

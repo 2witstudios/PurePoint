@@ -210,7 +210,7 @@ What agents may do with [the apps on this computer](computer-trust.md): the leve
 
 | Request | Response |
 |---|---|
-| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}], "never_ask": false}` |
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}], "never_ask": false}`. While `never_ask` is on, `never_ask_since` says when it was turned on (`at`, Unix seconds) and the `device` it was turned on from, if it wasn't this computer |
 | `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
 | `{"type": "never_ask_set", "on": true}` | the same. [What it does](person-only-questions.md#a-person-who-doesnt-want-to-be-asked) |
 | `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
