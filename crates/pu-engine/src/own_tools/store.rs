@@ -105,6 +105,35 @@ impl Computer {
     pub fn allows(&self, access: &Access) -> Trust {
         self.level.min(access.held(&self.lowered).computer())
     }
+
+    /// An ID that no rule here has.
+    fn free_id(&self) -> String {
+        loop {
+            let id = pu_core::id::rule_id();
+            if !self.rules.iter().any(|kept| kept.id == id) {
+                return id;
+            }
+        }
+    }
+
+    /// Give each rule an ID of its own, if the file was edited so that two
+    /// have one: whoever reads an ID has to know which rule it is. Whether
+    /// any had to have another.
+    fn name_apart(&mut self) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut changed = false;
+        for at in 0..self.rules.len() {
+            // One with a `/` is that of a role's rule.
+            let id = &self.rules[at].id;
+            if id.contains('/') || !seen.insert(id.clone()) {
+                let id = self.free_id();
+                seen.insert(id.clone());
+                self.rules[at].id = id;
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// By [`key`], in every map here.
@@ -161,6 +190,7 @@ impl Store {
         let mut computer = computer.unwrap_or_default();
         // The last time of these was lent when the daemon ended.
         computer.rules.retain(|kept| kept.rule.times != Some(0));
+        let same_id = computer.name_apart();
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
         let mut store = Self {
             kept: kept.collect(),
@@ -177,6 +207,8 @@ impl Store {
             // reason to switch it on.
             let had = store.all().any(|kept| computer::runs_it(&kept.tool));
             store.set_computer(if had { Trust::Ask } else { Trust::Off })?;
+        } else if same_id {
+            store.change_computer(store.computer.clone(), false)?;
         }
         Ok(store)
     }
@@ -241,7 +273,9 @@ impl Store {
         };
         let before = computer.rules.iter().position(same);
         let before = before.map(|at| computer.rules.remove(at));
-        if computer.rules.len() >= MOST_RULES {
+        // Those that a terminal can make leave room for what is said on a card.
+        let kind = |kept: &&KeptRule| kept.said_of.is_none() == said_of.is_none();
+        if computer.rules.iter().filter(kind).count() >= MOST_RULES {
             return Err(io::Error::other(format!(
                 "there are {MOST_RULES} rules already: take some back with `pu computer remove`"
             )));
@@ -249,12 +283,7 @@ impl Store {
         let was_allowed = before.is_some_and(|kept| kept.rule.answer == Answer::Allow);
         // On a card it was said of a call that goes on, and hears of it.
         let tightens = said_of.is_none() && (rule.answer != Answer::Allow || was_allowed);
-        let id = loop {
-            let id = pu_core::id::rule_id();
-            if !computer.rules.iter().any(|kept| kept.id == id) {
-                break id;
-            }
-        };
+        let id = computer.free_id();
         computer.rules.push(KeptRule { id, rule, said_of });
         self.change_computer(computer, tightens)
     }

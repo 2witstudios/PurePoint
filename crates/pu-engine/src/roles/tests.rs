@@ -655,10 +655,82 @@ async fn given_a_level_the_person_chose_should_write_and_approve_only_that() {
         assert_eq!(Some(allows(&*start().await)), trust);
     }
     choose(&person, &info().await.digest, None).await;
+
+    // While a choice is written, no agent starts on the way.
+    let chosen = engine.roles().none_is_chosen().await;
+    let digest = info().await.digest;
+    let choice = choose(&person, &digest, Some(Trust::Ask));
+    let waits = tokio::time::timeout(std::time::Duration::from_millis(100), choice).await;
+    assert!(waits.is_err());
+    drop(chosen);
+
     let role = info().await.role.unwrap().computer.unwrap();
     assert_eq!((role.level, role.rules.len()), (None, 1));
     let built_in = engine
         .handle_role_trust_set(&person, (root, roles::REVIEWER, "x"), None)
         .await;
     assert_eq!(code(&built_in), ROLE_INVALID);
+}
+
+/// The file can't be written, or becomes another meanwhile: whoever runs is
+/// held to less, and nobody starts with what it said.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_lower_level_that_cant_be_written_should_start_nobody_with_the_old() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let root = project.path().to_str().unwrap();
+    let dir = project.path().join(".pu/roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let before = "permissions: [read]\ncomputer: {level: full}\n";
+    std::fs::write(dir.join("builder.yaml"), before).unwrap();
+    let person = Principal::Local;
+    let digest = digest(before);
+    engine
+        .handle_role_approve(&person, root, "builder", &digest)
+        .await;
+    let full = launcher(&Arc::default());
+    let start = async || settle(engine.roles(), root, Some("builder"), &full, false, 0).await;
+    let runs = start().await.unwrap();
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let role = (root, "builder", digest.as_str());
+    let refused = engine
+        .handle_role_trust_set(&person, role, Some(Trust::Ask))
+        .await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code(&refused), "IO_ERROR");
+    let held = engine.own_tools().held(&runs).unwrap();
+    assert_eq!(held.computer(), Trust::Ask);
+    assert_eq!(code(&start().await.unwrap_err()), ROLE_NOT_APPROVED);
+}
+
+/// Between the counter and the file, an agent that starts would keep the
+/// level that the person just took.
+#[tokio::test]
+async fn given_a_choice_half_written_should_start_no_agent_until_it_is() {
+    let (engine, _agent, folder) = crate::test_helpers::init_and_spawn().await;
+    let engine = &engine;
+    let start = async || {
+        let start = json!({
+            "type": "spawn", "project_root": folder.path().join("project"),
+            "prompt": "", "agent": "terminal", "root": true,
+            "command": crate::test_helpers::ECHO_COMMAND,
+        });
+        let start = serde_json::from_value(start).unwrap();
+        engine.handle_request(start).await
+    };
+    let chosen = engine.roles().none_is_chosen().await;
+    let one = start();
+    tokio::pin!(one);
+    let waits = tokio::time::timeout(std::time::Duration::from_secs(2), &mut one).await;
+    assert!(waits.is_err(), "{waits:?}");
+    drop(chosen);
+    let started = one.await;
+    assert!(
+        matches!(started, Response::SpawnResult { .. }),
+        "{started:?}"
+    );
 }

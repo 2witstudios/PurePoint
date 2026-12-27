@@ -56,6 +56,7 @@ export type Request =
       call?: ToolCall;
     }
   | { type: 'who_am_i' }
+  | { type: 'app_proof' }
   | {
       type: 'audit';
       /**

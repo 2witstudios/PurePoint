@@ -568,7 +568,16 @@ impl OwnTools {
                 server.stop();
             }
         }
-        lock(&self.waiting).retain(|_, waiting| key(&waiting.entry) != of);
+        self.end_waiting(|waiting| key(&waiting.entry) == of);
+    }
+
+    /// End the calls with an open question that are `over`.
+    fn end_waiting(&self, over: impl Fn(&Waiting) -> bool) {
+        let over = |_: &String, it: &mut Waiting| over(it);
+        let ended: Vec<_> = lock(&self.waiting).extract_if(over).collect();
+        // Each needs the store as it ends, and whoever has that may want
+        // these.
+        drop(ended);
     }
 
     /// Learn what it offers, unless that is known.
@@ -825,7 +834,7 @@ impl OwnTools {
     }
 
     fn tidy(&self) {
-        lock(&self.waiting).retain(|_, waiting| waiting.since.elapsed() < ANSWER_WITHIN);
+        self.end_waiting(|waiting| waiting.since.elapsed() >= ANSWER_WITHIN);
         lock(&self.copies).retain(|_, copy| {
             // One that starts is in use.
             let Ok(server) = copy.server.try_lock() else {
@@ -855,7 +864,7 @@ impl OwnTools {
     pub async fn shutdown(&self, limit: Duration) {
         self.tasks.closing.cancel();
         self.tasks.tracker.close();
-        lock(&self.waiting).clear();
+        self.end_waiting(|_| true);
         let _ = tokio::time::timeout(limit, self.tasks.tracker.wait()).await;
         lock(&self.copies).clear();
     }
@@ -1189,7 +1198,10 @@ impl OwnTools {
                         access,
                         since: Instant::now(),
                     };
-                    lock(&self.waiting).insert(id.clone(), waiting);
+                    if let Some(why) = self.wait_for(id.clone(), waiting)? {
+                        let _ = calling.stopped.set(why);
+                        return Ok(clean::failed(computer::LOWERED));
+                    }
                     let asks = BTreeMap::from([(QUESTION, asks)]);
                     return Ok(question(json!(asks), Some(format!("w:{id}"))));
                 }

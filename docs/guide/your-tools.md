@@ -59,7 +59,7 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 
 An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it.
 
-On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works:
+On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 
 ```sh
 pu computer                  # what it is now
@@ -73,7 +73,7 @@ It is off until you switch it on. If you had the tool before there was this choi
 
 A chat shows the level of its agent beside its status; click it to read what it means and why the agent has it. While the agent uses an app, a line under the header says which one and on which computer. You see both on the computer the agent runs on, and on a phone or tablet that may answer your agents' questions, while it is connected to that computer itself and not through another one.
 
-At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. You get these two buttons in the app on the computer that has the apps, and on your phone.
+At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
 
 You can also make rules yourself, for every agent on that computer:
 

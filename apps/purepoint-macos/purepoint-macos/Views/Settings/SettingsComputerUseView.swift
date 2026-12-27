@@ -11,6 +11,7 @@ struct SettingsComputerUseView: View {
     var body: some View {
         let state = appState.computerUseState
         VStack(alignment: .leading, spacing: 16) {
+            if let failure = AgentChatAppProof.shared.failure { unproven(failure) }
             if let failure = state.failure {
                 SettingsNotice(
                     title: failure.isChange ? "That wasn’t saved" : "Couldn’t read this setting", text: failure.message
@@ -31,6 +32,20 @@ struct SettingsComputerUseView: View {
         }
         .task(id: ObjectIdentifier(state)) { await state.load() }
         .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
+    }
+
+    /// What is chosen here isn't taken, and neither are the answers in a chat.
+    private func unproven(_ failure: String) -> some View {
+        SettingsNotice(
+            title: "This Mac can’t tell that it’s PurePoint that asks",
+            text: "What you choose here isn’t taken, and neither are your answers to agents: \(failure). "
+                + "Answer on your paired phone, or quit PurePoint and open it again."
+        ) {
+            Button("Try again") { Task { await AgentChatAppProof.shared.tryAgain() } }
+                .buttonStyle(SettingsButtonStyle()).padding(.top, 4)
+                .disabled(AgentChatAppProof.shared.isChecking)
+        }
+        .accessibilityIdentifier("app-proof-failure")
     }
 
     // MARK: - The level

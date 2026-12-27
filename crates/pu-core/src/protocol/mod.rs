@@ -73,6 +73,10 @@ pub enum Request {
     },
     /// Which agent the daemon takes this caller for.
     WhoAmI,
+    /// Whether PurePoint's app can prove to the daemon of its Mac that it is
+    /// the one that asks: refused (`APP_ONLY`) as what only it may do. A
+    /// daemon that asks for no proof answers it to anyone. → `Ok`
+    AppProof,
     /// What agents and other machines did through this daemon, newest last.
     Audit {
         /// Only what this agent or machine did, or what was done to it.
@@ -3015,6 +3019,10 @@ pub struct ErrorDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub prove: Option<ProveApp>,
+    /// On `APP_ONLY`: why the proof that was given doesn't count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unproven: Option<String>,
 }
 
 /// How PurePoint's app proves to the daemon of its Mac that a request is its

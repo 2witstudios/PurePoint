@@ -310,7 +310,7 @@ pub(super) async fn relay(
             () = questions => None,
             // As at the member: whoever hangs up ends the call.
             () = hang_up => None,
-            why = engine.own_tools().role_lowered(&access) => Some(why),
+            why = engine.own_tools().role_lowered(&access, &held) => Some(why),
         };
         if let Some(why) = lowered {
             engine.say_stopped(agent, &why).await;

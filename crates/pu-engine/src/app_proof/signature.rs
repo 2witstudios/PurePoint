@@ -72,20 +72,15 @@ pub(super) struct TheApp {
 }
 
 impl TheApp {
-    pub(super) fn is(&mut self, token: &Token) -> bool {
+    /// Whether it is the app that runs as `token`, or why not.
+    pub(super) fn check(&mut self, token: &Token) -> Result<(), String> {
         if self.is.as_ref() == Some(token) && code_of(token).is_ok() {
-            return true;
+            return Ok(());
         }
-        match check(token, &delivered_as("com.2witstudios.PurePoint")) {
-            Ok(()) => {
-                self.is = Some(*token);
-                true
-            }
-            Err(why) => {
-                tracing::warn!(why, "a proof that doesn't come from the app");
-                false
-            }
-        }
+        check(token, &delivered_as("com.2witstudios.PurePoint"))
+            .inspect_err(|why| tracing::warn!(why, "a proof that doesn't come from the app"))?;
+        self.is = Some(*token);
+        Ok(())
     }
 }
 
@@ -107,7 +102,7 @@ fn check(token: &Token, rule: &str) -> Result<(), String> {
         .map_err(|error| format!("the rule can't be read: {error}"))?;
     let code = code_of(token)?;
     code.check_validity(Flags::NONE, &rule)
-        .map_err(|error| format!("another program: {error}"))?;
+        .map_err(|error| format!("it isn't signed as PurePoint: {error}"))?;
     if flags_of(&code).is_none_or(|flags| flags & HARDENED == 0) {
         return Err("it runs without the hardened runtime".to_owned());
     }
@@ -159,7 +154,7 @@ mod tests {
     fn given_another_program_should_not_take_it_for_the_app() {
         let me = super::super::mach::own_token();
         assert!(code_of(&me).is_ok());
-        assert!(!TheApp::default().is(&me));
+        assert!(TheApp::default().check(&me).is_err());
         // Its signature is whole, but it isn't hardened.
         let why = check(&me, "identifier exists or !(identifier exists)");
         assert!(why.is_err());

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Observation
 
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
 // title, and its buttons labelled from the agent's option kinds.
@@ -13,6 +14,36 @@ nonisolated extension ConversationRequest {
     /// (`pu_core::conversation::PERSON_PLAN`): an app that doesn't know plans can't show the
     /// question without its plan.
     var bringsPlan: Bool { id.hasPrefix("person:plan:") }
+}
+
+/// Whether this app may answer what only the person can. On a Mac it proves to the daemon that it is
+/// PurePoint, and finds out at its start whether that works. Until it does, every such answer is no,
+/// so the card says why instead of offering any. One for the app: a transcript's rows get no
+/// environment of the chat's.
+@MainActor
+@Observable
+final class AgentChatAppProof {
+    static let shared = AgentChatAppProof()
+
+    /// Why the daemon doesn't take this app's word; nil while it does, and where no proof is asked for.
+    var failure: String?
+    /// How many checks are under way: a new daemon gets one of its own.
+    private var checks = 0
+    var isChecking: Bool { checks > 0 }
+    /// Asks the daemon, and sets `failure`. Set by the Mac app.
+    @ObservationIgnored var check: (@MainActor () async -> Void)?
+
+    func tryAgain() async {
+        guard let check else { return }
+        checks += 1
+        await check()
+        checks -= 1
+    }
+
+    nonisolated static func told(_ failure: String) -> String {
+        "This Mac can’t tell that it’s PurePoint that answers, so the answer is no: \(failure). "
+            + "Answer on your paired phone, or quit PurePoint and open it again."
+    }
 }
 
 nonisolated extension AgentChatPlanQuestion {

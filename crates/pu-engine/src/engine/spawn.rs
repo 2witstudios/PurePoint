@@ -574,7 +574,9 @@ impl Engine {
             return roles::refuse(&launched_by.access, Permission::TerminalInput);
         }
         let by = &launched_by;
-        // Before its role is read: what is chosen from here on counts for it.
+        // Before its role is read, and not while the person's choice for one is
+        // written: what is chosen from here on counts for it.
+        let chosen = self.roles.none_is_chosen().await;
         let lowerings = match self.own_tools().lowerings() {
             Ok(lowerings) => lowerings,
             Err(refused) => return *refused,
@@ -585,6 +587,7 @@ impl Engine {
             Ok(access) => access,
             Err(refused) => return refused,
         };
+        drop(chosen);
         if access.is_confined() {
             let set_up = no_auto || !extra_args.is_empty() || mode == Some(AgentMode::Terminal);
             if set_up {

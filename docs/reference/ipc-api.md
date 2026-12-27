@@ -138,6 +138,12 @@ All three are optional. `credential` is what the daemon gave the chat's own `pu 
 
 **Response**: `{"type": "caller", "agent": {"agent_id": "ag-…", "run_id": "r-…", "project_root": "/path", "started_by": ["ag-…"], "has_tools": true}}`, with `agent` null for the person. `started_by` has the nearest first.
 
+### AppProof
+
+**Request**: `{"type": "app_proof"}`
+
+**Response**: `{"type": "ok"}`, once PurePoint's app has [proved](../architecture/daemon-engine.md) to the daemon of its Mac that it is the one that asks. Refused with `APP_ONLY` like everything that only the app may do there: with `detail.prove`, which says how to prove it, and after a proof that doesn't count with `detail.unproven`, which says why. A daemon that asks for no proof answers `ok` to anyone.
+
 ### Audit
 
 What agents and other machines did here.
