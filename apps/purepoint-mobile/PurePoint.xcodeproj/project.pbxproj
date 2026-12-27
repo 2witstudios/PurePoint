@@ -122,6 +122,7 @@
 		FBAD02122F80000000000000 /* Neon in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01122F80000000000000 /* Neon */; };
 		FBAD020C2F80000000000000 /* TreeSitterYAML in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010C2F80000000000000 /* TreeSitterYAML */; };
 		CC0500000000000000000002 /* ManagedChatAcceptanceFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500000000000000000001 /* ManagedChatAcceptanceFixture.swift */; };
+		CC200000000000DE30B91000 /* DemoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000DE30B90000 /* DemoUITests.swift */; };
 		CC0800000000000000000114 /* MeshJoinScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0800000000000000000014 /* MeshJoinScanTests.swift */; };
 		CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500000000000000000003 /* ManagedChatHeaderTests.swift */; };
 		CC0900000000000000000102 /* AgentControlView+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000002 /* AgentControlView+iOS.swift */; };
@@ -152,6 +153,10 @@
 		CC1000000000000000001026 /* DeviceMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000026 /* DeviceMachines.swift */; };
 		CC1000000000000000001027 /* WorkspaceLayoutFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000027 /* WorkspaceLayoutFile.swift */; };
 		CC100000000000000000102A /* AgentStateMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC100000000000000000002A /* AgentStateMigration.swift */; };
+		CC100000000000000000102C /* DemoContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC100000000000000000002C /* DemoContent.swift */; };
+		CC100000000000000000102D /* DemoMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC100000000000000000002D /* DemoMachines.swift */; };
+		CC100000000000000000102E /* DemoViews+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC100000000000000000002E /* DemoViews+iOS.swift */; };
+		CC100000000000000000102F /* DemoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC100000000000000000002F /* DemoView.swift */; };
 		CC100000000000000000102B /* ScriptedDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC100000000000000000002B /* ScriptedDaemon.swift */; };
 		CC200000000000A174831000 /* ScriptedMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000A174830000 /* ScriptedMachine.swift */; };
 		CC200000000000777E9F1000 /* MuxDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000777E9F0000 /* MuxDaemon.swift */; };
@@ -159,6 +164,7 @@
 		CC200000000000CC675E1000 /* WorkspaceLayoutFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */; };
 		51A10000000000000000B110 /* SimSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000B10F /* SimSessionTests.swift */; };
 		CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000886C580000 /* AgentStateMigrationTests.swift */; };
+		CC200000000000DE30A91000 /* DemoMachinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC200000000000DE30A90000 /* DemoMachinesTests.swift */; };
 		CC2000000000009F72A91000 /* DeviceMachinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000009F72A90000 /* DeviceMachinesTests.swift */; };
 		CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0900000000000000000021 /* PhoneMeshTests.swift */; };
 		CC2000000000007693191000 /* PhonePushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2000000000007693190000 /* PhonePushTests.swift */; };
@@ -173,6 +179,7 @@
 		51A10000000000000000AC10 /* SimSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000AC0F /* SimSelectionView.swift */; };
 		51A10000000000000000AB10 /* SimPick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000AB0F /* SimPick.swift */; };
 		51A10000000000000000A910 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A10000000000000000A90F /* SimView.swift */; };
+		CC10000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CC10000000000000000000F1 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -288,6 +295,7 @@
 		C35201020000000000000004 /* SyntaxHighlightManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SyntaxHighlightManager.swift"; path = "../purepoint-macos/purepoint-macos/Services/SyntaxHighlightManager.swift"; sourceTree = SOURCE_ROOT; };
 		C35201020000000000000005 /* EditorTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTheme.swift"; path = "../purepoint-macos/purepoint-macos/Theme/EditorTheme.swift"; sourceTree = SOURCE_ROOT; };
 		CC0500000000000000000001 /* ManagedChatAcceptanceFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedChatAcceptanceFixture.swift; sourceTree = "<group>"; };
+		CC200000000000DE30B90000 /* DemoUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DemoUITests.swift"; sourceTree = "<group>"; };
 		CC0800000000000000000014 /* MeshJoinScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshJoinScanTests.swift; sourceTree = "<group>"; };
 		CC0500000000000000000003 /* ManagedChatHeaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedChatHeaderTests.swift; sourceTree = "<group>"; };
 		CC0500000000000000000006 /* PurePointUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PurePointUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -319,13 +327,18 @@
 		CC1000000000000000000026 /* DeviceMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMachines.swift"; path = "../shared/AgentControl/DeviceMachines.swift"; sourceTree = SOURCE_ROOT; };
 		CC1000000000000000000027 /* WorkspaceLayoutFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WorkspaceLayoutFile.swift"; path = "../shared/AgentControl/WorkspaceLayoutFile.swift"; sourceTree = SOURCE_ROOT; };
 		CC100000000000000000002A /* AgentStateMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgentStateMigration.swift"; path = "../shared/AgentControl/AgentStateMigration.swift"; sourceTree = SOURCE_ROOT; };
-		CC100000000000000000002B /* ScriptedDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScriptedDaemon.swift"; sourceTree = "<group>"; };
+		CC100000000000000000002C /* DemoContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DemoContent.swift"; path = "../shared/Demo/DemoContent.swift"; sourceTree = SOURCE_ROOT; };
+		CC100000000000000000002D /* DemoMachines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DemoMachines.swift"; path = "../shared/Demo/DemoMachines.swift"; sourceTree = SOURCE_ROOT; };
+		CC100000000000000000002E /* DemoViews+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DemoViews+iOS.swift"; path = "../shared/Demo/DemoViews+iOS.swift"; sourceTree = SOURCE_ROOT; };
+		CC100000000000000000002F /* DemoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DemoView.swift"; sourceTree = "<group>"; };
+		CC100000000000000000002B /* ScriptedDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScriptedDaemon.swift"; path = "../shared/AgentControl/ScriptedDaemon.swift"; sourceTree = SOURCE_ROOT; };
 		CC200000000000A174830000 /* ScriptedMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScriptedMachine.swift"; sourceTree = "<group>"; };
 		CC200000000000777E9F0000 /* MuxDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuxDaemon.swift"; path = "../purepoint-macos/purepoint-macosTests/MuxDaemon.swift"; sourceTree = SOURCE_ROOT; };
 		CC2000000000008765F90000 /* DeviceMuxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeviceMuxTests.swift"; path = "../purepoint-macos/purepoint-macosTests/DeviceMuxTests.swift"; sourceTree = SOURCE_ROOT; };
 		CC200000000000CC675E0000 /* WorkspaceLayoutFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceLayoutFileTests.swift"; sourceTree = "<group>"; };
 		51A10000000000000000B10F /* SimSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SimSessionTests.swift"; sourceTree = "<group>"; };
 		CC200000000000886C580000 /* AgentStateMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentStateMigrationTests.swift"; sourceTree = "<group>"; };
+		CC200000000000DE30A90000 /* DemoMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DemoMachinesTests.swift"; sourceTree = "<group>"; };
 		CC2000000000009F72A90000 /* DeviceMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceMachinesTests.swift"; sourceTree = "<group>"; };
 		CC0900000000000000000021 /* PhoneMeshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhoneMeshTests.swift"; sourceTree = "<group>"; };
 		CC2000000000007693190000 /* PhonePushTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhonePushTests.swift"; sourceTree = "<group>"; };
@@ -340,6 +353,7 @@
 		51A10000000000000000AC0F /* SimSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimSelectionView.swift"; path = "../shared/Simulator/SimSelectionView.swift"; sourceTree = SOURCE_ROOT; };
 		51A10000000000000000AB0F /* SimPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimPick.swift"; path = "../shared/Simulator/SimPick.swift"; sourceTree = SOURCE_ROOT; };
 		51A10000000000000000A90F /* SimView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimView.swift"; path = "../shared/Simulator/SimView.swift"; sourceTree = SOURCE_ROOT; };
+		CC10000000000000000000F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = ../shared/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -476,6 +490,11 @@
 		B8979D755044D1B143B016DD /* PurePoint */ = {
 			isa = PBXGroup;
 			children = (
+				CC100000000000000000002C /* DemoContent.swift */,
+				CC10000000000000000000F1 /* PrivacyInfo.xcprivacy */,
+				CC100000000000000000002D /* DemoMachines.swift */,
+				CC100000000000000000002E /* DemoViews+iOS.swift */,
+				CC100000000000000000002F /* DemoView.swift */,
 				CC100000000000000000002B /* ScriptedDaemon.swift */,
 				CC100000000000000000002A /* AgentStateMigration.swift */,
 				CC1000000000000000000027 /* WorkspaceLayoutFile.swift */,
@@ -549,6 +568,7 @@
 				CC0700000000000000000003 /* MeshErrorsFixtureTests.swift */,
 				CC0100000000000000000008 /* PhoneConversationTests.swift */,
 				CC2000000000007693190000 /* PhonePushTests.swift */,
+				CC200000000000DE30A90000 /* DemoMachinesTests.swift */,
 				CC2000000000009F72A90000 /* DeviceMachinesTests.swift */,
 				CC0900000000000000000021 /* PhoneMeshTests.swift */,
 				CC200000000000886C580000 /* AgentStateMigrationTests.swift */,
@@ -569,7 +589,7 @@
 		};
 		CC0500000000000000000005 /* PurePointUITests */ = {
 			isa = PBXGroup;
-			children = (CC0500000000000000000003 /* ManagedChatHeaderTests.swift */, CC0800000000000000000014 /* MeshJoinScanTests.swift */,);
+			children = (CC0500000000000000000003 /* ManagedChatHeaderTests.swift */, CC0800000000000000000014 /* MeshJoinScanTests.swift */, CC200000000000DE30B90000 /* DemoUITests.swift */,);
 			path = PurePointUITests;
 			sourceTree = "<group>";
 		};
@@ -719,6 +739,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC10000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */,
 				DC70FFF4E06BDA5237F8DE31 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -737,6 +758,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC100000000000000000102C /* DemoContent.swift in Sources */,
+				CC100000000000000000102D /* DemoMachines.swift in Sources */,
+				CC100000000000000000102E /* DemoViews+iOS.swift in Sources */,
+				CC100000000000000000102F /* DemoView.swift in Sources */,
 				CC100000000000000000102B /* ScriptedDaemon.swift in Sources */,
 				CC100000000000000000102A /* AgentStateMigration.swift in Sources */,
 				CC1000000000000000001027 /* WorkspaceLayoutFile.swift in Sources */,
@@ -858,6 +883,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CC2000000000007693191000 /* PhonePushTests.swift in Sources */,
+				CC200000000000DE30A91000 /* DemoMachinesTests.swift in Sources */,
 				CC2000000000009F72A91000 /* DeviceMachinesTests.swift in Sources */,
 				CC0900000000000000001021 /* PhoneMeshTests.swift in Sources */,
 				CC200000000000886C581000 /* AgentStateMigrationTests.swift in Sources */,
@@ -891,7 +917,7 @@
 		CC0500000000000000000008 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */, CC0800000000000000000114 /* MeshJoinScanTests.swift in Sources */,);
+			files = (CC0500000000000000000004 /* ManagedChatHeaderTests.swift in Sources */, CC0800000000000000000114 /* MeshJoinScanTests.swift in Sources */, CC200000000000DE30B91000 /* DemoUITests.swift in Sources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
@@ -917,7 +943,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = verification/Simulator.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				ENABLE_TESTABILITY = YES;
 				INFOPLIST_FILE = PurePoint/Info.plist;
@@ -928,7 +954,7 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -954,7 +980,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = verification/Simulator.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				INFOPLIST_FILE = PurePoint/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = PurePoint;
@@ -963,7 +989,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -978,7 +1004,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PurePoint.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PurePoint";
 			};
 			name = Debug;
@@ -992,7 +1018,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.jono.PiMobileTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PurePoint.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PurePoint";
 			};
 			name = Release;
@@ -1017,7 +1043,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jono.PiMobileUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_TARGET_NAME = PurePoint;
 			};
 			name = Debug;
@@ -1029,7 +1055,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jono.PiMobileUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_TARGET_NAME = PurePoint;
 			};
 			name = Release;

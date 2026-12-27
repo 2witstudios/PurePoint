@@ -1232,10 +1232,10 @@ async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once(
     let key = pu_core::identity::MemoryKey::generate();
     let admin = MeshStore::new(&home).with_key(key.clone());
     let (summary, _) = admin.create("admin", None, now()).unwrap();
-    let custom = grant_of("d-phone", &summary.member_id, vec!["status".into()]);
+    let custom = grant_of("*devices", &summary.member_id, vec!["status".into()]);
     admin.grant(custom.clone(), now()).unwrap();
     admin
-        .grant(grant_of("d-phone", &summary.member_id, v017_view()), now())
+        .grant(grant_of("*devices", &summary.member_id, v017_view()), now())
         .unwrap();
     let before = admin.policy().unwrap().unwrap();
     let view = pu_core::mesh::policy::presets::ops("view").unwrap();
@@ -1244,7 +1244,7 @@ async fn given_a_v017_view_grant_on_an_admin_should_sign_it_as_todays_view_once(
         .iter()
         .map(|grant| {
             if grant.ops == v017_view() {
-                grant_of("d-phone", &summary.member_id, view.clone())
+                grant_of("*devices", &summary.member_id, view.clone())
             } else {
                 grant.clone()
             }
@@ -1279,20 +1279,20 @@ fn given_a_v017_grant_already_held_the_next_policy_should_carry_todays() {
     let admin = MeshStore::new(&home).with_key(pu_core::identity::MemoryKey::generate());
     let (summary, _) = admin.create("admin", None, now()).unwrap();
     let me = summary.member_id;
-    let held = grant_of("d-phone", &me, v017_view());
-    let asked = grant_of("d-tablet", &me, v017_view());
+    let held = grant_of("*devices", &me, v017_view());
+    let asked = grant_of("*computers", &me, v017_view());
     admin.grant(held.clone(), now()).unwrap();
     assert!(admin.policy().unwrap().unwrap().grants.contains(&held));
 
     admin.grant(asked.clone(), now()).unwrap();
     let grants = admin.policy().unwrap().unwrap().grants;
     let view = pu_core::mesh::policy::presets::ops("view").unwrap();
-    assert!(grants.contains(&grant_of("d-phone", &me, view)));
+    assert!(grants.contains(&grant_of("*devices", &me, view)));
     assert!(grants.contains(&asked));
     assert!(!grants.contains(&held));
     let audit = std::fs::read_to_string(home.join("mesh/audit.log")).unwrap();
-    assert!(audit.contains(&format!("d-phone->{me}")), "{audit}");
-    assert!(!audit.contains(&format!("d-tablet->{me}")), "{audit}");
+    assert!(audit.contains(&format!("*devices->{me}")), "{audit}");
+    assert!(!audit.contains(&format!("*computers->{me}")), "{audit}");
 }
 
 /// MESH-LOAD: a computer that isn't an admin signs nothing, even with
@@ -1303,7 +1303,7 @@ async fn given_a_v017_view_grant_on_a_member_should_leave_the_policy_alone() {
     let a = MeshComputer::create();
     let b = MeshComputer::join(&a, "b");
     a.store
-        .grant(grant_of("d-phone", &b.member_id, v017_view()), now())
+        .grant(grant_of("*devices", &b.member_id, v017_view()), now())
         .unwrap();
     let envelope = a.store.envelope().unwrap().unwrap();
     b.store.apply(&envelope).unwrap();
