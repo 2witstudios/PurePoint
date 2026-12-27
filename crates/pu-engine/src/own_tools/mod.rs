@@ -157,7 +157,7 @@ struct Waiting {
 /// How a call goes on with the answer.
 enum Asked {
     /// Its server, from before 2026-07-28, waits for it.
-    Open(Call, oneshot::Sender<ElicitResult>),
+    Open(Box<Call>, oneshot::Sender<ElicitResult>),
     /// It is made again, with this state.
     Again(Option<String>),
 }
@@ -1130,7 +1130,7 @@ impl OwnTools {
                 let answer = answer.and_then(|it| serde_json::from_value(it).ok());
                 let answer = answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel));
                 let _ = open.send(answer);
-                (running, sent)
+                (*running, sent)
             }
             again => {
                 let (state, lent) = match again {
@@ -1206,7 +1206,7 @@ impl OwnTools {
                         continue;
                     };
                     let waiting = Waiting {
-                        asked: Asked::Open(running, answer),
+                        asked: Asked::Open(Box::new(running), answer),
                         sent,
                         entry: tool.name.clone(),
                         chat,
