@@ -119,7 +119,7 @@ In the `_meta` of its result, the rules that let a step through or stopped it, a
 {"dev.purepoint/used": {"cr-9x4p2c7d": 1, "release/2": 2}}
 ```
 
-PurePoint takes this out before the agent sees the result, and writes it to the audit. It counts once, with the result that ends the call: a reply that asks something ends nothing, and what it names isn't read. A rule with `times` that `used` doesn't name gets its time back, so `{}` means that no rule counted. One it names with something else than a whole number is used up. If the result has no `dev.purepoint/used` at all, or the call ends without a result, also because nobody answered its question, the time it was lent is used up: it may have been.
+PurePoint takes this out before the agent sees the result, and writes it to the audit. It counts once, with the result that ends the call: a reply that asks something ends nothing, and what it names is only for the audit, in case no result comes. A rule with `times` that `used` doesn't name gets its time back, so `{}` means that no rule counted. One it names with something else than a whole number is used up. If the result has no `dev.purepoint/used` at all, or the call ends without a result, also because nobody answered its question, the time it was lent is used up: it may have been.
 
 ### When to believe it
 

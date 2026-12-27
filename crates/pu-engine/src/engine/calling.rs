@@ -121,7 +121,7 @@ impl Engine {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn want_proofs(&self, proofs: Arc<crate::app_proof::AppProofs>) {
         assert!(self.app_proofs.set(proofs).is_ok());
     }
