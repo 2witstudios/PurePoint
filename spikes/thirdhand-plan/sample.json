@@ -1,0 +1,86 @@
+{
+  "method": "elicitation/create",
+  "params": {
+    "_meta": {
+      "dev.purepoint/person-only": {
+        "app": "App Store",
+        "plan": [
+          "How it goes out: SCHEDULED.",
+          "Not before 2027-01-10T09:00:00Z.",
+          "Phased: automatic updates in steps, by hand at once for anyone.",
+          "Give build 57 to TestFlight group \"Friends\": its testers get it at once.",
+          "Tell Apple that build 57 uses no encryption that needs export papers: a legal statement, for good, and the first about this build.",
+          "Give App Review the demo account.",
+          "Tell App Review that the app asks to sign in.",
+          "You state about age INFREQUENT for mature or suggestive themes.",
+          "You state about age NONE for alcohol tobacco or drug use or references.",
+          "You state about age NONE for contests.",
+          "You state about age NONE for gambling simulated.",
+          "You state about age NONE for guns or other weapons.",
+          "You state about age NONE for horror or fear themes.",
+          "You state about age NONE for medical or treatment information.",
+          "You state about age NONE for profanity or crude humor.",
+          "You state about age NONE for sexual content graphic and nudity.",
+          "You state about age NONE for sexual content or nudity.",
+          "You state about age NONE for violence cartoon or fantasy.",
+          "You state about age NONE for violence realistic.",
+          "You state about age NONE for violence realistic prolonged graphic or sadistic.",
+          "You state about age no for advertising.",
+          "You state about age no for age assurance.",
+          "You state about age no for dating and relationships.",
+          "You state about age no for health or wellness topics.",
+          "You state about age no for loot box.",
+          "You state about age no for messaging and chat.",
+          "You state about age no for parental controls.",
+          "You state about age no for shared location.",
+          "You state about age no for social media.",
+          "You state about age no for social media age restricted.",
+          "You state about age no for unrestricted web access.",
+          "You state about age no for user generated content.",
+          "Replace the description, de-DE.",
+          "Replace the keywords, de-DE.",
+          "Replace the description, en-US.",
+          "Replace the keywords, en-US.",
+          "Replace the name, de-DE.",
+          "Replace the primary category.",
+          "What goes is kept on this computer first.",
+          "Apple makes this version, with the texts of the one before.",
+          "Put build 57 into the version.",
+          "Fill the empty copyright.",
+          "Fill the empty promotional text, de-DE.",
+          "Fill the empty whats new, de-DE.",
+          "Fill the empty whats new, en-US.",
+          "Fill the empty review first name.",
+          "Fill the empty review last name.",
+          "Fill the empty review email.",
+          "Fill the empty review phone.",
+          "Fill the empty review notes.",
+          "Fill the empty subtitle, de-DE.",
+          "Fill the empty privacy policy url, de-DE.",
+          "Fill the empty subtitle, en-US.",
+          "Fill the empty privacy policy url, en-US.",
+          "Fill the empty secondary category.",
+          "Add 2 pictures, de-DE screenshots IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE.",
+          "Add 2 pictures, en-US screenshots IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE.",
+          "Add 1 picture, en-US previews IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE."
+        ]
+      }
+    },
+    "message": "Fill in \"Notes\" (com.example.notes) 1.1 for IOS?",
+    "mode": "form",
+    "requestedSchema": {
+      "properties": {
+        "allow": {
+          "enum": [
+            "once"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "allow"
+      ],
+      "type": "object"
+    }
+  }
+}

@@ -14,7 +14,6 @@ use asc::api::store::{OURS, to};
 use serde_json::json;
 
 use crate::bench::{Desk, FAST, apple, result, secret};
-use crate::racing::type_something;
 use crate::uploading::built;
 
 /// The practice store. After each request it writes down what it was told to change and what it holds.
@@ -28,7 +27,12 @@ impl Wire for Store {
         let fake = self.fake.lock().unwrap();
         // Somebody else at work there, when the test says so.
         if fs::remove_file(self.folder.join("meanwhile")).is_ok() {
-            type_something(&fake);
+            // Version 1.1 isn't there before the yes, so in what is: the subtitles that the plan calls empty.
+            let mut store = fake.store.borrow_mut();
+            let subtitles = store.things.iter_mut().filter(|t| t.kind == "appInfoLocalizations" && t.app == OURS);
+            for t in subtitles {
+                t.attributes.insert("subtitle".to_owned(), json!("Someone typed this."));
+            }
         }
         let sent = fake.send(request);
         fs::write(self.folder.join("writes"), fake.writes().join("\n")).unwrap();

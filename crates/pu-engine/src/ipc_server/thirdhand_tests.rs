@@ -280,6 +280,7 @@ async fn given_a_store_that_changed_should_keep_what_somebody_typed() {
     let mut calling = shop.call(runs(&shop.folder, "fill")).await;
     let asked = shop.asked().await;
     std::fs::write(shop.folder.join("meanwhile"), "").unwrap();
+    let before = writes(&shop.folder);
     shop.answer(&asked, "once").await;
     let said = result(&mut calling).await;
     println!("changed store: {said}");
@@ -288,6 +289,7 @@ async fn given_a_store_that_changed_should_keep_what_somebody_typed() {
         account(&shop.folder).contains("Someone typed this."),
         "{said}"
     );
+    assert_eq!(writes(&shop.folder), before, "{said}");
 }
 
 /// The agent's chat is on a machine whose daemon can't show a plan: the
