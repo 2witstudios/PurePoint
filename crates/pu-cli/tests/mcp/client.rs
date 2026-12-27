@@ -60,7 +60,7 @@ impl Project {
             let tools = AgentTools::new(&socket, env!("CARGO_BIN_EXE_pu").into());
             engine = engine.with_agent_tools(tools);
         }
-        engine = engine.with_own_tools_for(&socket);
+        engine = engine.with_own_tools_and_keys_in_memory(&socket);
         // Receipts, so that a repeated start is one start.
         engine.init_engine_state(&base.join("home")).await.unwrap();
         // A key in a file: a test must not reach for this computer's own.

@@ -36,7 +36,7 @@ PurePoint uses flat files for all storage:
 | `templates/` | Global prompt templates |
 | `agents/` | Global agent definitions |
 | `roles/` | This machine's roles |
-| `state/daemon.sock/own-tools/` | The person's own tools (DAEMON-023), in a private folder: `tools.json` without secrets, but with the commands that fetch some, `secrets.json` with their values and sign-ins, `offers.json` with what each had when last asked, `computer.json` with what agents may do with the apps here, and the rules kept for it |
+| `state/daemon.sock/own-tools/` | The person's own tools (DAEMON-023), in a private folder: `tools.json` without secrets, but with the commands that fetch some and the IDs that the others have in the system's store, `left.json` with IDs that may be unused, `secrets.json` only until its values are in that store, `keys.json`, which is that store on a Linux computer that never had a keyring, `had-store.json` once it had one, `offers.json` with what each had when last asked, `computer.json` with what agents may do with the apps here, and the rules kept for it |
 | `swarms/` | Global swarm definitions |
 | `triggers/` | Global trigger presets |
 

@@ -394,6 +394,9 @@ function SecretFields({
       {(draft.named.length > 0 || parts.length > 0) && (
         <p>{`Values stay on ${place.name} and are never shown again.`}</p>
       )}
+      {/* Also before the person signs in: where that is kept. */}
+      {(draft.named.length > 0 || parts.length > 0 || info.sign_in !== undefined) &&
+        info.about_keys !== undefined && <p>{info.about_keys}</p>}
       {(draft.named.length > 0 || parts.length > 0) && info.changeable === true && (
         <p>Agents can change what this runs, so they can get at this key.</p>
       )}

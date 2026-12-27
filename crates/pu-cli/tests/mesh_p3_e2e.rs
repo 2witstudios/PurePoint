@@ -588,11 +588,20 @@ async fn given_an_agent_on_another_computer_should_not_move_a_key() {
     b.listening().await;
     b.send(json!({"type": "mesh_peer_add", "member": a_id, "address": a_address}))
         .await;
+    let runs = json!({"kind": "web", "url": "https://good.example/mcp",
+        "headers": ["Authorization"]});
     let saved = a
-        .send(json!({"type": "own_tool_save",
-            "tool": {"name": "keyed", "runs": {"kind": "web",
-                "url": "https://good.example/mcp", "headers": ["Authorization"]}},
-            "secrets": {"Authorization": "the-key"}}))
+        .send(json!({"type": "own_tool_save", "tool": {"name": "keyed", "runs": runs}}))
+        .await;
+    assert_eq!(saved["type"], "own_tool", "{saved}");
+    // A command has it: a value would go into the store of whoever runs this.
+    let key = a.home.join("key");
+    std::fs::write(&key, "the-key").unwrap();
+    let saved = a
+        .send(
+            json!({"type": "own_tool_fetch", "name": "keyed", "runs": runs,
+            "secret": "Authorization", "from": {"from": "command", "run": ["cat", key]}}),
+        )
         .await;
     assert_eq!(saved["type"], "own_tool", "{saved}");
 

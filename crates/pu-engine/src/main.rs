@@ -13,6 +13,14 @@ use pu_engine::engine::Engine;
 use pu_engine::ipc_server::IpcServer;
 
 fn main() {
+    // Before any runtime starts: the system's store is asked in a way that
+    // blocks, which panics inside one.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|it| it == pu_engine::READ_BACK)
+    {
+        return pu_engine::read_back();
+    }
     // `pu-engine responsible-exec -- program args...`: start a chat host or
     // sidecar responsible for itself (C14 Rev 2.2.6). Before any runtime
     // starts: it only replaces itself with the program.
@@ -239,6 +247,7 @@ async fn daemon_run() {
     engine.init_updates(&socket);
     // Revocations in force finish their side effects before any request.
     engine.replay_mesh_revocations().await;
+    engine.settle_keys();
     #[cfg(target_os = "macos")]
     engine.want_proof_of_the_app();
     let server = match IpcServer::bind(&socket, engine) {

@@ -268,6 +268,13 @@ struct LibraryToolFields: View {
             if !draft.named.isEmpty || !parts.isEmpty {
                 Text("Values stay on \(placeName) and are never shown again.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            // Also before the person signs in: where that is kept.
+            if let about = info.aboutKeys, !draft.named.isEmpty || !parts.isEmpty || info.signIn != nil {
+                Text(about).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !draft.named.isEmpty || !parts.isEmpty {
                 if info.isChangeable {
                     Text("Agents can change what this runs, so they can get at this key.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)

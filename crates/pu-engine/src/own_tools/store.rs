@@ -1,8 +1,13 @@
-//! What is kept of the person's tools: four files in a private folder of
-//! this daemon's, changed only here.
+//! What is kept of the person's tools: files in a private folder of this
+//! daemon's, changed only here.
 //!
-//! - `tools.json`: the entries, without a secret.
-//! - `secrets.json`: their secrets and sign-ins.
+//! - `tools.json`: the entries, without a secret. Those are in the system's
+//!   store ([`super::keys`]).
+//! - `left.json`: the IDs of what may still be in that store, for nothing.
+//! - `keys.json`: that store itself, on a Linux computer that never had one.
+//! - `had-store.json`: this computer has one, so no file stands in for it.
+//! - `secrets.json`: where versions up to 0.21 kept secrets and sign-ins. It
+//!   is gone once all of them are in the store.
 //! - `offers.json`: what each server had when it was last asked, so a chat
 //!   opens without starting any. It can always be asked again.
 //! - `computer.json`: how much agents may do with the apps here, and what the
@@ -14,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, FetchedFrom, OwnTool, Runs, Secret};
+use pu_core::protocol::{AddedBy, FetchedFrom, OwnTool, Runs, Secret, SignIn};
 use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -22,6 +27,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::computer;
+use super::keys::{Held, HeldSignIn, What};
+
+const HAD_STORE: &str = "had-store.json";
 
 /// The most entries kept.
 const MOST: usize = 200;
@@ -40,29 +48,75 @@ pub(super) struct Kept {
     /// says from where.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fetched: Fetched,
+    /// What each build of PurePoint keeps for it, by the name of its store.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, Held>,
 }
 
 /// Where each secret that isn't kept is fetched from.
 pub(super) type Fetched = BTreeMap<String, FetchedFrom>;
 
-/// The secrets of one entry.
+/// The secrets of one entry in `secrets.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Hidden {
+pub(super) struct Hidden {
     #[serde(default, skip_serializing_if = "Secrets::is_empty")]
-    values: Secrets,
+    pub values: Secrets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sign_in: Option<SignedIn>,
+    pub sign_in: Option<SignedIn>,
 }
 
-/// A sign-in, and what it is good for: nothing else is ever given it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SignedIn {
-    /// Tells it from the entry's earlier and later ones.
     pub id: String,
     /// [`place`] of the server the person signed in to.
     pub place: String,
     pub credentials: StoredCredentials,
 }
+
+/// What can be said of a [`Hidden`] without its values.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Old {
+    names: BTreeSet<String>,
+    sign_in: Option<SignIn>,
+}
+
+impl Old {
+    fn of(hidden: &Hidden) -> Self {
+        let sign_in = hidden.sign_in.as_ref();
+        Self {
+            names: hidden.values.keys().cloned().collect(),
+            sign_in: sign_in.map(|it| super::sign_in::state(&it.credentials)),
+        }
+    }
+}
+
+/// What is in `secrets.json` for one tool, and not in the store yet.
+pub(super) struct Waiting {
+    pub kept: Kept,
+    pub values: Secrets,
+    pub sign_in: Option<SignedIn>,
+}
+
+/// The same without its values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Waits {
+    pub values: BTreeSet<String>,
+    pub sign_in: bool,
+}
+
+impl Waits {
+    /// That of it which `tool` can't start without.
+    pub fn what(&self, tool: &OwnTool) -> Option<What> {
+        match self.values.is_empty() {
+            false => Some(What::of(tool, self.values.iter().cloned())),
+            true => self.sign_in.then_some(What::SignIn),
+        }
+    }
+}
+
+type AllHidden = BTreeMap<String, Hidden>;
+/// By the name of a store.
+type Left = BTreeMap<String, BTreeSet<String>>;
 
 /// Names the address that `tool` has with `secrets`, which may be in it.
 pub(super) fn place(tool: &OwnTool, secrets: &Secrets) -> Option<String> {
@@ -70,6 +124,15 @@ pub(super) fn place(tool: &OwnTool, secrets: &Secrets) -> Option<String> {
         return None;
     };
     Some(digest(fill(url, secrets).ok()?.trim_end_matches('/')))
+}
+
+/// Whether both are at one address, as it is written.
+pub(super) fn is_same_place(one: &OwnTool, other: &OwnTool) -> bool {
+    let at = |tool: &OwnTool| match &tool.runs {
+        Runs::Web { url, .. } => Some(url.trim_end_matches('/').to_owned()),
+        _ => None,
+    };
+    at(one).is_some_and(|it| at(other) == Some(it))
 }
 
 /// What a server had, and how it was spoken to.
@@ -173,7 +236,16 @@ pub(super) struct Store {
     /// `None` keeps it all in memory (tests without a daemon).
     dir: Option<PathBuf>,
     kept: BTreeMap<String, Kept>,
-    hidden: BTreeMap<String, Hidden>,
+    /// The name of the store that this build uses.
+    vault: &'static str,
+    /// What is in `secrets.json`, if that is there and for this build. What an
+    /// entry has in the store too is moved already, and newer there.
+    old: Option<BTreeMap<String, Old>>,
+    /// There was a store of the system's here once.
+    had_store: bool,
+    /// Another build is to move what is in `secrets.json`.
+    leaves_old: bool,
+    left: Left,
     offers: BTreeMap<String, Offer>,
     computer: Computer,
     /// How many requests under way have each rule that counts down, by its ID.
@@ -199,11 +271,15 @@ fn read_if_there<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 }
 
 impl Store {
-    pub fn in_memory() -> Self {
+    pub fn in_memory(vault: &'static str) -> Self {
         Self {
             dir: None,
             kept: BTreeMap::new(),
-            hidden: BTreeMap::new(),
+            vault,
+            old: None,
+            had_store: false,
+            leaves_old: false,
+            left: Left::new(),
             offers: BTreeMap::new(),
             computer: Computer::default(),
             lent: BTreeMap::new(),
@@ -211,9 +287,18 @@ impl Store {
         }
     }
 
-    pub fn open(dir: PathBuf) -> io::Result<Self> {
+    /// What `dir` has, for a build whose store is `vault` and `takes_over` what
+    /// is in `secrets.json`. Another leaves that file alone.
+    pub fn open(dir: PathBuf, vault: &'static str, takes_over: bool) -> io::Result<Self> {
         let kept: Vec<Kept> = read(&dir.join("tools.json"))?;
-        let hidden = read(&dir.join("secrets.json"))?;
+        let hidden: Option<AllHidden> = match takes_over {
+            true => {
+                forget_half_written(&dir);
+                read_if_there(&dir.join("secrets.json"))?
+            }
+            false => None,
+        };
+        let left = read(&dir.join("left.json"))?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
         let computer: Option<Computer> = read_if_there(&dir.join("computer.json"))?;
@@ -225,13 +310,18 @@ impl Store {
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
         let mut store = Self {
             kept: kept.collect(),
-            hidden,
+            vault,
+            old: hidden.as_ref().map(all_old),
+            had_store: dir.join(HAD_STORE).exists(),
+            leaves_old: !takes_over,
+            left,
             offers,
             computer,
             lent: BTreeMap::new(),
             tightened: 0,
             dir: Some(dir),
         };
+        store.forget_what_is_used();
         if nobody_chose {
             // Nobody has chosen yet. Where agents use the apps already, they
             // go on, and ask. Kept at once: a tool that comes later is no
@@ -408,29 +498,128 @@ impl Store {
         self.kept.get(&key(name))
     }
 
-    /// Every secret of `name` there is a value for.
-    pub fn secrets(&self, name: &str) -> Secrets {
-        let hidden = self.hidden.get(&key(name));
-        hidden.map(|it| it.values.clone()).unwrap_or_default()
+    /// Go by `vault` from now on.
+    pub fn use_vault(&mut self, vault: &'static str) {
+        self.vault = vault;
+    }
+
+    pub fn had_store(&self) -> bool {
+        self.had_store
+    }
+
+    /// Write down, once, that this computer has a store of its system's.
+    pub fn note_store(&mut self) -> io::Result<()> {
+        if !self.had_store {
+            self.write(HAD_STORE, &true)?;
+            self.had_store = true;
+        }
+        Ok(())
+    }
+
+    /// Whether any entry has something in `vault`.
+    pub fn has_keys_in(&self, vault: &str) -> bool {
+        self.kept.values().any(|kept| kept.keys.contains_key(vault))
+    }
+
+    /// What the entries have there, by their [`key`].
+    pub fn keys_in(&self, vault: &str) -> BTreeMap<String, Held> {
+        let all = self.kept.iter();
+        let all = all.filter_map(|(of, kept)| Some((of.clone(), kept.keys.get(vault)?.clone())));
+        all.collect()
+    }
+
+    /// What was in the store `from` is in the store `to` now, as `all` says,
+    /// and `from` is gone.
+    pub fn moved_up(
+        &mut self,
+        from: &str,
+        to: &str,
+        all: BTreeMap<String, Held>,
+    ) -> io::Result<()> {
+        let mut kept = self.kept.clone();
+        let mut older = Vec::new();
+        for (of, held) in all {
+            if let Some(kept) = kept.get_mut(&of) {
+                kept.keys.remove(from);
+                // It has some of before the person said that `to` is gone.
+                let there = kept.keys.entry(to.to_owned()).or_default();
+                for (name, id) in held.values {
+                    older.extend(there.values.insert(name, id));
+                }
+                if let Some(sign_in) = held.sign_in {
+                    older.extend(there.sign_in.replace(sign_in).map(|it| it.kept_as));
+                }
+            }
+        }
+        self.will_write_to(to, older)?;
+        self.write_kept(kept)?;
+        self.forget_what_is_used();
+        let mut left = self.left.clone();
+        left.remove(from);
+        if let Err(error) = self.write_left(left) {
+            tracing::warn!(%error, "could not note that old keys are gone");
+        }
+        Ok(())
+    }
+
+    /// What this build keeps for `name`.
+    pub fn held(&self, name: &str) -> Held {
+        let held = self.get(name).and_then(|it| it.keys.get(self.vault));
+        held.cloned().unwrap_or_default()
+    }
+
+    /// What waits in `secrets.json` for `name`.
+    pub fn waits(&self, name: &str) -> Waits {
+        let old = self.old.as_ref().and_then(|all| all.get(&key(name)));
+        let (Some(old), Some(kept)) = (old, self.get(name)) else {
+            return Waits::default();
+        };
+        let held = self.held(name);
+        let (uses, mut values) = (kept.tool.uses(), old.names.clone());
+        values.retain(|it| uses.contains(it) && !held.values.contains_key(it));
+        let is_web = matches!(kept.tool.runs, Runs::Web { .. });
+        Waits {
+            values,
+            sign_in: is_web && old.sign_in.is_some() && held.sign_in.is_none(),
+        }
+    }
+
+    /// Whether that file is there, for this build to move.
+    pub fn is_old(&self) -> bool {
+        self.old.is_some()
+    }
+
+    /// Whether it is there, for another build to move.
+    pub fn others_wait(&self) -> bool {
+        let dir = self.dir.as_ref().filter(|_| self.leaves_old);
+        dir.is_some_and(|dir| dir.join("secrets.json").exists())
+    }
+
+    /// Where the secrets of `name` are fetched from that this build has no
+    /// value for.
+    pub fn fetched(&self, name: &str) -> Fetched {
+        let (held, waits) = (self.held(name).values, self.waits(name).values);
+        let kept = self.get(name).into_iter();
+        let all = kept.flat_map(|it| it.fetched.clone());
+        all.filter(|(it, _)| !held.contains_key(it) && !waits.contains(it))
+            .collect()
+    }
+
+    /// The names of all secrets of `name` that there is a value or a command
+    /// for.
+    fn has(&self, name: &str) -> BTreeSet<String> {
+        let mut has = self.waits(name).values;
+        has.extend(self.held(name).values.into_keys());
+        let kept = self.get(name).into_iter();
+        has.extend(kept.flat_map(|it| it.fetched.keys().cloned()));
+        has
     }
 
     /// The secrets it uses that have none, and are fetched from nowhere.
     pub fn missing(&self, tool: &OwnTool) -> Vec<String> {
-        let have = self.hidden.get(&key(&tool.name));
-        let fetched = self.get(&tool.name).map(|it| &it.fetched);
-        let has = |name: &String| {
-            have.is_some_and(|it| it.values.contains_key(name))
-                || fetched.is_some_and(|it| it.contains_key(name))
-        };
-        tool.uses().into_iter().filter(|it| !has(it)).collect()
-    }
-
-    /// The same and where its others are fetched from, unless the entry is
-    /// something else than `tool` by now: what `tool` runs then has no claim to
-    /// them.
-    pub fn secrets_for(&self, tool: &OwnTool) -> Option<(Secrets, Fetched)> {
-        let kept = self.get(&tool.name)?;
-        (kept.tool.runs == tool.runs).then(|| (self.secrets(&tool.name), kept.fetched.clone()))
+        let has = self.has(&tool.name);
+        let uses = tool.uses().into_iter();
+        uses.filter(|it| !has.contains(it)).collect()
     }
 
     /// The first secret that `tool`, in place of `change`, takes along to
@@ -443,46 +632,23 @@ impl Store {
         if before.tool.runs == tool.runs && given.is_empty() {
             return None;
         }
-        let had = self.secrets(change);
-        let has = |name: &String| had.contains_key(name) || before.fetched.contains_key(name);
+        let has = self.has(change);
         let mut uses = tool.uses().into_iter();
-        uses.find(|name| has(name) && !given.contains_key(name))
+        uses.find(|name| has.contains(name) && !given.contains_key(name))
     }
 
-    /// Fetch `secret` of `name` from `from`, or no longer. Whether it was: not
-    /// for what runs anything but `runs`.
-    pub fn set_fetched(
-        &mut self,
-        name: &str,
-        runs: &Runs,
-        secret: &str,
-        from: Option<FetchedFrom>,
-    ) -> io::Result<bool> {
-        let Some(kept) = self.get(name).filter(|kept| kept.tool.runs == *runs) else {
-            return Ok(false);
-        };
-        let mut kept = kept.clone();
-        match from {
-            Some(from) => kept.fetched.insert(secret.to_owned(), from),
-            None => kept.fetched.remove(secret),
-        };
-        self.save(kept, Secrets::new(), Some(name))?;
-        Ok(true)
+    /// The entry that has the sign-in `id`.
+    pub fn signed_in_as(&self, id: &str) -> Option<String> {
+        let mut names = self.kept.values().map(Kept::name);
+        let has = |name: &&str| self.held(name).sign_in.is_some_and(|it| it.id == id);
+        names.find(has).map(str::to_owned)
     }
 
-    /// The address of `name` as it is now.
-    pub fn place(&self, name: &str) -> Option<String> {
-        place(&self.get(name)?.tool, &self.secrets(name))
-    }
-
-    pub fn sign_in(&self, name: &str) -> Option<&SignedIn> {
-        self.hidden.get(&key(name))?.sign_in.as_ref()
-    }
-
-    pub fn set_sign_in(&mut self, name: &str, it: Option<SignedIn>) -> io::Result<()> {
-        let mut hidden = self.hidden.clone();
-        hidden.entry(key(name)).or_default().sign_in = it;
-        self.write_hidden(hidden)
+    /// How far the person is signed in to `name`.
+    pub fn sign_in(&self, name: &str) -> Option<SignIn> {
+        let held = self.held(name).sign_in.map(|it| it.is);
+        let waits = || self.old.as_ref()?.get(&key(name))?.sign_in.clone();
+        held.or_else(waits)
     }
 
     /// What it had, if that was this same entry.
@@ -504,60 +670,237 @@ impl Store {
         true
     }
 
-    /// Keep `kept`, in place of `change`.
-    pub fn save(
-        &mut self,
-        mut kept: Kept,
-        secrets: Secrets,
-        change: Option<&str>,
-    ) -> io::Result<()> {
-        let (new, old) = (key(kept.name()), change.map(key));
-        if !self.kept.contains_key(&new) && old.is_none() && self.kept.len() >= MOST {
-            return Err(io::Error::other(format!("there are {MOST} tools already")));
-        }
-        if let Some((name, _)) = secrets.iter().find(|(_, it)| {
-            it.expose().len() > LONGEST_SECRET || it.expose().contains(['\0', '\r', '\n'])
-        }) {
-            return Err(io::Error::other(format!(
-                "the value of `{name}` is too long, or has a line break"
-            )));
-        }
-        let before = old.as_ref().and_then(|old| self.hidden.get(old));
-        let mut now = before.cloned().unwrap_or_default();
-        // A value takes the place of a command, and a command of a value.
-        now.values
-            .retain(|name, _| !kept.fetched.contains_key(name));
-        let tool = &kept.tool;
-        kept.fetched
-            .retain(|name, _| tool.may_fetch(name) && !secrets.contains_key(name));
-        now.values.extend(secrets);
-        let uses: BTreeSet<String> = kept.tool.uses();
-        now.values.retain(|name, _| uses.contains(name));
-        let place = place(&kept.tool, &now.values);
-        now.sign_in = now.sign_in.filter(|it| Some(&it.place) == place.as_ref());
-
-        let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
-        if let Some(old) = &old {
-            all.remove(old);
-            hidden.remove(old);
-        }
-        all.insert(new.clone(), kept);
-        hidden.insert(new, now);
-        // The secrets first: an entry never waits for its own.
-        self.write_hidden(hidden)?;
-        self.write_kept(all)
+    /// Note that these IDs may be in the store from now on, before they are.
+    pub fn will_write(&mut self, ids: impl IntoIterator<Item = String>) -> io::Result<()> {
+        self.will_write_to(self.vault, ids)
     }
 
-    pub fn remove(&mut self, name: &str) -> io::Result<()> {
-        let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
-        all.remove(&key(name));
-        hidden.remove(&key(name));
+    pub fn will_write_to(
+        &mut self,
+        vault: &str,
+        ids: impl IntoIterator<Item = String>,
+    ) -> io::Result<()> {
+        let mut left = self.left.clone();
+        left.entry(vault.to_owned()).or_default().extend(ids);
+        self.write_left(left)
+    }
+
+    /// The IDs in the store of this build that nothing uses.
+    pub fn left(&self) -> Vec<String> {
+        self.left_in(self.vault)
+    }
+
+    pub fn left_in(&self, vault: &str) -> Vec<String> {
+        // What was to be let go may be in use still, when that failed.
+        let kept = self.kept.values().filter_map(|it| it.keys.get(vault));
+        let used: BTreeSet<_> = kept.flat_map(Held::ids).collect();
+        let left = self.left.get(vault).into_iter().flatten();
+        left.filter(|id| !used.contains(id)).cloned().collect()
+    }
+
+    /// Of those, only `ids` are there still.
+    pub fn still_left(&mut self, ids: Vec<String>) -> io::Result<()> {
+        self.still_left_in(self.vault, ids)
+    }
+
+    pub fn still_left_in(&mut self, vault: &str, ids: Vec<String>) -> io::Result<()> {
+        let mut left = self.left.clone();
+        left.insert(vault.to_owned(), ids.into_iter().collect());
+        self.write_left(left)
+    }
+
+    fn forget_what_is_used(&mut self) {
+        for kept in self.kept.values() {
+            for (vault, held) in &kept.keys {
+                if let Some(left) = self.left.get_mut(vault) {
+                    held.ids().for_each(|id| {
+                        left.remove(id);
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether another entry can be kept, or why not.
+    pub fn has_room(&self) -> Result<(), String> {
+        match self.kept.len() < MOST {
+            true => Ok(()),
+            false => Err(format!("there are {MOST} tools already")),
+        }
+    }
+
+    /// Keep `kept`, in place of `change`; without it, `change` is gone.
+    pub fn put(&mut self, kept: Option<Kept>, change: Option<&str>) -> io::Result<()> {
+        self.keep_old_before(change, kept.as_ref())?;
+        let mut all = self.kept.clone();
+        let before = change.and_then(|change| all.remove(&key(change)));
+        let moves = match (&before, &kept) {
+            (Some(before), Some(kept)) => !is_same_place(&before.tool, &kept.tool),
+            _ => false,
+        };
+        // What it had is for nothing soon. Noted before it is let go.
+        let mut left = self.left.clone();
+        for (vault, held) in before.iter().flat_map(|it| &it.keys) {
+            let left = left.entry(vault.clone()).or_default();
+            left.extend(held.ids().cloned());
+        }
+        self.write_left(left)?;
+        if let Some(kept) = &kept {
+            all.insert(key(kept.name()), kept.clone());
+        }
         self.write_kept(all)?;
-        self.write_hidden(hidden)?;
-        if self.offers.remove(&key(name)).is_some() {
+        self.forget_what_is_used();
+        if let (true, Some(kept)) = (moves, &kept)
+            && let Err(error) = self.forget_waiting_sign_in(kept.name())
+        {
+            tracing::warn!(%error, "a sign-in for another address stays in `secrets.json`");
+        }
+        self.forget_later();
+        if kept.is_none()
+            && let Some(change) = change
+            && self.offers.remove(&key(change)).is_some()
+        {
             self.write_offers();
         }
         Ok(())
+    }
+
+    /// Before `kept` takes the place of `was` in `tools.json`, have what waits
+    /// for that wait for both. So nothing is lost if this daemon ends in
+    /// between, and nothing that waited for another tool of that name comes to
+    /// `kept`.
+    fn keep_old_before(&mut self, was: Option<&str>, kept: Option<&Kept>) -> io::Result<()> {
+        let Some(kept) = kept else { return Ok(()) };
+        let (was, name) = (was.map(key), key(kept.name()));
+        let Some(old) = &self.old else { return Ok(()) };
+        if was.as_ref() == Some(&name) || !was.iter().chain([&name]).any(|it| old.contains_key(it))
+        {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        match was.and_then(|was| hidden.get(&was).cloned()) {
+            Some(waits) => hidden.insert(name, waits),
+            None => hidden.remove(&name),
+        };
+        self.write_old(hidden)
+    }
+
+    /// What is in `secrets.json`.
+    fn read_old(&self) -> io::Result<AllHidden> {
+        let dir = self.dir.as_ref().filter(|_| self.old.is_some());
+        dir.map_or_else(
+            || Ok(AllHidden::new()),
+            |dir| read(&dir.join("secrets.json")),
+        )
+    }
+
+    /// Leave only `hidden` there, and no file without anything.
+    fn write_old(&mut self, hidden: AllHidden) -> io::Result<()> {
+        if let Some(dir) = &self.dir
+            && hidden.is_empty()
+        {
+            match std::fs::remove_file(dir.join("secrets.json")) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => self.old = None,
+            }
+            return Ok(());
+        }
+        self.write("secrets.json", &hidden)?;
+        self.old = Some(all_old(&hidden));
+        Ok(())
+    }
+
+    /// Of what is in `secrets.json`, what is still wanted and not in the store.
+    fn still_waits(&self) -> io::Result<AllHidden> {
+        let mut hidden = self.read_old()?;
+        hidden.retain(|of, it| {
+            let waits = self.waits(of);
+            it.values.retain(|name, _| waits.values.contains(name));
+            it.sign_in.take_if(|_| !waits.sign_in);
+            !it.values.is_empty() || it.sign_in.is_some()
+        });
+        Ok(hidden)
+    }
+
+    /// The same, with the tools that it is for.
+    pub fn waiting(&self) -> io::Result<Vec<Waiting>> {
+        let all = self.still_waits()?.into_iter();
+        let all = all.filter_map(|(of, it)| {
+            Some(Waiting {
+                kept: self.kept.get(&of)?.clone(),
+                values: it.values,
+                sign_in: it.sign_in,
+            })
+        });
+        Ok(all.collect())
+    }
+
+    /// What `name` had there is in the store now, as `moved` says.
+    pub fn moved(&mut self, name: &str, moved: Held) -> io::Result<()> {
+        let mut all = self.kept.clone();
+        if let Some(kept) = all.get_mut(&key(name)) {
+            let held = kept.keys.entry(self.vault.to_owned()).or_default();
+            held.values.extend(moved.values);
+            held.sign_in = moved.sign_in.or(held.sign_in.take());
+        }
+        self.write_kept(all)?;
+        self.forget_what_is_used();
+        Ok(())
+    }
+
+    /// Take out of `secrets.json` what is in the store by now, or for nothing.
+    pub fn forget_moved(&mut self) -> io::Result<()> {
+        if self.old.is_none() {
+            return Ok(());
+        }
+        let hidden = self.still_waits()?;
+        if !hidden.is_empty() && self.old.as_ref() == Some(&all_old(&hidden)) {
+            return Ok(());
+        }
+        self.write_old(hidden)
+    }
+
+    /// The same, for what is done already: the next move tries it again.
+    fn forget_later(&mut self) {
+        if let Err(error) = self.forget_moved() {
+            tracing::warn!(%error, "`secrets.json` still has what is for nothing");
+        }
+    }
+
+    /// The person has a command for `secret` of `name` now.
+    pub fn forget_waiting(&mut self, name: &str, secret: &str) -> io::Result<()> {
+        if !self.waits(name).values.contains(secret) {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        if let Some(it) = hidden.get_mut(&key(name)) {
+            it.values.remove(secret);
+        }
+        self.write_old(hidden)
+    }
+
+    fn forget_waiting_sign_in(&mut self, name: &str) -> io::Result<()> {
+        // Also one that has moved, for as long as the file has it too.
+        let old = self.old.as_ref().and_then(|all| all.get(&key(name)));
+        if old.is_none_or(|it| it.sign_in.is_none()) {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        hidden.entry(key(name)).or_default().sign_in = None;
+        self.write_old(hidden)
+    }
+
+    /// Keep that the person is signed in to `name` as `it` says, or isn't.
+    pub fn set_sign_in(&mut self, name: &str, it: Option<HeldSignIn>) -> io::Result<()> {
+        let Some(mut kept) = self.get(name).cloned() else {
+            return Ok(());
+        };
+        if it.is_none() {
+            // Otherwise it would come back.
+            self.forget_waiting_sign_in(name)?;
+        }
+        kept.keys.entry(self.vault.to_owned()).or_default().sign_in = it;
+        self.put(Some(kept), Some(name))
     }
 
     fn write_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
@@ -566,10 +909,12 @@ impl Store {
         Ok(())
     }
 
-    fn write_hidden(&mut self, mut hidden: BTreeMap<String, Hidden>) -> io::Result<()> {
-        hidden.retain(|_, it| !it.values.is_empty() || it.sign_in.is_some());
-        self.write("secrets.json", &hidden)?;
-        self.hidden = hidden;
+    fn write_left(&mut self, mut left: Left) -> io::Result<()> {
+        left.retain(|_, ids| !ids.is_empty());
+        if left != self.left {
+            self.write("left.json", &left)?;
+            self.left = left;
+        }
         Ok(())
     }
 
@@ -593,11 +938,44 @@ impl Kept {
             added_by,
             added_at,
             fetched: Fetched::new(),
+            keys: BTreeMap::new(),
         }
     }
 
     pub fn name(&self) -> &str {
         &self.tool.name
+    }
+}
+
+fn all_old(hidden: &AllHidden) -> BTreeMap<String, Old> {
+    let all = hidden.iter();
+    all.map(|(of, it)| (of.clone(), Old::of(it))).collect()
+}
+
+/// Delete what is left of a file with secrets that was being written when this
+/// daemon, or an earlier version, was ended.
+fn forget_half_written(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        if [".secrets.json.tmp.", ".keys.json.tmp."]
+            .iter()
+            .any(|it| name.starts_with(it))
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            tracing::warn!(%error, "a half written file with keys can't be deleted");
+        }
+    }
+}
+
+/// Whether `value` can be kept for `name`, or why not.
+pub(super) fn check(name: &str, value: &Secret) -> Result<(), String> {
+    let value = value.expose();
+    match value.len() > LONGEST_SECRET || value.contains(['\0', '\r', '\n']) {
+        true => Err(format!(
+            "the value of `{name}` is too long, or has a line break"
+        )),
+        false => Ok(()),
     }
 }
 

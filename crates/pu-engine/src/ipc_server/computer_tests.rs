@@ -6,7 +6,7 @@ use pu_core::roles::Trust;
 
 use super::*;
 
-fn give_the_computer(engine: &Engine) {
+async fn give_the_computer(engine: &Engine) {
     let args = ["-u", FAKE, "--speaks", "new", "--computer"];
     let runs = Runs::Server {
         command: "python3".into(),
@@ -14,10 +14,10 @@ fn give_the_computer(engine: &Engine) {
         env: Default::default(),
         folder: None,
     };
-    let saved =
-        engine
-            .own_tools()
-            .save(OwnTool::new("hand", runs), Secrets::new(), None, None, true);
+    let saved = engine
+        .own_tools()
+        .save(OwnTool::new("hand", runs), Secrets::new(), None, None, true)
+        .await;
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
 }
 
@@ -142,7 +142,7 @@ fn run_with(engine: &Engine, run: &str, agent_id: &str, access: &str) -> Credent
 async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     let full = run_of(engine, RUN, "ag-1");
 
     // Nor what is said of one step.
@@ -295,7 +295,7 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
     there.engine.handle_request(set(Trust::Full)).await;
     // What this machine allows is about its own apps.
     assert_eq!(trust(&here.engine).await, Trust::Off);
-    give_the_computer(&there.engine);
+    give_the_computer(&there.engine).await;
     known(&there.engine).await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -442,7 +442,7 @@ async fn given_the_apps_of_another_machine_should_count_its_setting_and_the_role
 async fn given_a_never_taken_back_should_not_come_back_without_the_person() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     daemon.ask(&set(Trust::Ask)).await;
     known(engine).await;
     let mine = chat(engine, daemon.dir.path(), "").await;
@@ -500,7 +500,7 @@ async fn given_a_never_taken_back_should_not_come_back_without_the_person() {
 async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     daemon.ask(&set(Trust::Ask)).await;
     known(engine).await;
     let allow = json!({"answer": "allow", "about": {"what": "send"}});
@@ -533,7 +533,7 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
 async fn given_a_person_who_never_wants_to_be_asked_should_write_down_each_question() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     let mine = chat(engine, daemon.dir.path(), "").await;
     let shows = async || {
         let look = Request::ConversationComputer {
@@ -587,7 +587,7 @@ async fn given_a_terminal_should_hold_it_to_the_rules_and_take_nothing_for_a_yes
     for (terminal, agent) in [(false, Some("ag-1")), (true, None)] {
         let daemon = Daemon::start().await;
         let engine = &daemon.engine;
-        give_the_computer(engine);
+        give_the_computer(engine).await;
         engine.handle_request(set(Trust::Ask)).await;
         known(engine).await;
         let rule = json!({"answer": "never", "about": {"what": "pay"}});
@@ -709,7 +709,7 @@ async fn given_a_chat_should_say_its_level_and_the_app_it_uses_now() {
     // No tool, or one that nobody has asked: nothing to promise.
     daemon.ask(&set(Trust::Ask)).await;
     assert_eq!(shown(None).await.1, None);
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     assert_eq!(shown(None).await.1, None);
     known(engine).await;
     let ask = ComputerLevel {
@@ -881,7 +881,7 @@ async fn given_a_kept_secret_should_let_only_the_person_change_what_runs_with_it
 async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     let proofs = crate::app_proof::AppProofs::here();
     engine.want_proofs(Arc::clone(&proofs));
 

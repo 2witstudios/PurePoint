@@ -183,6 +183,8 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
     var fetched: [String: FetchedFrom] = [:]
     /// Agents can change what it runs, so they can get at its secrets.
     var isChangeable = false
+    /// What the person should know of where its secrets are kept.
+    var aboutKeys: String?
     /// What it had when it was last asked; nil before that.
     var offers: [Offered]?
     var signIn: SignIn?
@@ -190,6 +192,7 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case tool, state, problem, missing, fetched, offers
         case isChangeable = "changeable"
+        case aboutKeys = "about_keys"
         case addedBy = "added_by"
         case addedAt = "added_at"
         case signIn = "sign_in"
@@ -209,6 +212,7 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
         missing = try container.decodeIfPresent([String].self, forKey: .missing) ?? []
         fetched = try container.decodeIfPresent([String: FetchedFrom].self, forKey: .fetched) ?? [:]
         isChangeable = try container.decodeIfPresent(Bool.self, forKey: .isChangeable) ?? false
+        aboutKeys = try container.decodeIfPresent(String.self, forKey: .aboutKeys)
         offers = try container.decodeIfPresent([Offered].self, forKey: .offers)
         signIn = try container.decodeIfPresent(SignIn.self, forKey: .signIn)
     }

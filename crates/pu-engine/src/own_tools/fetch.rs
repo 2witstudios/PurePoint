@@ -8,8 +8,9 @@ use pu_core::protocol::own_tools::Secrets;
 use pu_core::protocol::{FetchedFrom, OwnTool, Response, Runs, Secret};
 use tokio::io::AsyncReadExt as _;
 
-use super::store::LONGEST_SECRET;
-use super::{CHANGED, INVALID, OwnTools, expand, failed, refused, spawn};
+use super::keys::{Shut, What};
+use super::store::{LONGEST_SECRET, Store};
+use super::{CHANGED, INVALID, OwnTools, expand, refused, spawn};
 use crate::chat::{AgentStream, end_with_descendants};
 
 /// How long a command may take: the person may have to unlock something.
@@ -30,7 +31,7 @@ pub(super) enum Without {
 
 impl OwnTools {
     /// Have the entry `name` fetch `secret` from `from`, or no longer.
-    pub fn fetch(
+    pub async fn fetch(
         &self,
         name: &str,
         runs: &Runs,
@@ -40,27 +41,32 @@ impl OwnTools {
         if let Some(Err(why)) = from.as_ref().map(FetchedFrom::check) {
             return refused(INVALID, why);
         }
-        let kept = match self.get(name) {
+        let _turn = self.changing.lock().await;
+        self.move_in().await;
+        let before = match self.get(name) {
             Ok(kept) => kept,
             Err(refusal) => return *refusal,
         };
         // An agent may have changed it since the person saw it.
-        let changed = || refused("TOOL_CHANGED", format!("`{name}`: {CHANGED}"));
-        if kept.tool.runs != *runs {
-            return changed();
+        if before.tool.runs != *runs {
+            return refused("TOOL_CHANGED", format!("`{name}`: {CHANGED}"));
         }
-        if !kept.tool.may_fetch(secret) {
-            let why = match kept.tool.uses().contains(secret) {
+        if !before.tool.may_fetch(secret) {
+            let why = match before.tool.uses().contains(secret) {
                 true => format!("`{secret}` is part of an address, so it needs a value of its own"),
                 false => format!("`{name}` doesn't use a secret called `{secret}`"),
             };
             return refused(INVALID, why);
         }
-        match self.store(|store| store.set_fetched(name, runs, secret, from)) {
-            Err(refusal) => return *refusal,
-            Ok(Err(error)) => return failed(error),
-            Ok(Ok(false)) => return changed(),
-            Ok(Ok(true)) => {}
+        let mut kept = before.clone();
+        let now = from.is_some().then_some(secret);
+        match from {
+            Some(from) => kept.fetched.insert(secret.to_owned(), from),
+            None => kept.fetched.remove(secret),
+        };
+        let put = self.put_with(kept, Secrets::new(), Some(before), now);
+        if let Err(refusal) = put.await {
+            return *refusal;
         }
         self.end(name);
         self.tell();
@@ -68,38 +74,65 @@ impl OwnTools {
         self.answer(name)
     }
 
-    /// The secrets that `tool` starts with: those kept, and what its commands
-    /// print now.
+    /// The secrets that `tool` starts with: those in the store, and what its
+    /// commands print now.
     pub(super) async fn given(&self, tool: &OwnTool) -> Result<Secrets, Without> {
-        let has = self.store(|store| (store.secrets_for(tool), store.missing(tool)));
+        let uses = tool.uses();
+        if self.store(|store| store.is_old()).unwrap_or_default() {
+            let _turn = self.changing.lock().await;
+            self.move_in().await;
+        }
+        // What `tool` was has no claim to them.
+        let now = |store: &mut Store| {
+            let kept = store.get(&tool.name)?;
+            let same = kept.tool.runs == tool.runs && kept.tool.off == tool.off;
+            same.then(|| {
+                let missing = store.missing(tool);
+                let waits = store.waits(&tool.name);
+                let mut held = store.held(&tool.name).values;
+                held.retain(|name, _| uses.contains(name));
+                (held, store.fetched(&tool.name), missing, waits)
+            })
+        };
         let unreadable = |_| Without::Failed("its settings can't be read".into());
-        let (secrets, missing) = has.map_err(unreadable)?;
-        let (mut secrets, fetched) = secrets.ok_or(Without::Changed)?;
+        let (before, read) = loop {
+            let before = self.store(now).map_err(unreadable)?;
+            let Some((held, ..)) = &before else {
+                return Err(Without::Changed);
+            };
+            let read = self.keys.values(tool, held).await;
+            // What was read may have been deleted meanwhile, for a newer one.
+            if self.store(now).map_err(unreadable)? == before {
+                break (before, read);
+            }
+        };
+        let (held, fetched, missing, waits) = before.clone().ok_or(Without::Changed)?;
         if !missing.is_empty() {
             return Err(Without::Missing(missing));
         }
-        if fetched.is_empty() {
-            return Ok(secrets);
+        if let Some(what) = waits.what(tool) {
+            return Err(Without::Failed(self.why_waits(&tool.name).says(&what)));
         }
-        // Without the names of any secret: nothing has a value yet.
-        let env = self.env(tool, &Secrets::new(), None).await;
-        let all = fetched
-            .iter()
-            .map(|(name, from)| self.printed(name, from, &env));
-        let all = futures_util::future::try_join_all(all).await;
-        let all = all.map_err(Without::Failed)?;
+        let failed =
+            |why: Shut, names: Vec<String>| Without::Failed(why.says(&What::of(tool, names)));
+        let (mut secrets, again) = read.map_err(|why| failed(why, held.into_keys().collect()))?;
+        if !again.is_empty() {
+            return Err(failed(Shut::TypeAgain, again));
+        }
+        if !fetched.is_empty() {
+            // Without the names of any secret: nothing has a value yet.
+            let env = self.env(tool, &Secrets::new(), None).await;
+            let all = fetched
+                .iter()
+                .map(|(name, from)| self.printed(name, from, &env));
+            let all = futures_util::future::try_join_all(all).await;
+            secrets.extend(all.map_err(Without::Failed)?);
+        }
         // The person may have waited at a question, and changed it meanwhile.
-        let now = self.store(|store| {
-            let on = store
-                .get(&tool.name)
-                .is_some_and(|it| it.tool.off == tool.off);
-            on.then(|| store.secrets_for(tool)).flatten()
-        });
-        if now.map_err(unreadable)? != Some((secrets.clone(), fetched.clone())) {
-            return Err(Without::Changed);
+        match self.store(now).map_err(unreadable)? == before {
+            true => Ok(secrets),
+            false => Err(Without::Changed),
         }
-        secrets.extend(all);
-        Ok(secrets)
     }
 
     /// The secret `name`, as its command prints it.

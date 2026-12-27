@@ -45,17 +45,17 @@ async fn chat(engine: &Engine, dir: &Path, prompt: &str) -> String {
 }
 
 /// Give `engine` the tool that asks.
-fn give_the_tool(engine: &Engine) {
+async fn give_the_tool(engine: &Engine) {
     let runs = Runs::Server {
         command: "python3".into(),
         args: ["-u", FAKE, "--speaks", "new"].map(String::from).into(),
         env: Default::default(),
         folder: None,
     };
-    let saved =
-        engine
-            .own_tools()
-            .save(OwnTool::new("hand", runs), Secrets::new(), None, None, true);
+    let saved = engine
+        .own_tools()
+        .save(OwnTool::new("hand", runs), Secrets::new(), None, None, true)
+        .await;
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
 }
 
@@ -149,7 +149,7 @@ fn yes() -> Value {
 async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_person() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_tool(engine);
+    give_the_tool(engine).await;
     let mine = chat(engine, daemon.dir.path(), "").await;
     let friend = chat(engine, daemon.dir.path(), "").await;
     let credential = run_of(engine, RUN, &mine);
@@ -247,7 +247,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
 async fn given_a_question_that_is_over_should_withdraw_it() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_tool(engine);
+    give_the_tool(engine).await;
 
     // Whoever called hangs up.
     let mine = chat(engine, daemon.dir.path(), "").await;
@@ -685,7 +685,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     );
     let address = listener.bound().await[0].to_string();
     here.store.add_peer(&there.member_id, &address).unwrap();
-    give_the_tool(&there.engine);
+    give_the_tool(&there.engine).await;
     let (dir, dir_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mine = chat(&here.engine, dir.path(), "").await;
     let theirs = chat(&there.engine, dir_there.path(), "").await;
@@ -825,7 +825,7 @@ async fn given_a_machine_too_old_for_plans_should_not_get_the_question() {
     }
     let engine = Arc::new(Engine::new());
     mesh.install(&engine);
-    give_the_tool(&engine);
+    give_the_tool(&engine).await;
     let mut plan = asks();
     if let Request::OwnToolCall { call } = &mut plan {
         let mark = json!({"dev.purepoint/person-only": {"plan": ["One", "Two"]}});

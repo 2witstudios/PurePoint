@@ -29,14 +29,25 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 
 - **A key stays with what the tool runs.** Once a key is saved, or a command for it, only you can change what the tool runs and keep it, since that decides where the key goes. That holds with **Never ask me** on too. Change it in the app. A terminal inside PurePoint is refused, because agents can type there, and so is any terminal on a Mac, unless you give every value again (`pu tool change mail --env API_KEY -- mail2`). A tool without saved keys is as free to change as before.
 - **A program gets what the agent passes it,** and runs in the agent's folder. PurePoint takes your keys out of what it prints, but can't see what it does with them: give a key only to a program that does nothing else with it. One like `sh`, or a script in a project, does whatever the agent wants: its page and `pu tool show` then say **Agents can change what this runs, so they can get at this key.**
-- **Keys from a password manager.** On the tool's page, **Use a command…** beside a saved key has PurePoint run a command each time the tool starts, and use the one line that it prints: `pass show mail/key`, or `cat` and the path of a file that only you can read. PurePoint then keeps no value of that key, and deletes the one it had. In a terminal it is `pu tool fetch mail API_KEY -- pass show mail/key`, and that is the way on a Linux server; on a Mac only the app can do it. Some rules:
+- **Keys from a password manager.** On the tool's page, **Use a command…** beside a saved key has PurePoint run a command each time the tool starts, and use the one line that it prints: `pass show mail/key`, or `cat` and the path of a file that only you can read. PurePoint then keeps no value of that key, and deletes the one it had. In a terminal it is `pu tool fetch mail API_KEY -- pass show mail/key`, and on a Mac only the app can do it. Some rules:
   - Only you can choose the command, on the machine that runs the tool, and it belongs to what the tool runs now.
   - No shell reads it, but `~/` at the start of an argument is your home folder. It has 30 seconds, and it can't ask you anything in a terminal. If it fails, the tool doesn't start and says so. It doesn't say what the command printed.
   - A key that is part of a web address needs a value of its own.
   - 1Password's `op` isn't taken yet: we don't know whether your yes to PurePoint would also count for agents.
-  - It keeps the key out of PurePoint's files, not from your agents: one that may run commands on that machine can run this one too.
+  - It keeps the key out of PurePoint's store, not from your agents: one that may run commands on that machine can run this one too.
 
-Values and sign-ins stay on the machine that runs the tool, in a file only your user can read. No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files that are shared; it doesn't stop a program that goes looking for them.
+Values and sign-ins stay on the machine that runs the tool, in the store that its system has for them: the login keychain on a Mac, Credential Manager on Windows, and on Linux the keyring of your desktop (GNOME Keyring, KWallet or another with Secret Service). A Linux computer that never had a keyring, as most servers, keeps them in a file that only your account can read. Any program you run can read it too, and the tool's page says so. If a keyring comes later, PurePoint moves them there by itself and deletes the file. From then on it never goes back to a file. PurePoint never puts a password dialog of that store in front of you. If it can't use the store, the tool doesn't start, and says why:
+
+- **It is locked.** Unlock it. Nothing has to be started again.
+- **A Linux keyring that was there isn't running.** This counts as locked: start it, for example by logging in at the desktop. If you removed the keyring for good, let your agents finish, run `pu daemon stop`, delete the file `~/.pu/state/daemon.sock/own-tools/had-store.json` and run `pu daemon start`: PurePoint then uses a file as on a computer that never had a keyring, and you type the keys and sign in again.
+- **Nobody is logged in at a Mac.** Log in there, or have [a command](#keys-and-sign-ins) fetch the key. A sign-in, and a key that is part of an address, can't be fetched.
+- **It would ask you first,** each time, as some password managers do that stand in for a Linux keyring. Have a command fetch the key.
+- **PurePoint was started over SSH on a Mac.** The login keychain can't be used from there, even while you are logged in at the screen. Use a command, or run `pu daemon stop` and open the app on that Mac, which ends the agents running then. Opening the app alone isn't enough: it goes on with the PurePoint that runs.
+- **A key was changed or removed outside PurePoint.** Type it again.
+
+Versions up to 0.21 kept them in a file. PurePoint moves them by itself, tool by tool: each leaves the file once a new PurePoint process has read it back, and the file is deleted after the last. What can't be moved yet stays there, and is tried again every minute. Going back to such a version then means typing them again. A build of PurePoint that you made yourself has keys of its own ([building](../contributing/building.md#keys-in-a-build-of-your-own)).
+
+No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files; it doesn't stop a program that goes looking for them.
 
 ## Where it runs
 

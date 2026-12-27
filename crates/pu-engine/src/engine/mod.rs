@@ -651,6 +651,7 @@ impl Engine {
         let home = pu_core::paths::home_dir().ok();
         let own_tools = crate::own_tools::OwnTools::new(
             None,
+            crate::own_tools::store_of_this_computer(),
             Arc::clone(&callers),
             Arc::clone(&login_env),
             home.clone().unwrap_or_default(),
@@ -1993,7 +1994,7 @@ impl Engine {
                 from,
             } => match principal.is_the_person() {
                 true => {
-                    let answer = self.own_tools().fetch(&name, &runs, &secret, from);
+                    let answer = self.own_tools().fetch(&name, &runs, &secret, from).await;
                     self.say_changeable(answer)
                 }
                 false => crate::roles::not_theirs_to_fetch(),

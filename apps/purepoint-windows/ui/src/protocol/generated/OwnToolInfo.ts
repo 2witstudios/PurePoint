@@ -39,6 +39,11 @@ export type OwnToolInfo = {
    */
   changeable?: boolean;
   /**
+   * What the person should know of where its secrets are kept, such as that
+   * this build of PurePoint keeps its own.
+   */
+  about_keys?: string;
+  /**
    * What it had when it was last asked; `None` before that.
    */
   offers?: Array<Offered>;
