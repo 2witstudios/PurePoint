@@ -5,6 +5,7 @@
 import {
   ALargeSmall,
   Activity,
+  AppWindow,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
@@ -223,6 +224,7 @@ export const SF_SYMBOLS = {
   lock: ['lock', Lock],
   'lock.fill': ['lock', Lock],
   'lock.shield': ['shield-check', ShieldCheck],
+  macwindow: ['app-window', AppWindow],
   magnifyingglass: ['search', Search],
   minus: ['minus', Minus],
   'minus.circle': ['circle-minus', CircleMinus],
