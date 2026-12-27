@@ -1,7 +1,13 @@
 // Settings › Computer use, "Add a rule…" (HAND-5.11): a rule of the person's own, for every agent.
 // Swift's counterpart is `AddComputerRuleSheet` in SettingsComputerUseView.swift.
 import { useState } from 'react';
-import { newRule, type NewRule, programName, RULE_STEPS } from '../../model/computerUse.ts';
+import {
+  newRule,
+  type NewRule,
+  programName,
+  RULE_REPLACES,
+  RULE_STEPS,
+} from '../../model/computerUse.ts';
 import type { ComputerRule, ComputerStep } from '../../protocol';
 import { describeRequestError } from '../../services/daemonConnection.ts';
 import { pickProgram } from '../../services/dialog.ts';
@@ -136,6 +142,7 @@ export function AddComputerRule({
           agent asks to use it.
         </p>
       )}
+      <p className="settings-caption">{RULE_REPLACES}</p>
       {failure !== null && (
         <p className="computer-use-failure" role="alert">
           {failure}

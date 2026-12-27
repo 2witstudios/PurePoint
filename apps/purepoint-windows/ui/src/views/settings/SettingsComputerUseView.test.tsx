@@ -62,7 +62,10 @@ function renderView(
     },
   };
   render(<SettingsComputerUseView client={client} projects={NO_PROJECTS} />);
-  return { sent, daemon };
+  const elsewhere = (change: Partial<ComputerUse>) => {
+    now = { ...now, ...change };
+  };
+  return { sent, daemon, elsewhere };
 }
 
 const level = (name: string) => screen.findByRole('radio', { name });
@@ -193,6 +196,29 @@ describe('Settings › Computer use', () => {
       expect(never).not.toBeChecked();
     });
     expect(sent.at(-1)).toEqual({ type: 'never_ask_set', on: false });
+  });
+
+  it('should show what a phone changed while it is open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { elsewhere, daemon } = renderView('ask');
+      const never = await screen.findByRole('switch', { name: 'Never ask me' });
+      expect(never).not.toBeChecked();
+      elsewhere({ never_ask: true });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await waitFor(() => {
+        expect(never).toBeChecked();
+      });
+      // What failed stays until it is tried again.
+      daemon.refuses = true;
+      fireEvent.click(never);
+      expect(await screen.findByText('That wasn’t saved')).toBeInTheDocument();
+      daemon.refuses = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(screen.getByText('That wasn’t saved')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should add a rule that asks first, and keep the form when it can’t be added', async () => {

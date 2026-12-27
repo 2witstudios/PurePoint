@@ -37,6 +37,8 @@ type ComputerRequest = Extract<
 >;
 
 const COMPUTER = 'this PC';
+/** How often the page reads again what a phone, a terminal or a card in a chat can change too. */
+const READ_EVERY_MS = 15_000;
 
 async function ask(client: DaemonRequester, request: ComputerRequest): Promise<ComputerUse> {
   const response = await client.send(request);
@@ -129,6 +131,19 @@ export function SettingsComputerUseView({
       asked.current += 1;
     };
   }, [run]);
+
+  // A change that failed stays on screen until it is tried again.
+  const follows =
+    !changing && !asking && (failure?.request.type ?? 'computer_trust') === 'computer_trust';
+  useEffect(() => {
+    if (!follows) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void run({ type: 'computer_trust' });
+    }, READ_EVERY_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [follows, run]);
 
   const change = (request: ComputerRequest) => {
     if (changing) return;
@@ -318,7 +333,10 @@ export function SettingsComputerUseView({
       {addsRule && (
         <AddComputerRule
           add={async (rule) => {
-            setCurrent(await ask(client, { type: 'computer_rule_add', rule }));
+            const answer = await ask(client, { type: 'computer_rule_add', rule });
+            // What was read before it doesn't show any more.
+            asked.current += 1;
+            setCurrent(answer);
           }}
           onClose={() => {
             setAddsRule(false);

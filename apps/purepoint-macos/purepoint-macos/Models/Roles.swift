@@ -383,7 +383,20 @@ nonisolated enum NeverAsk {
     /// `computer`: "this Mac", or a machine's name.
     static func details(on computer: String) -> String {
         "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
-            + "Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps every question it answers."
+            + "Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
+    }
+
+    /// Sets it on a machine that `ask` asks, and gives what counts there then. The reply can be lost on
+    /// the way after it was saved, so what looks like a failure is read once more.
+    static func set(_ on: Bool, ask: (DaemonRequest) async throws -> DaemonResponse) async throws -> ComputerUse {
+        do {
+            let answer = try await ask(.neverAskSet(on))
+            guard case .computerTrust(let use) = answer else { throw AgentControlFailure(answer) }
+            return use
+        } catch {
+            guard case .computerTrust(let use)? = try? await ask(.computerTrust), use.neverAsk == on else { throw error }
+            return use
+        }
     }
 }
 
@@ -391,6 +404,8 @@ nonisolated enum NeverAsk {
 /// among them: it comes from a question, where the person sees what it allows. Nor is a website, while
 /// thirdhand can't hold an agent to one (HAND-2.8).
 nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
+    static let replaces = "If you have a rule about exactly the same already, this one replaces it."
+
     enum Answer: String, Encodable, CaseIterable, Sendable {
         case ask, never
         var title: String { self == .ask ? "Ask first" : "Never" }

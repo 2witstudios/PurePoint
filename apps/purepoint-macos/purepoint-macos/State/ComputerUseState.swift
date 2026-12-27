@@ -52,6 +52,17 @@ final class ComputerUseState {
         await askTools()
     }
 
+    /// Reads it again and again while it is on screen: a phone, a terminal or a card in a chat changes it
+    /// too. A change that failed stays on screen.
+    func follow(every pause: Duration = .seconds(15)) async {
+        await load()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            if !isChanging, !isAsking, failure?.isChange != true { await run(.load) }
+        }
+    }
+
     /// Nobody starts a tool at Off, so whether it can be held isn't known until it is asked here.
     private func askTools() async {
         guard !isAsking, let tools = current?.toAsk, !tools.isEmpty else { return }
@@ -102,8 +113,8 @@ final class ComputerUseState {
             let response = try await send(request)
             guard case .computerTrust(let answer) = response else { throw AgentControlFailure(response) }
             guard mine == asked else { return }
-            current = answer
-            failure = nil
+            if current != answer { current = answer }
+            if failure != nil { failure = nil }
         } catch {
             guard mine == asked, !(error is CancellationError) else { return }
             failure = Failure(step: step, message: error.localizedDescription)

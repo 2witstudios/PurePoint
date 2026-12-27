@@ -133,6 +133,9 @@ private struct PhoneNeverAskSection: View {
     @State private var confirms = false
     @State private var isChanging = false
     @State private var failure: String?
+    /// Counts changes, so what was read before one doesn't show after it.
+    @State private var changes = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Section {
@@ -155,7 +158,7 @@ private struct PhoneNeverAskSection: View {
             if isOn != nil { Text(NeverAsk.details(on: name)) }
         }
         .listRowBackground(Theme.surface)
-        .task { if case .computerTrust(let use)? = try? await ask(.computerTrust) { isOn = use.neverAsk } }
+        .task(id: scenePhase) { await follow() }
         .alert("Never be asked on \(name)?", isPresented: $confirms) {
             Button("Cancel", role: .cancel) {}
             Button(NeverAsk.confirm) { Task { await set(true) } }
@@ -164,13 +167,30 @@ private struct PhoneNeverAskSection: View {
         }
     }
 
+    /// It can be changed elsewhere too, so it is read as long as it is on screen.
+    private func follow() async {
+        guard scenePhase == .active else { return }
+        while !Task.isCancelled {
+            let before = changes
+            let answer = try? await ask(.computerTrust)
+            guard !Task.isCancelled else { return }
+            if before == changes {
+                // What it no longer says isn't shown.
+                if case .computerTrust(let use)? = answer { isOn = use.neverAsk } else { isOn = nil }
+            }
+            try? await Task.sleep(for: .seconds(15))
+        }
+    }
+
     private func set(_ on: Bool) async {
         isChanging = true
-        defer { isChanging = false }
+        changes += 1
+        defer {
+            isChanging = false
+            changes += 1
+        }
         do {
-            let answer = try await ask(.neverAskSet(on))
-            guard case .computerTrust(let use) = answer else { throw AgentControlFailure(answer) }
-            isOn = use.neverAsk
+            isOn = try await NeverAsk.set(on, ask: ask).neverAsk
             failure = nil
         } catch { failure = error.localizedDescription }
     }

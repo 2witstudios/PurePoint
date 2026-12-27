@@ -35,7 +35,7 @@ struct SettingsComputerUseView: View {
                 ProgressView().controlSize(.small).accessibilityLabel("Loading")
             }
         }
-        .task(id: ObjectIdentifier(state)) { await state.load() }
+        .task(id: ObjectIdentifier(state)) { await state.follow() }
         .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
         .sheet(isPresented: $addsRule) { AddComputerRuleSheet { await state.add($0) } }
     }
@@ -185,6 +185,7 @@ struct AddComputerRuleSheet: View {
                 .accessibilityIdentifier("computer-rule-what")
             }
             .formStyle(.columns)
+            SettingsCaption(NewComputerRule.replaces)
             if let failure {
                 Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("computer-rule-failure")

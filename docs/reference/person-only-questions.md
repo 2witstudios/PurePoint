@@ -150,13 +150,13 @@ Nobody but the person can let a phone or a machine into the mesh either, since a
 With **Never ask me** on (Settings › Computer use, or their phone), nobody sees a question on the machine the tool runs on. PurePoint answers at once, with what a yes would be, and the tool can't tell the difference:
 
 - **A marked question** gets `once`, never `job` or `always`, so the tool comes back for the next step and nothing is kept. A plan is one yes for the whole of it. The question still has to be right: a wrong one is refused as ever.
-- **Any other question** gets `accept` if there is nothing to fill in. One that wants text or a choice, or a page to be opened, gets `cancel` with `"never-ask"`, and the agent hears that it needs the person and what it asked, so that it can go on with something else.
+- **Any other question** gets `accept` if there is nothing to fill in, or nothing but one box to tick (`boolean`), which gets `true`. One that wants text or a choice, or a page to be opened, gets `cancel` with `"never-ask"`, and the agent hears that it needs the person and what it asked, so that it can go on with something else. It hears that also when a later question got a yes.
 - The limit of 16 questions doesn't count these. One call gets at most 1,000 such answers, so that a tool that asks forever ends.
-- It says yes to nothing that a `never` or a role forbids: that is settled [before anything is asked](computer-trust.md#how-the-layers-combine).
+- It says yes to nothing that a `never` or a role forbids. A tool that uses the apps settles that [before it asks anything](computer-trust.md#how-the-layers-combine). No other tool is told the rules, so PurePoint compares the `rule` of its question with them, and gives a `decline` if one says never. **A question without `rule` can't be compared**: say in it what it is about, or a `never` of the person's can't hold for it.
 - It works for an agent in a terminal too, which has no chat to ask in.
-- Each answer is a line in `pu audit` with `op=never_ask`, the question's words and its plan.
+- Each answer is a line in `pu audit` with `op=never_ask`, the question's words and its plan. Past 300 of one agent in a minute, the rest are counted instead.
 
-Turning it on also answers what is open, and turning it off counts for every answer that the tool hasn't been sent yet: such a question is then asked after all.
+Turning it on also answers a marked question that is open. Any other that is open already waits in the agent's chat, and stays there for the person. Turning it off counts for every answer that the tool hasn't been sent yet: such a question is then asked after all.
 
 ### Across machines
 

@@ -64,6 +64,41 @@ struct ComputerUseTests {
         #expect(state.current?.neverAsk == false)
     }
 
+    /// A reply that was lost on the way is no failure if the machine kept what was chosen.
+    @Test func aLostReplyIsReadOnceMore() async throws {
+        struct Lost: Error {}
+        for (kept, on, fails) in [(true, true, false), (false, true, true), (false, false, false)] {
+            let ask: (DaemonRequest) async throws -> DaemonResponse = { request in
+                if case .neverAskSet = request { throw Lost() }
+                let line = #"{"type":"computer_trust","trust":"ask","rules":[],"tools":[],"never_ask":\#(kept)}"#
+                return try JSONDecoder().decode(DaemonResponse.self, from: Data(line.utf8))
+            }
+            let use = try? await NeverAsk.set(on, ask: ask)
+            #expect((use == nil) == fails)
+            #expect(use?.neverAsk == (fails ? nil : on))
+        }
+    }
+
+    /// A phone can change it while the page is open. What failed here isn't wiped by that.
+    @Test func thePageReadsAgainWhatOthersChange() async throws {
+        var trust = "ask"
+        var refuses = false
+        let state = ComputerUseState { request in
+            if case .computerTrustSet = request, refuses { return .error(code: "X", message: "The disk is full.", detail: nil) }
+            return try Self.reply(trust)
+        }
+        let follows = Task { await state.follow(every: .milliseconds(1)) }
+        while state.current == nil { await Task.yield() }
+        trust = "off"
+        while state.current?.trust != .off { await Task.yield() }
+        refuses = true
+        await state.choose(.full)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(state.failure?.isChange == true)
+        follows.cancel()
+        await follows.value
+    }
+
     /// The form that asked says it, and the page has nothing to try again.
     @Test func aRuleThatIsRefusedLeavesThePageAsItIs() async throws {
         var refuses = true

@@ -44,7 +44,7 @@ export const NEVER_ASK = {
   confirm: 'Never Ask Me',
   /** `computer`: "this PC". */
   details: (computer: string): string =>
-    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps every question it answers.`,
+    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers.`,
 } as const;
 
 /**
@@ -114,6 +114,9 @@ const ANSWER_WORDS = { allow: 'Allow', ask: 'Ask first', never: 'Never' } as con
 
 const untilWords = (until: string): string =>
   `until ${new Date(until).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`;
+
+export const RULE_REPLACES =
+  'If you have a rule about exactly the same already, this one replaces it.';
 
 /** What a step does, in a rule that the person writes. Only a tool can tell the other two. */
 export const RULE_STEPS: readonly (readonly [ComputerStep, string])[] = [
