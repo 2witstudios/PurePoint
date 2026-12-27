@@ -109,7 +109,7 @@ impl Engine {
                         OP_UNKNOWN,
                         format!(
                             "operation {op_id} was cut short by a daemon restart and is not run \
-                             again: check the agents with `pu status`"
+                             again: check whether its agent is there"
                         ),
                     ),
                 };

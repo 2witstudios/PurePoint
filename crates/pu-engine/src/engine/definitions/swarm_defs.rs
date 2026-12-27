@@ -48,11 +48,12 @@ impl Engine {
         &self,
         project_root: &str,
         name: &str,
+        scope: Option<String>,
     ) -> Response {
         let pr = project_root.to_string();
         let n = name.to_string();
         match tokio::task::spawn_blocking(move || {
-            pu_core::swarm_def::find_swarm_def(Path::new(&pr), &n)
+            pu_core::swarm_def::find_swarm_def_in(Path::new(&pr), &n, scope.as_deref())
         })
         .await
         {

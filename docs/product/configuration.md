@@ -98,11 +98,19 @@ Config domains:
 - An agent in a terminal gets them for that one launch, and no file of the
   person's changes: Claude Code by `--mcp-config`, Codex by a `-c` override, pi
   by `--extension`, Gemini by a file of system defaults
-  (`GEMINI_CLI_SYSTEM_DEFAULTS_PATH`, unless there is one already) and Copilot
-  by `--additional-mcp-config`. If the person has a server named `purepoint` in
-  Codex, pi, Gemini or Copilot, PurePoint's is `purepoint-2`. OpenCode and
-  Cursor have no such way in a terminal, and a wrapper command may not pass it
-  on: these launch without, and their note teaches the `pu` commands.
+  (`GEMINI_CLI_SYSTEM_DEFAULTS_PATH`, unless there is one already), Copilot by
+  `--additional-mcp-config` and OpenCode 2 by `OPENCODE_CONFIG_CONTENT`, added to
+  what the person has there. If the person has a server named `purepoint` in
+  Codex, pi, Gemini, Copilot or OpenCode, PurePoint's is `purepoint-2`. Cursor
+  has no such way in a terminal, and a wrapper command may not pass it on:
+  these launch without, and their note teaches the `pu` commands.
+- An OpenCode 2 agent in a terminal has a server of its own, whether or not it
+  is given the tools (`pu-engine/src/engine/opencode_server.rs`): the daemon
+  starts `opencode serve --stdio --port 0` with the agent's environment and a
+  new password, and the terminal shows it with `--server`. Both end together,
+  and a resume starts another for the same session. If the server can't start,
+  the launch fails and says why. With `--server` or `--standalone` in the
+  agent's arguments, the daemon starts none and changes nothing.
 
 ## Inspecting managed workspace context
 

@@ -39,12 +39,13 @@ impl Engine {
         &self,
         project_root: &str,
         name: &str,
+        scope: Option<String>,
     ) -> Response {
         let pr = project_root.to_string();
         let tpl_name = name.to_string();
         match tokio::task::spawn_blocking(move || {
             let root = Path::new(&pr);
-            pu_core::template::find_template(root, &tpl_name)
+            pu_core::template::find_template_in(root, &tpl_name, scope.as_deref())
         })
         .await
         {

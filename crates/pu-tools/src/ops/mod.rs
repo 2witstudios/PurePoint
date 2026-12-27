@@ -5,6 +5,7 @@ pub mod browser;
 pub mod chat;
 pub mod list;
 pub mod own;
+pub mod project;
 pub mod send;
 pub mod spawn;
 pub mod wait;

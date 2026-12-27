@@ -79,19 +79,14 @@ pub fn list_swarm_defs(project_root: &Path) -> Vec<SwarmDef> {
 
 /// Find a swarm definition by name. Checks local first, then global.
 pub fn find_swarm_def(project_root: &Path, name: &str) -> Option<SwarmDef> {
-    let local_dir = paths::swarms_dir(project_root);
-    if local_dir.is_dir()
-        && let Some(def) = definition_file::find(&local_dir, name, "local")
-    {
-        return Some(def);
-    }
-    if let Ok(global_dir) = paths::global_swarms_dir()
-        && global_dir.is_dir()
-        && let Some(def) = definition_file::find(&global_dir, name, "global")
-    {
-        return Some(def);
-    }
-    None
+    find_swarm_def_in(project_root, name, None)
+}
+
+/// As [`find_swarm_def`], or only the one kept in `scope`: `local` or `global`.
+pub fn find_swarm_def_in(project_root: &Path, name: &str, scope: Option<&str>) -> Option<SwarmDef> {
+    let global = paths::global_swarms_dir().ok();
+    let local = paths::swarms_dir(project_root);
+    definition_file::find_in(&local, global.as_deref(), name, scope)
 }
 
 /// Save a swarm definition as a YAML file. Creates the directory if needed.

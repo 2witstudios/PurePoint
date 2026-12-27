@@ -1611,7 +1611,9 @@ async fn given_git_exec_timeout_should_kill_spawned_helpers() {
         timeout_ms: 1_500,
     });
     tokio::pin!(request);
-    let startup_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Only a bound for a helper that never starts: on a machine that builds
+    // several things at once, starting one has taken over 10 seconds.
+    let startup_deadline = std::time::Instant::now() + Duration::from_secs(60);
     let pid: libc::pid_t = loop {
         // A runnable yield loop prevents paused time auto-advancing while the
         // OS schedules the wrapper. Poll the real request concurrently.

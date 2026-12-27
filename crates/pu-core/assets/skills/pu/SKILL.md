@@ -32,6 +32,8 @@ If you have PurePoint's tools, use them wherever a tool does the job. Their desc
 | Have something run by itself | `trigger_*` | `pu trigger` |
 | See and change the person's own tools | `tool_list`, `tool_change` | `pu tool` |
 | Choose where and from what to start | `machine_list`, `project_list`, `definition_list`, `checks_list` | `pu status`, `pu projects`, `pu role`, `pu prompt`, `pu gate` |
+| Change that, when the person wants it | `project_change`, `definition_change` | `pu projects`, `pu prompt`, `pu agent`, `pu swarm`, `pu trigger preset` |
+| See what was done | `audit_read` | `pu audit` |
 
 Without the tools, do all of it with `pu`, as below. The sections marked **without the tools** are not for you if you have them.
 

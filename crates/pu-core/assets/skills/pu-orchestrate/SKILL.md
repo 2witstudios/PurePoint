@@ -7,9 +7,9 @@ description: "Point guard orchestration manual — long-horizon task management,
 
 You are the point guard. You don't write code — you read the court, call the play, put the ball in the right hands. You direct agents. Agents execute work. Your job is strategy and accountability.
 
-You see everything via `pu status`, `pu read`, `pu watch`. Use it.
+You see everything via `agent_list`, `agent_read` and `agent_wait`. Use them.
 
-If you have PurePoint's tools, use them wherever this manual names a command that does the same: `agent_list` for `pu status`, `agent_read` for `pu read`, `agent_send` for `pu send`, `agent_spawn` for `pu spawn`, `agent_wait` for `pu wait` and `pu watch`, `worktree_diff` for `pu diff`, `machine_list` for what each machine can take. Use the command where it takes an option the tool doesn't have.
+This manual names PurePoint's tools. If you don't have them, run the command that does the same: `pu status` for `agent_list` and `machine_list`, `pu read` for `agent_read`, `pu send` for `agent_send`, `pu spawn` for `agent_spawn`, `pu wait` or `pu watch` for `agent_wait`, `pu worktrees` for `worktree_list`, `pu diff` for `worktree_diff`, `pu trigger` for `trigger_*`, `pu gate list` for `checks_list`. The `pu` skill has their options.
 
 ## Long-Horizon Thinking
 
@@ -18,7 +18,7 @@ Every task spawned through PurePoint is expected to be completed fully. This is 
 - **NEVER** let agents simplify scope, produce partial work, or suggest "follow-up tasks."
 - If an agent's context window is filling up, that's a signal to decompose — spawn a NEW agent for the next phase, not to abandon the current one.
 - Frame prompts with the full picture: what we're building, why, how this task fits.
-- Use plan mode (`--plan-mode`) for complex tasks so agents research before acting.
+- Use plan mode (`plan_first` of `agent_spawn`, or `pu spawn --plan-mode`) for complex tasks so agents research before acting.
 - Think in terms of the complete deliverable, not individual agent lifetimes.
 
 ## Writing Effective Agent Prompts
@@ -83,7 +83,7 @@ Quote the spec. Include the specific requirements the agent must satisfy. Includ
 
 ### Step 3: Monitor against the spec, not just vibes
 
-After spawning, check `pu read <agent_id> --json` periodically. Compare what the agent is building against the spec requirements. Specifically watch for:
+After spawning, read each agent with `agent_read` periodically. Compare what the agent is building against the spec requirements. Specifically watch for:
 
 - **Scope reduction**: Agent decides a spec requirement is "out of scope" or "too complex" — it's not, the spec defines the scope
 - **Spec deviation**: Agent invents its own approach instead of following the documented architecture
@@ -93,7 +93,7 @@ After spawning, check `pu read <agent_id> --json` periodically. Compare what the
 
 ### Step 4: Course-correct with specificity
 
-When you see drift, intervene via `pu send <agent_id> "..."` with spec-grounded corrections:
+When you see drift, intervene via `agent_send` with spec-grounded corrections:
 
 **BAD**: "You're not done yet, keep going"
 
@@ -128,7 +128,7 @@ Agents never wait on ceremony. Organise work so CI and review happen once per ba
 Spawn one at a time, verify completion, pass context to next. Each agent gets the output of the previous as input context.
 
 ### Parallel tasks (independent)
-Spawn a swarm, monitor all, merge in dependency order. Use `pu watch` to track progress across all agents simultaneously.
+Spawn a swarm, monitor all, merge in dependency order. Give `agent_wait` all of their IDs to follow them at once.
 
 ### Review tasks
 Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back. Reviewers don't run tests, builds, type checks or linters: the implementer runs them, and where CI runs them reviewers read its results (`gh pr checks`) instead of re-running them. Trigger checks (below) are run by the daemon, not the reviewer.
@@ -136,16 +136,16 @@ Spawn reviewers on completed worktree branches. Reviewers read the diff, check a
 Review at the risk gate and the batch gate, not on every child change (see Goals, Lanes and Batch Gates).
 
 To delegate a child of an integration worktree, pass its parent worktree ID to
-`pu spawn --parent-worktree <id>`. A lane in a goal loop commits straight to the
+`agent_spawn` as `parent_worktree`. A lane in a goal loop commits straight to the
 integration branch. When a child does open a PR, have the builder use
-`pu worktree-base --json` from the child checkout for the PR target and verify the
+the branch `worktree_list` says it was made from for the PR target, and verify the
 live PR base at handoff.
 
 ### Large refactors
 Decompose into worktree-per-module. Each agent gets the full spec context plus their specific module scope.
 
 ### Spreading work across machines
-In a mesh, place heavy or long work on the best machine before you spawn it. A machine the person names always wins. Otherwise read `machines` in `pu status --json`, run in the project, then prefer a machine that is reachable, runs the right system (`stats.os`), is idle relative to its cores (low `load_1m / cpu_count`, no heavy build running), is not on battery, has disk to spare and has the agent's CLI installed. Spawn it there with `pu spawn --at <machine>`. Keep interactive work, and anything the person is steering, on this machine. Read the stats again before each batch: load changes as your own agents start.
+In a mesh, place heavy or long work on the best machine before you spawn it. A machine the person names always wins. Otherwise read `machine_list`, then prefer a machine that is reachable, runs the right system, is idle relative to its cores (low load, no heavy build running), is not on battery, has disk to spare and has the agent's CLI installed. Spawn it there with `machine` of `agent_spawn`. Keep interactive work, and anything the person is steering, on this machine. Read the stats again before each batch: load changes as your own agents start.
 
 ### When to use what
 
@@ -158,19 +158,14 @@ In a mesh, place heavy or long work on the best machine before you spawn it. A m
 
 ## Quality Enforcement
 
-Commands every commit or push must pass go in `commitChecks` in `.pu/config.yaml`; the person turns them on (`pu gate list`). Use triggers for an agent's own follow-up work. They need an agent that runs as a chat:
+Commands every commit or push must pass go in `commitChecks` in `.pu/config.yaml`; the person turns them on (`checks_list` shows them). Use triggers for an agent's own follow-up work. They need an agent that runs as a chat:
 
-```bash
-# Test after each turn until it passes, sending failures back
-pu trigger add <agent-id> --on turn-finished --run "cargo test" --repeat until-passes
+- Test after each turn until it passes, sending failures back: `trigger_change` with `action` add, `on` turn_finished, `run` "cargo test" and `repeat` until_passes.
+- Or save a list of triggers as a preset with `definition_change`, and give it to each new chat: `trigger_change` with `action` add and `preset`.
 
-# Or save a list of triggers as a preset, and give it to a new chat
-pu spawn "implement the auth module" --name auth --chat --trigger review-flow
-```
+`trigger_list` shows each trigger's round, last result and why it is paused.
 
-`pu trigger list <agent-id>` shows each trigger's round, last result and why it is paused.
-
-For iterative work — polish, test coverage, audit fixes — use a loop: `--repeat until-passes` when a command can prove the work, `--repeat until-done` with a saved prompt otherwise.
+For iterative work — polish, test coverage, audit fixes — use a loop: `repeat` until_passes when a command can prove the work, until_done otherwise.
 
 ## Reading the Court — Spec-Driven Planning
 
@@ -184,7 +179,7 @@ Before spawning ANY agent, build your ground truth:
 
 Then plan the execution:
 
-- Check `pu status` — what agents are already running? Don't duplicate work.
+- Check `agent_list` — what agents are already running? Don't duplicate work.
 - Map the full task scope against the specs. Identify every requirement, every acceptance criterion, every architectural constraint BEFORE writing the first agent prompt.
 - Think like a tech lead: prioritize by dependency order, sequence tasks so later agents can build on earlier ones, allocate the right agent type to the right task.
 - When specs are at SEED or EXPLORING maturity, flag this — they may need research/advancement before implementation. Don't let agents build on unstable foundations.
@@ -196,7 +191,7 @@ Your operating cycle:
 1. **Read** — Build ground truth from specs, plans, and current workspace state
 2. **Plan** — Decompose into agent tasks, sequence by dependency, write rich prompts
 3. **Spawn** — Launch agents with full context, triggers, and quality gates
-4. **Monitor** — Watch progress via `pu read`, `pu status`, `pu watch`
+4. **Monitor** — Watch progress via `agent_list`, `agent_read`, `agent_wait`
 5. **Correct** — Intervene with spec-grounded feedback when agents drift
 6. **Verify** — Check completed work against every acceptance criterion
 7. **Integrate** — Lanes land on the integration branch themselves; you keep the contracts and run the batch gate

@@ -5,8 +5,8 @@
 //! server holds no secret here: the agent starts it itself, so the daemon
 //! knows whose it is by its process, as for the agent's shell commands.
 //!
-//! OpenCode has no such way: its terminal interface shows a background service
-//! that all its sessions share. Nor does Cursor.
+//! OpenCode takes it from the environment, as its own server does
+//! (`engine/opencode_server.rs`). Cursor has no such way.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -14,10 +14,12 @@ use std::time::Duration;
 
 use pu_core::config::RUN_ID_ENV;
 use pu_core::conversation::{DriverKind, HostMcpServer, McpServers};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{AgentTools, SERVER, ServersFile};
+use crate::opencode_sidecar::terminal_takes_server;
 
+const OPENCODE_CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 const GEMINI_DEFAULTS_ENV: &str = "GEMINI_CLI_SYSTEM_DEFAULTS_PATH";
 const GEMINI_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
 /// Where an organization keeps the defaults of its Gemini CLIs.
@@ -42,7 +44,8 @@ const QUIET: &str = r#"export default (pi: any) =>
 pub(crate) struct Terminal<'a> {
     pub agent_type: &'a str,
     pub command: &'a str,
-    /// Asked for pi only.
+    pub args: &'a [String],
+    /// Asked for pi and OpenCode only.
     pub version: Option<&'a str>,
     pub agent_id: &'a str,
     pub project: &'a str,
@@ -79,6 +82,7 @@ enum Way {
     Pi,
     Gemini,
     Copilot,
+    OpenCode,
 }
 
 impl Terminal<'_> {
@@ -94,14 +98,27 @@ impl Terminal<'_> {
             "pi" => Way::Pi,
             "gemini" => Way::Gemini,
             "copilot" => Way::Copilot,
+            "opencode" => {
+                return terminal_takes_server(
+                    self.agent_type,
+                    self.command,
+                    self.args,
+                    self.version,
+                )
+                .then_some(Way::OpenCode);
+            }
             _ => return None,
         })
     }
 
-    fn var(&self, name: &str) -> Option<PathBuf> {
+    fn text(&self, name: &str) -> Option<&str> {
         let mut set = self.env.iter().rev();
         set.find(|(key, _)| key == name)
-            .map(|(_, value)| value.into())
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn var(&self, name: &str) -> Option<PathBuf> {
+        self.text(name).map(PathBuf::from)
     }
 
     /// The folder `name` in the home folder, or where `variable` puts it.
@@ -128,6 +145,22 @@ impl Terminal<'_> {
                     .map(|home| home.join("mcp-config.json")),
                 vec![cwd.join(".mcp.json"), cwd.join(".github/mcp.json")],
             ),
+            Way::OpenCode => {
+                let names = ["opencode.json", "opencode.jsonc"];
+                // It reads those of every folder above it too.
+                let mut here: Vec<PathBuf> = cwd
+                    .ancestors()
+                    .flat_map(|at| [at.to_owned(), at.join(".opencode")])
+                    .flat_map(|at| names.map(|name| at.join(name)))
+                    .collect();
+                here.extend(self.var("OPENCODE_CONFIG"));
+                let folder = self.var("OPENCODE_CONFIG_DIR");
+                here.extend(folder.iter().flat_map(|at| names.map(|name| at.join(name))));
+                let global = self.home("XDG_CONFIG_HOME", ".config");
+                let global = global.map(|at| at.join("opencode"));
+                here.extend(global.iter().flat_map(|at| names.map(|name| at.join(name))));
+                (global.map(|at| at.join("config.json")), here)
+            }
             Way::Claude | Way::Codex | Way::Pi => (None, Vec::new()),
         };
         home.into_iter().chain(here).collect()
@@ -140,11 +173,16 @@ fn names() -> impl Iterator<Item = String> {
 }
 
 /// A name that none of `settings` mentions. They may have comments, so they
-/// are not parsed.
-fn free_name(settings: &[PathBuf]) -> String {
+/// are not parsed. `more` is plain JSON, and is read as its names are meant,
+/// whatever they are escaped as.
+fn free_name(settings: &[PathBuf], more: Option<&str>) -> String {
     let texts: Vec<String> = settings
         .iter()
         .filter_map(|file| std::fs::read_to_string(file).ok())
+        .chain(more.map(|text| {
+            let parsed = serde_json::from_str::<Value>(text);
+            parsed.map_or_else(|_| text.to_owned(), |value| value.to_string())
+        }))
         .collect();
     names()
         .find(|name| {
@@ -215,6 +253,41 @@ fn entry(server: &HostMcpServer, more: serde_json::Value) -> String {
     json!({"mcpServers": {&server.name: entry}}).to_string()
 }
 
+/// The configuration in OpenCode's environment with `server` added: `theirs`
+/// if they have one there, which it reads as JSON with comments.
+fn opencode_config(theirs: Option<&str>, server: &HostMcpServer) -> Result<String, String> {
+    let theirs = theirs.filter(|text| !text.trim().is_empty());
+    let mut config: Value = match theirs {
+        Some(theirs) => serde_json::from_str(theirs)
+            .map_err(|error| format!("could not add to {OPENCODE_CONFIG_ENV}: {error}"))?,
+        None => json!({}),
+    };
+    let env: serde_json::Map<String, Value> = server
+        .env
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect();
+    let command: Vec<&String> = std::iter::once(&server.command)
+        .chain(&server.args)
+        .collect();
+    let mut entry = json!({"type": "local", "command": command, "environment": env});
+    if let Some(limit) = server.call_timeout {
+        entry["timeout"] = json!({"execution": limit.as_millis() as u64});
+    }
+    let mut at = &mut config;
+    for key in ["mcp", "servers"] {
+        let object = at
+            .as_object_mut()
+            .ok_or_else(|| format!("{OPENCODE_CONFIG_ENV} is not a configuration"))?;
+        at = object.entry(key).or_insert_with(|| json!({}));
+    }
+    let servers = at
+        .as_object_mut()
+        .ok_or_else(|| format!("{OPENCODE_CONFIG_ENV} is not a configuration"))?;
+    servers.insert(server.name.clone(), entry);
+    Ok(config.to_string())
+}
+
 impl AgentTools {
     /// What gives an agent about to start in a terminal the tools, or `None`
     /// when it has no way to take them or the person has turned them off. An
@@ -230,7 +303,7 @@ impl AgentTools {
             Way::Claude => self.takes_servers(DriverKind::Claude, None)?,
             Way::Pi => self.takes_servers(DriverKind::Pi, terminal.version)?,
             Way::Gemini => self.gemini_takes_defaults(&terminal)?,
-            Way::Codex | Way::Copilot => {}
+            Way::Codex | Way::Copilot | Way::OpenCode => {}
         }
         let on = tokio::task::spawn_blocking(Self::enabled).await;
         if !on.map_err(|error| error.to_string())? {
@@ -241,9 +314,13 @@ impl AgentTools {
             server.name = free_in_codex(&terminal).await?;
         }
         let (tools, settings) = (self.clone(), terminal.settings(way));
-        tokio::task::spawn_blocking(move || tools.launch(way, server, &settings).map(Some))
-            .await
-            .map_err(|error| error.to_string())?
+        let theirs = terminal.text(OPENCODE_CONFIG_ENV).map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            let given = tools.launch(way, server, &settings, theirs.as_deref());
+            given.map(Some)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     fn launch(
@@ -251,6 +328,7 @@ impl AgentTools {
         way: Way,
         mut server: HostMcpServer,
         settings: &[PathBuf],
+        opencode_config_of_theirs: Option<&str>,
     ) -> Result<InTerminal, String> {
         let shared = |kind: DriverKind, server: HostMcpServer| {
             let servers = McpServers::new(vec![server]).map_err(|error| error.to_string())?;
@@ -286,7 +364,7 @@ impl AgentTools {
                 })
             }
             Way::Gemini => {
-                server.name = free_name(settings);
+                server.name = free_name(settings, None);
                 let (file, path) = self.write("json", &entry(&server, json!({})))?;
                 Ok(InTerminal {
                     env: Some((GEMINI_DEFAULTS_ENV.into(), path)),
@@ -294,8 +372,16 @@ impl AgentTools {
                     args: Vec::new(),
                 })
             }
+            Way::OpenCode => {
+                server.name = free_name(settings, opencode_config_of_theirs);
+                let config = opencode_config(opencode_config_of_theirs, &server)?;
+                Ok(InTerminal {
+                    env: Some((OPENCODE_CONFIG_ENV.into(), config)),
+                    ..InTerminal::default()
+                })
+            }
             Way::Copilot => {
-                server.name = free_name(settings);
+                server.name = free_name(settings, None);
                 let more = json!({"type": "local", "tools": ["*"]});
                 let (file, path) = self.write("json", &entry(&server, more))?;
                 Ok(InTerminal {
@@ -334,7 +420,13 @@ impl AgentTools {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+
+    #[test]
+    fn given_a_name_written_with_escapes_should_still_count_as_taken() {
+        let theirs = r#"{"mcp": {"servers": {"\u0070urepoint": {}}}}"#;
+        assert_eq!(free_name(&[], Some(theirs)), "purepoint-2");
+        assert_eq!(free_name(&[], Some("{}")), "purepoint");
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -367,10 +459,22 @@ mod tests {
             agent_type: &str,
             command: &str,
         ) -> Result<Option<InTerminal>, String> {
+            self.give_version(agent_type, command, "1.1.0", &[]).await
+        }
+
+        async fn give_version(
+            &self,
+            agent_type: &str,
+            command: &str,
+            version: &str,
+            args: &[&str],
+        ) -> Result<Option<InTerminal>, String> {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
             let terminal = Terminal {
                 agent_type,
                 command,
-                version: Some("1.1.0"),
+                args: &args,
+                version: Some(version),
                 agent_id: "ag-1",
                 project: "/work",
                 cwd: self.dir.path().to_str().unwrap(),
@@ -474,6 +578,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_opencode_should_add_to_the_persons_configuration() {
+        let mut fixture = Fixture::new();
+        let given = async |fixture: &Fixture| -> Value {
+            let given =
+                fixture.give_version("opencode", "opencode", "opencode v2.1.3", &["--auto"]);
+            let given = given.await.unwrap().unwrap();
+            assert!(given.args.is_empty() && fixture.files() == 0);
+            let (name, config) = given.env.unwrap();
+            assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
+            serde_json::from_str(&config).unwrap()
+        };
+        let config = given(&fixture).await;
+        let server = &config["mcp"]["servers"][SERVER];
+        assert_eq!(server["environment"]["PU_AGENT_ID"], "ag-1", "{config:#}");
+        assert_eq!(server["timeout"]["execution"], 3_660_000);
+        let command = server["command"].as_array().unwrap();
+        assert_eq!(command.last().unwrap(), "--for-agent");
+
+        // Theirs stay, and keep their names.
+        fixture.write(
+            ".config/opencode/opencode.jsonc",
+            r#"{"mcp": {"purepoint": {}}}"#,
+        );
+        let theirs = r#"{"model": "a/b", "mcp": {"servers": {"purepoint-2": {}, "x": {}}}}"#;
+        fixture
+            .env
+            .push((OPENCODE_CONFIG_ENV.into(), theirs.into()));
+        let config = given(&fixture).await;
+        assert_eq!(config["model"], "a/b");
+        let servers = config["mcp"]["servers"].as_object().unwrap();
+        let names: Vec<_> = servers.keys().collect();
+        assert_eq!(names, ["purepoint-2", "purepoint-3", "x"]);
+
+        fixture.env.pop();
+        fixture
+            .env
+            .push((OPENCODE_CONFIG_ENV.into(), "{ // mine\n}".into()));
+        let odd = fixture.give_version("opencode", "opencode", "2.1.3", &[]);
+        assert!(odd.await.unwrap_err().contains(OPENCODE_CONFIG_ENV));
+    }
+
+    #[tokio::test]
+    async fn given_an_opencode_with_a_server_of_the_persons_should_change_nothing() {
+        let fixture = Fixture::new();
+        for args in [
+            &["--server", "http://127.0.0.1:4096"][..],
+            &["--auto", "--server=http://127.0.0.1:4096"],
+            &["--standalone"],
+            &["run"],
+        ] {
+            let given = fixture.give_version("opencode", "opencode", "2.1.3", args);
+            assert!(given.await.unwrap().is_none(), "{args:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn given_pi_should_load_the_servers_without_their_status() {
         let fixture = Fixture::new();
         let given = fixture.given("pi").await;
@@ -488,7 +648,7 @@ mod tests {
     #[tokio::test]
     async fn given_what_cannot_take_them_should_change_nothing() {
         let fixture = Fixture::new();
-        // One background service runs every OpenCode session's servers.
+        // An OpenCode before 2.0 takes its servers another way.
         for (agent, command) in [
             ("opencode", "opencode"),
             ("terminal", "/bin/zsh"),
