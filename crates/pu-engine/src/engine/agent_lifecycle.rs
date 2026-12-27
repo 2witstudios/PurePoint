@@ -511,6 +511,22 @@ impl Engine {
         }
 
         // 5. Spawn PTY process
+        let access = match self.roles.of(agent_id, agent_entry.role.as_deref()) {
+            Ok(access) => access,
+            Err(error) => return *error,
+        };
+        // A resume is a new run (C11): accepted, starting, then running.
+        let subject = crate::callers::Subject {
+            agent_id: agent_id.to_owned(),
+            project_root: project_root.to_owned(),
+            terminal: launch_type == "terminal",
+            started_by: agent_entry.started_by.clone(),
+            access,
+        };
+        let run = match self.accept_run(subject, "resume", None).await {
+            Ok(run) => run,
+            Err(error) => return error,
+        };
         let context = self.workspace_context(
             project_root,
             agent_id,
@@ -531,6 +547,10 @@ impl Engine {
         let tools = self
             .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
             .await;
+        // Before the note is written: see `WorkspaceContext::refresh`.
+        if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
+            run.with_tools();
+        }
         let mut flags = tools.as_ref().map_or_else(Vec::new, |t| t.args.clone());
         flags.extend(
             context
@@ -569,27 +589,8 @@ impl Engine {
             crate::signals::strip_inherited(&mut env);
             None
         };
-        let access = match self.roles.of(agent_id, agent_entry.role.as_deref()) {
-            Ok(access) => access,
-            Err(error) => return *error,
-        };
-        // A resume is a new run (C11): accepted, starting, then running.
-        let subject = crate::callers::Subject {
-            agent_id: agent_id.to_owned(),
-            project_root: project_root.to_owned(),
-            terminal: launch_type == "terminal",
-            started_by: agent_entry.started_by.clone(),
-            access,
-        };
-        let run = match self.accept_run(subject, "resume", None).await {
-            Ok(run) => run,
-            Err(error) => return error,
-        };
         if let Some(run) = &run {
             run.set_env(&mut env);
-            if tools.is_some() {
-                run.with_tools();
-            }
             if let Err(error) = run.starting().await {
                 return error;
             }

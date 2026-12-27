@@ -156,7 +156,7 @@ fn free_name(settings: &[PathBuf]) -> String {
 
 /// A name no server has in the settings this Codex reads. It would merge the
 /// two into one that is neither.
-async fn free_in_codex(terminal: &Terminal<'_>) -> String {
+async fn free_in_codex(terminal: &Terminal<'_>) -> Result<String, String> {
     for name in names().take(9) {
         let mut ask = tokio::process::Command::from(pu_core::process::command(terminal.command));
         ask.args(["mcp", "get", &name, "--json"])
@@ -170,10 +170,10 @@ async fn free_in_codex(terminal: &Terminal<'_>) -> String {
         // It fails when there is none.
         match tokio::time::timeout(CODEX_ANSWERS_WITHIN, ask.status()).await {
             Ok(Ok(status)) if status.success() => {}
-            _ => return name,
+            _ => return Ok(name),
         }
     }
-    SERVER.to_owned()
+    Err(format!("Codex has too many servers named {SERVER}"))
 }
 
 /// `server` as one of Codex's config overrides. TOML's basic strings have the
@@ -238,7 +238,7 @@ impl AgentTools {
         }
         let mut server = self.server(terminal.agent_id, terminal.project)?;
         if way == Way::Codex {
-            server.name = free_in_codex(&terminal).await;
+            server.name = free_in_codex(&terminal).await?;
         }
         let (tools, settings) = (self.clone(), terminal.settings(way));
         tokio::task::spawn_blocking(move || tools.launch(way, server, &settings).map(Some))
@@ -344,6 +344,8 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            // Their settings say whether agents have the tools.
+            crate::test_isolation::isolate_user_dirs();
             let dir = tempfile::tempdir().unwrap();
             let program = dir.path().join("pu");
             std::fs::write(&program, "").unwrap();
@@ -521,12 +523,12 @@ mod tests {
     async fn given_codex_should_not_merge_with_a_server_of_the_persons() {
         use std::os::unix::fs::PermissionsExt;
         let fixture = Fixture::new();
-        let codex = fixture.dir.path().join("codex");
+        let codex_path = fixture.dir.path().join("codex");
         // As `codex mcp get` answers: it fails for a name it does not have.
         let script = "#!/bin/sh\n[ \"$1 $2 $3\" = 'mcp get purepoint' ]\n";
-        std::fs::write(&codex, script).unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let codex = codex.to_str().unwrap();
+        std::fs::write(&codex_path, script).unwrap();
+        std::fs::set_permissions(&codex_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let codex = codex_path.to_str().unwrap();
         let given = fixture.give("codex", codex).await.unwrap().unwrap();
         assert_eq!(given.args[0], "-c");
         let server = given.args[1]
@@ -540,5 +542,9 @@ mod tests {
             assert!(server.contains(part), "{server}");
         }
         assert_eq!(fixture.files(), 0);
+        // Every name is taken.
+        std::fs::write(&codex_path, "#!/bin/sh\n").unwrap();
+        let why = fixture.give("codex", codex).await.unwrap_err();
+        assert!(why.contains("purepoint"), "{why}");
     }
 }

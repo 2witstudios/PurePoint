@@ -212,6 +212,8 @@ mod tests {
     use super::*;
 
     fn tools(dir: &Path) -> AgentTools {
+        // Their settings say whether agents have the tools.
+        crate::test_isolation::isolate_user_dirs();
         let program = dir.join("pu");
         std::fs::write(&program, "").unwrap();
         AgentTools::new(&dir.join("daemon.sock"), program)

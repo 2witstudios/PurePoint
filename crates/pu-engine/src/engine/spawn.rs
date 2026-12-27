@@ -1172,6 +1172,10 @@ impl Engine {
             tools = self
                 .terminal_tools(&context, launch_type, &agent_cfg, &command, &mut env)
                 .await;
+            // Before the note is written: see `WorkspaceContext::refresh`.
+            if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
+                run.with_tools();
+            }
             let mut flags = tools.as_ref().map_or_else(Vec::new, |t| t.args.clone());
             flags.extend(
                 context
@@ -1181,9 +1185,6 @@ impl Engine {
             args.splice(index..index, flags);
         } else {
             context.write().await;
-        }
-        if let Some(run) = run.as_ref().filter(|_| tools.is_some()) {
-            run.with_tools();
         }
         crate::build_cache::apply_cargo_target_env(
             &mut env,

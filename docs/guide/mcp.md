@@ -14,7 +14,7 @@ The agents you start in PurePoint have the tools already, beside the MCP servers
 
 An agent you start yourself, by typing `claude` in a plain terminal, isn't PurePoint's to set up.
 
-- **Turn them off** in Settings › Agents, under **PurePoint tools for agents**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time an agent starts.
+- **Turn them off** in Settings › Agents, under **PurePoint tools for agents**, or with `agentTools: false` in `~/.pu/agent-settings.yaml`. It applies the next time an agent starts. A `pu mcp` you added to an agent yourself stays on: turn that off in the agent's own settings.
 - **A sandboxed Codex has them too.** The sandbox limits the commands Codex runs, not its MCP servers, so these tools work outside it. Codex asks you before a call that can delete something, type into a terminal, use the browser, or change triggers or your own tools. It doesn't ask before it starts or messages an agent, and an agent it starts has its own settings, not this one's sandbox. With approvals set to never, it doesn't ask at all. To limit an agent, give it a [role](roles.md).
 - **If you added `pu mcp` yourself**, keep it for use outside PurePoint. For an agent that has the tools, your copy offers none, so nothing is there twice. Codex needs the `env_vars` below for that.
 - **pi** needs version 0.99 or later.

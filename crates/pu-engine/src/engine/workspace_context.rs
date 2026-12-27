@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pu_core::conversation::DriverKind;
 use pu_core::roles::Access;
 
 use super::Engine;
 use crate::agent_tools::{InTerminal, Terminal};
+use crate::callers::Callers;
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceContext {
@@ -18,9 +18,11 @@ pub(crate) struct WorkspaceContext {
     browser: bool,
     simulator: bool,
     machine_home: bool,
-    /// The agent's running process was given PurePoint's tools. Shared by
-    /// clones: the note is also written when the agent is renamed.
-    tools: Arc<AtomicBool>,
+    /// Whether the process about to start was given PurePoint's tools. `None`
+    /// for one that runs already, when the note is written for a new name:
+    /// [`Self::callers`] knows. Shared by clones.
+    tools: Arc<Mutex<Option<bool>>>,
+    callers: Arc<Callers>,
     access: Arc<Access>,
 }
 
@@ -42,7 +44,8 @@ impl Engine {
             browser: !self.is_machine_home(project) && self.browsers.available(),
             simulator: !self.is_machine_home(project) && self.sims.available(),
             machine_home: self.is_machine_home(project),
-            tools: Arc::new(AtomicBool::new(self.callers.has_tools(id))),
+            tools: Arc::default(),
+            callers: Arc::clone(&self.callers),
             access: self.roles().of(id, None).unwrap_or_default(),
         }
     }
@@ -138,7 +141,12 @@ impl WorkspaceContext {
     /// Teach the tools instead of the commands that do the same, from the
     /// next time the note is written.
     pub(crate) fn set_tools(&self, has_tools: bool) {
-        self.tools.store(has_tools, Ordering::Release);
+        *self.tools.lock().unwrap() = Some(has_tools);
+    }
+
+    fn has_tools(&self) -> bool {
+        let given = *self.tools.lock().unwrap();
+        given.unwrap_or_else(|| self.callers.has_tools(&self.id))
     }
 
     /// The project the agent's tools work in unless told otherwise: none for
@@ -164,7 +172,7 @@ impl WorkspaceContext {
     }
 
     fn render(&self) -> String {
-        let tools = self.tools.load(Ordering::Acquire);
+        let tools = self.has_tools();
         if self.machine_home {
             let mut note = format!(
                 "# PurePoint workspace context\n\nYou are {:?} ({:?}), a machine Home agent working in {:?}.\n\n\
@@ -278,11 +286,13 @@ impl WorkspaceContext {
             context.name = name;
         }
         loop {
+            let tools = context.has_tools();
             let note = context.write().await?;
-            // Renamed while this was written: the other refresh may have
-            // finished first, and its name must stay.
+            // Renamed or started anew while this was written: the other note
+            // may have come first, and what it says must stay.
             match self.current_name().await {
                 Some(name) if name != context.name => context.name = name,
+                _ if context.has_tools() != tools => {}
                 _ => return Some(note),
             }
         }
@@ -429,6 +439,7 @@ mod tests {
             simulator: true,
             machine_home: false,
             tools: Arc::default(),
+            callers: Arc::default(),
             access: Arc::default(),
         };
         let second = WorkspaceContext {
@@ -440,6 +451,7 @@ mod tests {
             simulator: false,
             machine_home: false,
             tools: Arc::default(),
+            callers: Arc::default(),
             access: Arc::default(),
             ..first.clone()
         };
@@ -538,6 +550,7 @@ mod tests {
             simulator: true,
             machine_home: false,
             tools: Arc::default(),
+            callers: Arc::default(),
             access: Arc::default(),
         };
         let note = context.write().await.unwrap();
@@ -572,6 +585,37 @@ mod tests {
         assert!(!context.write().await.unwrap().contains("agent_read"));
     }
 
+    /// A rename reads whether the agent has the tools, then the agent starts
+    /// with them and writes its note, then the rename writes what it read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn given_a_new_name_while_the_agent_starts_should_keep_its_tools_in_the_note() {
+        let engine = Engine::new();
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().to_str().unwrap();
+        std::fs::create_dir_all(pu_core::paths::pu_dir(temp.path())).unwrap();
+        for n in 0..50 {
+            let (id, run) = (format!("ag-{n}"), format!("r-{n}"));
+            let subject = crate::callers::Subject {
+                agent_id: id.clone(),
+                project_root: project.into(),
+                terminal: false,
+                started_by: Vec::new(),
+                access: Arc::default(),
+            };
+            engine.callers.accepted(&run, subject);
+            let context = |name| engine.workspace_context(project, &id, name, None, project);
+            let (starting, renaming) = (context("Ada"), context("Host"));
+            let path = starting.path();
+            let rename = tokio::spawn(async move { renaming.refresh().await });
+            starting.set_tools(true);
+            engine.callers.given_tools(&run);
+            starting.write().await.unwrap();
+            rename.await.unwrap().unwrap();
+            let note = std::fs::read_to_string(path).unwrap();
+            assert!(note.contains("`agent_*`"), "{n}: {note}");
+        }
+    }
+
     #[tokio::test]
     async fn given_a_home_agent_with_tools_should_be_told_to_name_the_project() {
         let temp = tempfile::tempdir().unwrap();
@@ -586,6 +630,7 @@ mod tests {
             simulator: false,
             machine_home: true,
             tools: Arc::default(),
+            callers: Arc::default(),
             access: Arc::default(),
         };
         assert!(!context.write().await.unwrap().contains("agent_list"));

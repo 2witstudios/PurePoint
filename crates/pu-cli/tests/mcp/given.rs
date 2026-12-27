@@ -196,7 +196,7 @@ async fn given_an_agent_in_a_terminal_should_have_the_tools_as_itself() {
     assert!(teaches_tools());
 
     // Its own server, and one the person added by hand.
-    let quoted = |text: &str| format!("'{text}'");
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     let own: Vec<String> = std::iter::once(&server["command"])
         .chain(server["args"].as_array().unwrap())
         .map(|part| quoted(part.as_str().unwrap()))
