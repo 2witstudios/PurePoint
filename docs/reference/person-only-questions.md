@@ -84,7 +84,7 @@ For `input_required`, the same call again, with the same arguments, the `request
 | Don't allow, Never | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
 | didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
-| can't be asked: the agent has no chat | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
+| can't be asked: the agent has no chat, as in a terminal | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}` |
 
 **Only `accept` with `"dev.purepoint/answered-by": "person"` is a yes.** PurePoint takes `_meta` out of every answer that comes from an agent, so an agent can't write that line.
 

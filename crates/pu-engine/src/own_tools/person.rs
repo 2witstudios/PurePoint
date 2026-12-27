@@ -281,7 +281,7 @@ pub(super) fn told(says: &str, answer: PersonAnswer) -> String {
         }
         PersonAnswer::Nobody => {
             return format!(
-                "PurePoint had to ask the person “{says}”, and this agent has no chat to ask in, which means no. Don't look for another way to do it: tell whoever started you."
+                "PurePoint had to ask the person “{says}”, and there is no chat to ask in, which means no. It can ask only in an agent's chat, not in a terminal. Don't look for another way to do it: say that it wasn't done, and why."
             );
         }
     };

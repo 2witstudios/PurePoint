@@ -410,3 +410,114 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     let entry = written_down(engine, &mine, |_| true).await;
     assert_eq!(entry.fields["used"], expected, "{entry:?}");
 }
+
+/// An agent in a terminal has the tools and no chat. Neither it nor what is
+/// typed into a terminal of the person's gets a yes, or more than it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_terminal_should_hold_it_to_the_rules_and_take_nothing_for_a_yes() {
+    let of_an_agent =
+        "permissions: []\ncomputer: {level: full, rules: [{what: delete, answer: never}]}";
+    for (terminal, agent) in [(false, Some("ag-1")), (true, None)] {
+        let daemon = Daemon::start().await;
+        let engine = &daemon.engine;
+        give_the_computer(engine);
+        engine.handle_request(set(Trust::Ask)).await;
+        known(engine).await;
+        let rule = json!({"answer": "never", "about": {"what": "pay"}});
+        let rule = serde_json::from_value(rule).unwrap();
+        let made = engine
+            .handle_request(Request::ComputerRuleAdd { rule })
+            .await;
+        assert!(matches!(made, Response::ComputerTrust { .. }), "{made:?}");
+        let access = match agent {
+            Some(_) => Role::parse(of_an_agent)
+                .unwrap()
+                .within(pu_core::roles::Who::role_here("held"), &Access::full()),
+            None => Access::full(),
+        };
+        let subject = Subject {
+            agent_id: "ag-1".into(),
+            project_root: "/work".into(),
+            terminal,
+            started_by: Vec::new(),
+            access: Arc::new(access),
+        };
+        // This process is in that terminal: nothing else says who it is.
+        engine.callers().accepted(RUN, subject);
+        engine.callers().started(RUN, std::process::id());
+
+        // The levels and rules hold for it.
+        let Response::OwnToolResult { result } = daemon.ask(&echo()).await else {
+            panic!("{agent:?}: not called")
+        };
+        let said: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let caller = &said["caller"];
+        assert_eq!(caller.get("agent").and_then(Value::as_str), agent);
+        let layers = caller["layers"].as_array().unwrap();
+        assert_eq!(layers[0]["level"], "ask", "{caller}");
+        assert_eq!(layers[0]["rules"][0]["what"], "pay", "{caller}");
+        assert_eq!(layers.len(), 1 + agent.iter().len(), "{caller}");
+        if agent.is_some() {
+            assert_eq!(layers[1]["rules"][0]["what"], "delete", "{caller}");
+        }
+
+        // What only the person can answer is a no, and says why.
+        let Request::OwnToolCall { mut call } = asks() else {
+            unreachable!()
+        };
+        let arguments = json!({
+            "offers": ["once", "job", "always"],
+            "mark": {"dev.purepoint/person-only": {
+                "app": "Mail",
+                "rule": {"what": "send", "app": "com.apple.mail", "app_name": "Mail"},
+            }},
+        });
+        call.arguments = arguments.as_object().unwrap().clone();
+        let answer = daemon
+            .ask(&Request::OwnToolCall { call: call.clone() })
+            .await;
+        let Response::OwnToolResult { result } = answer else {
+            panic!("{agent:?}: {answer:?}")
+        };
+        let texts = result["content"].as_array().unwrap();
+        let heard = texts[0]["text"].as_str().unwrap();
+        assert!(heard.contains("no chat to ask in"), "{heard}");
+        assert!(heard.contains("not in a terminal"), "{heard}");
+        let got: Value = serde_json::from_str(texts[1]["text"].as_str().unwrap()).unwrap();
+        let nobody = json!([{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "nobody"}}]);
+        assert_eq!(got, nobody, "{agent:?}");
+        // A yes that it brings itself doesn't become the person's.
+        call.answers = Some([("q0".to_owned(), yes()[0].clone())].into());
+        call.state = Some("[]".into());
+        let answer = daemon.ask(&Request::OwnToolCall { call }).await;
+        let answer = serde_json::to_string(&answer).unwrap();
+        assert!(!answer.contains("answered-by"), "{agent:?}: {answer}");
+
+        // It can raise nothing.
+        let Response::ComputerTrust { rules, .. } =
+            engine.handle_request(Request::ComputerTrust).await
+        else {
+            panic!("no rules")
+        };
+        assert_eq!(rules.len(), 1, "{agent:?}: {rules:?}");
+        let allow = json!({"answer": "allow", "about": {"what": "pay"}});
+        for request in [
+            set(Trust::Full),
+            Request::ComputerRuleAdd {
+                rule: serde_json::from_value(allow).unwrap(),
+            },
+            Request::ComputerRuleRemove {
+                id: rules[0].id.clone(),
+            },
+        ] {
+            let refused = daemon.ask(&request).await;
+            assert_eq!(code(&refused), PERSON_ONLY, "{agent:?}: {request:?}");
+        }
+        assert_eq!(trust(engine).await, Trust::Ask);
+
+        // Switched off, it is off here too.
+        engine.handle_request(set(Trust::Off)).await;
+        assert_eq!(code(&daemon.ask(&echo()).await), "COMPUTER_OFF");
+    }
+}
