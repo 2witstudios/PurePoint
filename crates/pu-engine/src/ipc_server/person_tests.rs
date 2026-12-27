@@ -829,3 +829,6 @@ async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
         assert!(!refused, "{lets_in}: {person:?}");
     }
 }
+
+#[path = "thirdhand_tests.rs"]
+mod thirdhand;

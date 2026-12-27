@@ -1,0 +1,35 @@
+# thirdhand's App Store server asks through this daemon, on made-up data. Only on this branch, which isn't merged.
+name: thirdhand's plan
+on:
+  push: { branches: [pu/thirdhand-plan-proof] }
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}", cancel-in-progress: true }
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: 2witstudios/thirdhand, ref: app-store/plan-card, path: thirdhand, persist-credentials: false }
+      - name: Build the server and the daemon's tests side by side
+        run: |
+          (cd thirdhand && git log -1 --format='thirdhand %H' && cp ../spikes/thirdhand-plan/serving.rs crates/app-store/tests/practice/ &&
+            echo 'mod serving;' >> crates/app-store/tests/practice/main.rs && rustup toolchain install &&
+            cargo test --locked -p app-store --test practice --no-run --message-format=json > ../server.json) & server=$!
+          rustup toolchain install 1.91 --profile minimal
+          cargo +1.91 test --locked -p pu-engine --lib --no-run & daemon=$!
+          wait $server; wait $daemon
+          jq -r 'select(.executable != null and .target.name == "practice").executable' server.json > server
+          cat server; test -x "$(cat server)"
+      - name: Ask
+        timeout-minutes: 4
+        run: |
+          THIRDHAND="$(cat server)" SAMPLE="$PWD/sample.json" cargo +1.91 test --locked -p pu-engine --lib thirdhand:: -- --ignored --nocapture
+      - name: What the server sent
+        if: always()
+        run: cat sample.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: sample, path: sample.json }

@@ -1,0 +1,95 @@
+//! thirdhand's App Store server as it is, on the practice store instead of Apple, for PurePoint's daemon to start.
+//! It is copied into thirdhand's own tests, for their brief and their store. Everything in it is made up.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead as _, BufReader, Write, pipe, stdin};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use app_store::mcp::Tools;
+use app_store::programs::Programs;
+use app_store::wire::{Request, Sent, Wire};
+use asc::api::Fake;
+use asc::api::store::{OURS, to};
+use serde_json::json;
+
+use crate::bench::{Desk, FAST, apple, result, secret};
+use crate::racing::type_something;
+use crate::uploading::built;
+
+/// The practice store. After each request it writes down what it was told to change and what it holds.
+struct Store {
+    fake: Mutex<Fake>,
+    folder: PathBuf,
+}
+
+impl Wire for Store {
+    fn send(&self, request: &Request) -> Sent {
+        let fake = self.fake.lock().unwrap();
+        // Somebody else at work there, when the test says so.
+        if fs::remove_file(self.folder.join("meanwhile")).is_ok() {
+            type_something(&fake);
+        }
+        let sent = fake.send(request);
+        fs::write(self.folder.join("writes"), fake.writes().join("\n")).unwrap();
+        fs::write(self.folder.join("account"), result(&fake).join("\n")).unwrap();
+        sent
+    }
+}
+
+/// Everything that the server says, in a file too.
+struct Said(File, File);
+
+impl Write for Said {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.1.write_all(bytes)?;
+        self.0.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// `DESK` is a folder for the brief and the records. `HOW` is `card`; `parts`, where PurePoint doesn't say that it
+/// can show plans; or `many`, the same with more to ask than one call can.
+#[test]
+#[ignore = "PurePoint's daemon starts it, with its answers on number 3"]
+fn serves() {
+    let (folder, how) = (PathBuf::from(std::env::var("DESK").unwrap()), std::env::var("HOW").unwrap());
+    let (desk, fake) = if how == "many" { (built(), Fake::new()) } else { (Desk::new(), apple()) };
+    if how == "many" {
+        for n in 0..59 {
+            let about = json!({ "name": format!("{n:02}{}", "x".repeat(80)), "isInternalGroup": false,
+                "hasAccessToAllBuilds": true });
+            fake.store.borrow_mut().add(OURS, "betaGroups", about, json!({ "app": to("apps", OURS) }));
+        }
+    }
+    if !folder.join("brief.toml").exists() {
+        let moved = std::process::Command::new("cp").arg("-R").arg(desk.dir.join(".")).arg(&folder).status();
+        assert!(moved.unwrap().success());
+    }
+    let store = Store { fake: Mutex::new(fake), folder: folder.clone() };
+    let log = |name: &str| OpenOptions::new().create(true).append(true).open(folder.join(name)).unwrap();
+    let said = Said(OpenOptions::new().write(true).open("/dev/fd/3").unwrap(), log("said"));
+    let ((theirs, mut heard), mut kept) = (pipe().unwrap(), log("heard"));
+    std::thread::spawn(move || {
+        for line in stdin().lock().lines() {
+            let mut line = line.unwrap();
+            if how != "card" {
+                assert!(!line.contains("tools/call") || line.contains(PLAN), "{line}");
+                line = line.replace(PLAN, "example.com/nothing");
+            }
+            writeln!(kept, "{line}").unwrap();
+            writeln!(heard, "{line}").unwrap();
+        }
+    });
+    let secrets = ["ASC_KEY", "DEMO_NAME", "DEMO_PASSWORD"].map(|n| (n, secret(n).unwrap()));
+    let secrets = json!(std::collections::BTreeMap::from(secrets)).to_string();
+    let programs = Programs::only_from(folder.clone());
+    Tools::new(&secrets, (Some(&store), programs), FAST, &|| 1_000_000_000, Some(folder.join("own/kept")))
+        .unwrap()
+        .serve(BufReader::new(theirs), said);
+}
+
+const PLAN: &str = "dev.purepoint/person-only-plan";
