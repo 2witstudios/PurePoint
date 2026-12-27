@@ -44,6 +44,6 @@ shared/AgentControl/DeviceMachines.swift
 shared/AgentControl/AgentControlModel.swift
 shared/AgentControl/PhoneConversation.swift
 shared/AgentControl/AgentStateMigration.swift
-purepoint-mobile/PurePoint/ScriptedDaemon.swift
+shared/AgentControl/ScriptedDaemon.swift
 shared/Notifications/PushDevice.swift
 purepoint-macos/purepoint-macos/Models/MeshRefusals.swift
