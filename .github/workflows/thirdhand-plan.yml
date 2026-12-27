@@ -26,10 +26,10 @@ jobs:
       - name: Ask
         timeout-minutes: 4
         run: |
-          THIRDHAND="$(cat server)" SAMPLE="$PWD/sample.json" cargo +1.91 test --locked -p pu-engine --lib thirdhand:: -- --ignored --nocapture
+          THIRDHAND="$(cat server)" SAMPLE="$PWD/sample.json" SAMPLE_LONG="$PWD/sample-long.json" cargo +1.91 test --locked -p pu-engine --lib thirdhand:: -- --ignored --nocapture
       - name: What the server sent
         if: always()
-        run: cat sample.json
+        run: cat sample.json && echo ==== && cat sample-long.json
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: sample, path: sample.json }
+        with: { name: sample, path: sample*.json }

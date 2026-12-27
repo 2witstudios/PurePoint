@@ -185,6 +185,34 @@ async fn given_a_no_should_leave_the_store_as_it_was() {
     assert_eq!(writes(&shop.folder), 0);
 }
 
+/// Texts that are too long for the card: it says first how many, and shows
+/// both ends of each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs thirdhand"]
+async fn given_long_texts_should_say_first_that_they_are_shortened() {
+    let shop = Shop::open("long").await;
+    let mut calling = shop.call(runs(&shop.folder, "fill")).await;
+    let asked = shop.asked().await;
+    let (_, plan) = shop.card(&asked).await;
+    let question = sent(&shop.folder).remove(0);
+    if let Ok(sample) = std::env::var("SAMPLE_LONG") {
+        std::fs::write(sample, format!("{question:#}\n")).unwrap();
+    }
+    let mark = &question["params"]["_meta"]["dev.purepoint/person-only"];
+    assert_eq!(json!(plan), mark["plan"]);
+    assert!(
+        plan[0].starts_with("2 new texts are shortened"),
+        "{plan:?}"
+    );
+    let all = plan.concat();
+    assert_eq!(all.matches("which begin \"").count(), 2, "{plan:?}");
+    assert!(all.contains("nothing leaves your phone."), "{plan:?}");
+    shop.answer(&asked, "no").await;
+    let said = result(&mut calling).await;
+    assert!(said.ends_with("Ends with 4."), "{said}");
+    assert_eq!(writes(&shop.folder), 0);
+}
+
 /// An agent has the state of its own question at best, and never the person's
 /// line in an answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

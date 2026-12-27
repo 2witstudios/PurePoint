@@ -56,12 +56,16 @@ impl Write for Said {
 }
 
 /// `DESK` is a folder for the brief and the records. `HOW` is `card`; `parts`, where PurePoint doesn't say that it
-/// can show plans; or `many`, the same with more to ask than one call can.
+/// can show plans; `long`, a card with texts that are too long for it; or `many`, the same with more to ask than one call can.
 #[test]
 #[ignore = "PurePoint's daemon starts it, with its answers on number 3"]
 fn serves() {
     let (folder, how) = (PathBuf::from(std::env::var("DESK").unwrap()), std::env::var("HOW").unwrap());
-    let (desk, fake) = if how == "many" { (built(), Fake::new()) } else { (Desk::new(), apple()) };
+    let (desk, fake) = match how.as_str() {
+        "many" => (built(), Fake::new()),
+        "long" => (long(), apple()),
+        _ => (Desk::new(), apple()),
+    };
     if how == "many" {
         for n in 0..59 {
             let about = json!({ "name": format!("{n:02}{}", "x".repeat(80)), "isInternalGroup": false,
@@ -80,7 +84,7 @@ fn serves() {
     std::thread::spawn(move || {
         for line in stdin().lock().lines() {
             let mut line = line.unwrap();
-            if how != "card" {
+            if how != "card" && how != "long" {
                 assert!(!line.contains("tools/call") || line.contains(PLAN), "{line}");
                 line = line.replace(PLAN, "example.com/nothing");
             }
@@ -94,6 +98,30 @@ fn serves() {
     Tools::new(&secrets, (Some(&store), programs), FAST, &|| 1_000_000_000, Some(folder.join("own/kept")))
         .unwrap()
         .serve(BufReader::new(theirs), said);
+}
+
+/// The brief with a new text of several lines that is shown whole, and two descriptions that aren't.
+fn long() -> Desk {
+    let news = "Search finds words inside your lists.\\n\\nLists can be sorted by date, by name or by hand.\\n\\nThe app \
+                starts faster on older phones, and it no longer forgets where you were in a long note.";
+    let text = |first: &str, middle: &str, last: &str| format!("{first}\\n\\n{}\\n\\n{last}", middle.repeat(9));
+    let english = text(
+        "Notes keeps what you write, and finds it again when you need it.",
+        "Write a line on the way, sort it into a list in the evening, and tick it off the next day. ",
+        "Notes works without a connection. There is no account to make, and nothing leaves your phone.",
+    );
+    let german = text(
+        "Notizen bewahrt, was du schreibst, und findet es wieder, wenn du es brauchst.",
+        "Schreib unterwegs eine Zeile, ordne sie am Abend in eine Liste und hake sie am Tag danach ab. ",
+        "Notizen geht auch ohne Netz. Du brauchst kein Konto, und nichts verlässt dein Telefon.",
+    );
+    let brief = Desk::new();
+    let path = brief.dir.join("brief.toml");
+    let all = fs::read_to_string(&path).unwrap();
+    let (before, rest) = all.split_once("description = \"\"\"").unwrap();
+    let (_, after) = rest.split_once("\"\"\"").unwrap();
+    fs::write(&path, format!("{before}description = \"{english}\"{after}")).unwrap();
+    brief.with("Faster search.", news).with("Notizen bewahrt, was du schreibst. Schöne Grüße!", &german)
 }
 
 const PLAN: &str = "dev.purepoint/person-only-plan";
