@@ -84,8 +84,10 @@ nonisolated struct DaemonProcess: Equatable, Sendable {
                 POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP
                     | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
 
-        var arguments = [binary, "--managed"].map { strdup($0) } + [nil]
-        var variables = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        // With their types written out, since Swift 6.3 takes them for others.
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(binary), strdup("--managed"), nil]
+        var variables: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") }
+        variables.append(nil)
         defer { (arguments + variables).forEach { free($0) } }
         var pid: pid_t = 0
         let status = posix_spawn(&pid, binary, &actions, &attributes, &arguments, &variables)
