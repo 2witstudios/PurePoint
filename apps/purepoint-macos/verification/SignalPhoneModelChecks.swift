@@ -24,18 +24,27 @@ import Foundation
         model.transport(host: "fixture", connected: true, service: mesh)
         for _ in 0..<100 where model.machines.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         precondition(model.signalAttentionCount == 1, "multiple request/agent rows count once")
+        /// One the model began itself may still be running, with what was reported before: a
+        /// refresh then reads nothing and says so.
+        func read() async throws {
+            for _ in 0..<1000 {
+                if await model.refresh() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            preconditionFailure("no refresh went through")
+        }
         model.setInventoryForeground(false)
         precondition(model.signalAttentionCount == 0)
         model.setInventoryForeground(true)
         precondition(model.signalAttentionCount == 1)
         online = false
         try report()
-        _ = await model.refresh()
+        try await read()
         precondition(model.signalAttentionCount == 0)
         online = true
         agent["worktreeId"] = "wrong-worktree"
         try report()
-        _ = await model.refresh()
+        try await read()
         precondition(model.signalAttentionCount == 0)
         model.transport(host: "fixture", connected: false)
         precondition(model.signalAttentionCount == 0)
