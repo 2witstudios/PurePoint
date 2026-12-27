@@ -50,8 +50,8 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 - Several marked questions in one result are asked one after another. With one of them wrong, none is shown, and the others get `withdrawn`. A result that mixes marked and unmarked ones ends the call.
 - After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`.
 - One call can ask 16 questions at most, also counting those that weren't shown because they were wrong or brought a plan. A question over that isn't shown, and neither are those that come in the same result: they get `limit`, which isn't a no by the person. If the tool asks again after that, the call ends.
-- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message`, `app` and `plan`, from the same tool and machine.
-- A mark that isn't as above is refused too. It never becomes a question that an agent can answer. The mark has `app`, `rule` and `plan`, and any other field, in it or in `rule`, makes the question wrong: shown without it, the person would agree to what they don't know. So a new field always comes with a capability of its own, as `plan` does. Look for that before you send it.
+- The same question, asked again after a no or after no answer, isn't shown again: the tool gets the same answer at once, until the person writes something in that chat. After a "Never" it is a no there, and no second rule. The same means the same `message`, `app`, `plan` and `texts`, from the same tool and machine.
+- A mark that isn't as above is refused too. It never becomes a question that an agent can answer. The mark has `app`, `rule`, `plan` and `texts`, and any other field, in it or in `rule`, makes the question wrong: shown without it, the person would agree to what they don't know. So a new field always comes with a capability of its own, as `plan` does. Look for that before you send it.
 - **Refused** means that nobody is asked, and that the tool hears why: [`"dev.purepoint/unanswered": "invalid"`](#3-what-the-tool-gets-back). It is a mistake in the tool, not a no, and the tool can ask again in the same call.
 
 Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call (older versions) works with the same mark, but such a question doesn't say which call it is about, so PurePoint declines it while the server has more than one.
@@ -87,7 +87,8 @@ One question can show everything that a tool is about to do, instead of one ques
   "allow": {"type": "string", "enum": ["once"]}}},
 "_meta": {"dev.purepoint/person-only": {
   "app": "App Store Connect",
-  "plan": ["Replace the description, en-US", "Replace the description, de-DE"]}}
+  "plan": ["Replace the description, en-US", "Replace the description, de-DE"],
+  "texts": [{"line": 1, "text": "Example keeps your notes.\n\nNew in this version: folders."}]}}
 ```
 
 - `plan` is a list of 1 to 100 texts, each of 1 to 300 characters, 8,000 characters in all (Unicode code points, counted as they were sent). A text with nothing to see in it counts as empty. With anything else the question is refused. Nothing is cut.
@@ -96,6 +97,12 @@ One question can show everything that a tool is about to do, instead of one ques
 - `enum` is `["once"]` and nothing else: a plan is allowed once, never for the job or for good. A `rule` can come with it for **Never**, but not one about a place alone, whose question PurePoint writes itself.
 - The heading has the number of lines, on every device: "What it will do, in the tool's words (40)". While there are lines below that haven't been in view, the card says so next to the buttons.
 - **Allow once** can be pressed only after the end of the list has been in view, or a screen reader has reached it. The ways to say no work at once.
+- `texts` is for what a line can't hold, such as the new description itself. Each of them is about one line of `plan`, and a line without one is fine:
+  - `line` counts from 1. Each line has one text at most, and they come in the order of the lines.
+  - `text` is 1 to 4,000 characters, 100,000 in all, counted as in `plan`. With anything out of these limits the question is refused, as it is with an empty `texts` or one without `plan`. Nothing is cut: leave out the texts that don't fit.
+  - The card has **Show the whole text** under such a line. It opens the text in a frame, since it is somebody's text and not what will be done: in plain text, with its line breaks. Other characters that nobody sees are marks there too, also a carriage return: send line breaks as `\n`.
+  - The person can say yes without opening any. So a line says what will be done by itself.
+  - `dev.purepoint/person-only-plan` stands for `texts` too. Every PurePoint that names it can show them.
 - An app that can't show a plan doesn't show the question. It says which device has a PurePoint that is too old for it, that it can be updated there, and that the question can be answered on another device that is up to date. It offers only **Don't allow**.
 - If the agent's chat is on another machine whose PurePoint can't show a plan, nobody is asked, and the tool gets `"dev.purepoint/unanswered": "plan"`. That isn't a no: ask again in parts, without `plan`.
 
