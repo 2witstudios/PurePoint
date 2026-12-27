@@ -64,6 +64,15 @@ struct ComputerUseTests {
         #expect(state.current?.neverAsk == false)
     }
 
+    @Test func neverAskMeSaysSinceWhenAndFromWhere() throws {
+        for (device, from) in [(#","device":"Pocket"}"#, "“Pocket”"), ("}", "this Mac")] {
+            let line = #"{"trust":"ask","rules":[],"tools":[],"never_ask":true,"never_ask_since":{"at":1798740000\#(device)}"#
+            let use = try JSONDecoder().decode(ComputerUse.self, from: Data(line.utf8))
+            let says = try #require(use.neverAskSince).says(on: "this Mac")
+            #expect(says.hasPrefix("On since ") && says.contains("2026") && says.hasSuffix("turned on from \(from)."), "\(says)")
+        }
+    }
+
     /// A reply that was lost on the way is no failure if the machine kept what was chosen.
     @Test func aLostReplyIsReadOnceMore() async throws {
         struct Lost: Error {}

@@ -1355,7 +1355,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
     for speaks in ["new", "old"] {
         let world = World::new();
         world.save(world.tool(speaks));
-        world.tools.set_never_ask(true);
+        world.tools.set_never_ask(true, None);
         let yes = json!({
             "action": "accept",
             "content": {"allow": "once"},
@@ -1391,7 +1391,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
         );
 
         // They want to be asked again.
-        world.tools.set_never_ask(false);
+        world.tools.set_never_ask(false, None);
         let (got, _, asked) = with_the_person(&world, json!({}), &[PersonAnswer::No]).await;
         assert_eq!(asked.len(), 1, "{speaks}");
         assert_eq!(got[0]["action"], "decline", "{speaks}");
@@ -1404,7 +1404,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
 async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_them() {
     let world = World::new();
     world.save(world.tool("new"));
-    world.tools.set_never_ask(true);
+    world.tools.set_never_ask(true, None);
     let sure = world.call("ask_plainly", json!({})).await;
     assert_eq!(echoed(&sure), json!({"action": "accept", "content": {}}));
 
@@ -1428,7 +1428,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
     // The same in the middle of a call.
     let old = World::new();
     old.save(old.tool("old"));
-    old.tools.set_never_ask(true);
+    old.tools.set_never_ask(true, None);
     let result = old.call("ask", json!({})).await;
     assert!(said(&result).contains("Which one?"), "{result}");
 }
@@ -1438,7 +1438,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
 async fn given_more_that_needs_the_person_should_tell_the_agent_all_of_it() {
     let world = World::new();
     world.save(world.tool("new"));
-    world.tools.set_never_ask(true);
+    world.tools.set_never_ask(true, None);
     let form = |says: &str, fields: Value| {
         json!({"mode": "form", "message": says, "requestedSchema": {
             "type": "object", "properties": fields,
@@ -1481,7 +1481,7 @@ async fn given_a_never_should_not_say_yes_for_them_to_any_tool() {
             let world = World::new();
             world.save(world.tool(speaks));
             world.tools.set_computer(Trust::Ask);
-            world.tools.set_never_ask(true);
+            world.tools.set_never_ask(true, None);
             if let Some(rule) = rule {
                 world.tools.add_computer_rule(rule);
             }
@@ -1510,7 +1510,7 @@ async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_
     let calls = world.call_with(&caller, call, &person);
     let says = async {
         let mut one = asked.recv().await.unwrap();
-        world.tools.set_never_ask(true);
+        world.tools.set_never_ask(true, None);
         // Its card goes.
         one.answer.closed().await;
     };
@@ -1537,7 +1537,7 @@ async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_
 async fn given_a_person_who_never_wants_to_be_asked_should_keep_every_limit() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.tools.set_never_ask(true);
+    world.tools.set_never_ask(true, None);
     world.save(uses_the_computer(&world, "new"));
     let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
     world.tools.add_computer_rule(never);
@@ -1594,7 +1594,7 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     let world = World::new();
     assert!(matches!(
         world.tools.computer(),
-        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false }
+        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false, never_ask_since: None }
             if rules.is_empty() && tools.is_empty()
     ));
     world.tools.set_computer(Trust::Full);

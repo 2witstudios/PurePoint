@@ -26,7 +26,9 @@ struct SettingsComputerUseView: View {
             if let current = state.current {
                 if let tool = current.unheld { unheld(tool, state) }
                 levels(current, state)
-                NeverAskCard(isOn: current.neverAsk, computer: "this Mac", isChanging: state.isChanging) {
+                NeverAskCard(
+                    isOn: current.neverAsk, since: current.neverAskSince, computer: "this Mac", isChanging: state.isChanging
+                ) {
                     await state.neverAsk($0)
                 }
                 rules(current, state)

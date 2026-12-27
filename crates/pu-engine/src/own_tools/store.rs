@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
+use pu_core::protocol::{AddedBy, NeverAskSince, OwnTool, Runs, Secret};
 use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -92,6 +92,9 @@ pub(super) struct Computer {
     /// The person said yes to whatever a tool here asks them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub never_ask: bool,
+    /// Since when, and from where, while it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_ask_since: Option<NeverAskSince>,
     /// Oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<KeptRule>,
@@ -266,9 +269,21 @@ impl Store {
 
     /// Nothing under way ends with it: what was allowed until then was allowed
     /// once, and the next question is asked again.
-    pub fn set_never_ask(&mut self, on: bool) -> io::Result<()> {
+    /// `device`: what the phone or tablet is called that asks for it.
+    pub fn set_never_ask(&mut self, on: bool, device: Option<String>) -> io::Result<()> {
+        let now = || NeverAskSince {
+            at: chrono::Utc::now().timestamp(),
+            device,
+        };
+        // Turned on once more, it stays as it was.
+        let since = self
+            .computer
+            .never_ask_since
+            .clone()
+            .or_else(|| Some(now()));
         let computer = Computer {
             never_ask: on,
+            never_ask_since: since.filter(|_| on),
             ..self.computer.clone()
         };
         self.change_computer(computer, false)

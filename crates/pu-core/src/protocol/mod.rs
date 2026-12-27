@@ -2676,6 +2676,10 @@ pub enum Response {
         /// them.
         #[serde(default)]
         never_ask: bool,
+        /// Since when, and from where, while it is on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        never_ask_since: Option<NeverAskSince>,
     },
     ConversationComputer {
         /// Names these contents, for `after`.

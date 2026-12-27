@@ -738,12 +738,12 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     calling.say(&with_credential(credential.clone())).await;
     calling.say(&Request::OwnToolCall { call }).await;
     question(&here.engine, &mine).await;
-    there.engine.own_tools().set_never_ask(true);
+    there.engine.own_tools().set_never_ask(true, None);
     until(&here.engine, &mine, |it| open(it).is_none()).await;
     let ended = tokio::time::timeout(Duration::from_millis(50), calling.next()).await;
     assert!(ended.is_err(), "{ended:?}");
     assert_eq!(got(&mut calling).await, yes());
-    there.engine.own_tools().set_never_ask(false);
+    there.engine.own_tools().set_never_ask(false, None);
 
     // A question in a chat there: the person answers it from here, and their
     // agent here doesn't.

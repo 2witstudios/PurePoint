@@ -43,6 +43,7 @@ import type { MeshJoining } from './MeshJoining';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
+import type { NeverAskSince } from './NeverAskSince';
 import type { OwnToolInfo } from './OwnToolInfo';
 import type { OwnToolset } from './OwnToolset';
 import type { PeerHint } from './PeerHint';
@@ -554,6 +555,10 @@ export type Response =
        * them.
        */
       never_ask: boolean;
+      /**
+       * Since when, and from where, while it is on.
+       */
+      never_ask_since?: NeverAskSince;
     }
   | {
       type: 'conversation_computer';

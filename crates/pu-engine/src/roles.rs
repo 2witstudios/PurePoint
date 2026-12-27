@@ -810,12 +810,23 @@ pub(crate) fn not_the_persons_app() -> Response {
     )
 }
 
+/// Where the person does what takes the app on a Mac: also on one that nobody
+/// sits at.
+pub(crate) const IN_THE_APP_ON_A_MAC: &str =
+    "in the PurePoint app on this Mac, over Screen Sharing if it has no screen";
+
 /// Choosing what agents may do with the apps here, asked from where an agent
 /// could be asking.
 pub(crate) fn not_the_persons_choice() -> Response {
+    let place = match cfg!(target_os = "macos") {
+        true => format!("under Settings › Computer use {IN_THE_APP_ON_A_MAC}"),
+        false => "in the app's Settings › Computer use, or with `pu computer` in a terminal outside PurePoint".into(),
+    };
     Response::error(
         PERSON_ONLY,
-        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it in the app's Settings › Computer use or, but not on a Mac, with `pu computer` in a terminal outside PurePoint",
+        format!(
+            "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it {place}"
+        ),
     )
 }
 
@@ -824,7 +835,7 @@ pub(crate) fn not_the_persons_choice() -> Response {
 pub(crate) fn not_theirs_to_let_in() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app, or in a terminal outside PurePoint",
+        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint, and an agent without a role may do it for them while “Never ask me” is on in Settings › Computer use",
     )
 }
 
@@ -847,9 +858,15 @@ pub(crate) fn person_only() -> Response {
 
 /// Approving a role, asked from where an agent could be asking.
 pub(crate) fn not_the_person() -> Response {
+    let place = match cfg!(target_os = "macos") {
+        true => IN_THE_APP_ON_A_MAC,
+        false => "in the app, or in a terminal outside PurePoint",
+    };
     Response::error(
         ROLE_REFUSED,
-        "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it in the app or, but not on a Mac, in a terminal outside PurePoint",
+        format!(
+            "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it {place}"
+        ),
     )
 }
 
