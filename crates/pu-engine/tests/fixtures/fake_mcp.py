@@ -134,6 +134,7 @@ class Chat:
                     "requestedSchema": {"type": "object", "properties": {}},
                 }}
                 return {"resultType": "input_required", "inputRequests": {"sure": asks}}
+            log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
             return text(json.dumps(answers["sure"]))
         if name == "come_back":
             if "inputResponses" in params:

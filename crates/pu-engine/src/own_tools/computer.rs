@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use super::server::Server;
 use super::store::{Computer, Store};
-use super::{OwnTools, Refusal, lock, refused};
+use super::{GoesOn, OwnTools, Refusal, lock, refused};
 use crate::principal::Principal;
 
 /// What a server says it can do that uses the apps here, and is to be told
@@ -101,6 +101,8 @@ impl Used {
 pub(super) struct Sent {
     ids: Vec<String>,
     lent: Vec<String>,
+    /// How often agents were allowed less here by then.
+    tightened: u64,
     /// What its caller might do then.
     access: Access,
     tools: Weak<OwnTools>,
@@ -116,18 +118,21 @@ impl Sent {
         let Some(said) = result["_meta"][USED].as_object() else {
             return;
         };
-        let said = said.iter().filter_map(|(id, times)| {
-            let times = u32::try_from(times.as_u64()?).unwrap_or(u32::MAX);
+        let count = |times: &Value| {
+            let times = times.as_u64()?;
+            Some(u32::try_from(times).unwrap_or(u32::MAX))
+        };
+        for (id, times) in said {
             // It can only have gone by what it was sent.
-            (times > 0 && self.ids.contains(id)).then(|| (id.clone(), times))
-        });
-        let said: BTreeMap<_, _> = said.collect();
-        for (id, times) in &said {
+            let Some(times) = count(times).filter(|it| *it > 0 && self.ids.contains(id)) else {
+                continue;
+            };
             let mut used = lock(&used.0);
             let sum = used.entry(id.clone()).or_default();
-            *sum = sum.saturating_add(*times);
+            *sum = sum.saturating_add(times);
         }
-        self.settle(|id| said.get(id).copied().unwrap_or_default());
+        // One that is named with something else than a count was used.
+        self.settle(|id| said.get(id).map_or(0, |times| count(times).unwrap_or(1)));
     }
 
     /// What was lent was used as often as `used` says.
@@ -443,6 +448,13 @@ impl OwnTools {
         self.store(|store| {
             let it = waiting.as_ref()?;
             let computer = store.computer();
+            if it
+                .sent
+                .as_ref()
+                .is_some_and(|sent| sent.tightened != store.tightened())
+            {
+                return Some(stopped(None));
+            }
             let had = it.sent.as_ref().map(|sent| &sent.access);
             let less =
                 had.filter(|had| computer.allows(&it.access) < computer.level.min(had.computer()));
@@ -501,14 +513,14 @@ impl OwnTools {
 
     /// What `server`, which `tool` runs, is told with one request of a call
     /// that `caller` made, if anything, or why it isn't made. One that brings
-    /// an answer goes on with what its call was `lent` with the first.
+    /// an answer `goes_on` with what its call was lent with the first.
     pub(super) fn told_of(
         &self,
         caller: &Principal,
         tool: &OwnTool,
         server: &Server,
         calling: &Calling,
-        lent: Option<Sent>,
+        goes_on: Option<GoesOn>,
     ) -> Result<Option<Told>, Refusal> {
         let access = self.held(&caller.access())?;
         if !self.may(&access, tool)? {
@@ -522,9 +534,10 @@ impl OwnTools {
         let at = (Utc::now(), System::here());
         let told = self.store(|store| {
             let mut computer = Cow::Borrowed(store.computer());
-            if let Some(sent) = &lent {
+            if let Some(GoesOn { sent, known }) = &goes_on {
                 let rules = &mut computer.to_mut().rules;
-                rules.retain(|it| it.rule.times.is_none() || sent.lent.contains(&it.id));
+                let has = |id: &String| *known && sent.lent.contains(id);
+                rules.retain(|it| it.rule.times.is_none() || has(&it.id));
                 for kept in rules {
                     // The last time of it may be the one that is lent.
                     kept.rule.times = kept.rule.times.map(|_| 1);
@@ -541,22 +554,25 @@ impl OwnTools {
             let limited = rules.iter().filter(|rule| rule.get("times").is_some());
             let ids: Vec<_> = rules.iter().filter_map(id).collect();
             let times: Vec<_> = limited.filter_map(id).collect();
-            if lent.is_none() {
+            if goes_on.is_none() {
                 // Written down before anyone can use it.
                 store.lend(&times)?;
             }
-            Ok::<_, std::io::Error>((layers, kept, ids, times))
+            Ok::<_, std::io::Error>((layers, kept, ids, times, store.tightened()))
         })?;
-        let (layers, kept, ids, times) = told.map_err(|error| Box::new(super::failed(error)))?;
-        let sent = match lent {
-            Some(mut sent) => {
+        let (layers, kept, ids, times, tightened) =
+            told.map_err(|error| Box::new(super::failed(error)))?;
+        let sent = match goes_on {
+            Some(GoesOn { mut sent, .. }) => {
                 sent.ids.extend(ids);
+                sent.tightened = tightened;
                 sent.access = access;
                 sent
             }
             None => Sent {
                 ids,
                 lent: times,
+                tightened,
                 access,
                 tools: self.me.clone(),
             },
