@@ -158,8 +158,23 @@ struct Waiting {
 enum Asked {
     /// Its server, from before 2026-07-28, waits for it.
     Open(Box<Call>, oneshot::Sender<ElicitResult>),
-    /// It is made again, with this state.
-    Again(Option<String>),
+    /// It is made again, the same.
+    Again(Again),
+}
+
+struct Again {
+    tool: String,
+    arguments: serde_json::Map<String, Value>,
+    /// What its server gave to know it by.
+    state: Option<String>,
+}
+
+/// What a request goes on with that brings an answer.
+struct GoesOn {
+    sent: computer::Sent,
+    /// Whether its server can tell that it isn't a new call. One that can't
+    /// would use again what it has used.
+    known: bool,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1115,17 +1130,24 @@ impl OwnTools {
                         .is_some_and(|it| it.chat == chat && key(&it.entry) == key(&tool.name));
                     theirs.then(|| all.remove(&id)).flatten()
                 };
-                if waiting.is_none() {
+                let Some(waiting) = waiting else {
                     return Ok(clean::failed(
                         "The call that asked this has ended. Call it again if it is still needed.",
                     ));
-                }
-                waiting.map(|it| (it.asked, it.sent))
+                };
+                Some((id, waiting))
             }
             None => None,
         };
         let (mut running, mut sent) = match waited {
-            Some((Asked::Open(running, open), sent)) => {
+            Some((
+                _,
+                Waiting {
+                    asked: Asked::Open(running, open),
+                    sent,
+                    ..
+                },
+            )) => {
                 let answer = call.answers.as_mut().and_then(|all| all.remove(QUESTION));
                 let answer = answer.and_then(|it| serde_json::from_value(it).ok());
                 let answer = answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel));
@@ -1133,20 +1155,49 @@ impl OwnTools {
                 (*running, sent)
             }
             again => {
+                let other = again.as_ref().is_some_and(|(_, it)| {
+                    matches!(&it.asked, Asked::Again(again)
+                        if again.tool != call.tool || again.arguments != arguments)
+                });
+                let server = if other {
+                    Err("This answers another call than the one that asked. Send it with the same tool and the same arguments.".to_owned())
+                } else {
+                    match self.server(tool, Some((&chat, caller))).await {
+                        Ok(server) if server.calls() >= MOST_CALLS => Err(format!(
+                            "`{}` has {MOST_CALLS} calls to finish first. Try again in a moment.",
+                            tool.name
+                        )),
+                        Ok(server) => Ok(server),
+                        Err(failure) => Err(why(tool, &failure)),
+                    }
+                };
+                let server = match server {
+                    Ok(server) => server,
+                    Err(why) => {
+                        // Its server never heard the answer, so it still waits.
+                        if let Some((id, waiting)) = again
+                            && let Some(lowered) = self.wait_for(id, waiting)?
+                        {
+                            let _ = calling.stopped.set(lowered);
+                            return Ok(clean::failed(computer::LOWERED));
+                        }
+                        return Ok(clean::failed(&why));
+                    }
+                };
                 let (state, lent) = match again {
-                    Some((Asked::Again(state), sent)) => (state, sent),
+                    Some((
+                        _,
+                        Waiting {
+                            asked: Asked::Again(it),
+                            sent,
+                            ..
+                        },
+                    )) => {
+                        let known = it.state.is_some();
+                        (it.state, sent.map(|sent| GoesOn { sent, known }))
+                    }
                     _ => (state, None),
                 };
-                let server = match self.server(tool, Some((&chat, caller))).await {
-                    Ok(server) => server,
-                    Err(failure) => return Ok(clean::failed(&why(tool, &failure))),
-                };
-                if server.calls() >= MOST_CALLS {
-                    return Ok(clean::failed(&format!(
-                        "`{}` has {MOST_CALLS} calls to finish first. Try again in a moment.",
-                        tool.name
-                    )));
-                }
                 let mut params = CallToolRequestParams::new(call.tool.clone())
                     .with_arguments(std::mem::take(&mut call.arguments));
                 params.input_responses = call.answers.take().filter(|all| !all.is_empty());
@@ -1305,7 +1356,9 @@ impl OwnTools {
                         let server = Arc::clone(running.server());
                         // The person may have changed it meanwhile.
                         let meta;
-                        let told = self.told_of(caller, tool, &server, calling, sent)?;
+                        let known = params.request_state.is_some();
+                        let goes_on = sent.map(|sent| GoesOn { sent, known });
+                        let told = self.told_of(caller, tool, &server, calling, goes_on)?;
                         (meta, sent) = told.unzip();
                         running = match server.call(params, meta, limit(tool)).await {
                             Ok(running) => running,
@@ -1325,7 +1378,11 @@ impl OwnTools {
                             let state = asked.request_state;
                             if sent.is_some() {
                                 let waiting = Waiting {
-                                    asked: Asked::Again(state),
+                                    asked: Asked::Again(Again {
+                                        tool: call.tool.clone(),
+                                        arguments,
+                                        state,
+                                    }),
                                     sent,
                                     entry: tool.name.clone(),
                                     chat,

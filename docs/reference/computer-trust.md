@@ -104,10 +104,10 @@ In the `_meta` of each `tools/call`:
 - A tool can have rules of its own: they are one more layer.
 - **If the tool can't read a layer or a rule, it refuses the call.** One it skipped could have been a "never".
 - `until` is checked again at the moment of acting.
-- `times` is always 1 here, however often the rule still counts: PurePoint lends each request one time, and takes it off the rule before it sends the request. So nothing can use it twice, not even two copies of the tool at once. Use it for one step, and ask about the next.
+- `times` is always 1 here, however often the rule still counts: PurePoint lends each call one time, and takes it off the rule before it sends the first request. So nothing can use it twice, not even two copies of the tool at once. Use it for one step, and ask about the next.
 - `agent` and `name` say who calls (`name` is left out if the agent has none), and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `layers` say.
 - `job` is what the agent is working on: the turn of its chat, from the person's message to the end of the agent's answer. An "Allow for this job" is good for this `agent` on this `machine` with this `job`, and for nothing else. Without `job`, there is nothing to allow it for: don't offer it.
-- When a question has been answered, the same call comes again, with a `caller` of its own: the level and the rules as they are by now. It is still one call. PurePoint lends it nothing new, so of the rules with `times` it brings those that the first request had, and no time more: one that let a step through before the question is used up.
+- When a question has been answered, the same call comes again, with a `caller` of its own: the level and the rules as they are by now. Take that one, not the one before, for every step that isn't done yet. It is still one call. PurePoint lends it nothing new, so of the rules with `times` it brings those that the first request had, and no time more: one that let a step through before the question is used up. If your question had no `requestState`, it brings none of them, because you couldn't tell what the call has used.
 
 The agent can't write any of it. What it says itself is in `arguments`, wherever it puts it there.
 
@@ -119,7 +119,7 @@ In the `_meta` of its result, the rules that let a step through or stopped it, a
 {"dev.purepoint/used": {"cr-9x4p2c7d": 1, "release/2": 2}}
 ```
 
-PurePoint takes this out before the agent sees the result, and writes it to the audit. It counts once, with the result that ends the call: a reply that asks something ends nothing, and what it names isn't read. A rule with `times` that `used` doesn't name gets its time back, so `{}` means that no rule counted. If the result has no `dev.purepoint/used` at all, or the call ends without a result, also because nobody answered its question, the time it was lent is used up: it may have been.
+PurePoint takes this out before the agent sees the result, and writes it to the audit. It counts once, with the result that ends the call: a reply that asks something ends nothing, and what it names isn't read. A rule with `times` that `used` doesn't name gets its time back, so `{}` means that no rule counted. One it names with something else than a whole number is used up. If the result has no `dev.purepoint/used` at all, or the call ends without a result, also because nobody answered its question, the time it was lent is used up: it may have been.
 
 ### When to believe it
 

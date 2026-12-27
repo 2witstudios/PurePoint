@@ -2217,7 +2217,13 @@ async fn given_a_server_that_the_store_does_not_know_should_not_call_it() {
 #[tokio::test]
 async fn given_a_call_that_asks_should_lend_its_rules_once_until_its_result() {
     for (speaks, times) in [("new", 1), ("old", 1), ("new", 3)] {
-        for (used, more) in [(Some(1), 0), (Some(0), 1), (None, 0)] {
+        let says = [
+            (Some(json!(1)), 0),
+            (Some(json!(0)), 1),
+            (Some(json!("0")), 0),
+            (None, 0),
+        ];
+        for (used, more) in says {
             for of_the_person in [true, false] {
                 let case = format!("{speaks} {times} {used:?} {of_the_person}");
                 let world = World::new();
@@ -2236,7 +2242,7 @@ async fn given_a_call_that_asks_should_lend_its_rules_once_until_its_result() {
                 };
                 let caller = agent("ag-1");
                 let mut arguments = json!({});
-                if let Some(used) = used {
+                if let Some(used) = &used {
                     arguments["used"] = json!({&id: used});
                 }
                 let some = |left: u32| Some(left).filter(|left| *left > 0);
@@ -2287,6 +2293,13 @@ async fn given_a_call_that_asks_should_lend_its_rules_once_until_its_result() {
                     // It is this chat's, and good for once.
                     let other = world.call_as(&agent("ag-2"), again.clone()).await;
                     assert!(said(&other).contains("has ended"), "{case}: {other}");
+                    if speaks == "new" {
+                        // Nor is it any other call's.
+                        let mut other = again.clone();
+                        other.arguments.insert("to".into(), "bob".into());
+                        let other = world.call_as(&caller, other).await;
+                        assert!(said(&other).contains("another call"), "{case}: {other}");
+                    }
                     let done = world.call_as(&caller, again.clone()).await;
                     assert!(said(&done).contains("accept"), "{case}: {done}");
                     let twice = world.call_as(&caller, again).await;
@@ -2297,6 +2310,85 @@ async fn given_a_call_that_asks_should_lend_its_rules_once_until_its_result() {
             }
         }
     }
+}
+
+/// A server that gave no state can't tell the call from a new one.
+#[tokio::test]
+async fn given_a_question_without_a_state_should_not_send_what_was_lent_again() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let site = |site: &str| Rule::new(Answer::Allow, about(json!({"site": site})));
+    world.tools.add_computer_rule(site("a.com"));
+    world.tools.add_computer_rule(Rule {
+        times: Some(1),
+        ..site("b.com")
+    });
+    let caller = agent("ag-1");
+    let asked = world.call_as(&caller, call("ask_plainly", json!({}))).await;
+    let mut again = call("ask_plainly", json!({}));
+    again.answers = Some([("sure".to_owned(), json!({"action": "accept"}))].into());
+    again.state = asked["requestState"].as_str().map(str::to_owned);
+    let done = world.call_as(&caller, again).await;
+    assert!(said(&done).contains("accept"), "{done}");
+    let told = &last_told(&world)["layers"][0]["rules"];
+    assert_eq!(told.as_array().unwrap().len(), 1, "{told}");
+    assert_eq!(told[0]["site"], "a.com");
+    assert_eq!(rules_of(&world.tools).len(), 1);
+}
+
+/// The answer comes while its server has too much to do: it can be sent again.
+#[tokio::test]
+async fn given_an_answer_for_a_busy_server_should_go_on_waiting() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let caller = agent("ag-1");
+    let asked = world.call_as(&caller, call("ask", json!({}))).await;
+    let mut again = call("ask", json!({}));
+    again.answers = Some([("which".to_owned(), json!({"action": "accept"}))].into());
+    again.state = asked["requestState"].as_str().map(str::to_owned);
+    let slow = (0..MOST_CALLS).map(|_| world.call_as(&caller, call("slow", json!({}))));
+    let answers = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let said_now = world.call_as(&caller, call("echo", json!({}))).await;
+            if said(&said_now).contains("calls to finish first") {
+                return world.call_as(&caller, again.clone()).await;
+            }
+        }
+    };
+    let busy = tokio::select! {
+        busy = answers => busy,
+        _ = futures_util::future::join_all(slow) => panic!("it was never busy"),
+    };
+    assert!(said(&busy).contains("Try again"), "{busy}");
+    // Those were dropped, and it hears of that.
+    let mut done = busy;
+    for _ in 0..50 {
+        done = world.call_as(&caller, again.clone()).await;
+        if !said(&done).contains("Try again") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(said(&done).contains("accept"), "{done}");
+}
+
+/// The person allowed every agent less just before the question came.
+#[tokio::test]
+async fn given_a_question_that_comes_as_the_level_is_lowered_should_not_wait() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "new"));
+    let asks = call("ask", json!({}));
+    world.call_as(&agent("ag-1"), asks).await;
+    let mut all: Vec<_> = lock(&world.tools.waiting).drain().collect();
+    let (id, waiting) = all.pop().unwrap();
+    world.tools.set_computer(Trust::Ask);
+    let ended = world.tools.wait_for(id, waiting).unwrap();
+    assert!(ended.is_some());
+    assert!(lock(&world.tools.waiting).is_empty());
 }
 
 /// Nobody answers, and the call ends without a result: its time may have been
