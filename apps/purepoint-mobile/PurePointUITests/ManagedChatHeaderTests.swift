@@ -129,9 +129,9 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertTrue(app.buttons["Usage"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["PurePoint · pu/chat · Mac Studio"].waitForExistence(timeout: 5))
         capture("iPhone managed chat · More open")
-        app.buttons["Stop agent…"].tap()
-        let stop = app.buttons["Stop agent"]
-        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        app.buttons["Remove agent…"].tap()
+        let remove = app.buttons["Remove agent"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
         let cancel = app.buttons["Cancel"]
         if cancel.exists {
             cancel.tap()
@@ -139,7 +139,7 @@ final class ManagedChatHeaderTests: XCTestCase {
             // iOS can present this confirmation as a popover dismissed by an outside tap.
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.70)).tap()
         }
-        waitUntil { !stop.exists }
+        waitUntil { !remove.exists }
         app.terminate()
 
         launch("view")
@@ -155,7 +155,7 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertTrue(app.buttons["Usage"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Split Below"].exists)
         XCTAssertFalse(app.buttons["New Agent"].exists)
-        XCTAssertFalse(app.buttons["Stop agent…"].exists)
+        XCTAssertFalse(app.buttons["Remove agent…"].exists)
         app.buttons["Workspace tabs"].tap()
         XCTAssertTrue(menuTab("Notes").waitForExistence(timeout: 5))
         menuTab("Notes").tap()
