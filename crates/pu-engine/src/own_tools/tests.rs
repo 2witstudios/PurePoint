@@ -1472,8 +1472,9 @@ async fn given_a_tool_that_uses_the_apps_should_say_whether_it_can_be_held() {
     world.offers("fake echo").await;
     assert_eq!(about(), []);
 
-    world.save(uses_the_computer(&world, "new"));
-    world.offers("fake echo").await;
+    let changed = uses_the_computer(&world, "new");
+    world.tools.save(changed, secrets(), Some("fake"), None);
+    world.tools.try_out("fake").await;
     assert_eq!(about(), [("fake".to_owned(), Some(true))]);
     world.tools.switch("fake", false);
     assert_eq!(about(), []);
