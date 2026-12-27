@@ -10,7 +10,7 @@ A tool that uses the apps on a person's computer ([your tools](../guide/your-too
 
 PurePoint settles who is held to what and tells the tool with each call. The tool keeps to it, since only the tool knows what a step does. This page is the contract between the two. Every name here is matched letter by letter.
 
-**Today nothing in thirdhand can keep `site`** (HAND-2.8). A rule about a website reaches it, and a page can still take an agent somewhere else. Don't rely on one yet.
+**Today nothing in thirdhand can keep `site`** (HAND-2.8). A rule about a website reaches it, and a page can still take an agent somewhere else. Don't rely on one yet. **Neither does it match the name of a button** that a person wrote in a rule (HAND-2.9): such a rule stops nothing yet.
 
 ## 1. What counts
 
@@ -31,12 +31,13 @@ For an agent on one machine that uses the apps of another, the layer of the **ot
 | `answer` | `allow`, `ask` or `never` |
 | `what` | What the step does: `see`, `change`, `send`, `delete`, `pay`, `publish`, `install`, `share`, `upload`, `sign_in`, `front` (it needs the front of the screen) or `unclear` (nobody can tell). Left out, the rule is about using the place at all |
 | `app` | The system's own name for an app: its bundle ID on the Mac, thirdhand's `key` on Windows. Never the name it shows, which any program can choose. `*` is every app without a rule of its own |
-| `site` | An exact host in lower case, other letters as `xn--…`, with `:port` if it isn't the usual one. `*.example.com` is every host under it, and not `example.com` itself. `*` is every website without a rule of its own |
-| `control` | One button, by its whole name. Only with `what` and a place |
+| `site` | An exact host in lower case, other letters as `xn--…`, with `:port` if it isn't 443. `*.example.com` is every host under it, and not `example.com` itself. `*` is every website without a rule of its own. Without a port, an `allow` holds only on https and its usual port, and an `ask` or `never` on every port, also without encryption. With a port, any answer holds on that port alone, so an unencrypted page is `example.com:80`. Such an `allow` can only be written by hand |
+| `control` | One button, by the name the app shows, such as `Send`. Capitals and spaces around it don't matter. Only with a place. It counts for any control of that name the step reaches, by click, key or menu. At most 1000 characters |
+| `exactly` | Everything that was filled in, chosen and selected around `control`, as the tool wrote it in its question: `with “Name”: “Bob”, in “New contact”`. An `allow` with `control` needs it, and `what`. `ask` and `never` can't have it. Only from a question, never written by hand. At most 1000 characters (Unicode code points). Compared letter by letter, and never cut or changed |
 | `until` | When it ends, in UTC |
 | `times` | How often it still counts. Only with `allow`, and not in a role's file |
 
-A rule has `what`, a place, or both, and never `app` and `site` together. "Only these" is `*` with `never`, and the others with `allow`.
+A rule has `what`, a place, or both, and never `app` and `site` together. With `control`, an `ask` or a `never` can leave out `what`, and then holds whatever the step does. "Only these" is `*` with `never`, and the others with `allow`.
 
 ### How the layers combine
 
@@ -48,7 +49,7 @@ A rule has `what`, a place, or both, and never `app` and `site` together. "Only 
 The person can answer a question [for good](person-only-questions.md#always-and-never). PurePoint keeps that as a rule on the machine whose apps they are.
 
 - **Always** is kept for the agent's role, or for agents without a role, **and** for the roles that stood above it when the person said it. It counts only while everyone above an agent is among them. So no agent can use another role's Always through a chain that the person never saw. "No role" is one of those too, and an Always for an agent that the person started themselves doesn't count for one that an agent started. An agent started from a terminal inside PurePoint counts as started by an agent, since agents can type there. So does one that another machine started: only a phone counts as the person. An Always never counts for an agent on another machine.
-- **Never** counts for that role whoever starts it, and for each agent it starts.
+- **Never** counts for that role whoever starts it, and for each agent it starts. Of a question about a button, it is kept without `exactly` and `what`: this button, whatever is filled in and whatever it does. The card calls the two "Always, with these details" and "Never this button".
 - A role is its name and the project its file is in. Another project's role of the same name has nothing of it, and neither has another machine's.
 
 ## 2. Which tools it is about

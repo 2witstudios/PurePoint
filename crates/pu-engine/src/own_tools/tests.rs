@@ -2047,3 +2047,146 @@ fn given_a_rule_that_is_lent_should_count_what_was_used() {
     store.settle(&[(1, id.clone())]).unwrap();
     assert_eq!(left(&store), None);
 }
+
+/// Of a button, an Always is kept with all that was filled in, and a Never by
+/// its name alone.
+#[tokio::test]
+async fn given_a_question_about_a_button_should_keep_what_each_answer_is_about() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    world.save(uses_the_computer(&world, "new"));
+    let caller = held_to(&[None], "");
+    let place = json!({"site": "x.com", "control": "Post"});
+    let ask = async |exactly: Option<&str>, answer| {
+        let mut rule = place.clone();
+        rule["what"] = "publish".into();
+        if let Some(exactly) = exactly {
+            rule["exactly"] = exactly.into();
+        }
+        let arguments = json!({
+            "says": ["Post it?"],
+            "offers": ["once", "always"],
+            "mark": {"dev.purepoint/person-only": {"rule": rule}},
+        });
+        let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+        let says = async {
+            if let Some(ask) = asked.recv().await {
+                let _ = ask.answer.send(answer);
+            }
+        };
+        let calls = async {
+            let call = call("only_the_person", arguments);
+            let result = world.call_with(&caller, call, &person).await;
+            drop(person);
+            result
+        };
+        tokio::join!(calls, says).0
+    };
+    let kept = || {
+        let rules = rules_of(&world.tools).into_iter();
+        let rules = rules.map(|it| json!({"answer": it.rule.answer, "about": it.rule.about}));
+        rules.collect::<Vec<_>>()
+    };
+    // Its name alone is too little to say Always to, so it isn't shown.
+    let refused = ask(None, PersonAnswer::Always).await;
+    assert!(said(&refused).contains("can't show"), "{refused}");
+    assert!(kept().is_empty());
+
+    let about = |exactly: &str| json!({"what": "publish", "site": "x.com", "control": "Post", "exactly": exactly});
+    ask(Some("“Hi”"), PersonAnswer::Always).await;
+    ask(Some("“Ho”"), PersonAnswer::Always).await;
+    let two = ["“Hi”", "“Ho”"].map(|it| json!({"answer": "allow", "about": about(it)}));
+    assert_eq!(kept(), two);
+    ask(Some("“He”"), PersonAnswer::Never).await;
+    assert_eq!(kept()[2], json!({"answer": "never", "about": place}));
+
+    let told = told(&world, &caller).await;
+    assert_eq!(told["kept"][0]["exactly"], "“Hi”");
+    let never = &told["layers"][1]["rules"][0];
+    assert_eq!(never["control"], "Post");
+    assert_eq!(
+        (&never["what"], &never["exactly"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
+/// The first use of an app, or of a website: the tool brings the place alone,
+/// and PurePoint writes the question.
+#[tokio::test]
+async fn given_a_question_about_a_place_alone_should_ask_it_in_purepoints_words() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.tools.set_computer(Trust::Ask);
+        world.save(uses_the_computer(&world, speaks));
+        let caller = held_to(&[None], "");
+        let calling = Calling {
+            agent: Some(AddedBy {
+                agent_id: "ag-1".into(),
+                name: "Release notes".into(),
+            }),
+            ..Calling::default()
+        };
+        let app = json!({"app": "com.tinyspeck.slackmacgap", "app_name": "Slack"});
+        for (at, (rule, asks)) in [
+            (
+                app,
+                "Let “Release notes” use “Slack” (com.tinyspeck.slackmacgap)?",
+            ),
+            (
+                json!({"site": "github.com"}),
+                "Let “Release notes” use github.com?",
+            ),
+            (
+                json!({"site": "localhost:3000"}),
+                "Let “Release notes” use localhost:3000?",
+            ),
+            (
+                json!({"site": "github.com:80"}),
+                "Let “Release notes” use github.com, without encryption?",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Without encryption, only a Never is for good.
+            let always = !asks.contains("encryption");
+            let offers = ["once", "job", "always"];
+            let arguments = json!({
+                "says": [""],
+                "offers": offers[..if always { 3 } else { 2 }],
+                "mark": {"dev.purepoint/person-only": {"rule": rule}},
+            });
+            let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+            let mut report = |_: Update| {};
+            let call = call("only_the_person", arguments);
+            let calls = world
+                .tools
+                .call(&caller, call, &mut report, &person, &calling);
+            let says = async {
+                let ask = asked.recv().await.expect("the person is asked");
+                assert_eq!(ask.question.says, asks, "{speaks}");
+                assert!(ask.question.for_job);
+                let answer = match always {
+                    true => PersonAnswer::Always,
+                    false => PersonAnswer::Never,
+                };
+                ask.answer.send(answer).unwrap();
+            };
+            let (result, ()) = tokio::join!(calls, says);
+            assert!(matches!(result, Response::OwnToolResult { .. }));
+            let kept = rules_of(&world.tools);
+            assert_eq!(kept.len(), at + 1);
+            assert_eq!(json!(kept[at].rule.about), rule);
+            // The server gets the ID, and not what people call it.
+            let mut told = told(&world, &caller).await;
+            let kept = match always {
+                true => told["kept"][at].take(),
+                false => told["layers"][1]["rules"][0].take(),
+            };
+            for field in ["app", "site"] {
+                assert_eq!(kept[field], rule[field], "{kept}");
+            }
+            assert_eq!(kept["app_name"], Value::Null);
+        }
+    }
+}

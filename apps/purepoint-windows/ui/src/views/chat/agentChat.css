@@ -1235,6 +1235,8 @@ button.agent-chat-tool-line:focus-visible {
   color: var(--ac-text-2);
   font-size: 13.5px;
   white-space: pre-wrap;
+  /* An app can choose the text: one long word must not run out of the card. */
+  overflow-wrap: anywhere;
 }
 
 .agent-chat-approval-steps {

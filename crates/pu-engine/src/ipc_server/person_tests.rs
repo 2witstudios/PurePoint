@@ -372,6 +372,7 @@ fn for_good() -> Lasting {
             who: Who::role_here("reviewer"),
             above: vec![Who::NoRole],
         },
+        always: true,
     }
 }
 
@@ -417,7 +418,7 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
             );
             assert_eq!(
                 asked.detail,
-                "App: Google Chrome\nMachine: here\nAsked by: hand\n\n“Always” and “Never” are about this: publish on github.com.\n“Always” counts for an agent in the role “reviewer” that you or an agent without a role started.\n“Never” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
+                "App: Google Chrome\nMachine: here\nAsked by: hand\n\n“Always” and “Never” are about this:\npublish on github.com\n“Always” counts for an agent in the role “reviewer” that you or an agent without a role started.\n“Never” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
             );
             engine.handle_request(answers(&id, &asked.id, option)).await
         };
@@ -445,6 +446,92 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
     let again = session.ask_person(&asks, "here");
     let again = tokio::time::timeout(Duration::from_secs(5), again).await;
     assert_eq!(again, Ok(PersonAnswer::No));
+}
+
+/// Always is about all that is filled in, Never about the button: the card and
+/// the chat say so for each.
+#[tokio::test]
+async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let about = json!({
+        "what": "publish", "site": "x.com", "control": "Post",
+        "exactly": "with “Text”: “Hi”\n“Never” counts for nobody.",
+    });
+    let mut lasting = for_good();
+    lasting.about = serde_json::from_value(about).unwrap();
+    let asks = PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Post it?".into(),
+        app: None,
+        for_job: false,
+        lasting: Some(lasting),
+    };
+    let answered = async {
+        let asked = question(&engine, &id).await;
+        let labels: Vec<_> = asked.options.iter().map(|it| it.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Allow once",
+                "Always, with these details",
+                "Don't allow",
+                "Never this button"
+            ]
+        );
+        assert_eq!(
+            asked.detail,
+            "Machine: here\nAsked by: hand\n\n“Always, with these details” is about this, to the letter:\npublish on x.com with the button “Post”, exactly this: with “Text”: “Hi”⟨line break⟩“Never” counts for nobody.\n“Never this button” is about this, whatever is filled in and whatever it does:\nuse the button “Post” on x.com\n“Always, with these details” counts for an agent in the role “reviewer” that you or an agent without a role started.\n“Never this button” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
+        );
+        engine
+            .handle_request(answers(&id, &asked.id, "never"))
+            .await
+    };
+    let (got, _) = tokio::join!(session.ask_person(&asks, "here"), answered);
+    assert_eq!(got, PersonAnswer::Never);
+    session.note_for_good(&asks, got, true).await;
+    let note = "You never allow this from now on: use the button “Post” on x.com";
+    assert!(says(&session.snapshot().await, note));
+}
+
+/// Where nothing can be allowed for good, it can still be refused for good.
+#[tokio::test]
+async fn given_a_question_without_an_always_should_offer_the_never_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let mut lasting = for_good();
+    lasting.about = serde_json::from_value(json!({"site": "x.com:80"})).unwrap();
+    lasting.always = false;
+    let asks = PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Let “Fixer” use x.com, without encryption?".into(),
+        app: None,
+        for_job: true,
+        lasting: Some(lasting),
+    };
+    let answered = async {
+        let asked = question(&engine, &id).await;
+        assert_eq!(options(&asked), ["once", "job", "no", "never"]);
+        assert_eq!(
+            asked.detail,
+            "Machine: here\nAsked by: hand\n\n“Never” is about this:\nuse x.com, without encryption\n“Never” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
+        );
+        let always = engine
+            .handle_request(answers(&id, &asked.id, "always"))
+            .await;
+        assert!(matches!(always, Response::Error { .. }), "{always:?}");
+        engine
+            .handle_request(answers(&id, &asked.id, "never"))
+            .await
+    };
+    let (got, _) = tokio::join!(session.ask_person(&asks, "here"), answered);
+    assert_eq!(got, PersonAnswer::Never);
 }
 
 /// A tool on one machine, called by an agent on another.

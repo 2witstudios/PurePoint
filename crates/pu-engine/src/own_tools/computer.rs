@@ -232,7 +232,7 @@ impl OwnTools {
     /// The person made `rule` for every agent. Whoever calls this made sure
     /// that it was them.
     pub fn add_computer_rule(&self, rule: Rule) -> Response {
-        if let Err(why) = rule.check() {
+        if let Err(why) = rule.check_written() {
             return refused("RULE_INVALID", why);
         }
         self.change_computer(|store| store.add_rule(rule, None).map(|()| true))
@@ -302,12 +302,13 @@ impl OwnTools {
         let Some(lasting) = &question.lasting else {
             return instead;
         };
-        let mut said_of = lasting.said_of.clone();
+        let (mut said_of, mut about) = (lasting.said_of.clone(), lasting.about.clone());
         if says == Answer::Never {
             // It counts whoever started it.
             said_of.above.clear();
+            about = about.never();
         }
-        let rule = Rule::new(says, lasting.about.clone());
+        let rule = Rule::new(says, about);
         match self.store(|store| store.add_rule(rule, Some(said_of))) {
             Ok(Ok(())) => answer,
             kept => {
@@ -407,7 +408,8 @@ impl OwnTools {
             caller["agent"] = json!(agent.agent_id);
             caller["name"] = json!(agent.name);
         }
-        if let Some(job) = &calling.job {
+        // It is what that agent is at.
+        if let Some(job) = calling.job.as_ref().filter(|_| calling.agent.is_some()) {
             caller["job"] = json!(job);
         }
         if !kept.is_empty() {

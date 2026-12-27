@@ -201,8 +201,14 @@ impl Store {
             let (one, other) = (&kept.rule.about, &rule.about);
             kept.said_of == said_of
                 && (kept.said_of.is_none() || kept.rule.answer == rule.answer)
-                && (one.what, &one.app, &one.site, &one.control)
-                    == (other.what, &other.app, &other.site, &other.control)
+                && (one.what, &one.app, &one.site, &one.control, &one.exactly)
+                    == (
+                        other.what,
+                        &other.app,
+                        &other.site,
+                        &other.control,
+                        &other.exactly,
+                    )
         };
         let before = computer.rules.iter().position(same);
         let before = before.map(|at| computer.rules.remove(at));

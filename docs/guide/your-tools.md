@@ -62,7 +62,7 @@ pu computer off              # agents don't have the tool
 
 It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, on that computer and in a terminal outside PurePoint. A [role](roles.md#the-apps-on-your-computer) can allow less. An agent never gets more than the one that started it.
 
-At `ask`, the question comes to the agent's chat, and only you can answer it. Some questions can be answered for good: **Always** or **Never**. The card says exactly what that would be about and which agents it counts for. You get these two buttons in the app on the computer that has the apps, and on your phone.
+At `ask`, the question comes to the agent's chat, and only you can answer it. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. You get these two buttons in the app on the computer that has the apps, and on your phone.
 
 You can also make rules yourself, for every agent on that computer:
 
@@ -74,7 +74,7 @@ pu computer                               # the level, and each rule with its ID
 pu computer remove cr-7k2m9x1a            # take one back, also an Always or a Never
 ```
 
-The stricter of two rules counts. A rule can name a website too (`--site github.com`), but thirdhand can't hold an agent to one yet, so don't rely on that.
+The stricter of two rules counts. A rule can name a website too (`--site github.com`), but thirdhand can't hold an agent to one yet, so don't rely on that. The same goes for a single button (`--button Send`), which can only be `ask` or `never`.
 
 `pu audit` lists each call with what was allowed. [What this can't stop](../reference/computer-trust.md#7-what-this-cant-stop) says where it ends.
 

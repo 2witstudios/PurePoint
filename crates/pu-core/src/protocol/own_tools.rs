@@ -292,6 +292,8 @@ pub struct PersonQuestion {
 pub struct Lasting {
     pub about: crate::roles::About,
     pub said_of: crate::roles::SaidOf,
+    /// Whether it can be allowed for good too, and not only refused.
+    pub always: bool,
 }
 
 /// What came of a [`PersonQuestion`]. All but the first three mean no.

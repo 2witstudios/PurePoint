@@ -1039,6 +1039,8 @@ done
     async fn given_a_chat_an_agent_starts_should_have_its_role_and_keep_it_when_woken() {
         let (engine, pr, _tmp) = project().await;
         let (by, access) = limited(&pr, "permissions: [read, message, start]");
+        // The same, with the one that started it above it.
+        let access = Arc::new(access.starts());
         let started = engine.handle_request_as(&by, spawn_fake(&pr)).await;
         let Response::SpawnResult { agent_id, .. } = started else {
             panic!("{started:?}");

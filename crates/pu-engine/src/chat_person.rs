@@ -94,12 +94,13 @@ fn request(
         ));
     }
     let lasting = question.lasting.as_ref();
-    if lasting.is_some() {
-        options.push(option(ALWAYS, "Always", OptionKind::AllowSession));
+    let labels = lasting.map(labels);
+    if let Some((always, _)) = labels.filter(|_| lasting.is_some_and(|it| it.always)) {
+        options.push(option(ALWAYS, always, OptionKind::AllowSession));
     }
     options.push(option("no", "Don't allow", OptionKind::Deny));
-    if lasting.is_some() {
-        options.push(option(NEVER, "Never", OptionKind::Deny));
+    if let Some((_, never)) = labels {
+        options.push(option(NEVER, never, OptionKind::Deny));
     }
     let app = question.app.iter().map(|app| format!("App: {app}\n"));
     let detail: String = app
@@ -128,15 +129,36 @@ const NEVER: &str = "never";
 /// What they mean begins after this. Nothing before it has an empty line.
 const LASTS: &str = "\n\n";
 
+/// What the two are called: for a button they aren't about the same.
+fn labels(lasting: &Lasting) -> (&'static str, &'static str) {
+    match lasting.about.control {
+        Some(_) => ("Always, with these details", "Never this button"),
+        None => ("Always", "Never"),
+    }
+}
+
 /// What “Always” and “Never” mean, in PurePoint's own words: the tool that
-/// asks says none of it.
+/// asks says none of it, and what it brings has a line of its own.
 fn lasts(lasting: &Lasting) -> String {
-    let Lasting { about, said_of } = lasting;
+    let Lasting { about, said_of, .. } = lasting;
+    let (always, never) = labels(lasting);
+    let (allowed, forbidden) = (about.says(), about.never().says());
+    let never_counts = format!(
+        "“{never}” counts for {}, whoever started it, and for each agent it starts.",
+        said_of.who
+    );
+    if !lasting.always {
+        return format!("{LASTS}“{never}” is about this:\n{forbidden}\n{never_counts}");
+    }
+    let about = match allowed == forbidden {
+        true => format!("“{always}” and “{never}” are about this:\n{allowed}"),
+        false => format!(
+            "“{always}” is about this, to the letter:\n{allowed}\n“{never}” is about this, whatever is filled in and whatever it does:\n{forbidden}"
+        ),
+    };
     format!(
-        "{LASTS}“Always” and “Never” are about this: {}.\n“Always” counts for {}.\n“Never” counts for {}, whoever started it, and for each agent it starts.",
-        about.says(),
+        "{LASTS}{about}\n“{always}” counts for {}.\n{never_counts}",
         said_of.says(),
-        said_of.who,
     )
 }
 
@@ -324,7 +346,11 @@ impl ChatSession {
             }
         };
         let lasting = question.lasting.as_ref().filter(|_| kept);
-        let about = lasting.map_or_else(|| question.says.clone(), |it| it.about.says());
+        let about = lasting.map(|it| match answer {
+            PersonAnswer::Never => it.about.never().says(),
+            _ => it.about.says(),
+        });
+        let about = about.unwrap_or_else(|| question.says.clone());
         let mut inner = self.inner.lock().await;
         let snapshot = inner.conversation.snapshot();
         let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());

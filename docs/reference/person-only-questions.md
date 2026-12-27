@@ -42,7 +42,7 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 
 - `message` is what will happen, in one line of at most 300 characters. Longer text isn't cut: the question is refused, since a person can't agree to what they weren't shown.
 - `app` is the app it happens in, at most 100 characters. It may be left out.
-- The schema has the one field `allow`. Its `enum` is `["once"]`, with `"job"` after it to offer **Allow for this job** too, and `"always"` last to offer [**Always** and **Never**](#always-and-never).
+- The schema has the one field `allow`. Its `enum` is `["once"]`, with `"job"` after it to offer **Allow for this job** too, and `"always"` last to offer [**Always**](#always-and-never).
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.
 - Several marked questions in one result are asked one after another. A result that mixes marked and unmarked ones is refused.
 - After an answer that isn't a yes, nothing more is asked in the same call: the rest get `withdrawn`. One call can ask 16 times at most.
@@ -53,7 +53,7 @@ Use `input_required` (2026-07-28). `elicitation/create` in the middle of a call 
 
 ### Always and Never
 
-A question about the apps on the computer can be answered for good. For that it brings `rule`, what the answer would be about, and `"always"` in `enum`. Either without the other is refused:
+A question about the apps on the computer can be answered for good. For that it brings `rule`, what the answer would be about, and `"always"` in `enum`. With `rule` alone, the card offers only **Never**. `"always"` without `rule` is refused:
 
 ```json
 "requestedSchema": {"type": "object", "required": ["allow"], "properties": {
@@ -63,9 +63,12 @@ A question about the apps on the computer can be answered for good. For that it 
   "rule": {"what": "send", "app": "com.tinyspeck.slackmacgap", "app_name": "Slack"}}}
 ```
 
-- `rule` has `what`, `app`, `site` and `control` as in [a rule](computer-trust.md#a-rule), and nothing else. An `app` that is an ID needs `app_name`, what people call it, and nothing else may have one. The card shows both. A name with characters that nobody sees is refused.
+- `rule` has `what`, `app`, `site`, `control` and `exactly` as in [a rule](computer-trust.md#a-rule), and nothing else. An `app` that is an ID needs `app_name`, what people call it, and nothing else may have one. The card shows both. A name with characters that nobody sees is refused.
+- With `control`, it needs `what` and `exactly` too. "Always" keeps all of it. "Never" keeps the button and its place alone. The buttons then say "Always, with these details" and "Never this button".
+- `exactly` is shown whole, as plain text, last in its line. It may have any characters. Line breaks, characters that change the direction of text, and others that nobody sees are shown as marks: `⟨line break⟩`, `⟨U+202E⟩`. Above 1000 characters the question is refused: leave out `"always"` and `exactly` then, and the button can still be refused for good.
+- For a page without encryption (`example.com:80`), `"always"` is refused too: anyone on the way could be that website. The card says "example.com, without encryption".
 - What the card says about "Always" and "Never" comes from `rule`, in PurePoint's words, with the agents it counts for. The tool's `message` says only what happens this once.
-- For a `rule` about a place alone, PurePoint writes the whole question ("Let “Release notes” use github.com?"). Leave `message` out: it isn't shown.
+- For a `rule` about a place alone, PurePoint writes the whole question ("Let “Release notes” use github.com?"). The same goes for an app: "Let “Release notes” use “Slack” (com.tinyspeck.slackmacgap)?". Send `"message": ""`: it isn't shown, but MCP needs the field, and PurePoint can't read a question without it.
 - PurePoint keeps the rule the moment the person answers. The same call then comes again, and has it in its `dev.purepoint/caller`. The tool keeps nothing.
 - Where the question is shown on another machine than the one with the apps, it has neither button. Such a rule is made only at the machine it is for, or on a phone.
 

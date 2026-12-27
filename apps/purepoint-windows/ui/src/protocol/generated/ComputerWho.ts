@@ -3,12 +3,20 @@
 /**
  * Which role an agent has, as far as what is kept for it goes.
  */
-export type ComputerWho = "no_role" | { "no_role_on": { machine: string, } } | { "role": { name: string, 
-/**
- * The project its file is in. `None`: it is the machine's.
- */
-project?: string, 
-/**
- * The mesh member whose role it is. `None`: this machine.
- */
-machine?: string, } } | { "unknown": { name: string, } };
+export type ComputerWho =
+  | 'no_role'
+  | { no_role_on: { machine: string } }
+  | {
+      role: {
+        name: string;
+        /**
+         * The project its file is in. `None`: it is the machine's.
+         */
+        project?: string;
+        /**
+         * The mesh member whose role it is. `None`: this machine.
+         */
+        machine?: string;
+      };
+    }
+  | { unknown: { name: string } };

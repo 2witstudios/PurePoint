@@ -3,4 +3,16 @@
 /**
  * What a step does.
  */
-export type ComputerStep = "see" | "change" | "send" | "delete" | "pay" | "publish" | "install" | "share" | "upload" | "sign_in" | "front" | "unclear";
+export type ComputerStep =
+  | 'see'
+  | 'change'
+  | 'send'
+  | 'delete'
+  | 'pay'
+  | 'publish'
+  | 'install'
+  | 'share'
+  | 'upload'
+  | 'sign_in'
+  | 'front'
+  | 'unclear';

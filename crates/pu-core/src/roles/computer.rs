@@ -126,8 +126,13 @@ pub const EVERY: &str = "*";
 
 /// The longest name of an app or a button.
 const LONGEST: usize = 200;
+/// The longest [`About::control`] and [`About::exactly`], in characters: as
+/// much as a person reads on a card. Agreed with thirdhand.
+const LONGEST_TEXT: usize = 1000;
 /// The longest host there is.
 const LONGEST_HOST: usize = 253;
+/// The end of a website whose pages come without encryption.
+const UNENCRYPTED: &str = ":80";
 /// The most rules of one role.
 const MOST_RULES: usize = 200;
 
@@ -154,10 +159,16 @@ pub struct About {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub site: Option<String>,
-    /// One button, by its whole name.
+    /// One button there, by the name that the app shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub control: Option<String>,
+    /// All that was filled in, chosen and selected around that button, as the
+    /// tool words it. An app or a page chose the text in it: it is kept to the
+    /// letter, and shown with [`visible`]. Only from a question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub exactly: Option<String>,
 }
 
 /// What a reader wouldn't see: control characters, those that reorder text,
@@ -196,6 +207,32 @@ fn is_id(id: &str) -> bool {
             .any(|c| shapes(c) || (c.is_whitespace() && c != ' '))
 }
 
+/// `text` in one line, with a mark for whatever a reader wouldn't see or
+/// couldn't tell apart. No two texts look the same for it.
+pub fn visible(text: &str) -> String {
+    let mut seen = String::with_capacity(text.len());
+    let mut before = ' ';
+    let mut all = text.chars().peekable();
+    while let Some(c) = all.next() {
+        let follows = std::mem::replace(&mut before, c);
+        match c {
+            '\n' => seen.push_str("⟨line break⟩"),
+            // Many of them, or one at an end, are drawn as one or none.
+            ' ' if follows == ' ' || all.peek().is_none() => seen.push_str("⟨space⟩"),
+            ' ' => seen.push(c),
+            _ if c == '⟨'
+                || hidden(c)
+                || c.is_whitespace()
+                || (shapes(c) && follows.is_ascii()) =>
+            {
+                seen.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+            }
+            _ => seen.push(c),
+        }
+    }
+    seen
+}
+
 /// `name` in quotes that it can't end.
 fn quoted(name: &str) -> String {
     let name = name.replace(['“', '”', '„', '‟', '"', '«', '»'], "’");
@@ -227,8 +264,9 @@ fn check_site(site: &str) -> Result<(), String> {
     }
     let Some(port) = port else { return Ok(()) };
     match port.parse::<u16>() {
-        // One rule, one spelling: a browser leaves these out.
-        Ok(80 | 443) => Err(format!("`{site}`: leave out the usual port")),
+        // One rule, one spelling. Port 80 is another place: without a port, only
+        // https is allowed.
+        Ok(443) => Err(format!("`{site}`: leave out the usual port")),
         Ok(number) if number > 0 && number.to_string() == port => Ok(()),
         _ => Err(format!("`{site}`: `{port}` is not a port")),
     }
@@ -244,13 +282,27 @@ impl About {
         if !place && self.what.is_none() {
             return Err("a rule needs `what`, `app` or `site`".into());
         }
-        if self.control.is_some() && (!place || self.what.is_none()) {
-            return Err("`control` needs `what`, and `app` or `site`".into());
+        if self.control.is_some() && !place {
+            return Err("`control` needs `app` or `site`".into());
         }
-        let names = [&self.app_name, &self.control].into_iter().flatten();
-        let mut names = names.filter(|name| !is_name(name));
-        if let Some(name) = names.next().or(self.app.as_ref().filter(|id| !is_id(id))) {
-            return Err(format!("{name:?} can't be the name of an app or a button"));
+        if self.exactly.is_some() && self.control.is_none() {
+            return Err("`exactly` needs `control`".into());
+        }
+        // Whole or not at all: cut, it would be about more.
+        let fits = |text: &String| (1..=LONGEST_TEXT).contains(&text.chars().count());
+        for (field, text) in [("control", &self.control), ("exactly", &self.exactly)] {
+            if !text.as_ref().is_none_or(fits) {
+                return Err(format!("`{field}` has 1 to {LONGEST_TEXT} characters"));
+            }
+        }
+        // The server refuses every call with a rule about a button of no name.
+        let seen = |c: char| !hidden(c) && !shapes(c) && !c.is_whitespace();
+        if self.control.as_ref().is_some_and(|it| !it.contains(seen)) {
+            return Err("`control` is the name of a button".into());
+        }
+        let name = self.app_name.as_ref().filter(|name| !is_name(name));
+        if let Some(name) = name.or(self.app.as_ref().filter(|id| !is_id(id))) {
+            return Err(format!("{name:?} can't be the name of an app"));
         }
         if self.app_name.is_some() && self.app.as_ref().is_none_or(|app| app == EVERY) {
             return Err("`app_name` goes with the ID of an app".into());
@@ -260,32 +312,63 @@ impl About {
 
     /// Whether it is about a place, whatever is done there.
     pub fn is_a_place(&self) -> bool {
-        self.what.is_none()
+        self.what.is_none() && self.control.is_none()
     }
 
-    /// "publish on github.com", for people. No name in it can go on as more
-    /// than a name.
+    /// Whether it is about pages that come without encryption, where anyone on
+    /// the way can be the website.
+    pub fn is_unencrypted(&self) -> bool {
+        let site = self.site.as_deref();
+        site.is_some_and(|site| site.ends_with(UNENCRYPTED))
+    }
+
+    /// What a “Never” to a question about this is about: that button, whatever
+    /// is filled in and whatever it does.
+    pub fn never(&self) -> Self {
+        let mut never = self.clone();
+        if never.control.is_some() {
+            never.what = None;
+            never.exactly = None;
+        }
+        never
+    }
+
+    /// "publish on github.com", for people, in one line. No name in it can go
+    /// on as more than a name. What an app or a page chose comes last, so what
+    /// follows has to begin a new line.
     pub fn says(&self) -> String {
-        let button = |control: &String| format!(" with the button {}", quoted(control));
-        let control = self.control.as_ref().map_or(String::new(), button);
+        let control = self.control.as_deref();
+        let button = control.map(|name| format!("the button {}", quoted(&visible(name))));
+        let exactly = |text: &String| format!(", exactly this: {}", visible(text));
+        let exactly = self.exactly.as_ref().map_or(String::new(), exactly);
         let app = self.app.as_deref().map(|app| match &self.app_name {
             _ if app == EVERY => "any app without a rule of its own".to_owned(),
             Some(name) => format!("{} ({app})", quoted(name)),
             None => app.to_owned(),
         });
-        let site = self.site.as_deref().map(|site| match site {
-            EVERY => "any website without a rule of its own".to_owned(),
-            site => match site.strip_prefix("*.") {
-                Some(host) => format!("every website under {host}"),
-                None => site.to_owned(),
-            },
+        let site = self.site.as_deref().map(|site| {
+            let (site, how) = match site.strip_suffix(UNENCRYPTED) {
+                Some(site) => (site, ", without encryption"),
+                None => (site, ""),
+            };
+            match site.strip_prefix("*.") {
+                _ if site == EVERY => "any website without a rule of its own".to_owned(),
+                Some(host) => format!("every website under {host}{how}"),
+                None => format!("{site}{how}"),
+            }
         });
-        match (self.what, app, site) {
-            (None, Some(place), _) | (None, None, Some(place)) => format!("use {place}"),
-            (Some(what), Some(app), _) => format!("{} in {app}{control}", what.says()),
-            (Some(what), None, Some(site)) => format!("{} on {site}{control}", what.says()),
-            (Some(what), None, None) => format!("{} anywhere", what.says()),
-            (None, None, None) => "do nothing".into(),
+        let there = app.map(|app| format!("in {app}"));
+        let there = there.or(site.as_ref().map(|site| format!("on {site}")));
+        let what = self.what.map(Step::says);
+        match (what, there, button) {
+            (None, Some(there), None) => format!("use {}", &there[3..]),
+            (None, Some(there), Some(button)) => format!("use {button} {there}"),
+            (Some(what), Some(there), None) => format!("{what} {there}"),
+            (Some(what), Some(there), Some(button)) => {
+                format!("{what} {there} with {button}{exactly}")
+            }
+            (Some(what), None, _) => format!("{what} anywhere"),
+            (None, None, _) => "do nothing".into(),
         }
     }
 }
@@ -321,13 +404,40 @@ impl Rule {
 
     pub fn check(&self) -> Result<(), String> {
         self.about.check()?;
-        match (self.times, self.answer) {
-            (Some(0), _) => Err("`times` is how often it counts: at least once".into()),
-            (Some(_), Answer::Ask | Answer::Never) => {
-                Err("`times` goes with what is allowed: what isn't doesn't wear off".into())
+        if self.times == Some(0) {
+            return Err("`times` is how often it counts: at least once".into());
+        }
+        if self.times.is_some() && self.answer != Answer::Allow {
+            return Err("`times` goes with what is allowed: what isn't doesn't wear off".into());
+        }
+        let About {
+            what,
+            control,
+            exactly,
+            ..
+        } = &self.about;
+        match (self.answer, control, exactly) {
+            // Its name says too little of what it does.
+            (Answer::Allow, Some(_), None) => Err(
+                "one button can't be allowed by its name: answer “Always” when an agent asks about it"
+                    .into(),
+            ),
+            (Answer::Allow, Some(_), Some(_)) if what.is_none() => {
+                Err("to allow a button, a rule needs `what`".into())
+            }
+            (Answer::Ask | Answer::Never, _, Some(_)) => {
+                Err("`exactly` goes with what is allowed".into())
             }
             _ => Ok(()),
         }
+    }
+
+    /// The same, of one that a person wrote themselves.
+    pub fn check_written(&self) -> Result<(), String> {
+        if self.about.exactly.is_some() {
+            return Err("`exactly` only comes from a question that was answered".into());
+        }
+        self.check()
     }
 
     pub fn has_ended(&self, now: DateTime<Utc>) -> bool {
@@ -342,6 +452,7 @@ impl Rule {
             app_name: _,
             site,
             control,
+            exactly,
         } = &self.about;
         let mut rule = serde_json::json!({"id": id, "answer": self.answer});
         let mut say = |field: &str, value: Option<serde_json::Value>| {
@@ -353,6 +464,7 @@ impl Rule {
         say("app", app.clone().map(Into::into));
         say("site", site.clone().map(Into::into));
         say("control", control.clone().map(Into::into));
+        say("exactly", exactly.clone().map(Into::into));
         let until = |until: DateTime<Utc>| until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         say("until", self.until.map(|it| until(it).into()));
         say("times", self.times.map(Into::into));
@@ -446,6 +558,7 @@ impl RoleRule {
                 app_name: None,
                 site: self.site.clone(),
                 control: self.control.clone(),
+                exactly: None,
             },
             until: self.until,
             times: None,
@@ -468,13 +581,13 @@ impl RoleRule {
         let ids = match &self.app {
             Some(App::Ids(ids)) => [&ids.mac, &ids.windows].map(Clone::clone),
             Some(App::Every(_)) => [Some(EVERY.to_owned()), None],
-            None => return self.with(None).check(),
+            None => return self.with(None).check_written(),
         };
         let mut ids = ids.into_iter().flatten().peekable();
         if ids.peek().is_none() {
             return Err("`app` needs an ID: `{mac: <bundle ID>, windows: <key>}`".into());
         }
-        ids.try_for_each(|id| self.with(Some(id)).check())
+        ids.try_for_each(|id| self.with(Some(id)).check_written())
     }
 }
 

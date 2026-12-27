@@ -53,7 +53,8 @@ pub struct NewRule {
     /// without a rule
     #[arg(long)]
     site: Option<String>,
-    /// One button there, by its whole name
+    /// One button there, by the name the app shows, whatever it does. Not with
+    /// `allow`
     #[arg(long)]
     button: Option<String>,
     /// When it ends, such as 2026-12-31T18:00:00Z
@@ -93,11 +94,12 @@ impl NewRule {
                 app_name,
                 site: self.site,
                 control: self.button,
+                exactly: None,
             },
             until: self.until,
             times: self.times,
         };
-        rule.check().map_err(CliError::Other)?;
+        rule.check_written().map_err(CliError::Other)?;
         Ok(rule)
     }
 }
@@ -144,7 +146,8 @@ pub fn print(response: &Response) {
     println!("`pu computer remove <ID>` takes one back.");
 }
 
-/// `cr-7k2m9x1a  never: use bank.example (every agent)`.
+/// `cr-7k2m9x1a  never (every agent): use bank.example`. The words of an app or
+/// a page are the last in it, so none of them can pass for ours.
 fn line(kept: &KeptRule) -> String {
     let rule = &kept.rule;
     let (says, whose) = match (&kept.said_of, rule.answer) {
@@ -163,11 +166,11 @@ fn line(kept: &KeptRule) -> String {
         times => format!(", {times} times more"),
     });
     format!(
-        "{}  {says}: {} ({whose}{}{})",
+        "{}  {says} ({whose}{}{}): {}",
         kept.id,
-        rule.about.says(),
         until.unwrap_or_default(),
         times.unwrap_or_default(),
+        rule.about.says(),
     )
 }
 
@@ -317,23 +320,31 @@ mod tests {
         for (words, shown) in [
             (
                 "never --site bank.example",
-                "never: use bank.example (every agent)",
+                "never (every agent): use bank.example",
             ),
             (
                 "ask publish --site *.github.com",
-                "ask: publish on every website under github.com (every agent)",
+                "ask (every agent): publish on every website under github.com",
             ),
             (
                 "allow pay --times 1",
-                "allow: pay anywhere (every agent, once more)",
+                "allow (every agent, once more): pay anywhere",
             ),
             (
-                "allow send --site x.com --button Send --times 3",
-                "allow: send on x.com with the button “Send” (every agent, 3 times more)",
+                "allow send --site x.com --times 3",
+                "allow (every agent, 3 times more): send on x.com",
+            ),
+            (
+                "ask --site x.com --button Send",
+                "ask (every agent): use the button “Send” on x.com",
+            ),
+            (
+                "never send --site x.com --button Send",
+                "never (every agent): send on x.com with the button “Send”",
             ),
             (
                 "never --app *",
-                "never: use any app without a rule of its own (every agent)",
+                "never (every agent): use any app without a rule of its own",
             ),
         ] {
             let kept = KeptRule {
@@ -351,6 +362,7 @@ mod tests {
             "never --site x.com --app *",
             "never pay --times 2",
             "allow --site x.com --button Send",
+            "allow send --site x.com --button Send",
         ] {
             assert!(rule(wrong).is_err(), "{wrong}");
         }
@@ -377,11 +389,11 @@ mod tests {
         };
         assert_eq!(
             line(&kept(Answer::Allow)),
-            "cr-1  always: publish on github.com (an agent in the role “reviewer” that you started yourself)"
+            "cr-1  always (an agent in the role “reviewer” that you started yourself): publish on github.com"
         );
         assert_eq!(
             line(&kept(Answer::Never)),
-            "cr-1  never: publish on github.com (an agent in the role “reviewer”, and each it starts)"
+            "cr-1  never (an agent in the role “reviewer”, and each it starts): publish on github.com"
         );
     }
 }

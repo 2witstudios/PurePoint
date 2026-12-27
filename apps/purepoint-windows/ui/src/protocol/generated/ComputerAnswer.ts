@@ -3,4 +3,4 @@
 /**
  * What a rule says. The stricter of two is what counts.
  */
-export type ComputerAnswer = "allow" | "ask" | "never";
+export type ComputerAnswer = 'allow' | 'ask' | 'never';

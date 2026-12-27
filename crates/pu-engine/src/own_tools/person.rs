@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion};
-use pu_core::roles::{About, EVERY, SaidOf, hidden};
+use pu_core::roles::{About, Answer, EVERY, Rule, SaidOf, hidden};
 use rmcp::model::ElicitResult;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -108,12 +108,13 @@ fn question(asks: &Value, who: &Asker<'_>) -> Option<PersonQuestion> {
         ["once", "job", "always"] => (true, true),
         _ => return None,
     };
-    // What “Always” would be about, and only then.
+    // What the answers for good would be about. Alone, it offers only a “Never”.
     let rule = match mark.get("rule") {
         None => None,
         Some(rule) => Some(serde_json::from_value::<About>(rule.clone()).ok()?),
     };
-    if rule.is_some() != always || !rule.as_ref().is_none_or(is_clear) {
+    let clear = |rule: &About| is_clear(rule, always);
+    if (always && rule.is_none()) || !rule.as_ref().is_none_or(clear) {
         return None;
     }
     let app = match mark.get("app") {
@@ -132,15 +133,26 @@ fn question(asks: &Value, who: &Asker<'_>) -> Option<PersonQuestion> {
         says,
         app,
         for_job,
-        lasting: lasting.map(|(about, said_of)| Lasting { about, said_of }),
+        lasting: lasting.map(|(about, said_of)| Lasting {
+            about,
+            said_of,
+            always,
+        }),
     })
 }
 
-/// Whether a person can tell what `rule` is about: a name goes with the ID
-/// of an app.
-fn is_clear(rule: &About) -> bool {
+/// Whether a person can tell what a “Never” to `rule` is about, and an
+/// “Always” if that is offered: a name goes with the ID of an app, and with an
+/// Always for a button all that is filled in.
+fn is_clear(rule: &About, always: bool) -> bool {
     let is_an_id = rule.app.as_ref().is_some_and(|app| app != EVERY);
-    rule.check().is_ok() && rule.app_name.is_some() == is_an_id
+    let never = Rule::new(Answer::Never, rule.never());
+    let allow = Rule::new(Answer::Allow, rule.clone());
+    let may_allow = !always || (allow.check().is_ok() && !rule.is_unencrypted());
+    rule.check().is_ok()
+        && never.check().is_ok()
+        && may_allow
+        && rule.app_name.is_some() == is_an_id
 }
 
 /// What an agent named `name` is called in a question.
@@ -191,7 +203,9 @@ pub(super) async fn put(
     question: PersonQuestion,
     keep: impl FnOnce(PersonAnswer) -> PersonAnswer,
 ) -> PersonAnswer {
-    let (for_job, lasts) = (question.for_job, question.lasting.is_some());
+    let lasting = question.lasting.as_ref();
+    let (for_job, lasts) = (question.for_job, lasting.is_some());
+    let always = lasting.is_some_and(|it| it.always);
     let (answer, answered) = oneshot::channel();
     let (tell, kept) = oneshot::channel();
     let ask = Ask {
@@ -205,7 +219,8 @@ pub(super) async fn put(
     let said = match tokio::time::timeout(AT_MOST, answered).await {
         // It wasn't offered.
         Ok(Ok(PersonAnswer::Job)) if !for_job => PersonAnswer::No,
-        Ok(Ok(PersonAnswer::Always | PersonAnswer::Never)) if !lasts => PersonAnswer::No,
+        Ok(Ok(PersonAnswer::Always)) if !always => PersonAnswer::No,
+        Ok(Ok(PersonAnswer::Never)) if !lasts => PersonAnswer::No,
         Ok(Ok(answer)) => answer,
         Ok(Err(_)) => PersonAnswer::Nobody,
         Err(_) => PersonAnswer::Timeout,
@@ -347,9 +362,10 @@ mod tests {
             asks("one\u{2028}two", once(), mark()),
             asks("a\u{202e}b", once(), mark()),
             asks("Go?", json!(["yes"]), mark()),
-            // “Always” without saying about what, or that without “Always”.
+            // “Always” without saying about what, or for what has no encryption.
             asks("Go?", json!(["once", "always"]), mark()),
-            asks("Go?", json!(["once", "job"]), rule(json!({"what": "send"}))),
+            asks("Go?", always(), rule(json!({"site": "x.com:80"}))),
+            asks("Go?", once(), rule(json!({"site": "x.com:443"}))),
             asks("Go?", json!(["always"]), rule(json!({"what": "send"}))),
             asks("Go?", always(), rule(json!({}))),
             asks("Go?", always(), rule(json!({"what": "fly"}))),

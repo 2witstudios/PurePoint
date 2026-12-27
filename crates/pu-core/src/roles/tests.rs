@@ -304,7 +304,7 @@ computer:
     - {site: "*", answer: never}
     - {site: "*.github.com", answer: allow}
     - {what: publish, answer: ask, until: 2027-01-01T00:00:00Z}
-    - {what: send, app: {mac: com.example.chat, windows: "Example!Chat"}, control: Send, answer: allow}
+    - {what: send, app: {mac: com.example.chat, windows: "Example!Chat"}, control: Send, answer: never}
     - {app: {windows: "Example!Bank"}, answer: never}
     - {app: "*", answer: ask}
 "#;
@@ -322,7 +322,7 @@ fn given_a_roles_rules_should_send_those_for_the_system_it_works_on() {
         {"id": "a/1", "site": "*", "answer": "never"},
         {"id": "a/2", "site": "*.github.com", "answer": "allow"},
         {"id": "a/3", "what": "publish", "answer": "ask", "until": "2027-01-01T00:00:00Z"},
-        {"id": "a/4", "what": "send", "app": "com.example.chat", "control": "Send", "answer": "allow"},
+        {"id": "a/4", "what": "send", "app": "com.example.chat", "control": "Send", "answer": "never"},
         {"id": "a/6", "app": "*", "answer": "ask"},
     ]);
     assert_eq!(serde_json::json!(on(Some(System::Mac))), mac);
@@ -492,8 +492,12 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
             "`control` needs",
         ),
         (
-            "{site: x.com, control: Send, answer: never}",
-            "`control` needs",
+            "{site: x.com, control: Send, exactly: a, answer: never}",
+            "unknown field",
+        ),
+        (
+            "{site: x.com, what: send, control: Send, answer: allow}",
+            "can't be allowed by its name",
         ),
         ("{site: x.com, answer: never, until: soon}", "invalid"),
         (
@@ -519,6 +523,8 @@ fn given_a_computer_that_says_nothing_clear_should_refuse_the_role() {
     }
     for site in [
         "localhost:3000",
+        "x.com:80",
+        "*.x.com:8443",
         "xn--exmple-cua.com",
         "*.example.com",
         "127.0.0.1",
@@ -552,6 +558,24 @@ fn given_a_rule_should_say_it_in_words_with_the_id_of_the_app() {
             r#"{"what":"send","app":"com.a","app_name":"A","control":"Go"}"#,
             "send in “A” (com.a) with the button “Go”",
         ),
+        (
+            r#"{"app":"com.a","app_name":"A","control":"Go” or “No"}"#,
+            "use the button “Go’ or ’No” in “A” (com.a)",
+        ),
+        (
+            r#"{"what":"send","site":"x.com","control":"Go","exactly":"with “Name”: “Bob”"}"#,
+            "send on x.com with the button “Go”, exactly this: with “Name”: “Bob”",
+        ),
+        (r#"{"site":"x.com:80"}"#, "use x.com, without encryption"),
+        (
+            r#"{"what":"send","site":"*.x.com:80"}"#,
+            "send on every website under x.com, without encryption",
+        ),
+        (r#"{"site":"x.com:8080"}"#, "use x.com:8080"),
+        (
+            r#"{"what":"send","site":"*.x.com:8443"}"#,
+            "send on every website under x.com:8443",
+        ),
         (r#"{"what":"pay"}"#, "pay anywhere"),
     ] {
         let about = about(rule);
@@ -561,7 +585,11 @@ fn given_a_rule_should_say_it_in_words_with_the_id_of_the_app() {
     for wrong in [
         r#"{"app":"*","app_name":"All"}"#,
         r#"{"app_name":"A","what":"send"}"#,
-        r#"{"what":"send","app":"com.a","control":"Se\u202end"}"#,
+        r#"{"what":"send","app":"com.a","control":""}"#,
+        r#"{"app":"com.a","control":" \u200b\u00a0"}"#,
+        r#"{"what":"send","control":"Go"}"#,
+        r#"{"what":"send","app":"com.a","exactly":"a"}"#,
+        r#"{"what":"send","app":"com.a","control":"Go","exactly":""}"#,
     ] {
         assert!(about(wrong).check().is_err(), "{wrong}");
     }
@@ -599,4 +627,80 @@ fn given_a_name_with_what_nobody_sees_should_refuse_it() {
         }
     }
     assert!(taken.is_empty(), "{taken:?}");
+}
+
+/// An app or a page chooses the text in it: kept to the letter or refused,
+/// and never shown as another.
+#[test]
+fn given_what_was_agreed_to_should_keep_it_whole_and_show_all_of_it() {
+    let of = |exactly: &str| About {
+        what: Some(Step::Send),
+        site: Some("x.com".into()),
+        control: Some("Go".into()),
+        exactly: Some(exactly.into()),
+        ..About::default()
+    };
+    let whole = "with “Name”: “Bob”, in “New contact”";
+    let shown = [
+        (whole, whole),
+        ("a\nNever: b", "a⟨line break⟩Never: b"),
+        ("a\r\tb", "a⟨U+000D⟩⟨U+0009⟩b"),
+        ("Se\u{202e}dn", "Se⟨U+202E⟩dn"),
+        ("a\u{2028}\u{200d}\u{a0}b", "a⟨U+2028⟩\u{200d}⟨U+00A0⟩b"),
+        (" a  b ", "⟨space⟩a ⟨space⟩b⟨space⟩"),
+        ("a⟨line break⟩b", "a⟨U+27E8⟩line break⟩b"),
+        ("**[a](https://b.c)**", "**[a](https://b.c)**"),
+    ];
+    for (exactly, seen) in shown {
+        let about = of(exactly);
+        assert!(about.check().is_ok(), "{exactly:?}");
+        let said = format!("send on x.com with the button “Go”, exactly this: {seen}");
+        assert_eq!(about.says(), said);
+        // It comes back, and goes to the server, as it was.
+        let text = serde_json::to_string(&about).unwrap();
+        assert_eq!(serde_json::from_str::<About>(&text).unwrap(), about);
+        let sent = Rule::new(Answer::Allow, about).sent("cr-1");
+        assert_eq!(sent["exactly"], exactly);
+    }
+    assert!(of(&"ü".repeat(1000)).check().is_ok());
+    assert!(of(&"ü".repeat(1001)).check().is_err());
+}
+
+#[test]
+fn given_a_rule_about_a_button_should_allow_only_all_of_it_and_forbid_it_by_name() {
+    let all = About {
+        what: Some(Step::Send),
+        site: Some("x.com".into()),
+        control: Some("Go".into()),
+        exactly: Some("with “Name”: “Bob”".into()),
+        ..About::default()
+    };
+    let without = |change: fn(&mut About)| {
+        let mut about = all.clone();
+        change(&mut about);
+        about
+    };
+    let by_name = without(|it| it.exactly = None);
+    let whatever = without(|it| (it.what, it.exactly) = (None, None));
+    assert_eq!(all.never(), whatever);
+    for (answer, about, fine) in [
+        (Answer::Allow, &all, true),
+        (Answer::Allow, &by_name, false),
+        (Answer::Allow, &whatever, false),
+        (Answer::Allow, &without(|it| it.what = None), false),
+        (Answer::Never, &all, false),
+        (Answer::Never, &by_name, true),
+        (Answer::Never, &whatever, true),
+        (Answer::Ask, &whatever, true),
+        (Answer::Ask, &all, false),
+    ] {
+        let rule = Rule::new(answer, about.clone());
+        assert_eq!(rule.check().is_ok(), fine, "{rule:?}");
+        // Nobody writes all of it by hand.
+        let written = fine && about.exactly.is_none();
+        assert_eq!(rule.check_written().is_ok(), written, "{rule:?}");
+    }
+    // Without a button, a Never is about the same as the Always.
+    let pay = without(|it| (it.control, it.exactly) = (None, None));
+    assert_eq!(pay.never(), pay);
 }
