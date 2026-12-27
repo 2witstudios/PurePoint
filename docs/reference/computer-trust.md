@@ -107,7 +107,7 @@ In the `_meta` of each `tools/call`:
 - `times` is always 1 here, however often the rule still counts: PurePoint lends each request one time, and takes it off the rule before it sends the request. So nothing can use it twice, not even two copies of the tool at once. Use it for one step, and ask about the next.
 - `agent` and `name` say who calls (`name` is left out if the agent has none), and `machine` where it runs. Without `agent`, PurePoint knows of none: it is `pu tool call` in a terminal of the person's, or a machine with an older PurePoint. That is no reason to ask less than `layers` say.
 - `job` is what the agent is working on: the turn of its chat, from the person's message to the end of the agent's answer. An "Allow for this job" is good for this `agent` on this `machine` with this `job`, and for nothing else. Without `job`, there is nothing to allow it for: don't offer it.
-- When the person has answered a question, the same call comes again with a `caller` of its own. Take that one, not the one before.
+- When a question has been answered, the same call comes again, with a `caller` of its own: the level and the rules as they are by now. It is still one call. PurePoint lends it nothing new, so of the rules with `times` it brings those that the first request had, and no time more: one that let a step through before the question is used up.
 
 The agent can't write any of it. What it says itself is in `arguments`, wherever it puts it there.
 
@@ -119,7 +119,7 @@ In the `_meta` of its result, the rules that let a step through or stopped it, a
 {"dev.purepoint/used": {"cr-9x4p2c7d": 1, "release/2": 2}}
 ```
 
-PurePoint takes this out before the agent sees the result, and writes it to the audit. A rule with `times` that the result doesn't name gets its time back. If a call ends without a result, the time it was lent is used up: it may have been.
+PurePoint takes this out before the agent sees the result, and writes it to the audit. It counts once, with the result that ends the call: a reply that asks something ends nothing, and what it names isn't read. A rule with `times` that `used` doesn't name gets its time back, so `{}` means that no rule counted. If the result has no `dev.purepoint/used` at all, or the call ends without a result, also because nobody answered its question, the time it was lent is used up: it may have been.
 
 ### When to believe it
 
