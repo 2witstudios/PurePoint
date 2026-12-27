@@ -2411,3 +2411,18 @@ private nonisolated struct PtySizePayload: Decodable {
         case ownerClientId = "owner_client_id"
     }
 }
+
+nonisolated extension NeverAsk {
+    /// Sets it on a machine that `ask` asks, and gives what counts there then. The reply can be lost on
+    /// the way after it was saved, so what looks like a failure is read once more.
+    static func set(_ on: Bool, ask: (DaemonRequest) async throws -> DaemonResponse) async throws -> ComputerUse {
+        do {
+            let answer = try await ask(.neverAskSet(on))
+            guard case .computerTrust(let use) = answer else { throw AgentControlFailure(answer) }
+            return use
+        } catch {
+            guard case .computerTrust(let use)? = try? await ask(.computerTrust), use.neverAsk == on else { throw error }
+            return use
+        }
+    }
+}
