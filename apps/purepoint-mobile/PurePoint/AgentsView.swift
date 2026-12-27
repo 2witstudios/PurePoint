@@ -257,7 +257,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         case "spawn", "terminal": return "Starting \(label)"
         case "createWorktree": return "Creating \(name ?? "worktree")"
         case "rename": return "Renaming \(label)"
-        case "stop": return "Stopping \(label)"
+        case "stop": return "Removing \(label)"
         case "removeProject", "removeWorktreeLocal": return "Removing \(label)"
         case "migrateWorktrees": return "Converting \(label)"
         default: return label
@@ -485,13 +485,13 @@ struct AgentManagement: ViewModifier {
             } message: {
                 Text(actions.fetchRetry.map { "\($0.failure.reason)\n\nNothing was created. The local branch may be behind the remote." } ?? "")
             }
-            .confirmationDialog(stopping.map { "Stop \($0.agent.displayName)?" } ?? "", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
-                Button("Stop agent", role: .destructive) {
+            .confirmationDialog(stopping.map { "Remove \($0.agent.displayName)?" } ?? "", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
+                Button("Remove agent", role: .destructive) {
                     if let entry = stopping, let launch = Self.request("stop", entry, model: model) { actions.run(launch, model: model, open: open) }
                     stopping = nil
                 }
             } message: {
-                Text(stopping.map { "On \($0.machine.name) in \(Self.projectName($0)). Other agents keep running." } ?? "")
+                Text(stopping.map { "On \($0.machine.name) in \(Self.projectName($0)). This ends its session. Other agents keep running." } ?? "")
             }
             .onChange(of: renaming?.id) { _, _ in name = renaming?.agent.displayName ?? "" }
     }
@@ -1280,7 +1280,7 @@ struct HomeView: View {
                 Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !model.canManage(machine.id))
             }
             Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
-            Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
+            Button("Remove agent…", systemImage: "trash", role: .destructive) { stopping = entry }.disabled(!model.canManage(machine.id) || agent.projectRoot == nil)
         }
     }
 
@@ -1360,7 +1360,7 @@ struct AgentScreen: View {
         return layout
     }
     private var compact: Bool {
-        guard UIDevice.current.userInterfaceIdiom == .phone, let target, !target.isMachineHome,
+        guard let target, !target.isMachineHome,
               let agent = model.agent else { return false }
         return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
     }
@@ -1388,7 +1388,7 @@ struct AgentScreen: View {
             if compact, let target {
                 compactHeader(target)
                 if isDisplayingAgent { AgentChatInUseLine(computer: computer) }
-            } else if (UIDevice.current.userInterfaceIdiom != .phone || model.agent?.isChat == false || target?.isMachineHome == true),
+            } else if (model.agent?.isChat == false || target?.isMachineHome == true),
                       siblings.count > 1 || target != nil {
                 tabStrip
             }
@@ -1857,7 +1857,7 @@ struct AgentScreen: View {
                     }
                 }
                 if canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
-                    Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }
+                    Button("Remove agent…", systemImage: "trash", role: .destructive) { stopping = entry }
                 }
             } header: { Text("Agent actions") }
         } label: { headerGlyph("ellipsis") }
@@ -1964,7 +1964,7 @@ struct AgentScreen: View {
             Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!canManage || entry?.agent.projectRoot == nil)
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
             Section {
-                Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!canManage || entry?.agent.projectRoot == nil)
+                Button("Remove agent…", systemImage: "trash", role: .destructive) { stopping = entry }.disabled(!canManage || entry?.agent.projectRoot == nil)
             }
         } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
         .accessibilityLabel("Agent options")

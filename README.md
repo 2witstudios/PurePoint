@@ -102,7 +102,7 @@ Once the server is in your mesh, its projects appear in your sidebar. See [Run P
 <details>
 <summary>Build from source</summary>
 
-Prerequisites: macOS, Rust 1.91+, Xcode, [just](https://github.com/casey/just). For Windows, see [Build from source on Windows](docs/guide/windows.md#install).
+Prerequisites: macOS, Rust 1.95+, Xcode, [just](https://github.com/casey/just). For Windows, see [Build from source on Windows](docs/guide/windows.md#install).
 
 ```sh
 git clone https://github.com/2witstudios/purepoint.git

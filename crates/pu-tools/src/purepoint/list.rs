@@ -1,15 +1,16 @@
 //! `agent_list` and `worktree_list`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pu_core::protocol::{
-    AgentInventoryEntry, AgentQueryState, InventoryKind, WorktreeInventoryEntry,
+    AgentInventoryEntry, AgentQueryState, InventoryKind, Request, Response, WorktreeInventoryEntry,
 };
 use pu_core::signals::{ObservationState, SignalActivity};
 use pu_core::types::{AgentMode, WorktreeStatus};
-use rmcp::schemars::{self, JsonSchema};
+use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::{Failure, LIST_SIZE, Outcome, Session};
 use crate::machines::{Machine, Reach};
@@ -43,6 +44,10 @@ pub struct Worktrees {
     project: Option<String>,
     /// Only this machine's worktrees. `local` is this one.
     machine: Option<String>,
+    /// Also count the files and lines changed in each since it left its base
+    /// branch, without files Git doesn't know. Takes longer.
+    #[serde(default)]
+    changes: bool,
     /// `next_cursor` of the page before.
     cursor: Option<String>,
 }
@@ -162,14 +167,60 @@ pub async fn worktrees(session: Session, args: Worktrees) -> Outcome {
     let found = session
         .inventory(InventoryKind::Worktrees, args.project, false, args.machine)
         .await?;
+    let changes = match args.changes {
+        true => changes(&found, session.due).await,
+        false => BTreeMap::new(),
+    };
     let mut rows = Vec::new();
     for (machine, report) in &found.reports {
         for worktree in &report.worktrees {
-            let row = worktree_row(machine, worktree);
-            rows.push((address(machine, &worktree.id), row));
+            let id = address(machine, &worktree.id);
+            let mut row = worktree_row(machine, worktree);
+            if args.changes {
+                let unknown = || json!({"unknown": "it couldn't be read in time"});
+                row["changes"] = changes.get(&id).cloned().unwrap_or_else(unknown);
+            }
+            rows.push((id, row));
         }
     }
     Ok(also(page("worktrees", rows, args.cursor), &found))
+}
+
+/// How much changed in each worktree of `found`, by its address. One that
+/// can't be asked in time isn't in it.
+async fn changes(found: &List, due: Instant) -> BTreeMap<String, Value> {
+    let mut asked = tokio::task::JoinSet::new();
+    for (machine, report) in &found.reports {
+        let roots: BTreeSet<_> = report.worktrees.iter().map(|it| &it.project_root).collect();
+        for root in roots {
+            let request = Request::Pulse {
+                project_root: root.clone(),
+            };
+            let machine = machine.clone();
+            asked.spawn(crate::client::same_call(async move {
+                let answer = machine.daemon.ask(&request).await;
+                (machine, answer)
+            }));
+        }
+    }
+    let mut changes = BTreeMap::new();
+    while let Ok(Some(Ok((machine, answer)))) =
+        tokio::time::timeout_at(due, asked.join_next()).await
+    {
+        let Ok(Response::PulseReport { worktrees, .. }) = answer else {
+            continue;
+        };
+        for it in worktrees {
+            let row = match it.diff_error {
+                Some(error) => json!({"unknown": error}),
+                None => json!({
+                    "files": it.files_changed, "added": it.insertions, "removed": it.deletions,
+                }),
+            };
+            changes.insert(address(&machine, &it.worktree_id), row);
+        }
+    }
+    changes
 }
 
 fn worktree_row(machine: &Machine, worktree: &WorktreeInventoryEntry) -> Value {

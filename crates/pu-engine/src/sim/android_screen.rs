@@ -736,9 +736,7 @@ impl Screen for EmulatorScreen {
                     return Ok(nodes);
                 }
                 if said.trim() == "asleep" {
-                    return Err(failed(
-                        "it is off; the lock button turns it on (`pu sim button lock`)",
-                    ));
+                    return Err(failed("it is off; the lock button turns it on"));
                 }
             }
             Err(failed(

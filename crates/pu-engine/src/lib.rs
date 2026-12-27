@@ -1,3 +1,5 @@
+// A refusal is a `Response`, handed straight back to the client.
+#![allow(clippy::result_large_err)]
 #![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
 #![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 

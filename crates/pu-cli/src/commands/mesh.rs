@@ -581,43 +581,20 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
         MeshAction::Grant {
             from,
             to,
-            mut ops,
+            ops,
             preset,
             projects,
             expires_at,
             json,
         } => {
-            // A preset's group operations act on the whole machine, so with
-            // --projects they are signed as their own unscoped grant (C42
-            // Rev 2.8.2 ruling 11). A group operation named with --ops stays
-            // in the scoped grant, which the daemon refuses.
-            let mut unscoped = Vec::new();
-            if let Some(preset) = preset.as_deref() {
-                let expanded = pu_core::mesh::policy::presets::ops(preset).unwrap_or_default();
-                let (groups, rest) = preset_split(&expanded, &ops, projects.is_some());
-                for op in rest {
-                    if !ops.contains(&op) {
-                        ops.push(op);
-                    }
-                }
-                unscoped = groups;
-            }
-            let mut grants = vec![Grant {
-                from: from.clone(),
-                to: to.clone(),
+            let wanted = Grant {
+                from,
+                to,
                 ops,
                 projects,
                 expires_at,
-            }];
-            if !unscoped.is_empty() {
-                grants.push(Grant {
-                    from,
-                    to,
-                    ops: unscoped.clone(),
-                    projects: None,
-                    expires_at,
-                });
-            }
+            };
+            let (grants, unscoped) = pu_tools::ops::mesh::grants(wanted, preset.as_deref());
             let mut reply = None;
             for grant in grants {
                 reply = Some(send(socket, Request::MeshGrant { grant }, json).await?);
@@ -823,19 +800,6 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
 pub const HUB_UNREACHABLE_NOTE: &str = "not linked (HUB_UNREACHABLE)";
 
 /// `pu mesh hub` (C33, C36).
-/// Splits preset operations `expanded` into the group operations to grant
-/// unscoped and the rest. Unscoped (no `--projects`), nothing is split. A
-/// group operation already named in `explicit` is left where it was named.
-fn preset_split(
-    expanded: &[String],
-    explicit: &[String],
-    scoped: bool,
-) -> (Vec<String>, Vec<String>) {
-    expanded.iter().cloned().partition(|op| {
-        scoped && pu_core::mesh::policy::GROUP_OPS.contains(&op.as_str()) && !explicit.contains(op)
-    })
-}
-
 /// How this machine's daemon is supervised (MESH-HEADLESS), for the
 /// default socket only: a custom socket is never a service.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1173,21 +1137,7 @@ async fn waiting_member(socket: &Path, named: String) -> Result<String, CliError
         Response::MeshPendingResult { pending } => pending,
         other => return unexpected(other),
     };
-    match_waiting(&pending, named).map_err(CliError::Other)
-}
-
-fn match_waiting(
-    pending: &[pu_core::protocol::PendingMember],
-    named: String,
-) -> Result<String, String> {
-    let mut shown = pending.iter().filter(|p| p.fingerprint == named);
-    match (shown.next(), shown.next()) {
-        (Some(one), None) => Ok(one.member_id.clone()),
-        (Some(_), Some(_)) => Err(format!(
-            "two joins show {named}: name the whole member ID from `pu mesh pending`"
-        )),
-        _ => Ok(named),
-    }
+    pu_tools::ops::mesh::waiting(&pending, named).map_err(CliError::Other)
 }
 
 /// One held join as `pu mesh pending` lists it (Rev 2.8.6 ruling 28): the
@@ -1584,7 +1534,7 @@ mod tests {
 
     #[cfg(unix)]
     use super::CliError;
-    use super::{ServiceReport, admin_line, preset_split};
+    use super::{ServiceReport, admin_line};
 
     #[test]
     fn given_an_admin_answer_should_say_what_the_member_is_doing() {
@@ -1723,7 +1673,6 @@ mod tests {
             "not supervised (`pu mesh hub on --headless` on a hub)"
         );
     }
-    use pu_core::mesh::policy::{GROUP_OPS, presets};
 
     /// Rev 2.8.6 ruling 28: the shared code, the name and when the invite
     /// was used.
@@ -1940,63 +1889,5 @@ mod tests {
             line.contains("machine (was in this mesh, as an admin"),
             "{line}"
         );
-    }
-
-    #[test]
-    fn given_the_code_a_machine_shows_should_name_its_join() {
-        let waiting = |member_id: &str| pu_core::protocol::PendingMember {
-            member_id: member_id.into(),
-            kind: pu_core::mesh::root::MemberKind::Computer,
-            fingerprint: pu_core::mesh::join::fingerprint(member_id),
-            name: "box".into(),
-            at: 0,
-            expires_at: 0,
-            via: "m-holder".into(),
-            returning: None,
-            needs_update: None,
-        };
-        let one = [waiting("m-abcdefgh"), waiting("m-zzzzzzgh")];
-        let named = |pending: &[_], name: &str| super::match_waiting(pending, name.into());
-        assert_eq!(named(&one, "m-abcdef"), Ok("m-abcdefgh".into()));
-        assert_eq!(named(&one, "m-abcdefgh"), Ok("m-abcdefgh".into()));
-        assert_eq!(named(&one, "m-other"), Ok("m-other".into()));
-        let two = [waiting("m-abcdefgh"), waiting("m-abcdefij")];
-        assert!(named(&two, "m-abcdef").is_err());
-    }
-
-    /// Ruling 11 (Rev 2.8.2): a preset limited to projects grants its group
-    /// operations unscoped and the rest scoped; unscoped, nothing splits; a
-    /// group operation named with --ops is not moved out of the scoped grant.
-    #[test]
-    fn given_a_preset_with_group_operations_limited_to_projects_should_split_them_out() {
-        let manage = presets::ops("manage").unwrap();
-        let (groups, rest) = preset_split(&manage, &[], true);
-        // Manage's group operations (an admin's own `mesh_join` is in no
-        // preset).
-        assert_eq!(groups, ["projects", "machine_home", "push_register"]);
-        assert!(groups.iter().all(|op| GROUP_OPS.contains(&op.as_str())));
-        assert_eq!(
-            groups.len(),
-            GROUP_OPS
-                .iter()
-                .filter(|op| manage.iter().any(|m| m == *op))
-                .count()
-        );
-        assert!(rest.iter().all(|op| !GROUP_OPS.contains(&op.as_str())));
-        assert_eq!(groups.len() + rest.len(), manage.len());
-
-        let (groups, rest) = preset_split(&manage, &[], false);
-        assert!(groups.is_empty());
-        assert_eq!(rest, manage);
-
-        let named = vec!["projects".to_string()];
-        let (groups, _) = preset_split(&manage, &named, true);
-        assert!(!groups.contains(&"projects".to_string()));
-
-        // View and Control have no group operation.
-        for preset in ["view", "control"] {
-            let (groups, _) = preset_split(&presets::ops(preset).unwrap(), &[], true);
-            assert!(groups.is_empty(), "{preset}: {groups:?}");
-        }
     }
 }
