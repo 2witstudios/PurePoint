@@ -6,8 +6,8 @@ import Testing
 /// Settings › Computer use (HAND-5.7). The Windows app's counterpart is SettingsComputerUseView.test.tsx.
 @MainActor
 struct ComputerUseTests {
-    private static func reply(_ trust: String, rules: String = "") throws -> DaemonResponse {
-        let line = #"{"type":"computer_trust","trust":"\#(trust)","rules":[\#(rules)]}"#
+    private static func reply(_ trust: String, rules: String = "", tools: String = "") throws -> DaemonResponse {
+        let line = #"{"type":"computer_trust","trust":"\#(trust)","rules":[\#(rules)],"tools":[\#(tools)]}"#
         return try JSONDecoder().decode(DaemonResponse.self, from: Data(line.utf8))
     }
 
@@ -65,6 +65,29 @@ struct ComputerUseTests {
         #expect(state.current?.trust == .off)
         #expect(state.failure == nil)
         #expect(sent.count == 3)
+    }
+
+    @Test func aThirdhandThatCantBeHeldIsAskedOnlyWhereThatEndsNothing() async throws {
+        func tool(_ held: String) -> String { #"{"name":"hand"\#(held)}"# }
+        for (trust, before, after, asks) in [
+            ("off", "", #","held":true"#, true), ("off", #","held":false"#, #","held":false"#, true),
+            ("ask", "", #","held":false"#, true), ("full", #","held":false"#, "", false),
+            ("ask", #","held":true"#, "", false),
+        ] {
+            var tried: [String] = []
+            let state = ComputerUseState { request in
+                if case .ownToolTry(let name) = request {
+                    tried.append(name)
+                    return .error(code: "X", message: "Its answer isn't read.", detail: nil)
+                }
+                return try Self.reply(trust, tools: tool(tried.isEmpty ? before : after))
+            }
+            await state.load()
+            #expect(tried == (asks ? ["hand"] : []), "\(trust) \(before)")
+            #expect(!state.isAsking)
+            let held = (asks ? after : before).contains("true")
+            #expect((state.current?.unheld == nil) == held, "\(trust) \(before)")
+        }
     }
 
     @Test func aReadThatAChangeOvertookDoesNotShow() async throws {

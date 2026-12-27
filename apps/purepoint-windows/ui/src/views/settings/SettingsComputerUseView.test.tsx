@@ -17,8 +17,19 @@ const once: ShownComputerRule = {
   whose: 'every agent',
 };
 
-function renderView(trust: ComputerUse['trust'], rules: ShownComputerRule[] = []) {
-  let now: ComputerUse = { type: 'computer_trust', trust, rules };
+const tool = (held?: boolean): ComputerUse['tools'] => [
+  held === undefined ? { name: 'hand' } : { name: 'hand', held },
+];
+
+function renderView(
+  trust: ComputerUse['trust'],
+  rules: ShownComputerRule[] = [],
+  held?: (boolean | undefined)[],
+) {
+  let now: ComputerUse = { type: 'computer_trust', trust, rules, tools: [] };
+  /** What the tool says each time it is asked, from what is known first. */
+  const answers = held === undefined ? null : [...held];
+  if (answers !== null) now = { ...now, tools: tool(answers.shift()) };
   const sent: Request[] = [];
   const daemon = { refuses: false };
   const client = {
@@ -26,6 +37,10 @@ function renderView(trust: ComputerUse['trust'], rules: ShownComputerRule[] = []
       sent.push(request);
       if (daemon.refuses) {
         return Promise.resolve({ type: 'error', code: 'X', message: 'The disk is full.' });
+      }
+      if (request.type === 'own_tool_try') {
+        if (answers !== null) now = { ...now, tools: tool(answers.shift()) };
+        return Promise.resolve({ type: 'error', code: 'X', message: 'Not read.' });
       }
       if (request.type === 'computer_trust_set') now = { ...now, trust: request.trust };
       if (request.type === 'computer_rule_remove') {
@@ -98,6 +113,37 @@ describe('Settings › Computer use', () => {
       expect(off).toBeChecked();
     });
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('should promise no level while thirdhand can’t be held to one', async () => {
+    const { sent } = renderView('off', [never], [undefined, false]);
+    expect(
+      await screen.findByText('This thirdhand can’t be held to a level yet'),
+    ).toBeInTheDocument();
+    expect(sent.filter(({ type }) => type === 'own_tool_try')).toHaveLength(1);
+    expect(screen.getAllByRole('radio')).toHaveLength(2);
+    expect(await level('Off')).toBeChecked();
+    expect(screen.getByText(/^None of them counts/)).toBeInTheDocument();
+
+    fireEvent.click(await level('On, as it is now'));
+    await waitFor(async () => {
+      expect(await level('On, as it is now')).toBeChecked();
+    });
+    expect(sent).toContainEqual({ type: 'computer_trust_set', trust: 'ask' });
+    // Agents may be using it now.
+    expect(sent.filter(({ type }) => type === 'own_tool_try')).toHaveLength(1);
+  });
+
+  it('should show On for a thirdhand at Full that can’t be held to it', async () => {
+    const { sent } = renderView('full', [], [false]);
+    expect(await level('On, as it is now')).toBeChecked();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('should ask a new thirdhand, and offer the levels once it can be held to them', async () => {
+    renderView('off', [], [undefined, true]);
+    expect(await level('Full')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('should list the rules and take one back', async () => {

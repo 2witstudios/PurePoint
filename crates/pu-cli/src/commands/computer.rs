@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use pu_core::protocol::{Request, Response};
-use pu_core::roles::{About, Answer, EVERY, Rule, ShownRule, Step, Trust};
+use pu_core::roles::{About, Answer, ComputerTool, EVERY, Rule, ShownRule, Step, Trust};
 
 use crate::error::CliError;
 use crate::{client, daemon_ctrl, output};
@@ -121,7 +121,12 @@ pub async fn run(socket: &Path, asked: Option<Computer>, json: bool) -> Result<(
 }
 
 pub fn print(response: &Response) {
-    let Response::ComputerTrust { trust, rules } = response else {
+    let Response::ComputerTrust {
+        trust,
+        rules,
+        tools,
+    } = response
+    else {
         return;
     };
     let means = match trust {
@@ -136,6 +141,11 @@ pub fn print(response: &Response) {
         }
     };
     println!("{trust}: {means}.\nA role can say less (`computer:`), never more.");
+    if *trust != Trust::Off {
+        for tool in tools.iter().filter(|tool| tool.held != Some(true)) {
+            println!("{}", unheld(tool));
+        }
+    }
     if rules.is_empty() {
         return;
     }
@@ -144,6 +154,17 @@ pub fn print(response: &Response) {
         println!("{}", line(rule));
     }
     println!("`pu computer remove <ID>` takes one back.");
+}
+
+fn unheld(ComputerTool { name, held }: &ComputerTool) -> String {
+    match held {
+        None => format!(
+            "\nPurePoint doesn't know yet whether `{name}` can be held to that: `pu tool try {name}` asks it."
+        ),
+        _ => format!(
+            "\nBut `{name}` can't be held to a level or a rule yet. Agents use your apps with it, and what it asks you is up to `{name}`."
+        ),
+    }
 }
 
 /// `cr-7k2m9x1a  never (every agent): use bank.example`. The words of an app or

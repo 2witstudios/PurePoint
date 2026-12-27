@@ -913,6 +913,19 @@ impl From<KeptRule> for ShownRule {
     }
 }
 
+/// A tool of the person's that uses the apps on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "ComputerTool"))]
+pub struct ComputerTool {
+    pub name: String,
+    /// Whether it says that it can be held to the level and the rules. One that
+    /// can't decides by itself. `None`: it hasn't been started yet to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub held: Option<bool>,
+}
+
 /// The agent that the person answered “Always” or “Never” to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

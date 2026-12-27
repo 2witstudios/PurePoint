@@ -64,6 +64,7 @@ export type * from './ComputerLink';
 export type * from './ComputerRule';
 export type * from './ComputerSaidOf';
 export type * from './ComputerStep';
+export type * from './ComputerTool';
 export type * from './ComputerTrust';
 export type * from './ComputerWho';
 export type * from './Config';

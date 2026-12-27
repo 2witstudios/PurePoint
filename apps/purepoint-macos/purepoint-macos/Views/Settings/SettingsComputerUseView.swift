@@ -21,8 +21,9 @@ struct SettingsComputerUseView: View {
                 .accessibilityIdentifier("computer-use-failure")
             }
             if let current = state.current {
-                levels(current.trust, state)
-                rules(current.rules, state)
+                if let tool = current.unheld { unheld(tool, state) }
+                levels(current, state)
+                rules(current, state)
             } else if state.failure == nil {
                 ProgressView().controlSize(.small).accessibilityLabel("Loading")
             }
@@ -33,13 +34,39 @@ struct SettingsComputerUseView: View {
 
     // MARK: - The level
 
-    private func levels(_ chosen: ComputerTrust, _ state: ComputerUseState) -> some View {
+    /// Nothing here may promise what thirdhand doesn't keep.
+    @ViewBuilder
+    private func unheld(_ tool: ComputerUse.Tool, _ state: ComputerUseState) -> some View {
+        if state.isAsking {
+            SettingsNotice(title: "Asking thirdhand whether it can be held to a level…", tone: .off)
+        } else {
+            let notice = ComputerUse.notice(of: tool)
+            SettingsNotice(title: notice.title, text: notice.text, tone: .warn)
+        }
+    }
+
+    private func levels(_ current: ComputerUse, _ state: ComputerUseState) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsCard(title: "Apps on this Mac") {
-                ForEach(ComputerTrust.allCases, id: \.self) { trust in
-                    ComputerTrustRow(trust: trust, isChosen: trust == chosen) {
-                        guard trust != chosen else { return }
-                        if trust == .full { confirmsFull = true } else { Task { await state.choose(trust) } }
+                Group {
+                    if current.unheld != nil {
+                        ForEach(UnheldChoice.allCases, id: \.self) { choice in
+                            let isChosen = (choice == .off) == (current.trust == .off)
+                            ComputerLevelRow(
+                                id: choice == .off ? "off" : "as-it-is", title: choice.title,
+                                sentence: choice.sentence(on: "this Mac"), isChosen: isChosen
+                            ) { if !isChosen { Task { await state.choose(choice.trust) } } }
+                        }
+                    } else {
+                        ForEach(ComputerTrust.allCases, id: \.self) { trust in
+                            ComputerLevelRow(
+                                id: trust.rawValue, title: trust.title, sentence: trust.sentence(on: "this Mac"),
+                                isChosen: trust == current.trust
+                            ) {
+                                guard trust != current.trust else { return }
+                                if trust == .full { confirmsFull = true } else { Task { await state.choose(trust) } }
+                            }
+                        }
                     }
                 }
                 .disabled(state.isChanging)
@@ -52,8 +79,9 @@ struct SettingsComputerUseView: View {
 
     // MARK: - The rules
 
-    private func rules(_ rules: [ComputerUse.Rule], _ state: ComputerUseState) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func rules(_ current: ComputerUse, _ state: ComputerUseState) -> some View {
+        let rules = current.rules
+        return VStack(alignment: .leading, spacing: 8) {
             SettingsCard(title: "Your rules") {
                 if rules.isEmpty {
                     SettingsCardSection {
@@ -66,7 +94,10 @@ struct SettingsComputerUseView: View {
                 }
                 .disabled(state.isChanging)
             }
-            caption("They count at every level. If two rules disagree, the stricter one counts.")
+            caption(
+                current.unheld == nil
+                    ? "They count at every level. If two rules disagree, the stricter one counts."
+                    : "None of them counts while thirdhand can’t be held to them.")
         }
     }
 
@@ -77,8 +108,10 @@ struct SettingsComputerUseView: View {
 }
 
 /// One level, with what it means in view before it is chosen.
-private struct ComputerTrustRow: View {
-    let trust: ComputerTrust
+private struct ComputerLevelRow: View {
+    let id: String
+    let title: String
+    let sentence: String
     let isChosen: Bool
     let choose: () -> Void
 
@@ -92,8 +125,8 @@ private struct ComputerTrustRow: View {
                         .font(.system(size: 14))
                         .foregroundStyle(isChosen ? accent : .secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(trust.title).font(.system(size: 13, weight: .semibold))
-                        Text(trust.sentence(on: "this Mac")).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(title).font(.system(size: 13, weight: .semibold))
+                        Text(sentence).font(.system(size: 12)).foregroundStyle(.secondary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -105,10 +138,10 @@ private struct ComputerTrustRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(trust.title)
-            .accessibilityValue(trust.sentence(on: "this Mac"))
+            .accessibilityLabel(title)
+            .accessibilityValue(sentence)
             .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier("computer-use-\(trust.rawValue)")
+            .accessibilityIdentifier("computer-use-\(id)")
         }
     }
 }

@@ -16,6 +16,7 @@ import type { CallingAgent } from './CallingAgent';
 import type { ClonePhase } from './ClonePhase';
 import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
+import type { ComputerTool } from './ComputerTool';
 import type { ComputerTrust } from './ComputerTrust';
 import type { DataPart } from './DataPart';
 import type { Delivery } from './Delivery';
@@ -534,6 +535,10 @@ export type Response =
        * first.
        */
       rules: Array<ShownComputerRule>;
+      /**
+       * The tools it is about, but for those switched off.
+       */
+      tools: Array<ComputerTool>;
     }
   | {
       type: 'own_tools';

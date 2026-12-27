@@ -62,6 +62,8 @@ An entry that runs a program called `thirdhand` (also inside `env …` or `sh -c
 
 The name is only a help for a tool that doesn't say so itself yet. PurePoint can't see what a script or a renamed copy starts, and an agent with `configure` can add one. If that server doesn't name the extension either, PurePoint doesn't hold it to the level: it isn't told who calls, so it has to ask in its own window.
 
+So while there is such a tool, Settings › Computer use says that it can't be held to a level yet, and offers only Off and to leave it as it is.
+
 A new tool of this kind names the extension. No other tool is told who calls.
 
 Such a program has to be added as a server. Added as a program (`pu tool add … --program`), it could neither be told who calls nor ask anyone, so agents don't get it.

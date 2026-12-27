@@ -1388,7 +1388,8 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     let world = World::new();
     assert!(matches!(
         world.tools.computer(),
-        Response::ComputerTrust { trust: Trust::Off, rules } if rules.is_empty()
+        Response::ComputerTrust { trust: Trust::Off, rules, tools }
+            if rules.is_empty() && tools.is_empty()
     ));
     world.tools.set_computer(Trust::Full);
     world.save(uses_the_computer(&world, "new"));
@@ -1453,6 +1454,41 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn given_a_tool_that_uses_the_apps_should_say_whether_it_can_be_held() {
+    let world = World::new();
+    let about = || match world.tools.computer() {
+        Response::ComputerTrust { tools, .. } => {
+            let about = tools.into_iter().map(|it| (it.name, it.held));
+            about.collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    // Any other tool is none of it.
+    world.tools.set_computer(Trust::Ask);
+    world.save(world.tool("new"));
+    world.offers("fake echo").await;
+    assert_eq!(about(), []);
+
+    world.save(uses_the_computer(&world, "new"));
+    world.offers("fake echo").await;
+    assert_eq!(about(), [("fake".to_owned(), Some(true))]);
+    world.tools.switch("fake", false);
+    assert_eq!(about(), []);
+
+    // By its program's name alone, at a level where nobody has started it.
+    world.tools.set_computer(Trust::Off);
+    let mut named = world.tool("new");
+    named.name = "hand".into();
+    if let Runs::Server { args, .. } = &mut named.runs {
+        args.push("--header=thirdhand".into());
+    }
+    world.save(named);
+    assert_eq!(about(), [("hand".to_owned(), None)]);
+    world.tools.try_out("hand").await;
+    assert_eq!(about(), [("hand".to_owned(), Some(false))]);
 }
 
 #[tokio::test]

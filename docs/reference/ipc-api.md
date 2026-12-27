@@ -185,12 +185,14 @@ What agents may do with [the apps on this computer](computer-trust.md): the leve
 
 | Request | Response |
 |---|---|
-| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […]}` |
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}]}` |
 | `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
 | `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
 | `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `NOT_FOUND` if there is none |
 
 Each of `rules` has the rule as it is `kept`, and in words for people: what it is `about` ("delete anywhere") and `whose` it is ("every agent"). `kept` has `id`, `rule` (`answer`, `about`, `until`, `times`) and, for an "Always" or a "Never", `said_of`: the role it was said for (`who`) and those above it (`above`).
+
+`tools` are the person's tools that use the apps here, but for those switched off. `held` says whether one [can be held to the level](computer-trust.md#2-which-tools-it-is-about); it is left out until the tool has been started once. While one can't be held, an app must not offer Ask me first or Full: they would promise what nothing keeps.
 
 All are local. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
 

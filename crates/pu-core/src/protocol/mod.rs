@@ -2579,6 +2579,9 @@ pub enum Response {
         /// What the person said of single steps, apps and websites, oldest
         /// first.
         rules: Vec<crate::roles::ShownRule>,
+        /// The tools it is about, but for those switched off.
+        #[serde(default)]
+        tools: Vec<crate::roles::ComputerTool>,
     },
     OwnTools {
         /// Names these contents, for `after`.

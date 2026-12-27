@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{DateTime, Utc};
 use pu_core::protocol::{AddedBy, OwnTool, PersonAnswer, PersonQuestion, Response, Runs};
-use pu_core::roles::{Access, Answer, KeptRule, Link, Rule, SaidOf, ShownRule, System, Trust, Who};
+use pu_core::roles::{
+    Access, Answer, ComputerTool, KeptRule, Link, Rule, SaidOf, ShownRule, System, Trust, Who,
+};
 use serde_json::{Map, Value, json};
 
 use super::server::Server;
@@ -215,10 +217,22 @@ impl OwnTools {
         let read = self.store(|store| {
             let Computer { level, rules } = store.computer().clone();
             let rules = rules.into_iter().filter(|kept| !kept.rule.has_ended(now));
-            (level, rules.map(ShownRule::from).collect())
+            let tools = store.all().map(|kept| &kept.tool).filter(|tool| {
+                // A program is never given to an agent.
+                !tool.off && !matches!(tool.runs, Runs::Program { .. }) && store.uses_computer(tool)
+            });
+            let tools = tools.map(|tool| ComputerTool {
+                name: tool.name.clone(),
+                held: store.offer(tool).map(|offer| offer.computer),
+            });
+            Response::ComputerTrust {
+                trust: level,
+                rules: rules.map(ShownRule::from).collect(),
+                tools: tools.collect(),
+            }
         });
         match read {
-            Ok((trust, rules)) => Response::ComputerTrust { trust, rules },
+            Ok(answer) => answer,
             Err(refusal) => *refusal,
         }
     }

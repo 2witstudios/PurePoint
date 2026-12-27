@@ -21,6 +21,9 @@ final class ComputerUseState {
     /// A change is on its way: no other may start.
     private(set) var isChanging = false
 
+    /// Tools are being started to ask whether they can be held to a level.
+    private(set) var isAsking = false
+
     @ObservationIgnored private let send: (DaemonRequest) async throws -> DaemonResponse
     /// Counts requests, so an answer that a newer one overtook doesn't show.
     @ObservationIgnored private var asked = 0
@@ -40,6 +43,16 @@ final class ComputerUseState {
     func load() async {
         guard !isChanging else { return }
         await run(.load)
+        await askTools()
+    }
+
+    /// Nobody starts a tool at Off, so whether it can be held isn't known until it is asked here.
+    private func askTools() async {
+        guard !isAsking, let tools = current?.toAsk, !tools.isEmpty else { return }
+        isAsking = true
+        for tool in tools { _ = try? await send(.ownToolTry(name: tool.name)) }
+        isAsking = false
+        if !isChanging { await run(.load) }
     }
 
     func choose(_ trust: ComputerTrust) async { await change(.choose(trust)) }
@@ -56,6 +69,7 @@ final class ComputerUseState {
         isChanging = true
         await run(step)
         isChanging = false
+        await askTools()
     }
 
     private func run(_ step: Failure.Step) async {

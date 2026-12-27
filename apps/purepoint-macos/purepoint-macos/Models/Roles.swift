@@ -291,6 +291,42 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
         private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
     }
 
+    /// A tool of the person's that uses the apps on that computer.
+    struct Tool: Decodable, Equatable, Sendable {
+        let name: String
+        /// Whether it says that it can be held to the level and the rules. Nil: it hasn't been asked.
+        var held: Bool?
+    }
+
     let trust: ComputerTrust
     let rules: [Rule]
+    let tools: [Tool]
+
+    /// The first that a level says nothing of. While there is one, the app promises none.
+    var unheld: Tool? { tools.first { $0.held == false } ?? tools.first { $0.held == nil } }
+
+    /// Those to start once and ask. One that said no is asked again only at Off: starting it anew
+    /// would end what agents do with it.
+    var toAsk: [Tool] { tools.filter { $0.held == nil || ($0.held == false && trust == .off) } }
+
+    /// What the page says of `tool`, which no level holds.
+    static func notice(of tool: Tool) -> (title: String, text: String) {
+        tool.held == false
+            ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both.")
+            : ("PurePoint couldn’t ask thirdhand whether it can be held to a level", "Until it can, no level and no rule counts.")
+    }
+}
+
+/// The two choices while a tool can't be held to a level: without it, or as it is.
+nonisolated enum UnheldChoice: CaseIterable {
+    case off, asItIs
+
+    var trust: ComputerTrust { self == .off ? .off : .ask }
+    var title: String { self == .off ? ComputerTrust.off.title : "On, as it is now" }
+
+    func sentence(on computer: String) -> String {
+        self == .off
+            ? ComputerTrust.off.sentence(on: computer)
+            : "Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint."
+    }
 }

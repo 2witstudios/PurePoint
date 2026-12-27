@@ -3,13 +3,14 @@
 // the daemon answered is ever shown as chosen.
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
-  COMPUTER_TRUSTS,
-  TRUST_TITLES,
+  levelChoices,
   ruleWords,
-  trustSentence,
+  toolsToAsk,
+  unheldNotice,
+  unheldTool,
 } from '../../model/computerUse.ts';
 import { refusalText } from '../../model/meshErrors.ts';
-import type { ComputerTrust, Request, Response } from '../../protocol';
+import type { ComputerTool, ComputerTrust, Request, Response } from '../../protocol';
 import {
   type DaemonRequester,
   describeRequestError,
@@ -32,6 +33,21 @@ async function ask(client: DaemonRequester, request: ComputerRequest): Promise<C
   throw new Error(response.type === 'error' ? refusalText(response) : 'Unexpected reply');
 }
 
+function Unheld({ tool, asking }: { tool: ComputerTool; asking: boolean }) {
+  const { title, text } = asking
+    ? { title: 'Asking thirdhand whether it can be held to a level…', text: '' }
+    : unheldNotice(tool);
+  return (
+    <div className="machines-notice" role="status">
+      <p>
+        <strong>{title}</strong>
+        <br />
+        {text}
+      </p>
+    </div>
+  );
+}
+
 export function SettingsComputerUseView({
   client = localDaemonClient,
 }: {
@@ -42,6 +58,8 @@ export function SettingsComputerUseView({
     null,
   );
   const [changing, setChanging] = useState(false);
+  /** Tools are being started to ask whether they can be held to a level. */
+  const [asking, setAsking] = useState(false);
   /** Full waits for a yes of its own. */
   const [confirmsFull, setConfirmsFull] = useState(false);
   const ids = useId();
@@ -65,6 +83,30 @@ export function SettingsComputerUseView({
     },
     [client],
   );
+  // Nobody starts a tool at Off, so whether it can be held isn't known until it is asked here.
+  const toAsk =
+    current === null
+      ? ''
+      : toolsToAsk(current.trust, current.tools)
+          .map(({ name }) => name)
+          .join('\n');
+  const askedTools = useRef('');
+  useEffect(() => {
+    if (toAsk === '' || toAsk === askedTools.current) return;
+    askedTools.current = toAsk;
+    const asks = toAsk.split('\n').map((name) => client.send({ type: 'own_tool_try', name }));
+    // What went wrong shows as a tool that still can't be held.
+    void Promise.allSettled([
+      Promise.resolve().then(() => {
+        setAsking(true);
+      }),
+      ...asks,
+    ])
+      .then(() => run({ type: 'computer_trust' }))
+      .then(() => {
+        setAsking(false);
+      });
+  }, [client, run, toAsk]);
   useEffect(() => {
     void run({ type: 'computer_trust' });
     return () => {
@@ -82,6 +124,9 @@ export function SettingsComputerUseView({
   const choose = (trust: ComputerTrust) => {
     change({ type: 'computer_trust_set', trust });
   };
+
+  // Nothing below may promise what thirdhand doesn't keep.
+  const unheld = current === null ? undefined : unheldTool(current.tools);
 
   return (
     <div className="settings-pane computer-use" data-testid="settings-computer-use">
@@ -112,17 +157,22 @@ export function SettingsComputerUseView({
       )}
       {current !== null && (
         <>
+          {unheld !== undefined && <Unheld tool={unheld} asking={asking} />}
           <div className="computer-use-part">
             <Card title="Apps on this PC">
               <div role="radiogroup" aria-label="How much agents may do">
-                {COMPUTER_TRUSTS.map((trust) => (
+                {levelChoices(COMPUTER, unheld === undefined).map(({ trust, title, sentence }) => (
                   <label key={trust} className="computer-use-level">
                     <input
                       type="radio"
                       name="computer-use-level"
                       aria-labelledby={`${ids}-${trust}`}
                       aria-describedby={`${ids}-${trust}-means`}
-                      checked={current.trust === trust}
+                      checked={
+                        unheld === undefined
+                          ? current.trust === trust
+                          : (current.trust === 'off') === (trust === 'off')
+                      }
                       // Not `disabled`: it would lose the keyboard's place while a change is saved.
                       aria-disabled={changing || undefined}
                       onChange={() => {
@@ -131,8 +181,8 @@ export function SettingsComputerUseView({
                       }}
                     />
                     <span>
-                      <strong id={`${ids}-${trust}`}>{TRUST_TITLES[trust]}</strong>
-                      <small id={`${ids}-${trust}-means`}>{trustSentence(trust, COMPUTER)}</small>
+                      <strong id={`${ids}-${trust}`}>{title}</strong>
+                      <small id={`${ids}-${trust}-means`}>{sentence}</small>
                     </span>
                   </label>
                 ))}
@@ -179,7 +229,9 @@ export function SettingsComputerUseView({
               })}
             </Card>
             <SettingsCaption>
-              They count at every level. If two rules disagree, the stricter one counts.
+              {unheld === undefined
+                ? 'They count at every level. If two rules disagree, the stricter one counts.'
+                : 'None of them counts while thirdhand can’t be held to them.'}
             </SettingsCaption>
           </div>
         </>
