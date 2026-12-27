@@ -127,6 +127,7 @@ relaunch. If recovery already ran, you're done.
 - **A short terminal session stays in view on iPhone when the keyboard opens.** The screen used to go blank, because it showed the empty rows below the text.
 - **Text typed into an Android emulator arrives whole.** On a busy computer, `pu sim type` and the `sim_act` tool could lose characters and still say it worked. Longer text now waits until Android has taken each key. On Android and iOS, typing into a field that ends up with only part of the text now fails and says so.
 - **Adding or trying a tool that doesn't start always says that it failed.** Now and then it said `starting` instead.
+- **Shift+Tab changes a new Claude agent's mode before its first message.** On a model with auto mode, an agent started with bypass permissions answered `auto is not one of the agent's modes`.
 
 ## [0.21.0] — 2026-12-26
 
