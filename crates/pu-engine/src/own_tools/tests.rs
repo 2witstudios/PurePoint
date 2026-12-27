@@ -960,7 +960,7 @@ async fn given_a_sign_in_should_keep_it_and_renew_it() {
     let info = world.info().await;
     assert_eq!(info.state, OwnToolState::NeedsSignIn, "{info:?}");
     let told = world.call("echo", json!({})).await;
-    assert!(said(&told).contains("pu tool sign-in fake"), "{told}");
+    assert!(said(&told).contains("has to sign in to `fake`"), "{told}");
 
     let bad = world
         .tools

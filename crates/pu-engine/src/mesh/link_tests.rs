@@ -2084,7 +2084,7 @@ async fn given_an_admin_behind_the_hub_should_sign_v017_grants_only_once_caught_
     a.learn(&b).await;
     // v5: a v0.17 View grant, which B holds.
     let old = Grant {
-        from: "d-phone".into(),
+        from: "*devices".into(),
         to: a.member_id.clone(),
         ops: crate::test_helpers::v017_view(),
         projects: None,

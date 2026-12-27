@@ -5,13 +5,17 @@
 //! are part of its behaviour: a change to them has to be reviewed
 //! (`tests/tools.json`).
 
+mod audit;
 mod automate;
 mod browser;
 mod chat;
+mod define;
 mod list;
+mod mesh;
 mod own;
 mod place;
 mod places;
+mod project;
 mod read;
 mod send;
 mod sim;
@@ -145,8 +149,15 @@ impl Source for PurePoint {
                 "worktree_diff" => session.run(call.arguments, worktree::diff).await,
                 "worktree_remove" => session.run(call.arguments, worktree::remove).await,
                 "definition_list" => session.run(call.arguments, places::definitions).await,
+                "definition_change" => session.run(call.arguments, define::change).await,
                 "checks_list" => session.run(call.arguments, places::checks).await,
+                "checks_change" => session.run(call.arguments, places::change_check).await,
                 "project_list" => session.run(call.arguments, places::projects).await,
+                "project_change" => session.run(call.arguments, project::change).await,
+                "audit_read" => session.run(call.arguments, audit::read).await,
+                "mesh_show" => session.run(call.arguments, mesh::show).await,
+                "mesh_change" => session.run(call.arguments, mesh::change).await,
+                "machine_change" => session.run(call.arguments, mesh::care).await,
                 "machine_list" => session.run(call.arguments, places::machines).await,
                 "trigger_list" => session.run(call.arguments, automate::list).await,
                 "trigger_change" => session.run(call.arguments, automate::change).await,
@@ -161,6 +172,7 @@ impl Source for PurePoint {
                 "browser_snapshot" => session.run(call.arguments, browser::snapshot).await,
                 "browser_act" => session.run(call.arguments, browser::act).await,
                 "browser_screenshot" => session.run(call.arguments, browser::screenshot).await,
+                "browser_hand_over" => session.run(call.arguments, browser::hand_over).await,
                 "browser_console" => session.run(call.arguments, browser::console).await,
                 "browser_eval" => session.run(call.arguments, browser::eval).await,
                 "browser_wait" => session.run(call.arguments, browser::wait).await,
@@ -323,15 +335,22 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Delete,
             "worktree_remove",
             "Remove a worktree",
-            "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call. A branch on the git host stays.",
-            acts().destructive(true).idempotent(true),
+            "Delete a worktree: its folder, its local branch and its agents. The first call deletes nothing. It says what would be lost and returns `confirm` for the second call.",
+            acts().destructive(true).idempotent(true).open_world(true),
         ),
         tool::<places::Definitions>(
             Permission::Read,
             "definition_list",
             "List roles and templates",
-            "List what is saved to start agents from: roles, prompt templates, agents and swarms. With `kind` and `name`, one in full.",
+            "List what is saved to start agents from: roles, prompt templates, agents and swarms, or with `kind` the skills. With `kind` and `name`, one in full.",
             reads(),
+        ),
+        tool::<define::Change>(
+            Permission::Configure,
+            "definition_change",
+            "Save templates and swarms",
+            "Save, change or delete a prompt template, an agent, a swarm or a trigger preset, for later use here or by the person. Do it when the person wants that. trigger_list shows the presets, definition_list the rest.",
+            acts().destructive(true).idempotent(true),
         ),
         tool::<places::Checks>(
             Permission::Read,
@@ -340,11 +359,32 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "List the commands that have to succeed before a commit or push in this project.",
             reads(),
         ),
+        tool::<places::ChangeCheck>(
+            Permission::Configure,
+            "checks_change",
+            "Turn a check on or off",
+            "Turn one of the commands in checks_list on or off, on this machine. Do it when the person wants that, not to get past a check that fails.",
+            acts().destructive(true).idempotent(true),
+        ),
         tool::<places::Projects>(
             Permission::Read,
             "project_list",
             "List projects",
             "List PurePoint's projects on all the person's machines, for `project` of other tools.",
+            reads(),
+        ),
+        tool::<project::Change>(
+            Permission::Admin,
+            "project_change",
+            "Change projects",
+            "Add a project to PurePoint, clone or publish one, take one off the list, or choose which machine its new worktrees go to. Do it when the person wants that.",
+            acts().destructive(true).idempotent(true).open_world(true),
+        ),
+        tool::<audit::Read>(
+            Permission::Read,
+            "audit_read",
+            "See what was done",
+            "See what agents and the person's other machines did through PurePoint, and what they were refused. What the person did isn't in it.",
             reads(),
         ),
         tool::<places::Machines>(
@@ -353,6 +393,27 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             "List machines",
             "List the person's machines: how busy each is, which agents it can run, and where this project is on it. To choose one for `machine` of agent_spawn.",
             reads(),
+        ),
+        tool::<mesh::Show>(
+            Permission::Admin,
+            "mesh_show",
+            "Show the mesh",
+            "Show which machines and phones belong together, who may do what on which, and who waits to join.",
+            reads(),
+        ),
+        tool::<mesh::Change>(
+            Permission::Admin,
+            "mesh_change",
+            "Change the mesh",
+            "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
+            acts().destructive(true),
+        ),
+        tool::<mesh::Machine>(
+            Permission::Admin,
+            "machine_change",
+            "Look after machines",
+            "Restart, update or wake one of the person's machines, or see to a phone's notifications.",
+            acts().destructive(true).open_world(true),
         ),
         tool::<automate::List>(
             Permission::Read,
@@ -442,8 +503,15 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Browser,
             "browser_screenshot",
             "See a page",
-            "Get a picture of a page, to check how it looks. To read it or act on it, browser_snapshot says more for less.",
+            "Get a picture of a page, to check how it looks, or save one. To read it or act on it, browser_snapshot says more for less.",
             reads(),
+        ),
+        tool::<browser::HandOver>(
+            Permission::Browser,
+            "browser_hand_over",
+            "Hand over a page",
+            "Give a page to the person, as for a step only they can do, or take it back. Or have them sign in to a site, which only they may do.",
+            acts().idempotent(true),
         ),
         tool::<browser::Console>(
             Permission::Browser,
@@ -477,7 +545,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Simulator,
             "sim_power",
             "Turn a simulator on or off",
-            "Start a phone or tablet and take it for yourself, let go of it, or turn it off. The person sees it beside your chat.",
+            "Start a phone or tablet and take it for yourself, let go of it, turn it off, or hand it to the person and back. The person sees it beside your chat.",
             acts().idempotent(true),
         ),
         tool::<sim::Snapshot>(
@@ -540,7 +608,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Configure,
             "tool_change",
             "Change the person's tools",
-            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
+            "Add, change, test, turn off or remove a tool that every agent gets: an MCP server or a program. Also brings in the servers a harness has, and has the person sign in to one. Do it when the person wants that. Never put a password or key in here: name it in `secrets`, and the person gives its value in PurePoint. Starts what you add or change, and answers whether it works.",
             acts().destructive(true).idempotent(false).open_world(true),
         ),
     ]
@@ -723,6 +791,10 @@ fn next(code: &str) -> &'static str {
         "ROLE_NOT_APPROVED" => {
             "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
         }
+        "RECOVERY_KEY_NEEDED" => {
+            "Only the person has the recovery key, which has no place in a chat. Ask them to do this themselves, with `pu mesh revoke` in a terminal."
+        }
+        "ROLE_NOT_FOUND" => "definition_list with kind `roles` shows them.",
         "BUSY" | "WORKTREE_BUSY" => "Call again in a few seconds.",
         "AGENT_NOT_FOUND" => {
             "It may have ended. agent_list shows the agents there are and their IDs; set all_projects to look in every project."
@@ -786,6 +858,18 @@ fn next(code: &str) -> &'static str {
         "SIM_IN_USE" | "SIM_NOT_YOURS" => {
             "Another agent uses that one. sim_power without `sim` opens one for you."
         }
+        "BROWSER_NO_VIEWER" => {
+            "The person has to have the page in front of them first: page_show shows it."
+        }
+        "SIM_NO_VIEWER" => {
+            "The person has to have it in front of them first: sim_power with `open` shows it."
+        }
+        "PROJECT_HAS_LIVE_AGENTS" => {
+            "agent_list shows them. Ask the person before you suspend them with `suspend_agents`."
+        }
+        "SIM_NO_APP" | "SIM_BAD_APP" => "sim_list with `apps_of` lists the installed apps.",
+        "NOT_A_TERMINAL" => "agent_read and agent_send work on it.",
+        "NO_ANSWER" => "workspace_view shows what is there now.",
         "SIM_NOT_READY" | "SIM_BUSY" => "sim_wait waits until it is ready.",
         "SIM_TIMEOUT" => "sim_snapshot shows what is on the screen now.",
         "NO_APP" => {
@@ -1050,13 +1134,12 @@ pub(crate) fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Take terminal control codes out of every text.
 fn clean(value: &mut Value) {
     match value {
-        Value::String(text) => {
+        Value::String(text)
             if text
                 .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t')
-            {
-                *text = pu_core::read::clean_text(text);
-            }
+                .any(|c| c.is_control() && c != '\n' && c != '\t') =>
+        {
+            *text = pu_core::read::clean_text(text);
         }
         Value::Array(values) => values.iter_mut().for_each(clean),
         Value::Object(object) => object.values_mut().for_each(clean),

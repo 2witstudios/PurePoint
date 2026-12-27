@@ -25,7 +25,7 @@ pub struct Binding {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
-    #[error("native session identity is unavailable; use --session with its exact native ID")]
+    #[error("native session identity is unavailable")]
     IdentityUnavailable,
     #[error("multiple native sessions belong to this process; an exact binding is required")]
     Ambiguous,
