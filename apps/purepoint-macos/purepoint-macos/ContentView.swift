@@ -148,6 +148,9 @@ struct ContentView: View {
             .frame(height: sidebarToggleBand)
             .padding(.leading, sidebarToggleLeadingInset)
         }
+        #if os(iOS)
+        .modifier(TabletWelcome(mesh: appState.deviceMesh))
+        #endif
         .allowsHitTesting(!appState.showSettings)
         .accessibilityHidden(appState.showSettings)
         .overlay { SettingsDialog() }

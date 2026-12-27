@@ -429,10 +429,7 @@ async fn settled(machine: &Machine, info: OwnToolInfo) -> Result<(), CliError> {
 
 async fn import(socket: &Path, names: Vec<String>, json: bool) -> Result<(), CliError> {
     let daemon = client::selected(socket);
-    let answer = daemon.ask(&Request::OwnToolsFind).await?;
-    let Response::OwnToolsFound { found } = answer else {
-        return Err(pu_tools::ops::agent::unexpected("what there is", &answer));
-    };
+    let found = own::harnesses_have(&daemon).await?;
     if names.is_empty() {
         if json {
             return print_json(&found);
@@ -485,56 +482,18 @@ pub fn print_found(found: &[FoundTool]) {
     }
 }
 
-/// Sign in to `name`: the person's browser comes back to this command, which
-/// hands where it went to the daemon that has the tool.
 async fn sign_in(machine: &Machine, name: &str, no_browser: bool) -> Result<(), CliError> {
-    let back = pu_transport::sign_in::Return::open().await?;
-    let request = Request::OwnToolSignIn {
-        name: name.into(),
-        return_to: back.address(),
-    };
-    let answer = machine.daemon.ask(&request).await?;
-    let Response::OwnToolSignInAt { url } = answer else {
-        return Err(pu_tools::ops::agent::unexpected(
-            "where to sign in",
-            &answer,
-        ));
-    };
-    let opened = !no_browser && open(&url);
+    let sign_in = own::SignIn::begin(machine.daemon.clone(), name.into()).await?;
+    let url = &sign_in.url;
+    let opened = !no_browser && sign_in.show();
     match opened {
         true => println!("Sign in to {name} in your browser. If it didn't open:\n{url}"),
         false => println!("Open this to sign in to {name}:\n{url}"),
     }
     let _ = std::io::stdout().flush();
-    let went = back.wait().await?;
-    let request = Request::OwnToolSignedIn {
-        name: name.into(),
-        address: Secret::new(went),
-    };
-    machine.daemon.ask(&request).await?;
+    sign_in.done().await?;
     println!("Signed in to {name}. Every agent can use it now.");
     Ok(())
-}
-
-/// Open `url` in the person's browser. The daemon has checked it is a web
-/// address.
-fn open(url: &str) -> bool {
-    let (program, before): (_, &[&str]) = if cfg!(target_os = "macos") {
-        ("open", &[])
-    } else if cfg!(windows) {
-        // `start` would read the address as a command.
-        ("rundll32", &["url.dll,FileProtocolHandler"])
-    } else {
-        ("xdg-open", &[])
-    };
-    pu_core::process::command(program)
-        .args(before)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 async fn call(

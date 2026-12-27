@@ -785,6 +785,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   gate_result: passthrough(),
   diff_result: passthrough(),
   worktree_changes: passthrough(),
+  host_branch: passthrough(),
   pulse_report: passthrough(),
   fs_list_result: passthrough(),
   fs_stat_result: (o) => ({

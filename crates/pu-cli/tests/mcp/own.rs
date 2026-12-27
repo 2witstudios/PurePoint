@@ -217,3 +217,75 @@ async fn given_a_server_that_asks_should_reach_the_person_in_every_version() {
         }
     }
 }
+
+/// The person signs in, in their browser, while the chat goes on. Here a
+/// script is that browser and follows where the page sends it.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_server_to_sign_in_to_should_open_it_for_the_person_and_go_on() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = Project::new().await;
+    let base = project.socket.parent().unwrap();
+    let port = base.join("port");
+    let mut server =
+        tokio::process::Command::from(pu_engine::test_isolation::program("python3", base))
+            .args([FAKE_SERVER, "--auth", "--http"])
+            .arg(&port)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+    let browser = base.join("bin");
+    std::fs::create_dir(&browser).unwrap();
+    for name in ["open", "xdg-open"] {
+        let file = browser.join(name);
+        std::fs::write(&file, "#!/bin/sh\nexec curl -sLo /dev/null \"$1\" &\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    let mut command = project.command();
+    command.env("PATH", format!("{}:{path}", browser.display()));
+    let mcp = Mcp::open(command, NEWEST).await;
+
+    let wait = std::time::Duration::from_millis(50);
+    let ready = async {
+        loop {
+            if let Ok(port) = std::fs::read_to_string(&port) {
+                break port;
+            }
+            let ended = server.try_wait().unwrap();
+            assert!(ended.is_none(), "the server ended: {ended:?}");
+            tokio::time::sleep(wait).await;
+        }
+    };
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(30), ready);
+    let port = ready.await.expect("the server starts");
+    let new = json!({"action": "add", "name": "web", "is": "web",
+        "url": format!("http://127.0.0.1:{port}/mcp")});
+    let added = mcp.call("tool_change", new).await;
+    assert_eq!(added["state"], "needs_sign_in", "{added:#}");
+
+    let sign_in = json!({"action": "sign_in", "name": "web"});
+    let waits = mcp.call("tool_change", sign_in).await;
+    assert_eq!(waits["state"], "waiting_for_the_person", "{waits:#}");
+    assert_eq!(waits["opened"], true, "{waits:#}");
+    let state = async || {
+        let all = mcp.call("tool_list", json!({"name": "web"})).await;
+        all["tools"][0]["state"].as_str().unwrap().to_owned()
+    };
+    let signed_in = async {
+        while state().await != "running" {
+            tokio::time::sleep(wait).await;
+        }
+    };
+    let within = std::time::Duration::from_secs(30);
+    if tokio::time::timeout(within, signed_in).await.is_err() {
+        panic!("still {}", state().await);
+    }
+    let out = json!({"action": "sign_out", "name": "web"});
+    let out = mcp.call("tool_change", out).await;
+    assert_eq!(out["state"], "signed_out", "{out:#}");
+    let again = json!({"action": "try", "name": "web"});
+    let tried = mcp.call("tool_change", again).await;
+    assert_eq!(tried["state"], "needs_sign_in", "{tried:#}");
+}

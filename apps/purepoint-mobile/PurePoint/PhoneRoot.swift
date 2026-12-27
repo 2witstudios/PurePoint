@@ -6,7 +6,7 @@ import UIKit
 /// Screens pushed over the sidebar home.
 enum MobileRoute: Hashable { case agent, viewer(PhoneViewerRoute) }
 
-/// App root: the home screen is the sidebar of every machine in the mesh; its agents, browsers and
+/// App root. With no computer connected it offers to connect one or try the demo. In a mesh the home screen is the sidebar of every machine in the mesh; its agents, browsers and
 /// simulators push over it. The root owns the device's mesh (`DeviceMesh`), which keeps the one `pu-device/3`
 /// session open by itself and drives the agent model.
 struct PhoneRootView: View {
@@ -15,30 +15,19 @@ struct PhoneRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [MobileRoute] = []
     @State private var showConnection = false
+    @State private var inDemo = false
     /// The mesh of the last session; a session to another one returns to the sidebar.
     @State private var sessionHost: String?
 
     var body: some View {
-        NavigationStack(path: $path) {
-            HomeView(
-                model: mesh.agentControl, actions: actions,
-                openAgent: openAgent,
-                openViewer: { route in
-                    mesh.agentControl.cancelPendingAgentRestore()
-                    path = [.viewer(route)]
-                },
-                openConnections: {
-                    mesh.agentControl.cancelPendingAgentRestore()
-                    showConnection = true
-                },
-                connectionNotice: AnyView(MeshConnectionNotice(mesh: mesh)))
-            .navigationDestination(for: MobileRoute.self) { route in
-                switch route {
-                case .agent:
-                    AgentScreen(model: mesh.agentControl, actions: actions, open: openAgent)
-                case .viewer(let route):
-                    PhoneViewerWorkspaceScreen(model: mesh.agentControl, route: route)
-                }
+        Group {
+            if isJoined {
+                workspace
+            } else if inDemo {
+                DemoView(connect: { showConnection = true }, leave: { inDemo = false })
+            } else {
+                WelcomeView(connect: { showConnection = true }, tryDemo: { inDemo = true })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.ground)
             }
         }
         .environment(\.agentChatMeshMemberNames, mesh.memberNames)
@@ -80,10 +69,39 @@ struct PhoneRootView: View {
             PhonePush.shared.refresh()
             mesh.start()
         }
-        // Devices is where a mesh is joined.
-        .task { if mesh.membership.membership == nil { showConnection = true } }
+        // A join still waiting for an admin is shown in Devices.
+        .task { if !isJoined, mesh.membership.isJoining { showConnection = true } }
+        // A real computer ends the demo.
+        .onChange(of: isJoined) { inDemo = false; path = []; if isJoined { PhonePush.shared.refresh() } }
         .task {
             for await path in NWPathMonitor() where path.status == .satisfied { mesh.retry() }
+        }
+    }
+
+    private var isJoined: Bool { mesh.membership.membership != nil }
+
+    private var workspace: some View {
+        NavigationStack(path: $path) {
+            HomeView(
+                model: mesh.agentControl, actions: actions,
+                openAgent: openAgent,
+                openViewer: { route in
+                    mesh.agentControl.cancelPendingAgentRestore()
+                    path = [.viewer(route)]
+                },
+                openConnections: {
+                    mesh.agentControl.cancelPendingAgentRestore()
+                    showConnection = true
+                },
+                connectionNotice: AnyView(MeshConnectionNotice(mesh: mesh)))
+            .navigationDestination(for: MobileRoute.self) { route in
+                switch route {
+                case .agent:
+                    AgentScreen(model: mesh.agentControl, actions: actions, open: openAgent)
+                case .viewer(let route):
+                    PhoneViewerWorkspaceScreen(model: mesh.agentControl, route: route)
+                }
+            }
         }
     }
 

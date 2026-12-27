@@ -50,6 +50,7 @@ pub(crate) use pty_operations::{
 mod launch;
 mod locations;
 mod mirror;
+mod opencode_server;
 mod read;
 mod session_repair;
 mod skills;
@@ -1848,8 +1849,9 @@ impl Engine {
             Request::DeleteWorktree {
                 project_root,
                 worktree_id,
+                agreed,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id, true, None)
+                self.handle_delete_worktree(&project_root, &worktree_id, true, agreed.as_ref())
                     .await
             }
             Request::DeleteWorktreeLocal {
@@ -1864,9 +1866,11 @@ impl Engine {
             Request::ListTemplates { project_root } => {
                 self.handle_list_templates(&project_root).await
             }
-            Request::GetTemplate { project_root, name } => {
-                self.handle_get_template(&project_root, &name).await
-            }
+            Request::GetTemplate {
+                project_root,
+                name,
+                scope,
+            } => self.handle_get_template(&project_root, &name, scope).await,
             Request::SaveTemplate {
                 project_root,
                 name,
@@ -1899,9 +1903,11 @@ impl Engine {
             Request::ListAgentDefs { project_root } => {
                 self.handle_list_agent_defs(&project_root).await
             }
-            Request::GetAgentDef { project_root, name } => {
-                self.handle_get_agent_def(&project_root, &name).await
-            }
+            Request::GetAgentDef {
+                project_root,
+                name,
+                scope,
+            } => self.handle_get_agent_def(&project_root, &name, scope).await,
             Request::SaveAgentDef {
                 project_root,
                 name,
@@ -1968,9 +1974,11 @@ impl Engine {
             Request::ListSwarmDefs { project_root } => {
                 self.handle_list_swarm_defs(&project_root).await
             }
-            Request::GetSwarmDef { project_root, name } => {
-                self.handle_get_swarm_def(&project_root, &name).await
-            }
+            Request::GetSwarmDef {
+                project_root,
+                name,
+                scope,
+            } => self.handle_get_swarm_def(&project_root, &name, scope).await,
             Request::SaveSwarmDef {
                 project_root,
                 name,
@@ -2018,8 +2026,13 @@ impl Engine {
             Request::ListTriggerPresets { project_root } => {
                 self.handle_list_trigger_presets(&project_root).await
             }
-            Request::GetTriggerPreset { project_root, name } => {
-                self.handle_get_trigger_preset(&project_root, &name).await
+            Request::GetTriggerPreset {
+                project_root,
+                name,
+                scope,
+            } => {
+                self.handle_get_trigger_preset(&project_root, &name, scope)
+                    .await
             }
             Request::SaveTriggerPreset {
                 project_root,
@@ -2087,6 +2100,10 @@ impl Engine {
                     )
                 })
             }
+            Request::HostBranch {
+                project_root,
+                worktree_id,
+            } => self.handle_host_branch(&project_root, &worktree_id).await,
             Request::WorktreeChanges {
                 project_root,
                 worktree_id,

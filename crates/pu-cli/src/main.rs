@@ -1780,6 +1780,9 @@ async fn async_main() {
         if !matches!(e, error::CliError::Reported) {
             let machine = address::routed_member().map(|(_, name)| name);
             eprintln!("error: {}", e.line(machine));
+            if let Some(hint) = output::hint::command(&e) {
+                eprintln!("  {hint}");
+            }
         }
         std::process::exit(1);
     }

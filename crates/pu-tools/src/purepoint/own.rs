@@ -2,19 +2,21 @@
 //! (TOOL-8).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use pu_core::protocol::own_tools::{SEPARATOR, key};
-use pu_core::protocol::{OwnToolInfo, OwnToolState, Request, Response, Secrets};
-use rmcp::schemars::{self, JsonSchema};
+use pu_core::protocol::{FoundTool, OwnToolInfo, OwnToolState, Request, Response, Secrets};
+use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::list::page;
 use super::{Failure, Outcome, READ_SIZE, Session, clip};
 use crate::machines::{Machine, Reach};
+use crate::ops::agent::unexpected;
 use crate::ops::own::{self, Is, Setup};
 use crate::own::Offer;
-use crate::{Error, Route, route};
+use crate::{Daemon, Error, Route, route};
 
 /// The most said of one tool in a list, in characters.
 const ABOUT: usize = 160;
@@ -158,10 +160,10 @@ fn in_full(machine: &Machine, info: &OwnToolInfo, offers: &[Offer]) -> Value {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     action: Action,
-    /// The tool's name, such as `linear`.
-    name: String,
+    /// The tool's name, such as `linear`. All but `find` take it.
+    name: Option<String>,
     /// Name of the machine it runs on. Default: the one that has it, or for a
-    /// new one the best.
+    /// new one the best. `find` and `import` look on yours.
     machine: Option<String>,
     /// For add: what it is.
     is: Option<Is>,
@@ -199,6 +201,13 @@ pub enum Action {
     Off,
     /// Its secrets and sign-in go too.
     Remove,
+    /// List the MCP servers that Claude Code, Codex and OpenCode have.
+    Find,
+    /// Add one of those, with its secrets.
+    Import,
+    /// Open the sign-in of a `web` server in the person's browser.
+    SignIn,
+    SignOut,
 }
 
 pub async fn change(session: Session, args: Change) -> Outcome {
@@ -231,21 +240,38 @@ pub async fn change(session: Session, args: Change) -> Outcome {
         }
         .into());
     }
+    if args.action == Action::Find {
+        return find(&own_machine(socket, args.machine.as_deref()).await?).await;
+    }
+    let name = args.name.ok_or_else(|| {
+        let next = "tool_list shows the tools there are.";
+        Failure::new("INVALID_ARGUMENT", "this action takes `name`", next)
+    })?;
+    if args.action == Action::Import {
+        let daemon = own_machine(socket, args.machine.as_deref()).await?;
+        return import(&session, &daemon, name).await;
+    }
     if args.action == Action::Add {
-        let tool = setup.create(args.name)?;
+        let tool = setup.create(name)?;
         let note = |note: &str| session.note(note);
         let (machine, info) = own::add(socket, &reach, tool, Secrets::new(), &note).await?;
         let info = tried(&machine, info).await?;
         return Ok(said(&session, &machine, &info).await);
     }
-    let (machine, info) = own::find(socket, &reach, &args.name).await?;
+    let (machine, info) = own::find(socket, &reach, &name).await?;
     let name = info.tool.name.clone();
+    if args.action == Action::SignIn {
+        return sign_in(&machine, name).await;
+    }
+    let called = name.clone();
     let runs = info.tool.runs.clone();
     let request = match args.action {
         Action::Try => Request::OwnToolTry { name },
         Action::On => Request::OwnToolSwitch { name, on: true },
         Action::Off => Request::OwnToolSwitch { name, on: false },
         Action::Remove => Request::OwnToolRemove { name },
+        Action::SignOut => Request::OwnToolSignOut { name },
+        Action::Find | Action::Import | Action::SignIn => unreachable!("answered above"),
         Action::Add | Action::Change => Request::OwnToolSave {
             tool: setup.change(info.tool)?,
             secrets: Secrets::new(),
@@ -253,7 +279,9 @@ pub async fn change(session: Session, args: Change) -> Outcome {
         },
     };
     match machine.daemon.ask(&request).await? {
-        Response::Ok => Ok(json!({"name": args.name, "state": "removed"})),
+        // It only shows that it needs a sign-in once it is used.
+        _ if args.action == Action::SignOut => Ok(json!({"name": called, "state": "signed_out"})),
+        Response::Ok => Ok(json!({"name": called, "state": "removed"})),
         answer => {
             let mut info = own::info(answer)?;
             if info.tool.runs != runs {
@@ -262,6 +290,65 @@ pub async fn change(session: Session, args: Change) -> Outcome {
             Ok(said(&session, &machine, &info).await)
         }
     }
+}
+
+async fn own_machine(socket: &Path, machine: Option<&str>) -> Result<Daemon, Error> {
+    let route = match machine {
+        Some(name) => Route::new(socket, route::resolve(socket, name).await?),
+        None => Route::here(socket),
+    };
+    Ok(route.daemon())
+}
+
+async fn find(daemon: &Daemon) -> Outcome {
+    let found = own::harnesses_have(daemon).await?;
+    let row = |one: &FoundTool| {
+        let is = Is::of(&one.tool.runs).name();
+        let mut row = json!({"name": one.tool.name, "is": is, "from": one.from});
+        if let Some(name) = &one.already {
+            row["already"] = json!(name);
+        }
+        if let Some(problem) = &one.problem {
+            row["problem"] = json!(problem);
+        }
+        row
+    };
+    Ok(json!({"found": found.iter().map(row).collect::<Vec<_>>()}))
+}
+
+async fn import(session: &Session, daemon: &Daemon, name: String) -> Outcome {
+    let names = vec![name.clone()];
+    let request = Request::OwnToolsBringIn { names };
+    match daemon.ask(&request).await? {
+        Response::OwnTools { .. } => {}
+        other => return Err(unexpected("the person's tools", &other).into()),
+    }
+    session.note("it is also still in that harness, for its own chats outside PurePoint");
+    Ok(json!({"name": name, "state": "added", "next": "tool_list shows whether it works."}))
+}
+
+/// The person takes longer than a call may, so it is waited for beside it.
+async fn sign_in(machine: &Machine, name: String) -> Outcome {
+    let sign_in = own::SignIn::begin(machine.daemon.clone(), name.clone()).await?;
+    let url = sign_in.url.clone();
+    let (sign_in, opened) = tokio::task::spawn_blocking(move || {
+        let opened = sign_in.show();
+        (sign_in, opened)
+    })
+    .await
+    .map_err(|error| Error::Other(error.to_string()))?;
+    tokio::spawn(crate::client::same_call(async move {
+        if let Err(error) = sign_in.done().await {
+            tracing::warn!("a sign-in didn't end: {error}");
+        }
+    }));
+    Ok(json!({
+        "name": name,
+        "state": "waiting_for_the_person",
+        "opened": opened,
+        "url": url,
+        "next": "Ask the person to sign in, in their browser on this machine, within 15 minutes. tool_list shows when it works. Never sign in for them.",
+    }))
 }
 
 /// Something new runs for it: start that, so the answer says whether it works.
