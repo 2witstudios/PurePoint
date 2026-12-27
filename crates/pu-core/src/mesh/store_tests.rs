@@ -1289,6 +1289,31 @@ fn given_a_device_approval_should_sign_it_with_its_grants_in_one_version() {
     );
 }
 
+/// Access goes by ID, so a name in the policy would allow nothing.
+#[test]
+fn given_a_machines_name_to_reach_should_approve_the_device_for_that_machine() {
+    let (admin, _, _) = mesh();
+    let policy = || admin.store.policy().unwrap().unwrap();
+    let machine = policy().members[1].clone();
+    let request = computer().device_request("phone");
+    let id = request.request.member_id.clone();
+    let grant = |to: &str| Grant {
+        from: id.clone(),
+        to: to.into(),
+        ops: vec!["status".into()],
+        projects: None,
+        expires_at: None,
+    };
+
+    let nobody = vec![grant("nobody")];
+    assert!(admin.store.approve_member(&request, nobody, now()).is_err());
+    assert!(policy().member(&id).is_none(), "nothing was signed");
+
+    let named = vec![grant(&machine.name)];
+    admin.store.approve_member(&request, named, now()).unwrap();
+    assert!(policy().grants.contains(&grant(&machine.id)));
+}
+
 /// Ruling 34 (outcome B2): approving a device with a Secure Enclave key
 /// beside its TLS key signs a certificate for the TLS key that carries the
 /// Secure Enclave key, and the roster names it by the Secure Enclave key.

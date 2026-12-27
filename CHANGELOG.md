@@ -108,6 +108,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pu mesh approve --to` takes a machine's name.** With a name instead of an ID the phone or tablet got in, but could do nothing on that machine. A name that no machine has is now refused, and nobody is let in. If a device you approved that way can't do anything, give it access again in Settings › Machines & devices.
+
 ## [0.21.1] — 2026-12-27
 
 This release gives agents in a terminal PurePoint's tools too, lets every agent do almost all that the `pu` commands do, and lets you try PurePoint on an iPhone or iPad before you connect a computer. It works together with machines and devices on v0.21.0.

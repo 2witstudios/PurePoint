@@ -951,7 +951,7 @@ impl MeshStore {
     pub fn approve_member(
         &self,
         request: &SignedJoinRequest,
-        grants: Vec<Grant>,
+        mut grants: Vec<Grant>,
         now: i64,
     ) -> Result<(JoinBundle, RosterEntry), MeshError> {
         for grant in &grants {
@@ -967,6 +967,9 @@ impl MeshStore {
         let _lock = self.lock()?;
         let root = self.require_root()?;
         let mut policy = self.current_policy()?.next(now);
+        for grant in &mut grants {
+            grant.to = policy.resolve_end(&grant.to)?;
+        }
         // Names pick a member for `pu mesh revoke <name>`, so one name is
         // one member.
         if let Some(holder) = name_holder(&policy, &request.name, &request.member_id) {
