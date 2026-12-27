@@ -93,17 +93,27 @@ pub(super) fn serve_from(
     if status != 0 {
         return Err(io::Error::other(format!("bootstrap_check_in: {status}")));
     }
+    // Looking at a signature takes a while. A proof that comes meanwhile is
+    // noted as it comes, and waits its turn.
+    let (came, comes) = std::sync::mpsc::channel::<(Hash, Token)>();
+    let checked = Arc::clone(proofs);
+    std::thread::Builder::new()
+        .name("app-proof-check".into())
+        .spawn(move || {
+            for (proof, token) in comes {
+                checked.looked_at(&proof, whose(&token));
+            }
+        })?;
     let proofs = Arc::clone(proofs);
     std::thread::Builder::new()
         .name("app-proof".into())
         .spawn(move || {
             while let Some(received) = next(port) {
-                // Looking at a signature takes a while, so only for a proof
-                // that is waited for.
+                // Only one that is waited for is looked at.
                 if let Some((proof, token)) = received
                     && proofs.arrived(&proof)
                 {
-                    proofs.looked_at(&proof, whose(&token));
+                    let _ = came.send((proof, token));
                 }
             }
             tracing::error!("the port for the app's proofs is gone");

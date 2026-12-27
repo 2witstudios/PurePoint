@@ -1247,8 +1247,9 @@ impl Engine {
                 health
             }
             Request::WhoAmI => self.who_am_i(principal),
-            // It came this far.
-            Request::AppProof => Response::Ok,
+            // Its proof, where one is needed, was taken before this.
+            Request::AppProof if principal.is_the_person() => Response::Ok,
+            Request::AppProof => crate::roles::not_the_persons_app(),
             Request::Audit {
                 about,
                 since,

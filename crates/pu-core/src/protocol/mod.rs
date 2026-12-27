@@ -74,8 +74,8 @@ pub enum Request {
     /// Which agent the daemon takes this caller for.
     WhoAmI,
     /// Whether PurePoint's app can prove to the daemon of its Mac that it is
-    /// the one that asks: refused (`APP_ONLY`) as what only it may do. A
-    /// daemon that asks for no proof answers it to anyone. → `Ok`
+    /// the one that asks: refused (`APP_ONLY`) as what only it may do, and
+    /// (`PERSON_ONLY`) where an agent could be behind it. → `Ok`
     AppProof,
     /// What agents and other machines did through this daemon, newest last.
     Audit {

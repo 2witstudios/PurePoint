@@ -20,7 +20,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 |---|---|---|---|---|---|
 | `AppCommands.swift` | 421 | `ui/src/views/shell/appCommands.ts`, `ui/src/views/shell/MenuBar.tsx` (in-app menu bar in the title bar) | WIN-7.1 | ported | — |
 | `Services/AppProof.swift` | 49 | — | — | excluded | Proves to a Mac's daemon that the app asks; Windows has no such message, and stays open (person-only-questions.md, section 6). |
-| `Services/AppProofCheck.swift` | 24 | — | — | excluded | See `Services/AppProof.swift`. |
+| `Services/AppProofCheck.swift` | 29 | — | — | excluded | See `Services/AppProof.swift`. |
 | `Services/ConversationEventCoalescer.swift` | 83 | — | — | excluded | macOS main-actor throttle for the conversation subscription stream (chat-lag Fix 1). Windows has no subscription transport: it polls `conversation_poll`, whose replies are already batches. |
 | `Views/Simulator/SimPaneView.swift` | 51 | `ui/src/views/panegrid/PaneCellView.tsx` | WIN-7.4 | ported | — |
 | `apps/shared/AgentChat/AgentChatApprovalCards.swift` | 750 | `ui/src/views/chat/AgentChatApprovals.tsx` | WIN-8.16 | ported | — |

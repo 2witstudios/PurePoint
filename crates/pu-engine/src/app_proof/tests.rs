@@ -180,6 +180,36 @@ async fn given_a_message_should_know_its_sender_by_the_kernels_word() {
     }
 }
 
+/// One that comes while another is looked at has arrived.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn given_a_slow_look_at_one_proof_should_still_note_the_next() {
+    let proofs = AppProofs::named(AppProofs::new_name());
+    let (go_on, goes_on) = std::sync::mpsc::channel();
+    mach::serve_from(&proofs, move |_| {
+        goes_on.recv().map_err(|error| error.to_string())
+    })
+    .unwrap();
+    let (mut one, mut two) = (None, None);
+    let line = choice(Trust::Full).1;
+    for asking in [&mut one, &mut two] {
+        let prove = wanted(&proofs, asking, Trust::Full).await;
+        mach::send(&prove.service, &proof_of(&prove, &line)).unwrap();
+    }
+    let both = || proofs.wanted().iter().all(|it| it.state == State::Arrived);
+    let arrived = async {
+        while !both() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let arrived = tokio::time::timeout(Duration::from_secs(5), arrived).await;
+    assert!(arrived.is_ok());
+    for asking in [&mut one, &mut two] {
+        go_on.send(()).unwrap();
+        assert_eq!(ask(&proofs, asking, Trust::Full).await, Ok(()));
+    }
+}
+
 /// The app's own code (`AppProof.swift`) sends the proof.
 #[cfg(target_os = "macos")]
 #[tokio::test]
