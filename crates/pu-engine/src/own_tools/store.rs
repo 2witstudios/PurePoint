@@ -907,8 +907,14 @@ impl Blank {
                 says: Some(says),
             }));
         }
-        let longest = self.0.first().map_or(0, |(it, _)| it.expose().len());
-        let first = lacks.start.then(|| 0..text.ceil_char_boundary(longest));
+        // One without a line break can't go on after the first one here.
+        let line = text.find('\n').unwrap_or(text.len());
+        let cut = self.0.iter().filter(|_| lacks.start);
+        let cut = cut.map(|(it, _)| match it.expose() {
+            it if it.contains('\n') => it.len(),
+            it => it.len().min(line),
+        });
+        let first = cut.max().map(|upto| 0..text.ceil_char_boundary(upto));
         let begun = self.0.iter().filter(|_| lacks.end);
         let begun = begun.map(|(it, _)| begun_in(it.expose(), text)).max();
         let last = begun.filter(|it| *it > 0);

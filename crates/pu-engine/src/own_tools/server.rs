@@ -950,6 +950,26 @@ mod tests {
         assert_eq!(words.text(&blank), "it broke");
     }
 
+    /// Longer than all that is kept: it may hide its own line, not what went
+    /// wrong.
+    #[tokio::test]
+    async fn given_a_secret_longer_than_what_is_kept_should_still_show_what_went_wrong() {
+        let secret = "sesame-open-".repeat(420);
+        let blank = Blank::of(&[("K".to_owned(), Secret::new(secret.clone()))].into());
+        for at in [0, 1, 1000, secret.len() - 1] {
+            let printed = format!("key {}\n{}it broke", &secret[at..], "it tried\n".repeat(20));
+            let words = LastWords::default();
+            words.clone().listen(printed.as_bytes()).await;
+            let told = words.text(&blank);
+            assert!(told.ends_with("it tried it broke"), "from {at}: {told}");
+            assert!(!told.contains("same"), "from {at}: {told}");
+        }
+        let words = LastWords::default();
+        let printed = "it tried\n".repeat(LAST_WORDS / 4) + "it broke";
+        words.clone().listen(printed.as_bytes()).await;
+        assert!(words.text(&blank).ends_with("it tried it broke"));
+    }
+
     #[tokio::test]
     async fn given_a_secret_of_several_lines_should_show_no_part_wherever_the_errors_begin() {
         let lines = ["sesame", "open-the-door", "now"];
