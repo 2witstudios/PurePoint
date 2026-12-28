@@ -2815,6 +2815,27 @@ async fn given_two_agents_of_another_computer_that_name_one_chat_should_share_no
     assert_ne!(pids[0], pids[1]);
 }
 
+/// An agent can type in a terminal of the person's.
+#[tokio::test]
+async fn given_a_terminal_that_names_an_agent_should_not_get_its_connection() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "new"));
+    let terminal = Principal::Terminal(Default::default());
+    let mut pids = Vec::new();
+    for caller in [&agent("ag-1"), &terminal, &Principal::Local] {
+        let echo = OwnToolCall {
+            chat: "ag-1".into(),
+            ..call("echo", json!({}))
+        };
+        let result = world.call_as(caller, echo).await;
+        pids.push(echoed(&result)["pid"].as_i64().unwrap());
+    }
+    pids.dedup();
+    assert_eq!(pids.len(), 3, "{pids:?}");
+    assert_ne!(pids[0], pids[2]);
+}
+
 #[tokio::test]
 async fn given_a_server_that_nobody_knows_yet_should_be_told_no_before_the_first_call() {
     let world = World::new();
