@@ -240,9 +240,9 @@ pub(super) mod unix {
 
     /// A pipe whose ends close on exec, so no process the engine forks (agents,
     /// shells) inherits a DevTools end; one that did could keep the browser alive
-    /// after the daemon dies. Linux sets the flag atomically. macOS has no `pipe2`,
-    /// so a fork in the instant between `pipe` and `fcntl` could still inherit an
-    /// end there; that window is a few instructions wide.
+    /// after the daemon dies. Linux sets the flag atomically. macOS has no `pipe2`;
+    /// for the instant between `pipe` and `fcntl`, `pu_core::process::command` marks
+    /// in each child what it isn't meant to have.
     fn cloexec_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
