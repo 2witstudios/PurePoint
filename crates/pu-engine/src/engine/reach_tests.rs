@@ -238,7 +238,7 @@ async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
     let trigger = json!({"event": "turn_finished", "repeat": "once",
         "action": {"kind": "send", "message": {"text": "go on"}}});
     let check = |enabled: bool| {
-        json!({"type": "commit_check_set", "project_root": root, "phase": "pre_commit",
+        json!({"type": "commit_check_set", "project_root": root, "phase": "before_commit",
             "command": "true", "enabled": enabled})
     };
     let persons = [
