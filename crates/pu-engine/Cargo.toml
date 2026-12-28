@@ -89,7 +89,7 @@ core-foundation = "0.10"
 
 # The person's keyring.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+zbus = { version = "6.9", default-features = false, features = ["proxy", "tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [

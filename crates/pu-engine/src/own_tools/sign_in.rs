@@ -262,7 +262,8 @@ impl OwnTools {
             kept_as: new_id(),
             is: state(&it.credentials),
         };
-        self.will_write(vec![now.kept_as.clone()]).map_err(unkept)?;
+        self.will_write(name, vec![now.kept_as.clone()])
+            .map_err(unkept)?;
         let value = packed_sign_in(&now.kept_as, name, it);
         let written = self.keys.write(vec![value]).await;
         let kept = written.and_then(|()| {

@@ -104,15 +104,9 @@ impl World {
         }
     }
 
-    /// Whether `left.json` has nothing to let go. An ID that a tool uses may
-    /// stand in it: it was noted before it was written, and the daemon passes
-    /// it over.
+    /// Whether `left.json` has nothing to let go.
     fn has_nothing_left(&self) -> bool {
-        let used = self.read("tools.json").to_string();
-        let left = self.read("left.json");
-        let ids = left.as_object().into_iter().flat_map(|it| it.values());
-        let mut ids = ids.flat_map(|it| it.as_array().into_iter().flatten());
-        ids.all(|id| used.contains(id.as_str().unwrap()))
+        self.read("left.json") == json!({})
     }
 
     fn engine(&self, dies_after: Option<&str>) -> Child {

@@ -8,8 +8,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use zbus::blocking::{Connection, Proxy, connection};
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy, Variant, connection};
 
 use super::{RELEASED, Shut, Vault, What, about_development};
 
@@ -47,24 +46,36 @@ fn is_none(path: &OwnedObjectPath) -> bool {
     path.as_str() == "/"
 }
 
+/// Do `work`, on a thread that may wait for it.
+fn waits_for<T>(work: impl Future<Output = Result<T, Shut>>) -> Result<T, Shut> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let runtime = runtime.map_err(|error| Shut::Other(error.to_string()))?;
+    runtime.block_on(work)
+}
+
 impl Open {
-    fn new() -> Result<Self, Shut> {
+    async fn new() -> Result<Self, Shut> {
         // Without a session there is no bus, and no keyring either.
-        let bus = connection::Builder::session().map_err(|_| Shut::NoStore)?;
-        let bus = bus.method_timeout(WITHIN).build();
-        let bus = bus.map_err(|_| Shut::NoStore)?;
-        let service = proxy(&bus, AT, "Service")?;
-        let (_, session): (OwnedValue, OwnedObjectPath) = service
-            .call("OpenSession", &("plain", Value::from("")))
+        let bus = connection::Builder::session().method_timeout(WITHIN);
+        let bus = bus.build().await.map_err(|_| Shut::NoStore)?;
+        let service = proxy(&bus, AT, "Service").await?;
+        let (_, session): (OwnedVariant, OwnedObjectPath) = service
+            .call("OpenSession", &("plain", Variant::from("")))
+            .await
             .map_err(wrong)?;
-        let collection: OwnedObjectPath =
-            service.call("ReadAlias", &("default",)).map_err(wrong)?;
+        let collection: OwnedObjectPath = service
+            .call("ReadAlias", &("default",))
+            .await
+            .map_err(wrong)?;
         if is_none(&collection) {
             return Err(Shut::NoStore);
         }
         // Unlocks only what it can without asking.
         let (open, _): (Vec<OwnedObjectPath>, OwnedObjectPath) = service
             .call("Unlock", &(vec![&collection],))
+            .await
             .map_err(wrong)?;
         if !open.contains(&collection) {
             return Err(Shut::Locked);
@@ -76,17 +87,18 @@ impl Open {
         })
     }
 
-    fn find(&self, id: &str) -> Result<Vec<OwnedObjectPath>, Shut> {
-        let collection = proxy(&self.bus, &self.collection, "Collection")?;
+    async fn find(&self, id: &str) -> Result<Vec<OwnedObjectPath>, Shut> {
+        let collection = proxy(&self.bus, &self.collection, "Collection").await?;
         collection
             .call("SearchItems", &(attributes(id),))
+            .await
             .map_err(wrong)
     }
 }
 
-fn proxy<'a>(bus: &Connection, at: &'a str, of: &str) -> Result<Proxy<'a>, Shut> {
+async fn proxy<'a>(bus: &Connection, at: &'a str, of: &str) -> Result<Proxy<'a>, Shut> {
     let of = format!("org.freedesktop.Secret.{of}");
-    Proxy::new(bus, SERVICE, at, of).map_err(wrong)
+    Proxy::new(bus, SERVICE, at, of).await.map_err(wrong)
 }
 
 fn attributes(id: &str) -> HashMap<&'static str, &str> {
@@ -118,48 +130,57 @@ impl Vault for Keyring {
     }
 
     fn read(&self, id: &str) -> Result<Vec<u8>, Shut> {
-        let open = Open::new()?;
-        let found = open.find(id)?;
-        let item = found.first().ok_or(Shut::TypeAgain)?;
-        let item = proxy(&open.bus, item, "Item")?;
-        let (sent,): (Sent,) = item.call("GetSecret", &(&open.session,)).map_err(wrong)?;
-        Ok(sent.2)
+        waits_for(async {
+            let open = Open::new().await?;
+            let found = open.find(id).await?;
+            let item = found.first().ok_or(Shut::TypeAgain)?;
+            let item = proxy(&open.bus, item, "Item").await?;
+            let sent = item.call("GetSecret", &(&open.session,)).await;
+            let (sent,): (Sent,) = sent.map_err(wrong)?;
+            Ok(sent.2)
+        })
     }
 
     fn write(&self, id: &str, what: &[u8]) -> Result<(), Shut> {
-        let open = Open::new()?;
         let about = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from("A key for one of your tools in PurePoint"),
+                Variant::from("A key for one of your tools in PurePoint"),
             ),
             (
                 "org.freedesktop.Secret.Item.Attributes",
-                Value::from(attributes(id)),
+                Variant::from(attributes(id)),
             ),
         ]);
-        let session = ObjectPath::from(&open.session);
-        let secret = (session, Vec::<u8>::new(), what, "text/plain");
-        let collection = proxy(&open.bus, &open.collection, "Collection")?;
-        let (item, _): (OwnedObjectPath, OwnedObjectPath) = collection
-            .call("CreateItem", &(about, secret, true))
-            .map_err(wrong)?;
-        // The collection is open, and it would ask the person all the same.
-        match is_none(&item) {
-            true => Err(Shut::Asks),
-            false => Ok(()),
-        }
+        waits_for(async {
+            let open = Open::new().await?;
+            let session = ObjectPath::from(&open.session);
+            let secret = (session, Vec::<u8>::new(), what, "text/plain");
+            let collection = proxy(&open.bus, &open.collection, "Collection").await?;
+            let (item, _): (OwnedObjectPath, OwnedObjectPath) = collection
+                .call("CreateItem", &(about, secret, true))
+                .await
+                .map_err(wrong)?;
+            // The collection is open, and it would ask the person all the same.
+            match is_none(&item) {
+                true => Err(Shut::Asks),
+                false => Ok(()),
+            }
+        })
     }
 
     fn remove(&self, id: &str) -> Result<(), Shut> {
-        let open = Open::new()?;
-        for item in open.find(id)? {
-            let item = proxy(&open.bus, &item, "Item")?;
-            let prompt: OwnedObjectPath = item.call("Delete", &()).map_err(wrong)?;
-            if !is_none(&prompt) {
-                return Err(Shut::Asks);
+        waits_for(async {
+            let open = Open::new().await?;
+            for item in open.find(id).await? {
+                let item = proxy(&open.bus, &item, "Item").await?;
+                let prompt = item.call("Delete", &()).await;
+                let prompt: OwnedObjectPath = prompt.map_err(wrong)?;
+                if !is_none(&prompt) {
+                    return Err(Shut::Asks);
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }

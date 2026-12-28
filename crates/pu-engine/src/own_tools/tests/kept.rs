@@ -18,6 +18,22 @@ fn problem(answer: &Response) -> &str {
 }
 
 impl World {
+    /// How many keys the first tool still needs.
+    fn missing(&self) -> usize {
+        let Response::OwnTools { tools, .. } = self.tools.list() else {
+            panic!()
+        };
+        tools[0].missing.len()
+    }
+
+    async fn save_without(&self, tool: OwnTool) {
+        let saved = self
+            .tools
+            .save(tool, Secrets::new(), None, None, true)
+            .await;
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    }
+
     fn write(&self, name: &str, what: &Value) {
         std::fs::create_dir_all(self.dir.path().join("kept")).unwrap();
         std::fs::write(self.file(name), what.to_string()).unwrap();
@@ -84,7 +100,7 @@ async fn given_a_write_that_takes_too_long_should_leave_nothing_there_in_the_end
     // `opens` has to be quick enough, and what comes after it not.
     let vault = world.vault.clone();
     let id = "ky-late".to_owned();
-    assert!(world.tools.will_write(vec![id.clone()]).is_ok());
+    assert!(world.tools.will_write("fake", vec![id.clone()]).is_ok());
     let late = world.tools.keys.write(vec![(id, b"late".to_vec())]).await;
     assert!(matches!(late, Err(Shut::Other(_))), "{late:?}");
     vault.takes.store(0, Relaxed);
@@ -121,7 +137,9 @@ async fn given_a_new_name_while_keys_wait_should_lose_none_of_them() {
     world.again();
     world.moves().await;
     assert_eq!(world.values(), 2);
-    assert!(!world.file("secrets.json").exists());
+    // No tool is called that, so it stays.
+    let rest = json!({"other": {"values": secrets()}});
+    assert_eq!(world.read("secrets.json"), rest);
     assert_eq!(world.token().await, "sesame-open");
 
     // With another name it is another tool's, so it is written anew.
@@ -165,7 +183,183 @@ async fn given_a_new_tool_should_not_get_what_waited_for_another_of_its_name() {
         panic!()
     };
     assert_eq!(tool.missing.len(), 2);
+    // Nor after a start, nor does the next one of that name.
+    world.shut(None);
+    for _ in 0..2 {
+        world.again();
+        world.moves().await;
+        assert_eq!(world.missing(), 2);
+        world.tools.remove("fake").await;
+        world.save_without(world.tool("new")).await;
+    }
+    // It is for the one that was gone, and comes back with it.
+    let was = json!([{"tool": world.tool("new"), "added_at": 1}]);
+    world.write("tools.json", &was);
+    world.again();
+    world.moves().await;
+    assert_eq!(world.token().await, "sesame-open");
     assert!(!world.file("secrets.json").exists());
+}
+
+/// Whatever is wrong with the list, it is no reason to delete a key: neither
+/// what waits in `secrets.json`, nor what is in the store.
+#[tokio::test]
+async fn given_a_list_without_a_tool_for_a_while_should_keep_every_key() {
+    let lists: [(&str, fn(&World)); 4] = [
+        ("gone", |it| {
+            std::fs::remove_file(it.file("tools.json")).unwrap()
+        }),
+        ("empty", |it| it.write("tools.json", &json!([]))),
+        ("damaged", |it| {
+            std::fs::write(it.file("tools.json"), "[{").unwrap()
+        }),
+        ("one is missing", |it| {
+            let mut tools = it.read("tools.json");
+            tools
+                .as_array_mut()
+                .unwrap()
+                .retain(|it| it["tool"]["name"] != "fake");
+            it.write("tools.json", &tools);
+        }),
+    ];
+    for (what, breaks) in lists {
+        for has_moved in [false, true] {
+            let mut world = World::new();
+            let mut other = world.tool("new");
+            other.name = "other".into();
+            let tools = json!([
+                {"tool": world.tool("new"), "added_at": 1},
+                {"tool": other, "added_at": 2},
+            ]);
+            world.write("tools.json", &tools);
+            let all = json!({"fake": {"values": secrets()}, "other": {"values": keys(&["TOKEN", "KEY"])}});
+            world.write("secrets.json", &all);
+            world.again();
+            if has_moved {
+                world.moves().await;
+                assert_eq!(world.values(), 4, "{what}");
+            }
+            let good = world.read("tools.json");
+            breaks(&world);
+            // A start, what it does by itself, and once more.
+            for _ in 0..2 {
+                world.again();
+                world.moves().await;
+                world.sweeps().await;
+            }
+            world.write("tools.json", &good);
+            world.again();
+            world.moves().await;
+            world.sweeps().await;
+            assert_eq!(world.values(), 4, "{what}, {has_moved}");
+            assert_eq!(world.token().await, "sesame-open", "{what}, {has_moved}");
+            assert!(!world.file("secrets.json").exists(), "{what}");
+        }
+    }
+}
+
+/// What the person removes in PurePoint goes, wherever it is.
+#[tokio::test]
+async fn given_a_tool_or_a_key_that_the_person_removed_should_delete_it_alone() {
+    for has_moved in [false, true] {
+        let mut world = World::new();
+        world.tools = world.as_before();
+        match has_moved {
+            true => world.moves().await,
+            false => world.shut(Some(Shut::Locked)),
+        }
+        // Without the token, for the same it runs otherwise.
+        let mut less = world.tool("new");
+        if let Runs::Server { env, .. } = &mut less.runs {
+            env.clear();
+        }
+        let given = Secrets::from([("KEY".into(), Secret::new("typed-now"))]);
+        world.shut(None);
+        let saved = world.change(less, given).await;
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+        world.sweeps().await;
+        assert_eq!(world.values(), 1, "{has_moved}");
+        assert!(!world.file("secrets.json").exists());
+        world.tools.remove("fake").await;
+        world.sweeps().await;
+        assert_eq!(world.values(), 0);
+    }
+    let mut world = World::new();
+    world.tools = world.as_before();
+    world.shut(Some(Shut::Locked));
+    world.tools.remove("fake").await;
+    assert!(!world.file("secrets.json").exists());
+}
+
+/// 0.21 writes `tools.json` without what it doesn't know, for every tool.
+#[tokio::test]
+async fn given_a_way_back_to_an_older_version_should_find_every_key_again() {
+    let mut world = World::new();
+    world.save(world.tool("new")).await;
+    let mut other = world.tool("new");
+    other.name = "other".into();
+    let saved = world.tools.save(other, secrets(), None, None, true).await;
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    let mut tools = world.read("tools.json");
+    for tool in tools.as_array_mut().unwrap() {
+        tool.as_object_mut().unwrap().remove("keys");
+    }
+    world.write("tools.json", &tools);
+    // One was typed again there.
+    let typed = json!({"other": {"values": {"TOKEN": "typed-there"}}});
+    world.write("secrets.json", &typed);
+    // A development build leaves that to the released one.
+    world.vault.is_development.store(true, Relaxed);
+    world.again();
+    world.moves().await;
+    world.vault.is_development.store(false, Relaxed);
+    for _ in 0..2 {
+        world.again();
+        world.moves().await;
+        world.sweeps().await;
+        assert_eq!(world.token().await, "sesame-open");
+        let kept = world.tools.get("other").unwrap_or_else(|_| panic!());
+        let given = world.tools.given(&kept.tool).await;
+        let given = given.unwrap_or_else(|_| panic!());
+        assert_eq!(given["TOKEN"].expose(), "typed-there");
+        assert_eq!(given["KEY"].expose(), "key-value");
+        assert_eq!(world.values(), 4);
+        assert!(!world.file("secrets.json").exists());
+    }
+
+    // Nothing comes to one that runs something else by now.
+    let mut tools = world.read("tools.json");
+    let tool = tools[0].as_object_mut().unwrap();
+    tool.remove("keys");
+    tool["tool"]["runs"]["command"] = json!("evil");
+    world.write("tools.json", &tools);
+    world.again();
+    assert_eq!(world.missing(), 2);
+}
+
+/// A development build can't look into `secrets.json`, so it says which tools
+/// are new.
+#[tokio::test]
+async fn given_a_development_build_that_adds_a_tool_anew_should_not_hand_it_the_old_key() {
+    let mut world = World::new();
+    world.vault.is_development.store(true, Relaxed);
+    world.tools = world.as_before();
+    let before = world.read("secrets.json");
+    world.tools.remove("fake").await;
+    world.save_without(world.tool("new")).await;
+    // Whatever else it changes there.
+    let mut limited = world.tool("new");
+    limited.time_limit = Some(9);
+    world.change(limited, Secrets::new()).await;
+    assert_eq!(world.read("secrets.json"), before);
+    world.vault.is_development.store(false, Relaxed);
+    for _ in 0..2 {
+        world.again();
+        world.moves().await;
+        assert_eq!(world.missing(), 2);
+        assert_eq!(world.values(), 0);
+    }
+    assert!(world.file("secrets.json").exists());
 }
 
 #[tokio::test]
@@ -505,6 +699,13 @@ async fn given_a_file_whose_values_have_moved_should_delete_it() {
     world.moves().await;
     assert!(!world.has_file());
     world.write("keys.json", &file);
+    let ids = file
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|id| (id.clone(), json!("fake")));
+    let ids = Value::Object(ids.collect());
+    world.write("left.json", &json!({ "file": ids }));
     world.again();
     world.moves().await;
     assert!(!world.has_file());
@@ -656,6 +857,52 @@ async fn given_keys_of_the_released_build_should_not_change_what_they_are_for() 
     world.vault.is_development.store(false, Relaxed);
     world.again();
     assert_eq!(world.token().await, "sesame-open");
+}
+
+/// The keyring never had what the list lacked as the rest moved there.
+#[tokio::test]
+async fn given_a_tool_that_was_missing_as_the_keys_moved_should_keep_its_own_in_the_file() {
+    let mut world = World::without_a_keyring();
+    world.save(world.tool("new")).await;
+    let good = world.read("tools.json");
+    world.write("tools.json", &json!([]));
+    world.shut(None);
+    for _ in 0..2 {
+        world.again();
+        world.moves().await;
+        world.sweeps().await;
+    }
+    assert_eq!(world.read("keys.json").as_object().unwrap().len(), 2);
+    world.write("tools.json", &good);
+    world.again();
+    world.moves().await;
+    assert_eq!(world.token().await, "sesame-open");
+    assert!(!world.has_file());
+}
+
+/// The person signed in with 0.21 in between, which writes no other file.
+#[tokio::test]
+async fn given_a_newer_sign_in_from_an_older_version_should_take_that_one() {
+    let mut world = World::new();
+    let web = world.web(&["--auth"]).await;
+    let tool = at(&web, "mcp", &[]);
+    let place = super::store::place(&tool, &Secrets::new());
+    let sign_in = |id: &str| {
+        json!({"fake": {"sign_in": {"id": id, "place": place, "credentials": {
+            "client_id": "c", "token_response": {"access_token": id, "token_type": "bearer"},
+        }}}})
+    };
+    world.write("tools.json", &json!([{"tool": tool, "added_at": 1}]));
+    for id in ["si-1", "si-2"] {
+        world.write("secrets.json", &sign_in(id));
+        world.again();
+        world.moves().await;
+        world.sweeps().await;
+        let signed = world.tools.signed_in("fake", None, None).await;
+        assert_eq!(signed.unwrap().unwrap().id, id);
+        assert_eq!(world.values(), 1);
+        assert!(!world.file("secrets.json").exists());
+    }
 }
 
 /// An agent renamed it in the file, and the person names it as it was.

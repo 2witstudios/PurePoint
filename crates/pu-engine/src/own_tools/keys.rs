@@ -622,6 +622,7 @@ impl Keys {
 
     /// Forget what has these IDs. Those that it couldn't, or that are written
     /// still.
+    #[cfg(test)]
     pub async fn remove(&self, ids: Vec<String>) -> Vec<String> {
         self.remove_from(&self.vault(), ids).await
     }
@@ -777,7 +778,7 @@ impl OwnTools {
         if !ids.is_empty() {
             self.keys.opens().await.map_err(|why| shut(&why, &what))?;
         }
-        self.will_write(ids)?;
+        self.will_write(&tool.name, ids)?;
         if let Err(why) = self.keys.write(writes).await {
             self.sweep().await;
             return Err(shut(&why, &what));
@@ -811,7 +812,7 @@ impl OwnTools {
                     tools.move_in().await;
                     tools.sweep().await;
                 }
-                let rest = tools.store(|store| store.is_old() || !store.left().is_empty());
+                let rest = tools.store(|store| store.has_old() || !store.left().is_empty());
                 let rest = rest.unwrap_or(true)
                     || !lock(&tools.unsaved).is_empty()
                     || tools.keys.uses_file.load(Relaxed);
@@ -827,30 +828,38 @@ impl OwnTools {
             .spawn(async move { closing.run_until_cancelled(settle).await });
     }
 
-    pub(super) fn will_write(&self, ids: Vec<String>) -> Result<(), Refusal> {
+    pub(super) fn will_write(&self, name: &str, ids: Vec<String>) -> Result<(), Refusal> {
         if ids.is_empty() {
             return Ok(());
         }
         // Whoever wants these may give up before they are used.
         self.unsettled.notify_one();
-        let noted = self.store(|store| store.will_write(ids))?;
+        let noted = self.store(|store| store.will_write(name, ids))?;
         noted.map_err(|error| Box::new(failed(error)))
     }
 
     /// Take what nothing uses out of the store. What it can't is tried again
     /// the next time. For whoever holds `changing`.
     pub(super) async fn sweep(&self) {
-        let left = self.store(|store| store.left()).unwrap_or_default();
-        if left.is_empty() {
-            return;
-        }
-        let stays = self.keys.remove(left).await;
-        if !stays.is_empty() {
+        let vault = self.keys.vault();
+        if !self.sweep_in(&vault).await {
             self.unsettled.notify_one();
         }
-        if let Ok(Err(error)) = self.store(|store| store.still_left(stays)) {
+    }
+
+    /// The same in `vault`. Whether nothing is left there.
+    async fn sweep_in(&self, vault: &Arc<dyn Vault>) -> bool {
+        let left = self.store(|store| store.left_in(vault.name()));
+        let mut left = left.unwrap_or_default();
+        if left.is_empty() {
+            return true;
+        }
+        let stays = self.keys.remove_from(vault, left.clone()).await;
+        left.retain(|id| !stays.contains(id));
+        if let Ok(Err(error)) = self.store(|store| store.are_gone(vault.name(), &left)) {
             tracing::warn!(%error, "could not note which old keys are gone");
         }
+        stays.is_empty()
     }
 
     /// Settle which store counts here. A file stands in for one only on a
@@ -863,10 +872,10 @@ impl OwnTools {
         let Ok(has_file) = has_file else { return };
         let had_store = keys.had_store.load(Relaxed);
         if had_store && !has_file {
-            // Nothing in it is used any more.
-            if let Err(why) = file.forget() {
-                tracing::warn!(?why, "the file that keys were kept in is still there");
-            }
+            // What has moved, or was let go. Whatever else it has may be a
+            // tool's that comes back.
+            let vault: Arc<dyn Vault> = Arc::clone(file) as _;
+            self.sweep_in(&vault).await;
             return;
         }
         let opens = |vault: &dyn Vault| match vault.read("none") {
@@ -918,7 +927,7 @@ impl OwnTools {
             .map_err(|_| Shut::Other("the tools' settings can't be read".into()))?;
         let tools: Vec<_> = all.keys().cloned().collect();
         let (mut ids, mut writes) = (Vec::new(), Vec::new());
-        for held in all.values_mut() {
+        for (of, held) in all.iter_mut() {
             for id in held.ids_mut() {
                 let was = std::mem::replace(id, new_id());
                 match file.read(&was) {
@@ -927,11 +936,14 @@ impl OwnTools {
                     Err(Shut::TypeAgain) => {}
                     Err(why) => return Err(why),
                 }
-                ids.push(id.clone());
+                ids.push((of.clone(), id.clone()));
             }
         }
         let vault = self.keys.vault.name();
-        let noted = self.store(|store| store.will_write_to(vault, ids));
+        let noted = self.store(|store| {
+            let mut ids = ids.into_iter();
+            ids.try_for_each(|(of, id)| store.will_write_to(vault, &of, [id]))
+        });
         noted
             .map_err(cannot)?
             .map_err(|error| Shut::Other(error.to_string()))?;
@@ -960,15 +972,10 @@ impl OwnTools {
         let moved = moved.await;
         if moved.is_ok() {
             tools.iter().for_each(|of| self.is_mended(of));
-            if let Err(why) = file.forget() {
-                tracing::warn!(?why, "the file that keys were kept in is still there");
-            }
+            let from: Arc<dyn Vault> = Arc::clone(file) as _;
+            self.sweep_in(&from).await;
         } else {
-            let left = self.store(|store| store.left_in(vault)).unwrap_or_default();
-            let stays = self.keys.remove_from(&self.keys.vault, left).await;
-            if let Ok(Err(error)) = self.store(|store| store.still_left_in(vault, stays)) {
-                tracing::warn!(%error, "could not note which keys are gone again");
-            }
+            self.sweep_in(&self.keys.vault).await;
         }
         moved
     }
@@ -1046,7 +1053,7 @@ impl OwnTools {
         }
         let ids = writes.iter().map(|(id, _)| id.clone()).collect();
         let cannot = |_| Shut::Other("PurePoint's folder can't be written to".into());
-        self.will_write(ids).map_err(cannot)?;
+        self.will_write(&tool.name, ids).map_err(cannot)?;
         may_die("noting");
         let digests = writes.iter();
         let digests = digests
@@ -1109,7 +1116,7 @@ impl Memory {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn says(&self) -> String {
         let items = self.items.lock().unwrap();
         let all = items.values().map(|it| String::from_utf8_lossy(it));
