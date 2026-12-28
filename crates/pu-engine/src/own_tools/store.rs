@@ -1282,7 +1282,12 @@ impl Store {
         let Some(dir) = &self.dir else {
             return Ok(Vec::new());
         };
-        let known: Vec<Kept> = read(&dir.join(KNOWN)).unwrap_or_default();
+        let known: Vec<Kept> = match std::fs::read(dir.join(KNOWN)) {
+            // Nothing is found again from a damaged one.
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
         // The rest is for the build to find that `secrets.json` waits for.
         let all = !self.others_wait();
         let mut stays = known.clone();
