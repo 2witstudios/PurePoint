@@ -123,7 +123,8 @@ pub(super) async fn run(
     let started = super::spawn(&run.command, &run.args, &run.env, &run.folder, input);
     let (mut child, containment) = match started {
         Ok(started) => started,
-        Err(why) => return clean::failed(&why),
+        // It names the command, with the values in it.
+        Err(why) => return clean::failed(&run.blank.text(&why)),
     };
     let pid = child.id().unwrap_or(0);
     let registered = register(pid);
