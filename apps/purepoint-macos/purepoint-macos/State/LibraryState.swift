@@ -325,8 +325,9 @@ final class LibraryState {
     /// Saves a new item and opens it. Throws the daemon's reason when it refuses.
     func create(_ item: LibraryItem, projectRoots: [String]) async throws {
         // The daemon saves over an item of the same name, so look at what is there now.
-        let reach = Reach(root: item.projectRoot ?? projectRoots.first ?? "", isGlobal: item.projectRoot == nil)
-        for root in reach.isGlobal ? projectRoots : [reach.root] {
+        let reach = Reach(root: item.projectRoot ?? projectRoots.first ?? DefinitionsState.noProject,
+            isGlobal: item.projectRoot == nil)
+        for root in reach.isGlobal ? DefinitionsState.asked(projectRoots) : [reach.root] {
             if Self.isTaken(item.name, among: try await places(item.id.kind, root: root), reach: reach) {
                 throw AgentControlFailure(message: "\(item.name) already exists.")
             }

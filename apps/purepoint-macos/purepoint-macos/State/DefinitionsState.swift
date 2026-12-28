@@ -55,6 +55,13 @@ final class DefinitionsState {
         if let found { swarms = found.sorted { $0.name < $1.name } }
     }
 
+    /// Asked for in place of a project where there is none: the items of every project.
+    nonisolated static let noProject = ""
+
+    nonisolated static func asked(_ projectRoots: [String]) -> [String] {
+        projectRoots.isEmpty ? [noProject] : projectRoots
+    }
+
     /// Every project's items, one of every project once. A project that can't be read keeps what it
     /// listed before and doesn't hide the others. Nil when a newer load has begun.
     private func load<Item: Identifiable>(
@@ -65,7 +72,7 @@ final class DefinitionsState {
         let load = loads[list]
         var found: [Item] = []
         var failure: String?
-        for project in roots {
+        for project in Self.asked(roots) {
             let items: [Item]
             do {
                 items = try await read(project)
