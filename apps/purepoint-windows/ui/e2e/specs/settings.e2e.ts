@@ -92,7 +92,8 @@ describe('Settings', () => {
   it('has Windows open the app at login, and shows what Windows has', async () => {
     const before = runsAtLogin();
     setRunsAtLogin(null);
-    const toggle = () => $('[data-testid="settings-general"]').$('aria/Launch at login');
+    const toggle = () =>
+      $('[data-testid="settings-general"]').$('label*=Launch at login').$('input');
     try {
       await openSettings();
       await section('general');
