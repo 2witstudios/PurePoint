@@ -1062,6 +1062,8 @@ async fn given_a_program_that_left_its_run_should_still_not_be_the_person() {
     let socket = daemon.dir.path().join("d.sock");
     let line = |request: &Request| serde_json::to_string(request).unwrap();
     let agent = crate::test_helpers::agent_caller("ag-1", "/work");
+    // What an agent starts stands for it only while its run lasts.
+    let _credential = run_of(&daemon.engine, &agent.agent().unwrap().run_id, "ag-1");
     let ways = ["child", "background", "session", "twice"];
     let mut started = Vec::new();
     for whose in ["agent", "terminal"] {

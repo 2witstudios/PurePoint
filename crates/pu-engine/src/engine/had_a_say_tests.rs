@@ -3,7 +3,7 @@ use pu_core::protocol::{Request, Response};
 use pu_core::roles::Access;
 use serde_json::{Value, json};
 
-use super::{DAMAGED, FILE, WAS_THERE, both, told};
+use super::{DAMAGED, FILE, both, told};
 use crate::engine::Engine;
 use crate::engine::confirmed::NOT_CONFIRMED;
 use crate::principal::{AgentCaller, IN_A_TERMINAL, Launcher, Principal, TerminalCaller};
@@ -486,6 +486,7 @@ async fn given_a_file_that_cannot_be_put_aside_should_leave_it_and_let_nobody_st
 
 #[cfg(unix)]
 mod ways_in {
+    use super::super::WAS_THERE;
     use super::*;
     use pu_core::conversation::SessionOrigin;
     use pu_core::types::AgentLocation;
