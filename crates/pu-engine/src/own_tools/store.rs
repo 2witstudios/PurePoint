@@ -683,18 +683,84 @@ fn is_a_place(value: &str) -> bool {
     path.is_absolute() && path.exists() || reqwest::Url::parse(value).is_ok_and(host_alone)
 }
 
-/// Takes secrets out of what people and agents read.
+/// Words in the names of variables that hold a plain setting.
+const SETTINGS: [&str; 27] = [
+    "BRANCH",
+    "DATABASE",
+    "DB",
+    "DOMAIN",
+    "ENV",
+    "ENVIRONMENT",
+    "FORMAT",
+    "HOST",
+    "HOSTNAME",
+    "LANG",
+    "LANGUAGE",
+    "LEVEL",
+    "LOCALE",
+    "LOG",
+    "MODE",
+    "MODEL",
+    "NAMESPACE",
+    "ORG",
+    "PORT",
+    "PROFILE",
+    "PROJECT",
+    "REGION",
+    "STAGE",
+    "TIMEZONE",
+    "TZ",
+    "VERSION",
+    "ZONE",
+];
+/// In others, they mean something else.
+const NO_SETTINGS: [&str; 12] = [
+    "AUTH",
+    "COOKIE",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "KEY",
+    "PASS",
+    "PASSWORD",
+    "PIN",
+    "PWD",
+    "SECRET",
+    "SESSION",
+    "TOKEN",
+];
+
+/// Whether `value` is a plain setting, such as a region, by both its name and
+/// how it looks: words and short numbers. An agent that can't read it is stuck.
+/// Whatever isn't sure to be one is taken for a secret.
+fn is_a_setting(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let has = |words: &[&str]| name.split(['_', '-']).any(|it| words.contains(&it));
+    let mut parts = value.split(['-', '_', '.', ':', '/']);
+    has(&SETTINGS)
+        && !has(&NO_SETTINGS)
+        && value.len() <= 64
+        && parts.all(|part| {
+            let letters = part.bytes().all(|it| it.is_ascii_alphabetic());
+            let mixed = part.bytes().all(|it| it.is_ascii_alphanumeric());
+            letters && part.len() <= 16 || mixed && part.len() <= 5
+        })
+}
+
+/// Takes secrets out of what people and agents read, and says there which
+/// saved value it was. Longest first: one can be part of another.
 #[derive(Debug, Default)]
-pub(super) struct Blank(Vec<Secret>);
+pub(super) struct Blank(Vec<(Secret, String)>);
 
 impl Blank {
     pub fn of(secrets: &Secrets) -> Self {
-        let mut all = BTreeSet::new();
-        for value in secrets.values().map(Secret::expose) {
+        let mut every = BTreeMap::new();
+        for (name, value) in secrets {
+            let value = value.expose();
             // One this short is in any text.
-            if value.len() < 6 || is_a_place(value) {
+            if value.len() < 6 || is_a_place(value) || is_a_setting(name, value) {
                 continue;
             }
+            let mut all = BTreeSet::new();
             all.insert(value.to_owned());
             // As it is written in an address.
             if let Ok(url) = reqwest::Url::parse_with_params("http://x/", [("x", value)]) {
@@ -710,24 +776,44 @@ impl Blank {
             // As it is written in JSON, which a text can be.
             let json = Value::from(value).to_string();
             all.insert(json[1..json.len() - 1].to_owned());
+            for it in all.into_iter().filter(|it| it.len() >= 6) {
+                every
+                    .entry(it)
+                    .or_insert_with(|| format!("[saved value of {name}, not shown]"));
+            }
         }
-        let mut all: Vec<_> = all.into_iter().filter(|it| it.len() >= 6).collect();
-        // One can be part of another.
-        all.sort_by_key(|it| std::cmp::Reverse(it.len()));
-        Self(all.into_iter().map(Secret::new).collect())
+        let mut all: Vec<_> = every.into_iter().collect();
+        all.sort_by_key(|(it, _)| std::cmp::Reverse(it.len()));
+        let secret = |(it, says): (String, String)| (Secret::new(it), says);
+        Self(all.into_iter().map(secret).collect())
     }
 
     /// How long the longest of them is, in bytes.
     pub fn longest(&self) -> usize {
-        self.0.first().map_or(0, |it| it.expose().len())
+        self.0.first().map_or(0, |(it, _)| it.expose().len())
     }
 
     pub fn text(&self, text: &str) -> String {
-        let all = self.0.iter().map(Secret::expose);
-        all.fold(text.to_owned(), |text, it| match text.contains(it) {
-            true => text.replace(it, "[secret]"),
-            false => text,
-        })
+        let all = self.0.iter().map(|(it, says)| (it.expose(), says));
+        let there: Vec<_> = all.filter(|(it, _)| text.contains(it)).collect();
+        if there.is_empty() {
+            return text.to_owned();
+        }
+        // In one go: what stands in for one could contain another.
+        let (mut told, mut rest) = (String::with_capacity(text.len()), text);
+        while let Some(next) = rest.chars().next() {
+            match there.iter().find(|(it, _)| rest.starts_with(it)) {
+                Some((it, says)) => {
+                    told.push_str(says);
+                    rest = &rest[it.len()..];
+                }
+                None => {
+                    told.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+            }
+        }
+        told
     }
 
     /// Every string in `value`, its keys, pictures and sound aside.
@@ -771,6 +857,35 @@ mod tests {
             "sesame-open",
         ] {
             assert!(!shown(secret), "{secret}");
+        }
+    }
+
+    #[test]
+    fn given_a_plain_setting_should_leave_it_and_never_what_could_be_a_secret() {
+        let shown = |name: &str, value: &str| {
+            let secrets = Secrets::from([(name.to_owned(), Secret::new(value))]);
+            Blank::of(&secrets).text(value) == value
+        };
+        for (name, value) in [
+            ("AWS_REGION", "eu-west-1"),
+            ("NODE_ENV", "production"),
+            ("DB_HOST", "db.internal:5432"),
+            ("TZ", "Europe/Amsterdam"),
+            ("LOG_LEVEL", "warning"),
+        ] {
+            assert!(shown(name, value), "{name}");
+        }
+        for (name, value) in [
+            // The name says nothing, or something else.
+            ("K", "eu-west-1"),
+            ("PASSWORD", "production"),
+            ("PROJECT_TOKEN", "production"),
+            // It doesn't look like one.
+            ("AWS_REGION", "AKIAIOSFODNN7EXAMPLE"),
+            ("DB_HOST", "db://me:hunter2secret@db"),
+            ("PROJECT", "9f8e7d6c5b4a39281706"),
+        ] {
+            assert!(!shown(name, value), "{name} {value}");
         }
     }
 
@@ -845,8 +960,11 @@ mod tests {
             "picture": {"type": "image", "data": "prefix"},
         });
         blank.value(&mut said);
-        assert_eq!(said["deep"][0]["text"], r#"{"k":"[secret]"}"#);
-        assert_eq!(said["deep"][1], "[secret]");
+        assert_eq!(
+            said["deep"][0]["text"],
+            r#"{"k":"[saved value of K, not shown]"}"#
+        );
+        assert_eq!(said["deep"][1], "[saved value of M, not shown]");
         assert_eq!(said["deep"][2], "short");
         assert_eq!(said["picture"]["data"], "prefix");
     }
@@ -859,7 +977,7 @@ mod tests {
             reqwest::Url::parse_with_params("https://x.com/", [("k", "a+b/c d\u{e9}")]).unwrap();
         for text in ["see a+b/c d\u{e9}", url.as_str(), form.as_str()] {
             let told = without(&secrets, text);
-            assert!(told.contains("[secret]"), "{told}");
+            assert!(told.contains("[saved value of K, not shown]"), "{told}");
             assert!(!told.contains("c%20d") && !told.contains("c+d"), "{told}");
         }
     }

@@ -21,7 +21,7 @@ const SHELLS: [&str; 10] = [
     "pwsh",
 ];
 /// So do these, unless the entry says what. Without the version in the name.
-const RUNNERS: [&str; 13] = [
+const RUNNERS: [&str; 12] = [
     "python",
     "uvx",
     "bunx",

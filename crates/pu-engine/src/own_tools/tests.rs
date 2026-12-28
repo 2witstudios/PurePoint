@@ -217,8 +217,8 @@ async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
         let answer = echoed(&world.call("echo", json!({"a": 1})).await);
         assert_eq!(answer["arguments"], json!({"a": 1}));
         assert_eq!(spelled(&answer), "sesame-open");
-        assert_eq!(answer["token"], "[secret]");
-        assert_eq!(answer["key"], "[secret]");
+        assert_eq!(answer["token"], "[saved value of TOKEN, not shown]");
+        assert_eq!(answer["key"], "[saved value of KEY, not shown]");
         assert_eq!(answer["pu"], json!([]), "it stands for nobody");
         assert_eq!(world.starts(), before, "{speaks}: one copy serves all");
 
@@ -302,7 +302,10 @@ async fn given_one_that_cannot_start_should_say_why_without_its_secrets() {
     let info = world.info().await;
     assert_eq!(info.state, OwnToolState::Failed);
     let problem = info.problem.unwrap();
-    assert!(problem.contains("no settings [secret]"), "{problem}");
+    assert!(
+        problem.contains("no settings [saved value of TOKEN, not shown]"),
+        "{problem}"
+    );
     let before = world.starts();
     let answer = world.call("echo", json!({})).await;
     assert!(said(&answer).contains("no settings"));
@@ -343,10 +346,16 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
         }
         world.save(tool);
         let info = format!("{:?}", world.info().await);
-        assert!(info.contains("Uses [secret]"), "{info}");
+        assert!(
+            info.contains("Uses [saved value of TOKEN, not shown]"),
+            "{info}"
+        );
         let catalog = world.tools.catalog(&agent("ag-1"), None, &[]).await;
         let catalog = serde_json::to_string(&catalog).unwrap();
-        assert!(catalog.contains("Uses [secret]"), "{catalog}");
+        assert!(
+            catalog.contains("Uses [saved value of TOKEN, not shown]"),
+            "{catalog}"
+        );
 
         let steps = std::sync::Mutex::new(String::new());
         let ask = async |call: OwnToolCall| {
@@ -370,25 +379,39 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
             let state = asked.as_object_mut().unwrap().remove("requestState");
             let asks = asked["inputRequests"].as_object().unwrap();
             let name = asks.keys().next().unwrap().clone();
-            assert!(asked.to_string().contains("Use [secret]?"), "{asked}");
+            assert!(
+                asked
+                    .to_string()
+                    .contains("Use [saved value of TOKEN, not shown]?"),
+                "{asked}"
+            );
             let mut next = first;
             next.answers = Some([(name, json!({"action": "accept", "content": {}}))].into());
             next.state = state.and_then(|it| it.as_str().map(str::to_owned));
             let done = ask(next).await;
             if refuses {
-                assert!(said(&done).contains("not with [secret]"), "{done}");
+                assert!(
+                    said(&done).contains("not with [saved value of TOKEN, not shown]"),
+                    "{done}"
+                );
             } else {
-                assert_eq!(said(&done), "did it with [secret]");
+                assert_eq!(said(&done), "did it with [saved value of TOKEN, not shown]");
                 let key = &done["structuredContent"]["with"][0]["key"];
-                assert_eq!(key, "[secret]");
+                assert_eq!(key, "[saved value of TOKEN, not shown]");
             }
             all += &format!("{asked}{done}");
         }
         let steps = steps.into_inner().unwrap();
-        assert!(steps.contains("with [secret]"), "{steps}");
+        assert!(
+            steps.contains("with [saved value of TOKEN, not shown]"),
+            "{steps}"
+        );
         let offers = world.dir.path().join("kept").join("offers.json");
         let offers = std::fs::read_to_string(offers).unwrap();
-        assert!(offers.contains("Uses [secret]"), "{offers}");
+        assert!(
+            offers.contains("Uses [saved value of TOKEN, not shown]"),
+            "{offers}"
+        );
         let everything = format!("{info}{catalog}{steps}{offers}{all}");
         assert!(!everything.contains("sesame-open"), "{everything}");
     }
@@ -867,7 +890,10 @@ async fn given_a_program_should_not_say_its_secret_to_the_agent() {
         let from = Some(FetchedFrom::Command { run });
         world.tools.fetch("fake", &runs, "KEY", from);
         let told = world.call("run", json!({})).await.to_string();
-        assert!(told.contains(says) && told.contains("[secret]"), "{told}");
+        assert!(
+            told.contains(says) && told.contains("[saved value of KEY, not shown]"),
+            "{told}"
+        );
         assert!(!told.contains("fetched/secret"), "{told}");
     }
 }
