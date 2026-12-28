@@ -749,7 +749,9 @@ impl OwnTools {
             Err(failure) => {
                 tracing::warn!(
                     tool = tool.name,
-                    ?failure,
+                    // Not the server's own word on where to sign in: it can
+                    // have the address in it, and a saved value in that.
+                    why = why(tool, failure),
                     "a tool of the person's didn't start"
                 );
                 let trouble = Trouble {
