@@ -133,7 +133,7 @@ pub(super) async fn run(
         child.stdout.take().expect("piped"),
         child.stderr.take().expect("piped"),
     );
-    let (ask_to_end, end) = tokio::sync::oneshot::channel::<()>();
+    let (ask_to_end, mut end) = tokio::sync::oneshot::channel::<()>();
     let (ended, exit) = tokio::sync::oneshot::channel();
     let closing = tasks.closing.clone();
     // Its own task, so that it is ended and waited for however this stops.
@@ -141,8 +141,14 @@ pub(super) async fn run(
         tokio::select! {
             status = child.wait() => {
                 let _ = ended.send(status);
+                // What it left running holds its output open until that is
+                // read, or it would seem to end where this ends that.
+                tokio::select! {
+                    _ = &mut end => {}
+                    () = closing.cancelled() => {}
+                }
             }
-            _ = end => {}
+            _ = &mut end => {}
             () = closing.cancelled() => {}
         }
         end_with_descendants(&mut child, pid).await;
