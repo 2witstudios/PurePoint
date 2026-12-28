@@ -297,10 +297,7 @@ pub(crate) fn changes_persons_skill(path: &str, skills: &Path) -> bool {
     else {
         return false;
     };
-    let is = |file: &Path| {
-        file.canonicalize()
-            .is_ok_and(|file| is_inside(&path, &file))
-    };
+    let is = |file: &Path| file.canonical().is_ok_and(|file| is_inside(&path, &file));
     entries.flatten().any(|entry| {
         if entry.file_name().to_string_lossy().starts_with('.') {
             return false;
@@ -310,7 +307,7 @@ pub(crate) fn changes_persons_skill(path: &str, skills: &Path) -> bool {
         is(&dir.join("SKILL.md"))
             || pu_core::skills::is_skill_dir(&dir) && is(&dir)
             || names_it
-                && dir.canonicalize().is_ok_and(|dir| {
+                && dir.canonical().is_ok_and(|dir| {
                     let parent = path.parent();
                     parent.is_some_and(|at| is_inside(at, &dir) && is_inside(&dir, at))
                 })
