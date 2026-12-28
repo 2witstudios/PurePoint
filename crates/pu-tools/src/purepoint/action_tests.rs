@@ -1538,6 +1538,7 @@ fn a_mesh_with_guests() -> Value {
     status["let_in"] = json!([
         {"member": "d-phone", "how": "member", "agent": "ag-me", "agent_name": "Build", "at": 60},
         {"member": "m-abcdefgh", "how": "admin", "agent": "ag-me", "at": 60}]);
+    status["known"] = json!(["m-abcdefgh"]);
     status
 }
 
@@ -1587,6 +1588,8 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
     );
     let by = json!({"name": "Build", "id": "ag-me", "at": "1970-01-01T00:01:00Z"});
     assert_eq!(member["let_in_by_agent"], by, "{phone:#}");
+    let not_yet = member["not_confirmed_here"].as_str().unwrap();
+    assert!(not_yet.contains("Tell them"), "{phone:#}");
 
     // It is in, even though the second step didn't work.
     let machine = json!({"action": "approve", "member": "m-abcdef", "admin": true});
@@ -1639,6 +1642,10 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
 
     let mesh = fake.call("mesh_show", json!({})).await;
     assert_eq!(mesh["members"][1]["let_in_by_agent"], by, "{mesh:#}");
+    let open: Vec<_> = (mesh["members"].as_array().unwrap().iter())
+        .map(|one| one["not_confirmed_here"] == true)
+        .collect();
+    assert_eq!(open, [false, true, false], "{mesh:#}");
 
     for unclear in [
         json!({"action": "join"}),
@@ -1672,6 +1679,33 @@ async fn given_a_machine_that_got_in_but_may_be_no_admin_should_leave_that_to_th
     assert_eq!(done["state"], "done", "{done:#}");
     let next = done["next"].as_str().unwrap();
     assert!(next.contains("tell the person"), "{done:#}");
+}
+
+/// A phone that the person hasn't confirmed had a say in the agent.
+#[tokio::test]
+async fn given_somebody_behind_it_who_is_not_confirmed_should_say_to_tell_the_person() {
+    let fake = fake(|request| match request {
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": []})),
+        Request::MeshApprove { .. } | Request::RoleApprove { .. } => no("NOT_CONFIRMED"),
+        Request::RoleList { .. } => Some(json!({"type": "role_list", "roles": [
+            {"name": "fixer", "place": "project", "approved": false, "digest": "d1",
+             "content": "permissions: [read]"}]})),
+        _ => None,
+    });
+    for (tool, arguments) in [
+        (
+            "mesh_change",
+            json!({"action": "approve", "member": "d-ph"}),
+        ),
+        ("role_approve", json!({"role": "fixer", "confirm": "d1"})),
+    ] {
+        let answer = fake.call(tool, arguments).await;
+        let next = answer["error"]["next"].as_str().unwrap();
+        assert!(
+            next.contains("tell the person what the message says"),
+            "{answer:#}"
+        );
+    }
 }
 
 /// It hears what the person can do, so that it doesn't try again.

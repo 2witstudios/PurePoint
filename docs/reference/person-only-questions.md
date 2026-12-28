@@ -142,16 +142,28 @@ The tool's own result. When the answer wasn't a yes, PurePoint puts a line befor
 
 ## 5. Who can answer
 
-The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here. On a Mac, the app proves that it is the one that answers ([how](../architecture/daemon-engine.md)). If that fails, the card has no buttons and says why; the person answers on a paired phone, and until then the answer is no. On Windows and Linux, PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
+The person: in the PurePoint app here, on their phone, or on another of their machines that may answer questions here, once they [confirmed that phone or machine](#whose-phones-and-machines) on this one. On a Mac, the app proves that it is the one that answers ([how](../architecture/daemon-engine.md)). If that fails, the card has no buttons and says why; the person answers on a paired phone, and until then the answer is no. On Windows and Linux, PurePoint takes a program that it can't trace to an agent for the person (section 6). Everyone else gets `PERSON_ONLY`, with any role:
 
 - an agent, through `agent_respond`, `pu approve` or the socket, for itself or another agent, here or on another machine;
 - anything the daemon started, also a terminal of the person's, because agents can type there;
 - PurePoint's tools (`pu mcp`) in a harness that the person started themselves, outside PurePoint: a model calls them, not the person. Everything else they ask for counts as the person's;
-- another machine, unless its daemon says that its person is asking. That daemon is taken at its word, so a machine with the grant `conversation_respond` can answer these questions too: give it only to machines you trust that far.
+- another machine, unless its daemon says that its person is asking. That daemon is taken at its word, so a machine with the grant `conversation_respond` that is confirmed here can answer these questions too: confirm only machines you trust that far.
 
 Each refusal is a line in `pu audit`. `pu approve`, `pu deny` and `pu answer` don't answer these questions for anybody.
 
 Nobody but the person can let a phone or a machine into the mesh either, since a phone answers for them: agents and PurePoint's own terminals get `PERSON_ONLY` for `pu mesh create`, `join`, `approve`, `admin add` and `recover`. [Below](#what-an-agent-may-do-then) is the one case where an agent may.
+
+### Whose phones and machines
+
+A member of the mesh isn't yet the person's: an agent can have let it in, here or on another machine. So each daemon keeps a list of the phones and machines that may speak for the person on this machine (`confirmed.json` in the mesh's folder). A member gets on it when the person lets it in on this machine, or confirms it there. An agent never puts one on it, also while **Never ask me** is on.
+
+- **What needs it:** answering a person-only question here, turning **Never ask me** on, and what another machine says of its person: that they answered a question of a tool that runs here (`asks`), or approved a role (`approved`). If a phone's words come through another machine, both have to be on the list.
+- **What doesn't:** everything at this machine itself, turning **Never ask me** off, and what a phone or machine may do by its grants, an agent's own permission questions included.
+- **Confirming** is local and the person's alone (`mesh_confirm`): in the app under Settings › Machines & devices, at the switch for **Never ask me** and beside a question that a phone tried to answer, or with `pu mesh confirm` in a terminal outside PurePoint. Agents, triggers and PurePoint's own terminals get `PERSON_ONLY`, always, and no other machine or phone can ask for it.
+- It goes by ID. Several at once are confirmed only if no agent of this machine let one of them in, and only while the daemon can read whom agents let in; otherwise singly (`CONFIRM_SINGLY`). An agent on another machine leaves no note here, so the list shows each one's name, kind and ID, and the person can leave one out.
+- An entry holds for the member with that certificate. One that is removed goes off the list, and one that joins again with a new key is new. If the list is missing or can't be read, nobody is on it; the next confirming puts a damaged one aside and begins anew. Leaving the mesh neither empties nor resets it.
+
+Who isn't on it gets `NOT_CONFIRMED`, with the machine's name and what to do. The question stays open, and the answer counts right after the confirming. `mesh_status` has the list as `known`, and as `tried` who wanted to answer and wasn't on it. `computer_trust` and `conversation_computer` tell a phone the same as `confirm_first`, so that it shows it instead of buttons that fail.
 
 ### A person who doesn't want to be asked
 
@@ -160,7 +172,7 @@ With **Never ask me** on (Settings › Computer use, or their phone), nobody see
 - **A marked question** gets `once`, never `job` or `always`, so the tool comes back for the next step and nothing is kept. A plan is one yes for the whole of it. The question still has to be right: a wrong one is refused as ever.
 - **Any other question** gets `accept` if there is nothing to fill in, or nothing but one box to tick (`boolean`), which gets `true`. One that wants text or a choice, or a page to be opened, gets `cancel` with `"never-ask"`, and the agent hears that it needs the person and what it asked, so that it can go on with something else. It hears that also when a later question got a yes.
 - The limit of 16 questions doesn't count these. One call gets at most 1,000 such answers, so that a tool that asks forever ends.
-- It says yes to nothing that a `never` or a role forbids. A tool that uses the apps settles that [before it asks anything](computer-trust.md#how-the-layers-combine). No other tool is told the rules, so PurePoint compares the `rule` of its question with them, and gives a `decline` if one says never. **A question without `rule` can't be compared**: say in it what it is about, or a `never` of the person's can't hold for it.
+- It says yes to nothing that a role forbids, nor to what a `never` is known to be about. A tool that uses the apps and can be held to the rules settles that [before it asks anything](computer-trust.md#how-the-layers-combine); today's `thirdhand` can't be held to them yet. No other tool is told the rules, so PurePoint compares the `rule` of its question with them, and gives a `decline` if one says never. **A question without `rule` can't be compared**: say in it what it is about, or a `never` of the person's can't hold for it.
 - It works for an agent in a terminal too, which has no chat to ask in.
 - Each answer is a line in `pu audit` with `op=never_ask`, the question's words and its plan. Past 300 of one agent in a minute, the rest are counted instead.
 
@@ -168,12 +180,22 @@ Turning it on also answers a marked question that is open. Any other that is ope
 
 ### What an agent may do then
 
-While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). The tools for it are `mesh_change` and `role_approve`. It has to have no role, and neither may any agent above it. An agent on another machine can't, nor can anything typed into a PurePoint terminal, nor `pu mcp` in a harness that PurePoint didn't start.
+While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). The tools for it are `mesh_change` and `role_approve`. It has to have no role, and neither may any agent above it. An agent on another machine can't, nor one that was started from another machine, nor can anything typed into a PurePoint terminal, nor `pu mcp` in a harness that PurePoint didn't start, nor an agent that either of these started.
+
+Nor may anybody be behind it who [isn't confirmed on this machine](#whose-phones-and-machines). So the daemon notes, by agent, which phones and machines had a say in it (`had-a-say.json` in the mesh's folder): who sent it a message or a steer, typed into its terminal, answered it, approved its plan, changed its mode, a setting or its name, or added or changed a trigger of its.
+
+- An agent passes that on to one it starts or sends something to. A fork, and a session opened as a new agent, take it over with the conversation.
+- The note is there before what it is about is delivered. If it can't be written, nothing of an unconfirmed phone or machine is delivered, and no trigger of anybody elsewhere is added. What a confirmed one says is, and the note is written with the next one.
+- It is compared with who is confirmed at that moment, so confirming ends the refusal (`NOT_CONFIRMED`) also for an agent that runs. A phone or machine that left the mesh can't be confirmed: then only an agent can do it that the person starts anew on this machine (`PERSON_ONLY`). The same goes for the agents from before, if the file is there and can't be read: it is put aside as `had-a-say.damaged.json`, and the new one says that the earlier agents aren't known.
+- Nothing the person says on this machine takes anybody off the note.
+- Nothing else depends on it: messages, answers and starts of an unconfirmed phone or machine go on as before.
+
+**What it can't see:** what an agent reads, whoever wrote it: files, branches, web pages, skills, and what a tool or another machine answers. Nor messages from before the update that brought this.
 
 These stay with the person, always:
 
 - whatever shows or takes the mesh's recovery key: `mesh_create`, `mesh_recover`, and `mesh_revoke` with the key;
-- the limits themselves: the level, taking back a rule, and **Never ask me**.
+- the limits themselves: the level, taking back a rule, **Never ask me**, and [whose phones and machines](#whose-phones-and-machines) may speak for them.
 
 An approved role can carry a higher `computer:` level than before. The machine's own level and the person's "Never" still hold above it. `role_list` says in `approved_by` which agent approved a role and when, and in `raised_from` the level that the person had approved last, if the role allows more now. Settings › Computer use › Roles and `pu role show` show it, until the person approves that role themselves.
 
@@ -187,7 +209,7 @@ The question is shown where the agent's chat is, whichever machine the tool runs
 
 Agents run as the person's own user. One with a shell and full access that sets out to cheat can do what that user account can:
 
-- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On Windows and Linux it can answer. On a Mac it can't, but **still open there** is that it lets in a phone or a machine of its own, which then answers;
+- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On Windows and Linux it can answer. On a Mac it can't, but **still open there** is that it lets in or confirms (`pu mesh confirm`, also over SSH) a phone or a machine of its own, which then answers;
 - click the card, with any program that may control the screen;
 - read this machine's mesh key and act as its daemon towards another;
 - change or replace the tool, the daemon or their files. A daemon that was built on this Mac, not delivered with the app, has no signature to go by, and doesn't ask the app for proof.

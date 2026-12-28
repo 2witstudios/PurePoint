@@ -7,7 +7,7 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Failure, Outcome, PERSON_ONLY, ROLE_REFUSED, Session, iso, next};
+use super::{Failure, NOT_CONFIRMED, Outcome, PERSON_ONLY, ROLE_REFUSED, Session, iso, next};
 use crate::ops::agent::unexpected;
 use crate::ops::role::{changes, plain};
 use crate::{Daemon, Error};
@@ -122,11 +122,12 @@ fn failed(error: Error) -> Failure {
     let mut failure = Failure::from(error);
     let next = match failure.code.as_str() {
         PERSON_ONLY | ROLE_REFUSED => {
-            "Don't try again or look for another way: tell the person the role's name. They can approve it in PurePoint, where they choose the role for a new agent. An agent may only if PurePoint started it without a role, while the person has “Never ask me” on, and that is theirs to choose."
+            "Don't try again or look for another way: tell the person the role's name. They can approve it in PurePoint, where they choose the role for a new agent. An agent may only while they have “Never ask me” on, which is theirs to choose, and only one without a role that they started in PurePoint on this machine, or that such an agent started."
         }
         "TIMEOUT" | "CONNECTION_LOST" | "DELIVERY_UNKNOWN" => {
             "It may have been done. Call again without `confirm`: that says whether it is approved."
         }
+        NOT_CONFIRMED => super::TO_CONFIRM,
         "ROLE_CHANGED" => "Call again without `confirm` to see it as it is now.",
         _ => return failure,
     };

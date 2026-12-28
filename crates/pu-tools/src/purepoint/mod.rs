@@ -60,6 +60,9 @@ const READ_SIZE: usize = 20 * 1024;
 const ROLE_REFUSED: &str = "ROLE_REFUSED";
 /// What an agent hears that asks for what only the person may.
 const PERSON_ONLY: &str = "PERSON_ONLY";
+/// A phone or machine that the person hasn't confirmed had a say in the agent.
+const NOT_CONFIRMED: &str = "NOT_CONFIRMED";
+const TO_CONFIRM: &str = "Don't try again or look for another way: tell the person what the message says to confirm, and where. Once they have, call again.";
 
 /// Makes sure this machine's daemon is running.
 pub type StartDaemon = Arc<dyn Fn() -> Answer<'static, Result<(), Error>> + Send + Sync>;

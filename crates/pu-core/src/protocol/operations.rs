@@ -291,6 +291,9 @@ operations! {
             MeshInvite, MeshRefuse, MeshRename, MeshRevoke, MeshStopAdmin, MeshGrant, MeshUngrant,
             MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave, MeshJoin, MeshApprove, MeshAddAdmin,
         ];
+        Admin, Cli("only the person says which phones and machines are theirs"): [
+            MeshConfirm,
+        ];
         Admin, App("an app asks it before it offers to add an admin, which checks the same"): [
             MeshAdminCheck,
         ];

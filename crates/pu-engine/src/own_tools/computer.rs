@@ -79,6 +79,9 @@ pub struct Calling {
     /// Set once the call ended because the person allows less: what the chat
     /// of the agent says of it.
     pub stopped: Arc<OnceLock<String>>,
+    /// Set once its question reached nobody because the computer that calls
+    /// isn't confirmed here: what the person has to do first.
+    pub confirm_first: Arc<OnceLock<String>>,
 }
 
 /// Which rules a call went by, and how often.
@@ -322,6 +325,7 @@ impl OwnTools {
                 tools: tools_for_it(store),
                 never_ask,
                 never_ask_since,
+                confirm_first: None,
             }
         });
         match read {

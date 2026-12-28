@@ -243,10 +243,8 @@ impl OwnTools {
         let mut kept = lock(&self.store);
         let store = match kept.take() {
             Some(store) => store,
-            None => open(self.dir.as_deref()).map_err(|error| {
-                let told = format!("{error}. Mend that file, or move it away to start without it");
-                Box::new(refused("IO_ERROR", told))
-            })?,
+            None => open(self.dir.as_deref())
+                .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
         Ok(work(kept.insert(store)))
     }
@@ -256,7 +254,7 @@ impl OwnTools {
             .ok_or_else(|| Box::new(no_such(name)))
     }
 
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         self.changed.send_modify(|revision| *revision += 1);
     }
 
@@ -1518,7 +1516,12 @@ impl OwnTools {
             return (PersonAnswer::Never, true);
         }
         let answer = answer.unwrap_or(PersonAnswer::Once);
-        told.answered(&question.says, answer);
+        match calling.confirm_first.get() {
+            Some(first) if answer == PersonAnswer::Nobody => {
+                told.unconfirmed(&question.says, first)
+            }
+            _ => told.answered(&question.says, answer),
+        }
         (answer, for_them)
     }
 

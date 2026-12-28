@@ -160,6 +160,9 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         remove,
         Request::NeverAskSet { on: true },
         Request::NeverAskSet { on: false },
+        Request::MeshConfirm {
+            members: vec!["d-1".into()],
+        },
     ] {
         let carried = [
             wanted.clone(),

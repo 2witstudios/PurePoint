@@ -1594,7 +1594,7 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     let world = World::new();
     assert!(matches!(
         world.tools.computer(),
-        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false, never_ask_since: None }
+        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false, .. }
             if rules.is_empty() && tools.is_empty()
     ));
     world.tools.set_computer(Trust::Full);
@@ -2250,6 +2250,7 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
 
     // One from before, which had it.
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
+    std::fs::remove_file(new.path().join("kept/computer-kept.json")).unwrap();
     let tools = open(new.path(), &callers);
     assert_eq!(trust(&tools), Trust::Ask);
     // What the person chooses stays, whatever is there.
@@ -2261,6 +2262,11 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     assert_eq!(rules_of(&again), rules_of(&tools));
     assert_eq!(rules_of(&again).len(), 1);
 
+    // Without the file, nothing of what they chose is known: no more than Off.
+    std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
+    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+
     // One that can't be read counts for nothing, and is not written over.
     std::fs::write(
         new.path().join("kept/computer.json"),
@@ -2268,7 +2274,12 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     )
     .unwrap();
     let tools = open(new.path(), &callers);
-    assert_eq!(code(&tools.computer()), "IO_ERROR");
+    let refused = tools.computer();
+    assert_eq!(code(&refused), "IO_ERROR");
+    assert!(
+        !format!("{refused:?}").contains("move it away"),
+        "{refused:?}"
+    );
     assert_eq!(code(&tools.set_computer(Trust::Full)), "IO_ERROR");
     assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
 }
@@ -3053,7 +3064,9 @@ async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
         assert_eq!(trust(caller), Some(Trust::Off));
     }
     // Its chat names the role that allows less.
-    let shown = world.tools.in_chat("ag-1", || Some(started.access()), None);
+    let shown = world
+        .tools
+        .in_chat("ag-1", || Some(started.access()), || None, None);
     let Response::ConversationComputer { level, .. } = shown.await else {
         panic!("no level")
     };

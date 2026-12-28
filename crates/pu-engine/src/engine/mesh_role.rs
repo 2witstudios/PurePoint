@@ -393,12 +393,15 @@ impl Engine {
     /// Tell `SubscribeMesh` who is an admin now, and what this computer can
     /// do as one (plan A24).
     pub(crate) fn mesh_admins_changed(&self) {
+        let known = self.confirmed_here();
         let now = match (self.mesh_policy(), self.mesh_identity()) {
             (Some(policy), Ok(identity)) => MeshAdmins {
                 admins: MeshAdmin::all(&policy),
                 founding: policy.is_founding(&identity.me.member_id),
                 root_key: self.mesh_store_if_any().is_some_and(MeshStore::holds_root),
                 added_admins: policy.names_added_admins(),
+                tried: self.tried_to_answer(&known),
+                known,
             },
             _ => MeshAdmins::default(),
         };

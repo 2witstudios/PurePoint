@@ -703,6 +703,25 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
+    // What the person says here doesn't count there yet.
+    let mut calling = Client::dial(&path).await;
+    calling.say(&with_credential(credential.clone())).await;
+    calling.say(&asks()).await;
+    let Some(Response::OwnToolResult { result }) = calling.next().await else {
+        panic!("no result");
+    };
+    let told = result.to_string();
+    let (from, on) = ("here", there.engine.machine_name(None));
+    let first = format!("Confirm {from} on {on} first: Settings › Machines & devices");
+    assert!(told.contains(&first), "{told}");
+    assert!(open(&here.engine.chat(&mine).await.unwrap().snapshot().await).is_none());
+    let Response::MeshResult { tried, .. } = there.engine.handle_request(Request::MeshStatus).await
+    else {
+        panic!("no status");
+    };
+    assert_eq!(tried, [here.member_id.as_str()]);
+    crate::test_helpers::confirm(&there.engine, &[&here.member_id]).await;
+
     let mut calling = Client::dial(&path).await;
     calling.say(&with_credential(credential.clone())).await;
     calling.say(&asks()).await;
@@ -809,6 +828,15 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         peer.within.person = true;
     }
     assert!(peer.is_the_person());
+    // Nor one that says so and isn't confirmed: the question stays, and is
+    // answered as soon as it is.
+    let list = there.store.dir().join("confirmed.json");
+    let confirmed = std::fs::read(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    let refused = Client::dial(&path).await.ask(&answer).await;
+    assert_eq!(code(&refused), "NOT_CONFIRMED", "{refused:?}");
+    assert_eq!(question(&there.engine, &theirs).await.id, asked.id);
+    std::fs::write(&list, confirmed).unwrap();
     let said = Client::dial(&path).await.ask(&answer).await;
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(waits.await.unwrap(), PersonAnswer::Once);
@@ -825,6 +853,7 @@ async fn given_a_machine_too_old_for_plans_should_not_get_the_question() {
     }
     let engine = Arc::new(Engine::new());
     mesh.install(&engine);
+    crate::test_helpers::confirm(&engine, &[peer.peer_member_id().unwrap()]).await;
     give_the_tool(&engine);
     let mut plan = asks();
     if let Request::OwnToolCall { call } = &mut plan {
@@ -868,10 +897,15 @@ async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
         json!({"type": "mesh_join", "code": "pu-x"}),
         json!({"type": "mesh_approve", "member": "d-abc123"}),
         json!({"type": "mesh_add_admin", "member": "m-abc123"}),
+        json!({"type": "mesh_confirm", "members": ["d-abc123"]}),
         json!({"type": "mesh_recover", "recovery_key": "x"}),
         json!({"type": "mesh_revoke", "member": "m-abc123", "recovery_key": "x"}),
     ] {
+        // Also from a model in a harness outside PurePoint.
+        let mut model = daemon.dial().await;
+        model.say(&from_a_tool_elsewhere()).await;
         let ask: Request = serde_json::from_value(lets_in.clone()).unwrap();
+        assert_eq!(code(&model.ask(&ask).await), PERSON_ONLY, "{lets_in}");
         assert_eq!(code(&agent.ask(&ask).await), PERSON_ONLY, "{lets_in}");
         assert_eq!(code(&shell.ask(&ask).await), PERSON_ONLY, "{lets_in}");
         let person = daemon.ask(&ask).await;

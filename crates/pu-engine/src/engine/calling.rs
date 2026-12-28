@@ -89,6 +89,7 @@ impl Engine {
             used: Default::default(),
             answers: crate::audit::Answers::of(&self.agents_audit, principal),
             stopped: Default::default(),
+            confirm_first: Default::default(),
         }
     }
 

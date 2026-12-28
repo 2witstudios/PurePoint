@@ -115,6 +115,10 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var admins: [MeshAdmin] = []
     /// Whom agents of this computer let in, while the person chose never to be asked (HAND-5.12).
     var letIn: [LetIn] = []
+    /// The members that may answer for the person on this computer; nil from an older daemon.
+    var known: Set<String>? = nil
+    /// Those of the others that the person may have wanted to answer from.
+    var tried: Set<String> = []
     /// The policy names an added admin, or one whose role ended: a machine too old to read that misses
     /// every change. Only the daemon can tell, not the list of admins.
     var addedAdmins = false
@@ -167,6 +171,15 @@ nonisolated struct MeshRoster: Equatable, Sendable {
                 .replacingOccurrences(of: "<agent>", with: agent)
         }
     }
+
+    /// Who can't answer for the person on this computer until they confirm it here (HAND-5.12).
+    var unconfirmed: [MeshDeviceCatalog.RosterMember] {
+        guard let known else { return [] }
+        return current.filter { $0.id != thisMember && !known.contains($0.id) }
+    }
+
+    /// Whether an agent of this computer let `member` in: then it is confirmed on its own.
+    func isByAnAgent(_ member: String) -> Bool { letIn.contains { $0.member == member } }
 
     /// Two admins signed different policies: neither replaces the other until an admin signs again.
     struct PolicyConflict: Equatable, Sendable, Decodable {
@@ -274,6 +287,7 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             deviceAccess: reply.devices?.value, meshName: mesh.name, listening: reply.listening ?? [],
             hub: reply.hub, conflict: reply.policyConflict, admins: admins,
             letIn: (reply.letIn ?? []).compactMap(\.value),
+            known: reply.known.map(Set.init), tried: Set(reply.tried ?? []),
             addedAdmins: mesh.addedAdmins ?? false, founding: mesh.founding ?? false, rootKey: mesh.rootKey ?? false)
     }
 
@@ -288,8 +302,10 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let policyConflict: PolicyConflict?
         let admins: [Lossy<MeshAdmin>]?
         let letIn: [Lossy<LetIn>]?
+        let known: [String]?
+        let tried: [String]?
         private enum CodingKeys: String, CodingKey {
-            case type, mesh, policy, devices, listening, hub, admins
+            case type, mesh, policy, devices, listening, hub, admins, known, tried
             case unboundMachineSockets = "unbound_machine_sockets"
             case policyConflict = "policy_conflict"
             case letIn = "let_in"

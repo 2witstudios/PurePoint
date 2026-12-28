@@ -137,7 +137,9 @@ export function SettingsView({
               <QuietScrollLayer axis="y" />
               {section === 'general' && <SettingsGeneralView app={app} />}
               {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
-              {section === 'computerUse' && <SettingsComputerUseView projects={projects} />}
+              {section === 'computerUse' && (
+                <SettingsComputerUseView projects={projects} mesh={mesh} />
+              )}
               {section === 'commitChecks' && <SettingsCommitChecksView app={app} />}
               {section === 'hotkeys' && <SettingsHotkeysView />}
               {section === 'display' && <SettingsDisplayView />}

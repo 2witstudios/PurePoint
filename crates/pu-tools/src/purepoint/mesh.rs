@@ -14,7 +14,7 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Failure, IdKind, Outcome, PERSON_ONLY, Session, iso};
+use super::{Failure, IdKind, NOT_CONFIRMED, Outcome, PERSON_ONLY, Session, iso};
 use crate::ops::agent::unexpected;
 use crate::ops::mesh::{grants, waiting};
 use crate::{Daemon, Error, Route};
@@ -50,6 +50,7 @@ pub async fn show(session: Session, _: Show) -> Outcome {
         policy_conflict,
         admins,
         let_in,
+        known,
         ..
     } = status?
     else {
@@ -91,6 +92,9 @@ pub async fn show(session: Session, _: Show) -> Outcome {
                 row["addresses"] = json!(addresses);
             }
             by_an_agent(&mut row, &let_in, &member.id);
+            if to_confirm(known.as_deref(), &member.id, &mesh.member_id) {
+                row["not_confirmed_here"] = json!(true);
+            }
             row
         })
         .collect();
@@ -300,6 +304,12 @@ impl Change {
     }
 }
 
+/// Whether the person hasn't said here yet that `member` is theirs, going by
+/// those they have `known`. An older daemon doesn't tell.
+fn to_confirm(known: Option<&[String]>, member: &str, here: &str) -> bool {
+    member != here && known.is_some_and(|known| !known.iter().any(|id| id == member))
+}
+
 /// `error` with what to do about it here.
 fn failed(error: Error) -> Failure {
     let mut failure = Failure::from(error);
@@ -312,8 +322,9 @@ fn failed(error: Error) -> Failure {
 fn what_next(code: &str) -> Option<&'static str> {
     Some(match code {
         PERSON_ONLY => {
-            "Don't try again or look for another way: tell the person. They can do it in PurePoint under Settings › Machines & devices. An agent may only if PurePoint started it without a role, while the person has “Never ask me” on, and that is theirs to choose."
+            "Don't try again or look for another way: tell the person. They can do it in PurePoint under Settings › Machines & devices. An agent may only while they have “Never ask me” on, which is theirs to choose, and only one without a role that they started in PurePoint on this machine, or that such an agent started."
         }
+        NOT_CONFIRMED => super::TO_CONFIRM,
         "OP_CONFLICT" => {
             "Something else changed meanwhile. mesh_show says how it is now: call again if it is still to be done."
         }
@@ -354,7 +365,9 @@ async fn now_in(daemon: &Daemon, named: &str) -> Value {
     let mut row = json!({"named": named});
     if let Ok(Response::MeshResult {
         policy: Some(policy),
+        mesh: Some(mesh),
         let_in,
+        known,
         ..
     }) = daemon.ask(&Request::MeshStatus).await
         && let Ok(member) = policy.resolve_member(named, "name")
@@ -364,6 +377,11 @@ async fn now_in(daemon: &Daemon, named: &str) -> Value {
             row["admin"] = json!(true);
         }
         by_an_agent(&mut row, &let_in, &member.id);
+        if to_confirm(known.as_deref(), &member.id, &mesh.member_id) {
+            row["not_confirmed_here"] = json!(
+                "Until the person confirms it on this machine, under Settings › Machines & devices, it can't answer for them what only they can, turn on “Never ask me”, or approve roles for here. Tell them. The rest works."
+            );
+        }
     }
     row
 }
@@ -380,7 +398,7 @@ async fn let_in(daemon: &Daemon, member: &str, request: Request, as_admin: bool)
         value["problem"] = json!(format!("It is in, but no admin: {}", error.message));
         // It is in, so only the second step is left to do.
         let again = "`add_admin` tries that again.";
-        let next = Some(&*error.code).filter(|code| *code == PERSON_ONLY);
+        let next = Some(&*error.code).filter(|code| [PERSON_ONLY, NOT_CONFIRMED].contains(code));
         value["next"] = json!(next.and_then(what_next).unwrap_or(again));
     } else if as_admin && value["member"]["id"].is_string() && value["member"]["admin"] != true {
         // Its admin role ended while it waited.

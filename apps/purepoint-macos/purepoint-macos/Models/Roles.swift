@@ -365,11 +365,14 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     let neverAsk: Bool
     /// Since when, and from where, while it is on.
     let neverAskSince: NeverAsk.Since?
+    /// What the person has to do before this device can turn that on: it isn't confirmed there.
+    let confirmFirst: String?
 
     private enum CodingKeys: String, CodingKey {
         case trust, rules, tools
         case neverAsk = "never_ask"
         case neverAskSince = "never_ask_since"
+        case confirmFirst = "confirm_first"
     }
 
     init(from decoder: Decoder) throws {
@@ -379,6 +382,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
         tools = try container.decode([Tool].self, forKey: .tools)
         neverAsk = try container.decodeIfPresent(Bool.self, forKey: .neverAsk) ?? false
         neverAskSince = try container.decodeIfPresent(NeverAsk.Since.self, forKey: .neverAskSince)
+        confirmFirst = try container.decodeIfPresent(String.self, forKey: .confirmFirst)
     }
 
     /// The first that a level says nothing of. While there is one, the app promises none.
@@ -423,7 +427,7 @@ nonisolated enum NeverAsk {
     static func details(on computer: String) -> String {
         "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
             + "What agents let in stays when you turn this off: Settings › Machines & devices there shows it. "
-            + "An agent with a role lets nobody in. Your “Never” rules and the limits of a role still count. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
+            + "An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which today’s thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
     }
 }
 

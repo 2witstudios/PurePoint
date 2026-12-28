@@ -1251,6 +1251,24 @@ button.agent-chat-tool-line:focus-visible {
   padding: 0 16px 12px;
 }
 
+.agent-chat-confirm > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat-confirm p {
+  margin: 0;
+  user-select: text;
+}
+
+.agent-chat-confirm small {
+  color: var(--ac-text-3);
+  user-select: text;
+}
+
 .agent-chat-approval-title .agent-chat-mono {
   flex: 1 1 auto;
   font-size: 13px;

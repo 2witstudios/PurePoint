@@ -468,9 +468,14 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
     let project = Project::with_agent_tools().await;
     configure(&project.root);
     let person = project.mcp(NEWEST).await;
-    let hello = json!({"name": "helper", "prompt": "say hello"});
-    let started = person.call("agent_spawn", hello).await;
-    let agent = id(&started);
+    // Started by the person. A model outside PurePoint can start one too,
+    // which must not get further than that model itself.
+    let hello = json!({"type": "spawn", "project_root": project.root, "agent": "scripted",
+        "name": "helper", "prompt": "say hello"});
+    let started = ask(&project, hello).await;
+    let agent = started["agent_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started:#}"));
     wait(&person, agent).await;
     let server = told(&project.root, agent);
     let own = start(&project, &server).await;
@@ -508,8 +513,15 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
     refused_to(&own).await;
 
     never_ask(true).await;
-    // One that the person started outside PurePoint, and one with a role.
+    // One that the person started outside PurePoint, one that such a one
+    // started here, and one with a role.
     refused_to(&person).await;
+    let hello = json!({"name": "second hand", "prompt": "say hello"});
+    let started = person.call("agent_spawn", hello).await;
+    let second = id(&started);
+    wait(&person, second).await;
+    let second = start(&project, &told(&project.root, second)).await;
+    refused_to(&second).await;
     let role = "description: Looks after it\npermissions: [read, configure, approve, admin]\n";
     std::fs::write(roles.join("looker.yaml"), role).unwrap();
     let looker = person.call("role_approve", json!({"role": "looker"})).await;
@@ -528,6 +540,7 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
     let member = &done["member"];
     assert_eq!([&member["name"], &member["is"]], ["phone", "device"]);
     assert_eq!(member["let_in_by_agent"]["id"], agent, "{done:#}");
+    assert!(member["not_confirmed_here"].is_string(), "{done:#}");
     let done = own.call("role_approve", approve.clone()).await;
     assert_eq!(done["state"], "approved", "{done:#}");
     assert_eq!(done["approved_by_agent"]["id"], agent, "{done:#}");
@@ -538,11 +551,23 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
     let members = mesh["members"].as_array().unwrap();
     let phone = members.iter().find(|one| one["name"] == "phone").unwrap();
     assert_eq!(phone["let_in_by_agent"]["id"], agent, "{mesh:#}");
+    assert_eq!(phone["not_confirmed_here"], true, "{mesh:#}");
     let mut grants = mesh["grants"].as_array().unwrap().iter();
     assert!(
         grants.any(|one| one["from"] == "phone" && one["to"] == here),
         "{mesh:#}"
     );
+    // No tool does it, and only they can.
+    let confirm = json!({"type": "mesh_confirm", "members": [phone["id"]]});
+    let answer = ask(&project, confirm).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    let mesh = own.call("mesh_show", json!({})).await;
+    let mut members = mesh["members"].as_array().unwrap().iter();
+    assert!(
+        members.all(|one| one.get("not_confirmed_here").is_none()),
+        "{mesh:#}"
+    );
+
     let fixer = json!({"kind": "roles", "name": "fixer"});
     let fixer = person.call("definition_list", fixer).await;
     assert_eq!(fixer["approved_by_agent"]["id"], agent, "{fixer:#}");

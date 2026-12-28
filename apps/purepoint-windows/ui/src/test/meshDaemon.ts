@@ -72,6 +72,10 @@ export interface RosterOptions {
   readonly addedAdmins?: boolean;
   /** Whom agents here let in. */
   readonly letIn?: LetIn[];
+  /** Who may answer for the person here; without it, everybody. */
+  readonly known?: readonly string[];
+  /** Who wanted to and isn't confirmed. */
+  readonly tried?: readonly string[];
   /** Whether this PC can approve joins. */
   readonly rootKey?: boolean;
 }
@@ -92,6 +96,8 @@ export function rosterReply({
   addedBy,
   addedAdmins = addedBy !== undefined || admins.some(({ added_by }) => added_by !== undefined),
   letIn = [],
+  known = (members as { id: string }[]).map(({ id }) => id),
+  tried = [],
   rootKey = admin,
 }: RosterOptions = {}): Response {
   return {
@@ -109,6 +115,8 @@ export function rosterReply({
       added_admins: addedAdmins,
     },
     let_in: letIn,
+    known,
+    tried,
     admins: [
       ...(admin
         ? [

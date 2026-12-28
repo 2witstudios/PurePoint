@@ -1576,3 +1576,45 @@ describe('whom an agent let in', () => {
     expect(row('m-attic').textContent).not.toContain('By an agent');
   });
 });
+
+describe('who may answer for the person on this PC', () => {
+  const known = (known: string[], letIn: { member: string; how: 'member'; agent: string }[] = []) =>
+    rosterReply({ known, letIn: letIn.map((entry) => ({ ...entry, at: 1 })) });
+  const boxes = (card: HTMLElement) => within(card).queryAllByRole('checkbox');
+
+  it('should confirm all that are shown but for one left out and one an agent let in', async () => {
+    let now = known([], [{ member: 'd-phone', how: 'member', agent: 'ag-1' }]);
+    const mesh = meshFollower(now, () => Promise.resolve(now));
+    renderPage({ mesh: mesh.follower });
+    fireEvent.click(await screen.findByTestId('machines-row-m-this'));
+    const card = within(screen.getByTestId('machines-this-pc')).getByTestId('machines-confirm');
+    expect(card).toHaveTextContent('Phones and machines that may answer for you on laptop');
+    // By ID: anybody can have a name.
+    expect(boxes(card).map((box) => box.closest('label')?.textContent)).toEqual([
+      'studioMachine · m-studio',
+      'atticMachine · m-attic',
+    ]);
+    expect(card).toHaveTextContent('An agent let phone in on');
+    expect(within(card).getByRole('button', { name: 'These Are All Mine' })).toBeEnabled();
+    fireEvent.click(within(card).getByRole('checkbox', { name: /attic/ }));
+    now = known(['m-studio']);
+    mesh.status.mockImplementation(() => Promise.resolve(now));
+    fireEvent.click(within(card).getByRole('button', { name: 'The Chosen Ones Are Mine' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({ type: 'mesh_confirm', members: ['m-studio'] });
+      expect(card).not.toHaveTextContent('m-studio');
+    });
+    mesh.request.mockResolvedValueOnce({ type: 'error', code: 'X', message: 'The disk is full.' });
+    fireEvent.click(
+      within(await openDetail('d-phone')).getByRole('button', { name: /^It's Mine/ }),
+    );
+    expect(await screen.findByText('The disk is full.')).toBeVisible();
+    expect(mesh.request).toHaveBeenLastCalledWith({ type: 'mesh_confirm', members: ['d-phone'] });
+  });
+
+  it('should say nothing where all are confirmed', async () => {
+    renderPage({ mesh: meshFollower(rosterReply()).follower });
+    await openDetail('d-phone');
+    expect(screen.queryByTestId('machines-confirm')).toBeNull();
+  });
+});

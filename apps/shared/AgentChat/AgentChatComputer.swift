@@ -40,8 +40,14 @@ nonisolated struct ChatComputerAnswer: Decodable, Equatable, Sendable {
     let using: [AppInUse]
     /// Nothing on that computer asks the person.
     let neverAsk: Bool
+    /// What the person has to do before this device can answer for them there: it isn't confirmed.
+    let confirmFirst: String?
 
-    private enum CodingKeys: String, CodingKey { case revision, level, using, neverAsk = "never_ask" }
+    private enum CodingKeys: String, CodingKey {
+        case revision, level, using
+        case neverAsk = "never_ask"
+        case confirmFirst = "confirm_first"
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -49,6 +55,7 @@ nonisolated struct ChatComputerAnswer: Decodable, Equatable, Sendable {
         level = try container.decodeIfPresent(ComputerLevel.self, forKey: .level)
         using = try container.decode([AppInUse].self, forKey: .using)
         neverAsk = try container.decodeIfPresent(Bool.self, forKey: .neverAsk) ?? false
+        confirmFirst = try container.decodeIfPresent(String.self, forKey: .confirmFirst)
     }
 }
 
@@ -67,6 +74,8 @@ final class AgentChatComputer {
     private(set) var using: [AppInUse] = []
     /// Nothing on the computer asks the person, whatever the level.
     private(set) var neverAsks = false
+    /// What the person has to do before a question that only they can answer can be answered from here.
+    private(set) var confirmFirst: String?
     /// The computer the agent runs on: "this Mac", or a machine's name.
     private(set) var name = "this Mac"
     /// Shows Settings › Computer use; nil where this app doesn't have it.
@@ -129,6 +138,7 @@ final class AgentChatComputer {
         clearing = nil
         if level != answer?.level { level = answer?.level }
         if neverAsks != (answer?.neverAsk ?? false) { neverAsks.toggle() }
+        if confirmFirst != answer?.confirmFirst { confirmFirst = answer?.confirmFirst }
         let next = answer?.using ?? []
         guard next.isEmpty, level != nil, !using.isEmpty else {
             if using != next { using = next }

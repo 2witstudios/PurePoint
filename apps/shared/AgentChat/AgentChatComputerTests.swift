@@ -129,6 +129,40 @@ final class AgentChatComputerTests: XCTestCase {
         }
     }
 
+    /// A phone that isn't confirmed there shows it before it is asked, and no more once it is.
+    func testItSaysWhatToConfirmFirstUntilItIsDone() async throws {
+        let first = #""confirm_first":"Confirm Pocket on Desk first""#
+        let daemon = Daemon([.success(try answer(#"{"revision":"1","using":[],\#(first)}"#))])
+        let computer = AgentChatComputer()
+        let task = Task { await computer.follow("ag-1", on: "Desk", ask: daemon.ask) }
+        await until("told") { daemon.asked.count == 2 }
+        XCTAssertEqual(computer.confirmFirst, "Confirm Pocket on Desk first")
+        task.cancel()
+        let after = Daemon([.success(try answer(#"{"revision":"2","using":[]}"#))])
+        let next = Task { await computer.follow("ag-1", on: "Desk", ask: after.ask) }
+        await until("told again") { after.asked.count == 2 }
+        XCTAssertNil(computer.confirmFirst)
+        next.cancel()
+    }
+
+    /// Beside a question at the computer itself, the person confirms the phone they tried from.
+    func testWhoCouldNotAnswerIsConfirmedByItsID() async {
+        let confirming = AgentChatConfirming()
+        let phone = AgentChatConfirming.Offer(id: "d-1", name: "Pocket", kind: "Phone or tablet", notes: [])
+        var asked: [String] = []
+        var answers: [String?] = ["The disk is full.", nil]
+        confirming.confirm = {
+            asked.append($0)
+            return answers.removeFirst()
+        }
+        XCTAssertEqual(AgentChatConfirming.says(phone), "“Pocket” can’t answer this for you until you confirm it here.")
+        await confirming.confirm(phone)
+        XCTAssertEqual(confirming.failure, "The disk is full.")
+        await confirming.confirm(phone)
+        XCTAssertNil(confirming.failure)
+        XCTAssertEqual(asked, ["d-1", "d-1"])
+    }
+
     func testANarrowHeaderMovesTheLevelIntoMore() {
         func items(_ tier: AgentChatHeaderTier) -> [AgentChatHeaderOverflow.Item] {
             AgentChatHeaderOverflow(

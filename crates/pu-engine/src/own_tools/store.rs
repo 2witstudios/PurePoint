@@ -163,6 +163,11 @@ impl Computer {
     }
 }
 
+const COMPUTER: &str = "computer.json";
+/// That there was one: without it, agents may do nothing with the apps until
+/// the person says so, as if they had never chosen before.
+const COMPUTER_KEPT: &str = "computer-kept.json";
+
 /// By [`key`], in every map here.
 #[derive(Debug)]
 pub(super) struct Store {
@@ -208,12 +213,23 @@ impl Store {
     }
 
     pub fn open(dir: PathBuf) -> io::Result<Self> {
-        let kept: Vec<Kept> = read(&dir.join("tools.json"))?;
-        let hidden = read(&dir.join("secrets.json"))?;
+        let or_without = |error| {
+            io::Error::other(format!(
+                "{error}. Mend that file, or move it away to start without it"
+            ))
+        };
+        let kept: Vec<Kept> = read(&dir.join("tools.json")).map_err(or_without)?;
+        let hidden = read(&dir.join("secrets.json")).map_err(or_without)?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
-        let computer: Option<Computer> = read_if_there(&dir.join("computer.json"))?;
-        let nobody_chose = computer.is_none();
+        let computer: Option<Computer> = read_if_there(&dir.join(COMPUTER)).map_err(|error| {
+            io::Error::other(format!(
+                "{error}. Mend that file: it says what agents may do with the apps here"
+            ))
+        })?;
+        let is_there = computer.is_some();
+        // The person's limits are gone with a file that was here.
+        let was_there = dir.join(COMPUTER_KEPT).exists();
         let mut computer = computer.unwrap_or_default();
         // The last time of these was lent when the daemon ended.
         computer.rules.retain(|kept| kept.rule.times != Some(0));
@@ -228,14 +244,18 @@ impl Store {
             tightened: 0,
             dir: Some(dir),
         };
-        if nobody_chose {
+        if !is_there {
             // Nobody has chosen yet. Where agents use the apps already, they
             // go on, and ask. Kept at once: a tool that comes later is no
             // reason to switch it on.
             let had = store.all().any(|kept| computer::runs_it(&kept.tool));
-            store.set_computer(if had { Trust::Ask } else { Trust::Off })?;
+            let asks = had && !was_there;
+            store.set_computer(if asks { Trust::Ask } else { Trust::Off })?;
         } else if same_id {
             store.change_computer(store.computer.clone(), false)?;
+        }
+        if !was_there {
+            store.write(COMPUTER_KEPT, &true)?;
         }
         Ok(store)
     }
@@ -253,7 +273,7 @@ impl Store {
     /// Keep `computer`, with which agents may do less than before if it
     /// `tightens`.
     fn change_computer(&mut self, computer: Computer, tightens: bool) -> io::Result<()> {
-        self.write("computer.json", &computer)?;
+        self.write(COMPUTER, &computer)?;
         self.computer = computer;
         self.tightened += u64::from(tightens);
         Ok(())
