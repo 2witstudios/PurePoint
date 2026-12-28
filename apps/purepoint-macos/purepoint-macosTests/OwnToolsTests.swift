@@ -115,6 +115,29 @@ struct OwnToolsTests {
         #expect(draft.secrets.isEmpty)
     }
 
+    @Test func aCommandShouldTakeThePlaceOfWhatWasTypedForItAlone() {
+        var draft = ToolDraft(OwnTool(name: "t", kind: .web, what: "https://a.example/${TEAM}/${ROOM}"), on: nil)
+        let saved = draft
+        draft.addName()
+        draft.named[0].name = " Authorization "
+        draft.named[0].value = "typed"
+        draft.values = ["TEAM": "red", "ROOM": "1"]
+        var then = draft
+        draft.named[0].value = "since"
+        draft.values["TEAM"] = "blue"
+        let since = draft
+        draft.forgetTyped("Authorization", in: then)
+        draft.forgetTyped("TEAM", in: then)
+        #expect(draft == since, "what was typed after the command was sent stays")
+        then = draft
+        draft.forgetTyped("Authorization", in: then)
+        draft.forgetTyped("TEAM", in: then)
+        #expect(draft.secrets == ["ROOM": "1"])
+        draft.named = []
+        draft.forgetTyped("ROOM", in: then)
+        #expect(draft == saved, "nothing is left to save")
+    }
+
     @Test func aCommandShouldFetchOnlyASavedSecretHereAndNoneInAnAddress() throws {
         let info = { (runs: OwnTool.Runs) in OwnToolInfo(OwnTool(name: "t", runs: runs), state: .ready) }
         let mail = info(.program(command: "mail", args: ["--as=${WHO}"], env: ["KEY"]))
