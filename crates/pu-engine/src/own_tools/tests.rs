@@ -1431,9 +1431,12 @@ async fn use_saved_values_everywhere() {
             value("TOKEN", "sesame-token"),
             value("X-Key", "sesame-header"),
         ];
+        let uses = tool.uses();
+        let values = values.into_iter().filter(|(name, _)| uses.contains(name));
         world.tools.remove("fake");
-        let saved = world.tools.save(tool, values.into(), None, None, true);
-        assert!(matches!(saved, Response::OwnTool { .. }), "{what}");
+        let saved = world.tools.save(tool, values.collect(), None, None, true);
+        let works = matches!(saved, Response::OwnTool { .. });
+        assert!(works, "{what}: {saved:?}");
         let tried = world.tools.try_out("fake").await;
         let catalog = world.tools.catalog(&agent("ag-1"), None, &[]).await;
         let called = world.call(tool_name, json!({})).await.to_string();
