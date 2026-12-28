@@ -434,11 +434,11 @@ async fn given_a_role_should_save_agents_only_in_roles_that_may_do_no_more() {
     }
     let delete = json!({"type": "delete_agent_def", "project_root": root, "name": "small",
         "scope": "local"});
-    let found = uncovers(&asks(&delete)).unwrap();
+    let found = super::uncovers(&asks(&delete)).unwrap();
     assert_eq!(found[0], [role("less")]);
     let mut global = delete;
     global["scope"] = "global".into();
-    assert_eq!(uncovers(&asks(&global)), None);
+    assert_eq!(super::uncovers(&asks(&global)), None);
     // An agent without a role saves what it likes.
     let free = lead(&root, Arc::default());
     assert_eq!(save(&free, &agent("persons", Some("full"))).await, ok);
