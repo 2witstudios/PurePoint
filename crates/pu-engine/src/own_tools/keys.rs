@@ -919,6 +919,10 @@ impl OwnTools {
     /// Put all that `file` has into the store that is there now.
     async fn move_up(&self, file: &Arc<file::File>) -> Result<(), Shut> {
         let cannot = |_| Shut::Other("the tools' settings can't be read or kept".into());
+        // Or each try would leave another copy there.
+        if !self.store(store::Store::settle_list).map_err(cannot)? {
+            return Err(Shut::Other("the tools' settings can't be kept".into()));
+        }
         let mut all = self.store(|store| store.keys_in(file::NAME));
         let all = all
             .as_mut()
@@ -984,7 +988,9 @@ impl OwnTools {
     /// whoever holds `changing`.
     pub(super) async fn move_in(&self) {
         self.choose_store().await;
-        let waiting = self.store(|store| store.is_old().then(|| store.waiting()));
+        // Not while the list can't be kept: each try would leave another copy.
+        let waiting =
+            self.store(|store| (store.is_old() && store.settle_list()).then(|| store.waiting()));
         let Ok(Some(waiting)) = waiting else { return };
         let mut stuck = Stuck::default();
         match waiting {

@@ -7,10 +7,12 @@ use super::store::FAILS;
 use super::*;
 
 const TOOLS: &str = "tools.json";
+const KNOWN: &str = "known.json";
 
 /// How writing the list can fail: before or after its file is the new one,
 /// and then as it is written back, once or for as long as this daemon runs.
-fn failures() -> [Vec<(&'static str, bool)>; 5] {
+/// And the same of what 0.21 would have dropped from it.
+fn failures() -> [Vec<(&'static str, bool)>; 7] {
     let after = (TOOLS, true);
     let not_back = |times| [vec![after], vec![(TOOLS, false); times]].concat();
     [
@@ -19,6 +21,8 @@ fn failures() -> [Vec<(&'static str, bool)>; 5] {
         not_back(1),
         not_back(2),
         not_back(20),
+        vec![(KNOWN, false)],
+        vec![(KNOWN, false); 20],
     ]
 }
 
@@ -691,6 +695,9 @@ async fn given_a_list_that_cannot_be_kept_should_lose_no_key() {
                     world.moves().await;
                 }
                 world.sweeps().await;
+                let copies = world.values();
+                world.moves().await;
+                assert!(world.values() <= copies.max(2), "one more with each try");
                 let case = format!("{what}, {fails:?}, {goes_on}");
                 if goes_on {
                     // The folder takes files again.

@@ -301,7 +301,8 @@ pub(super) struct Store {
     /// the list now, or has lost its keys there: it may come back with them.
     unsure: BTreeSet<String>,
     /// A write of `tools.json` failed, and that can be after the file was the
-    /// new one already. Until one succeeds, it may name other keys than `kept`.
+    /// new one already. Until one succeeds, it may name other keys than `kept`,
+    /// and the next start would go by it.
     may_differ: bool,
     offers: BTreeMap<String, Offer>,
     computer: Computer,
@@ -1239,39 +1240,93 @@ impl Store {
     /// Have `tools.json` name what is in use, if it may not. Whether it does.
     pub fn settle_list(&mut self) -> bool {
         if self.may_differ {
-            match self.write_kept(self.kept.clone()) {
-                // What a failed change was to let go is in use.
-                Ok(()) => self.settle_left(&[]),
-                Err(error) => {
-                    tracing::warn!(%error, "the list of tools may be one that couldn't be kept");
-                }
+            if let Err(error) = self.write_kept(self.kept.clone()) {
+                tracing::warn!(%error, "the list of tools may be one that couldn't be kept");
+                return false;
             }
+            // What a failed change was to let go is in use.
+            self.settle_left(&[]);
         }
-        !self.may_differ
+        true
     }
 
     /// Have `kept` in place of the list there is, or leave that as it was.
     fn replace_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
-        self.write_kept(kept).inspect_err(|_| {
-            self.settle_list();
-        })
+        self.write_kept(kept)
+            .inspect_err(|_| match self.may_differ {
+                true => _ = self.settle_list(),
+                false => self.settle_left(&[]),
+            })
     }
 
     fn write_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
+        // First: once a key is let go, nothing may find it again.
+        let known = self.write_known_without(&kept)?;
         self.may_differ = true;
         self.write("tools.json", &kept.values().collect::<Vec<_>>())?;
         self.may_differ = false;
         self.kept = kept;
-        if self.others_wait() {
-            // [`Self::find_again`] is that build's to do.
-            return Ok(());
-        }
-        let known = self.kept.values();
-        let known = known.filter(|it| !it.keys.is_empty() || !it.fetched.is_empty());
-        if let Err(error) = self.write(KNOWN, &known.collect::<Vec<_>>()) {
+        if let Err(error) = self.write_known(known) {
             tracing::warn!(%error, "going back to 0.21 would lose which keys the tools have");
         }
         Ok(())
+    }
+
+    /// Take out of [`KNOWN`] what `kept` lets go, and give what stays there.
+    fn write_known_without(&self, kept: &BTreeMap<String, Kept>) -> io::Result<Vec<Kept>> {
+        let Some(dir) = &self.dir else {
+            return Ok(Vec::new());
+        };
+        let known: Vec<Kept> = read(&dir.join(KNOWN)).unwrap_or_default();
+        // The rest is for the build to find that `secrets.json` waits for.
+        let all = !self.others_wait();
+        let mut stays = known.clone();
+        for was in &mut stays {
+            let of = key(was.name());
+            let same = |it: &&Kept| it.added_at == was.added_at;
+            let now = kept.get(&of).filter(same);
+            let had = self.kept.get(&of).filter(same);
+            let goes = |has: &dyn Fn(&Kept) -> bool| {
+                !now.is_some_and(has) && (all || had.is_some_and(has))
+            };
+            for (vault, held) in &mut was.keys {
+                let there = |it: &Kept, name: &String, id: &String| {
+                    let held = it.keys.get(vault);
+                    held.is_some_and(|held| held.values.get(name) == Some(id))
+                };
+                (held.values).retain(|name, id| !goes(&|it| there(it, name, id)));
+                held.sign_in.take_if(|sign_in| {
+                    goes(&|it| {
+                        let held = it.keys.get(vault).and_then(|it| it.sign_in.as_ref());
+                        held.is_some_and(|it| it.kept_as == sign_in.kept_as)
+                    })
+                });
+            }
+            was.keys.retain(|_, held| !held.is_empty());
+            (was.fetched).retain(|name, run| !goes(&|it| it.fetched.get(name) == Some(run)));
+        }
+        if stays != known {
+            self.write(KNOWN, &stays)?;
+        }
+        Ok(stays)
+    }
+
+    /// Keep there what the tools have now, beside what `stays` for another
+    /// build.
+    fn write_known(&self, mut stays: Vec<Kept>) -> io::Result<()> {
+        if !self.others_wait() {
+            let known = self.kept.values();
+            let known = known.filter(|it| !it.keys.is_empty() || !it.fetched.is_empty());
+            return self.write(KNOWN, &known.collect::<Vec<_>>());
+        }
+        for was in &mut stays {
+            let now = self.kept.get(&key(was.name()));
+            if let Some(now) = now.filter(|it| it.added_at == was.added_at) {
+                was.keys.extend(now.keys.clone());
+                was.fetched.extend(now.fetched.clone());
+            }
+        }
+        self.write(KNOWN, &stays)
     }
 
     fn write_left(&mut self, mut left: Left) -> io::Result<()> {
@@ -1930,6 +1985,70 @@ mod tests {
         let next = open();
         assert_eq!(next.held("mail").values["KEY"], "id-1");
         assert_eq!(next.left(), ["id-2"]);
+    }
+
+    /// What 0.21 would have dropped is found again by a file of its own. That
+    /// may not be written, and one build leaves the other's part there.
+    #[test]
+    fn given_a_command_in_place_of_a_key_should_not_bring_the_key_back() {
+        for (vault, fails) in [
+            ("memory", None),
+            ("memory", Some(false)),
+            ("memory", Some(true)),
+            ("development", None),
+            ("development", Some(false)),
+        ] {
+            let case = format!("{vault}, {fails:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let open = || Store::open(dir.path().to_owned(), vault, vault == "memory").unwrap();
+            let mut has_key = mailer(&[]);
+            let held = Held {
+                values: [("KEY".to_owned(), "id-1".to_owned())].into(),
+                sign_in: None,
+            };
+            has_key.keys.insert(vault.into(), held.clone());
+            open().put(Some(has_key), None).unwrap();
+            let old = dir.path().join("secrets.json");
+            let waits = |does: bool| match (vault, does) {
+                ("development", true) => {
+                    std::fs::write(&old, r#"{"other": {"values": {"A": "made-up"}}}"#).unwrap();
+                }
+                _ => drop(std::fs::remove_file(&old)),
+            };
+
+            waits(true);
+            let mut store = open();
+            let run = mailer(&["pass"]);
+            if let Some(is_done) = fails {
+                FAILS.set([(KNOWN, is_done)].into());
+                assert!(
+                    store.put(Some(run.clone()), Some("mail")).is_err(),
+                    "{case}"
+                );
+                assert!(FAILS.take().is_empty(), "{case}");
+                for store in [&store, &open()] {
+                    assert_eq!(store.held("mail"), held, "{case}");
+                    assert!(store.left().is_empty(), "{case}");
+                }
+            }
+            store.put(Some(run.clone()), Some("mail")).unwrap();
+            assert_eq!(store.left(), ["id-1"], "{case}");
+            store.are_gone(vault, &["id-1".to_owned()]).unwrap();
+            waits(false);
+            for _ in 0..2 {
+                let next = open();
+                assert!(next.held("mail").is_empty(), "{case}");
+                assert_eq!(next.fetched("mail"), run.fetched, "{case}");
+            }
+
+            waits(true);
+            open().put(Some(mailer(&[])), Some("mail")).unwrap();
+            waits(false);
+            assert!(
+                open().fetched("mail").is_empty(),
+                "{case}: it was taken back"
+            );
+        }
     }
 
     #[test]
