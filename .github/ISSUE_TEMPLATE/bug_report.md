@@ -18,4 +18,4 @@ labels: bug
 - macOS / Linux version:
 - Agent (Claude Code, Codex, OpenCode):
 
-**Logs** (optional; remove anything private)
+**Logs** (optional; remove anything private, such as keys and the addresses of your tools)

@@ -157,6 +157,13 @@ final class ToolsState {
         try await askForTool(place.machineId, .ownToolSave(tool: tool, secrets: [:], change: nil))
     }
 
+    /// Has `secret` fetched with the command `line` each time the tool starts; nil: no longer.
+    func fetch(_ secret: String, with line: String?, for tool: ListedTool) async throws {
+        let (name, runs) = (tool.info.tool.name, tool.info.tool.runs)
+        let from = line.map { OwnToolInfo.FetchedFrom.command(OwnTool.split($0)) }
+        try await askForTool(tool.place.machineId, .ownToolFetch(name: name, runs: runs, secret: secret, from: from))
+    }
+
     func turn(_ tool: ListedTool, on: Bool) async throws {
         try await askForTool(tool.place.machineId, .ownToolSwitch(name: tool.info.tool.name, on: on))
     }

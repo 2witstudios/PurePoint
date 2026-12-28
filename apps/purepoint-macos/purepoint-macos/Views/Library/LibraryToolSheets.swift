@@ -97,6 +97,74 @@ struct NewToolSheet: View {
     }
 }
 
+/// Has a secret fetched by a command, on this Mac.
+struct FetchSecretSheet: View {
+    let library: LibraryState
+    let secret: String
+
+    @Environment(\.dismiss) private var dismiss
+    /// As the person saw it when they opened this: an agent may change it meanwhile, and the
+    /// command is only for what they saw.
+    @State private var tool: ListedTool
+    @State private var line: String
+    @State private var isSaving = false
+    @State private var error: String?
+
+    private let isFetched: Bool
+
+    init(library: LibraryState, tool: ListedTool, secret: String) {
+        (self.library, self.secret) = (library, secret)
+        _tool = State(initialValue: tool)
+        let now = tool.info.fetched[secret]?.line
+        isFetched = now != nil
+        _line = State(initialValue: now ?? "")
+    }
+
+    var body: some View {
+        SettingsSheet(title: "Fetch \(secret) with a command", width: 480) {
+            TextField("Command", text: $line, prompt: Text("pass show \(tool.info.tool.name)/key"))
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("library-fetch-command")
+            Text("It is for what \(tool.info.tool.name) runs now: \(tool.info.tool.runs.line)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(tool.info.tool.runs.line)
+            Text(
+                "PurePoint runs it here each time \(tool.info.tool.name) starts, and uses the one line it prints. It keeps no value itself. For a file that only you can read: cat and its path. No shell reads the command."
+            )
+            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(
+                "This doesn’t keep the value from your agents: one that may run commands here can run this one too. They can also read the command, so don’t write a key in it."
+            )
+            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let error { ToolSheetError(text: error) }
+        } buttons: {
+            if isFetched {
+                Button("Stop fetching it") { save(nil) }.disabled(isSaving)
+                Spacer()
+            }
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Use this command") { save(line) }
+                .buttonStyle(SettingsButtonStyle(kind: .primary))
+                .keyboardShortcut(.defaultAction)
+                .disabled(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+        }
+    }
+
+    private func save(_ line: String?) {
+        (isSaving, error) = (true, nil)
+        Task {
+            defer { isSaving = false }
+            do {
+                try await library.tools.fetch(secret, with: line, for: tool)
+                dismiss()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
 struct BringInToolsSheet: View {
     let library: LibraryState
 

@@ -52,9 +52,10 @@ fn give_the_tool(engine: &Engine) {
         env: Default::default(),
         folder: None,
     };
-    let saved = engine
-        .own_tools()
-        .save(OwnTool::new("hand", runs), Secrets::new(), None, None);
+    let saved =
+        engine
+            .own_tools()
+            .save(OwnTool::new("hand", runs), Secrets::new(), None, None, true);
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
 }
 

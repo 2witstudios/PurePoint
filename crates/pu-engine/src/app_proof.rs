@@ -333,6 +333,12 @@ fn refusal(request: &Request, why: Option<&str>) -> Response {
             "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never, for good, can be made here"
         }
         Request::RoleApprove { .. } => &format!("approve it {IN_THE_APP_ON_A_MAC}"),
+        Request::OwnToolFetch { .. } => {
+            "choose it in the PurePoint app, under Agents & skills › Tools"
+        }
+        Request::OwnToolSave { .. } => {
+            "a saved key or its command was given for what the tool runs now. Change it in the PurePoint app, under Agents & skills › Tools, or type every value again"
+        }
         Request::AppProof => "it is how the PurePoint app finds out whether it can",
         _ => &format!("choose it under Settings › Computer use {IN_THE_APP_ON_A_MAC}"),
     };

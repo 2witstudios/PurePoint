@@ -115,6 +115,42 @@ impl std::fmt::Debug for Secret {
 /// Values by the names an entry uses.
 pub type Secrets = BTreeMap<String, Secret>;
 
+/// Where a secret is fetched from each time its tool starts, for one that
+/// PurePoint keeps no value of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "from", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FetchedFrom {
+    /// What a command prints. No shell reads it.
+    Command {
+        /// The program, and its arguments.
+        run: Vec<String>,
+    },
+}
+
+impl FetchedFrom {
+    /// Whether it can be kept, or what is wrong with it.
+    pub fn check(&self) -> Result<(), String> {
+        let Self::Command { run } = self;
+        let program = run.first().map(|it| it.trim()).unwrap_or_default();
+        if program.is_empty() {
+            return Err("say which command prints it".into());
+        }
+        if run.iter().any(|word| word.contains(['\0', '\r', '\n'])) {
+            return Err("a command has no line breaks".into());
+        }
+        let file = program.rsplit(['/', '\\']).next().unwrap_or_default();
+        let file = file.to_ascii_lowercase();
+        if file.strip_suffix(".exe").unwrap_or(&file) == "op" {
+            return Err(
+                "1Password's `op` can't be used yet: it isn't known whether a yes to PurePoint would also count for agents"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// An entry and how it is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -135,6 +171,15 @@ pub struct OwnToolInfo {
     /// The secrets it uses that nobody has given a value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+    /// Those that are fetched each time it starts, and from where.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub fetched: BTreeMap<String, FetchedFrom>,
+    /// Agents can change what it runs, so they can get at its secrets: it is a
+    /// shell, or in a folder that they work in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub changeable: bool,
     /// What it had when it was last asked; `None` before that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -440,6 +485,16 @@ impl OwnTool {
         let mut uses = named.clone();
         uses.extend(texts.into_iter().flat_map(|text| references(text)));
         uses
+    }
+
+    /// Whether the secret `name` may be fetched as it starts. Not one in an
+    /// address: a sign-in is good for one address, which has to be known.
+    pub fn may_fetch(&self, name: &str) -> bool {
+        let in_address = match &self.runs {
+            Runs::Web { url, .. } => references(url).any(|it| it == name),
+            Runs::Server { .. } | Runs::Program { .. } => false,
+        };
+        !in_address && self.uses().contains(name)
     }
 
     /// Whether both are the same server or program, whatever they are called.

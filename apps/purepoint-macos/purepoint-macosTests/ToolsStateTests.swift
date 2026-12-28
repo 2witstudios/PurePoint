@@ -53,7 +53,7 @@ nonisolated private final class ToolsDaemon: @unchecked Sendable {
                 tools[name] = ["tool": tool, "state": "ready", "added_at": 1]
                 revision += 1
                 return ["type": "own_tool", "tool": tools[name]!]
-            case "own_tool_switch", "own_tool_try", "own_tool_signed_in", "own_tool_sign_out":
+            case "own_tool_switch", "own_tool_try", "own_tool_fetch", "own_tool_signed_in", "own_tool_sign_out":
                 tools[name]?["state"] = request["on"] as? Bool == false ? "off" : "running"
                 revision += 1
                 return ["type": "own_tool", "tool": tools[name]!]
@@ -248,6 +248,25 @@ struct ToolsStateTests {
         #expect(tool?["guide"] as? String == "Use it for issues.")
         #expect(tool?["off"] as? Bool == true, "saving doesn't turn it on")
         #expect(here.requests("own_tool_save").count == 1)
+    }
+
+    @Test func aCommandShouldBeSentAsWordsWithWhatTheToolRuns() async throws {
+        here.put("linear", ["runs": ["kind": "program", "command": "mail", "args": [], "env": ["KEY"]]])
+        let (library, _, following) = try await openLinear()
+        defer { following.cancel() }
+        let tool = try #require(library.tools.tools.first)
+        #expect(tool.info.tool.runs.line == "mail")
+        #expect(OwnTool.Runs.server(command: "npx", args: ["a b"], env: [], folder: nil).line == #"npx "a b""#)
+        #expect(OwnTool.Runs.server(command: "npx", args: ["a"], env: [], folder: "/opt").line == "npx a, in /opt")
+        try await library.tools.fetch("KEY", with: #"pass show "my mail""#, for: tool)
+        try await library.tools.fetch("KEY", with: nil, for: tool)
+        let sent = here.requests("own_tool_fetch")
+        #expect(sent.map { $0["secret"] as? String } == ["KEY", "KEY"])
+        #expect((sent[0]["runs"] as? [String: Any])?["command"] as? String == "mail")
+        let from = sent[0]["from"] as? [String: Any]
+        #expect(from?["from"] as? String == "command")
+        #expect(from?["run"] as? [String] == ["pass", "show", "my mail"])
+        #expect(sent[1]["from"] == nil)
     }
 
     @Test func turningItOffShouldNotTouchWhatIsBeingTyped() async throws {

@@ -144,6 +144,31 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
         var until: Int64?
     }
 
+    /// Where a secret comes from each time the tool starts, when PurePoint keeps no value of it.
+    enum FetchedFrom: Codable, Equatable, Sendable {
+        /// What a command prints: the program and its arguments.
+        case command([String])
+
+        private enum CodingKeys: String, CodingKey { case from, run }
+        private enum Kind: String, Codable { case command }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            switch try container.decode(Kind.self, forKey: .from) {
+            case .command: self = .command(try container.decode([String].self, forKey: .run))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .command(let run):
+                try container.encode(Kind.command, forKey: .from)
+                try container.encode(run, forKey: .run)
+            }
+        }
+    }
+
     var tool: OwnTool
     /// The agent that added it; the person without one.
     var addedBy: AddedBy?
@@ -154,12 +179,17 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
     var problem: String?
     /// The secrets it uses that nobody has given a value.
     var missing: [String] = []
+    /// Those that are fetched each time it starts.
+    var fetched: [String: FetchedFrom] = [:]
+    /// Agents can change what it runs, so they can get at its secrets.
+    var isChangeable = false
     /// What it had when it was last asked; nil before that.
     var offers: [Offered]?
     var signIn: SignIn?
 
     private enum CodingKeys: String, CodingKey {
-        case tool, state, problem, missing, offers
+        case tool, state, problem, missing, fetched, offers
+        case isChangeable = "changeable"
         case addedBy = "added_by"
         case addedAt = "added_at"
         case signIn = "sign_in"
@@ -177,6 +207,8 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
         state = try container.decode(State.self, forKey: .state)
         problem = try container.decodeIfPresent(String.self, forKey: .problem)
         missing = try container.decodeIfPresent([String].self, forKey: .missing) ?? []
+        fetched = try container.decodeIfPresent([String: FetchedFrom].self, forKey: .fetched) ?? [:]
+        isChangeable = try container.decodeIfPresent(Bool.self, forKey: .isChangeable) ?? false
         offers = try container.decodeIfPresent([Offered].self, forKey: .offers)
         signIn = try container.decodeIfPresent(SignIn.self, forKey: .signIn)
     }
@@ -321,6 +353,27 @@ nonisolated extension ListedTool {
     }
 }
 
+nonisolated extension OwnTool.Runs {
+    /// What it runs, and in which folder, in one line.
+    var line: String {
+        switch self {
+        case .web(let url, _): url
+        case .server(let command, let args, _, let folder?):
+            "\(OwnTool.line([command] + args)), in \(folder)"
+        case .server(let command, let args, _, _), .program(let command, let args, _): OwnTool.line([command] + args)
+        }
+    }
+}
+
+nonisolated extension OwnToolInfo.FetchedFrom {
+    /// As it is typed.
+    var line: String {
+        switch self {
+        case .command(let run): OwnTool.line(run)
+        }
+    }
+}
+
 // MARK: - Changing one
 
 /// A tool as the page edits it.
@@ -447,6 +500,15 @@ nonisolated struct ToolDraft: Equatable, Sendable {
         return isUsed && !info.missing.contains(name)
     }
 
+    /// Whether `name` can be fetched by a command: a secret that is saved with the tool, which runs what
+    /// the fields say, on this computer. Not one in an address: a sign-in is good for one address.
+    func canFetch(_ name: String, in info: OwnToolInfo) -> Bool {
+        let saved = ToolDraft(info.tool, on: machineId)
+        let isNamed = saved.named.contains { $0.name == name }
+        let isPart = saved.kind != .web && saved.referencedSecrets.contains(name)
+        return machineId == nil && runs == info.tool.runs && (isNamed || isPart)
+    }
+
     mutating func addName() { named.append(.init(id: (named.map(\.id).max() ?? -1) + 1, name: "")) }
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -490,6 +552,14 @@ nonisolated extension OwnTool {
             }
         }
         return part.map { parts + [$0] } ?? parts
+    }
+
+    /// `parts` as a line that `split` reads as the same.
+    static func line(_ parts: [String]) -> String {
+        parts.map { part in
+            guard part.isEmpty || part.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "'" }) else { return part }
+            return part.components(separatedBy: "\"").map { "\"\($0)\"" }.joined(separator: "'\"'")
+        }.joined(separator: " ")
     }
 
     /// A name for what an address or a command line runs: `linear` for `https://mcp.linear.app/mcp`.

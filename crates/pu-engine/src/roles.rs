@@ -795,6 +795,8 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
         | Request::RoleTrustSet { .. }
         | Request::ComputerRuleAdd { .. }
         | Request::ComputerRuleRemove { .. } => Some(not_the_persons_choice()),
+        // It runs as the person, and could print anything that they have.
+        Request::OwnToolFetch { .. } => Some(not_theirs_to_fetch()),
         // A phone answers for the person, and a machine says that they
         // asked.
         Request::MeshJoin { .. } | Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
@@ -827,6 +829,8 @@ pub(crate) fn the_app_proves(request: &Request) -> bool {
         }
         Request::NeverAskSet { on } => *on,
         Request::AgentsSayWhose { .. } => says_mine(request),
+        // Fetching it no longer only takes away.
+        Request::OwnToolFetch { from, .. } => from.is_some(),
         Request::RoleApprove { .. }
         | Request::AppProof
         | Request::ComputerTrustSet { .. }
@@ -861,6 +865,15 @@ pub(crate) fn not_the_persons_choice() -> Response {
         format!(
             "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it {place}"
         ),
+    )
+}
+
+/// Saying what is run to fetch a secret, asked from where an agent could be
+/// asking.
+pub(crate) fn not_theirs_to_fetch() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "only the person can say what is run to fetch a secret, on the computer that runs the tool, and in PurePoint's own terminals an agent could type this too: they do it in the app under Agents & skills › Tools or, but not on a Mac, with `pu tool fetch` in a terminal outside PurePoint",
     )
 }
 

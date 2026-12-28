@@ -249,6 +249,48 @@ export function hasSecret({ tool, missing = [] }: OwnToolInfo, name: string): bo
   return isUsed && !missing.includes(name);
 }
 
+/** `parts` as a line that `splitCommand` reads as the same. */
+export const commandLine = (parts: readonly string[]): string =>
+  parts
+    .map((part) =>
+      /[\s"']|^$/.test(part)
+        ? part
+            .split('"')
+            .map((piece) => `"${piece}"`)
+            .join(`'"'`)
+        : part,
+    )
+    .join(' ');
+
+/** The command that fetches the secret `name` each time the tool starts; null without one. */
+export function fetchCommand({ fetched }: OwnToolInfo, name: string): string | null {
+  const from = fetched?.[name];
+  return from === undefined ? null : commandLine(from.run);
+}
+
+/** What `runs` runs, and in which folder, in one line. */
+export function runsLine(runs: Runs): string {
+  if (runs.kind === 'web') return runs.url;
+  const line = commandLine([runs.command, ...runs.args]);
+  const folder = runs.kind === 'server' ? runs.folder : undefined;
+  return folder === undefined ? line : `${line}, in ${folder}`;
+}
+
+/**
+ * Whether `name` can be fetched by a command: a secret that is saved with the tool, which runs what
+ * `draft` says, on this computer. Not one in an address: a sign-in is good for one address.
+ */
+export function canFetch({ place, info }: ListedTool, draft: ToolDraft, name: string): boolean {
+  if (place.machineId !== null) return false;
+  const saved = toolDraft(info.tool);
+  const isNamed = saved.named.some((row) => row.name === name);
+  const isPart = saved.kind !== 'web' && referencedSecrets(saved).includes(name);
+  return (isNamed || isPart) && JSON.stringify(draftRuns(draft, info.tool)) === runsKey(info.tool);
+}
+
+/** What `tool` runs, as `draftRuns` writes it. */
+const runsKey = (tool: OwnTool): string => JSON.stringify(draftRuns(toolDraft(tool), tool));
+
 export const isToolComplete = (draft: ToolDraft): boolean =>
   (draft.kind === 'web' ? draft.url : draft.command).trim() !== '';
 

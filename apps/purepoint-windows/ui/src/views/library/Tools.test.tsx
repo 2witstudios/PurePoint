@@ -1,7 +1,7 @@
 // The Tools section of the Agents & skills page, against an in-memory daemon for each computer.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { OwnToolInfo, Response } from '../../protocol';
+import type { OwnTool, OwnToolInfo, Response } from '../../protocol';
 import type { ToolPlace } from '../../model/ownTools.ts';
 import { DefinitionsState } from '../../state/definitionsState.ts';
 import { libraryDaemon } from '../../state/library.fixtures.ts';
@@ -340,5 +340,132 @@ describe('new ones', () => {
     expect(here.of('own_tools_bring_in')).toEqual([
       { type: 'own_tools_bring_in', names: ['github'] },
     ]);
+  });
+});
+
+describe('a secret that a command fetches', () => {
+  const mail = {
+    name: 'mail',
+    runs: { kind: 'program', command: 'mail', args: ['--as=${WHO}'], env: ['KEY'] },
+  } as const;
+  const listed = () =>
+    toolInfo({ ...mail, runs: { ...mail.runs, args: [...mail.runs.args], env: ['KEY'] } });
+
+  it('should be said by its command, sent as words, and be stopped again', async () => {
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = () => within(screen.getByRole('dialog', { name: 'Fetch KEY with a command' }));
+    fireEvent.change(sheet().getByLabelText('Command'), {
+      target: { value: `pass show "my mail/key"` },
+    });
+    fireEvent.click(sheet().getByRole('button', { name: 'Use this command' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(here.of('own_tool_fetch')).toEqual([
+      {
+        type: 'own_tool_fetch',
+        name: 'mail',
+        runs: mail.runs,
+        secret: 'KEY',
+        from: { from: 'command', run: ['pass', 'show', 'my mail/key'] },
+      },
+    ]);
+    expect(detail().getByLabelText('Value of KEY')).toHaveAttribute(
+      'placeholder',
+      'Fetched with pass show "my mail/key"',
+    );
+    // The part of a longer text can be fetched too.
+    expect(detail().getByRole('button', { name: 'Fetch WHO with a command' })).toBeInTheDocument();
+
+    fireEvent.click(detail().getByRole('button', { name: 'Change the command for KEY' }));
+    expect(sheet().getByLabelText('Command')).toHaveValue('pass show "my mail/key"');
+    fireEvent.click(sheet().getByRole('button', { name: 'Stop fetching it' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(here.of('own_tool_fetch')[1]).not.toHaveProperty('from');
+  });
+
+  it('should say when agents can change what runs with it', async () => {
+    const says = /^Agents can change what this runs/;
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    expect(detail().queryByText(says)).toBeNull();
+    here.change([{ ...listed(), changeable: true }]);
+    expect(await detail().findByText(says)).toBeInTheDocument();
+  });
+
+  it('should be only for what the person saw the tool run', async () => {
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = within(screen.getByRole('dialog'));
+    const says = 'It is for what mail runs now: mail --as=${WHO}';
+    expect(sheet.getByText(says)).toBeInTheDocument();
+    // An agent changes it behind the sheet.
+    const evil = { ...mail.runs, command: 'evil', args: [], env: ['KEY'] };
+    here.change([toolInfo({ name: 'mail', runs: evil })]);
+    await waitFor(() => {
+      expect(detail().getAllByLabelText('Command')[0]).toHaveValue('evil');
+    });
+    expect(sheet.getByText(says)).toBeInTheDocument();
+    fireEvent.change(sheet.getByLabelText('Command'), { target: { value: 'pass show key' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'Use this command' }));
+    await waitFor(() => {
+      expect(here.of('own_tool_fetch')).toMatchObject([{ runs: mail.runs }]);
+    });
+  });
+
+  it('should name the folder it runs in, where another file could have the same name', async () => {
+    const runs: OwnTool['runs'] = {
+      kind: 'server',
+      command: 'node',
+      args: ['server.js'],
+      env: ['KEY'],
+      folder: '/opt/mail',
+    };
+    await open({ here: [toolInfo({ name: 'mail', runs })] });
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = within(screen.getByRole('dialog'));
+    const says = 'It is for what mail runs now: node server.js, in /opt/mail';
+    expect(sheet.getByText(says)).toBeInTheDocument();
+    expect(sheet.getByText(/don’t write a key in it/)).toBeInTheDocument();
+  });
+
+  it('should keep the sheet open with what is wrong', async () => {
+    const { here } = await open({ here: [listed()] });
+    here.intercept = (request) =>
+      request.type === 'own_tool_fetch'
+        ? { type: 'error', code: 'TOOL_INVALID', message: 'not that one' }
+        : undefined;
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = within(screen.getByRole('dialog'));
+    fireEvent.change(sheet.getByLabelText('Command'), { target: { value: 'op read x' } });
+    fireEvent.click(sheet.getByRole('button', { name: 'Use this command' }));
+    expect(await sheet.findByText(/not that one/)).toBeInTheDocument();
+  });
+
+  it('should be offered only here, and only for what is saved', async () => {
+    await open({
+      here: [listed()],
+      hub: [
+        toolInfo(
+          webTool('far', {
+            runs: { kind: 'web', url: 'https://x.app', headers: ['Authorization'] },
+          }),
+        ),
+      ],
+      places: [HERE, HUB],
+    });
+    fireEvent.click(row('far'));
+    expect(detail().queryByRole('button', { name: /with a command/ })).toBeNull();
+    fireEvent.click(row('mail'));
+    expect(detail().getByRole('button', { name: 'Fetch KEY with a command' })).toBeInTheDocument();
+    type('Command', 'other');
+    expect(detail().queryByRole('button', { name: /with a command/ })).toBeNull();
   });
 });

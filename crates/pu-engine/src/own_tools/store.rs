@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, NeverAskSince, OwnTool, Runs, Secret};
+use pu_core::protocol::{AddedBy, FetchedFrom, NeverAskSince, OwnTool, Runs, Secret};
 use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -29,7 +29,7 @@ const MOST: usize = 200;
 /// The most rules kept for the apps here.
 const MOST_RULES: usize = 1000;
 /// The longest a secret may be, in bytes.
-const LONGEST_SECRET: usize = 64 * 1024;
+pub(super) const LONGEST_SECRET: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Kept {
@@ -37,7 +37,14 @@ pub(super) struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<AddedBy>,
     pub added_at: i64,
+    /// Its secrets that are fetched each time it starts. Only the person ever
+    /// says from where.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fetched: Fetched,
 }
+
+/// Where each secret that isn't kept is fetched from.
+pub(super) type Fetched = BTreeMap<String, FetchedFrom>;
 
 /// The secrets of one entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -250,6 +257,7 @@ impl Store {
             tightened: 0,
             dir: Some(dir),
         };
+        store.drop_replaced();
         if !is_there {
             // Nobody has chosen yet. Where agents use the apps already, they
             // go on, and ask. Kept at once: a tool that comes later is no
@@ -264,6 +272,23 @@ impl Store {
             store.write(COMPUTER_KEPT, &true)?;
         }
         Ok(store)
+    }
+
+    /// Values whose place a command took are gone, also where this ended before
+    /// they were ([`Self::save`]).
+    fn drop_replaced(&mut self) {
+        let mut hidden = self.hidden.clone();
+        let mut left = false;
+        for kept in self.kept.values() {
+            if let Some(it) = hidden.get_mut(&key(kept.name())) {
+                let had = it.values.len();
+                it.values.retain(|name, _| !kept.fetched.contains_key(name));
+                left |= it.values.len() != had;
+            }
+        }
+        if left && let Err(error) = self.write_hidden(hidden) {
+            tracing::warn!(%error, "a value that a command replaced is still kept");
+        }
     }
 
     /// What agents may do with the apps here.
@@ -468,18 +493,60 @@ impl Store {
         hidden.map(|it| it.values.clone()).unwrap_or_default()
     }
 
-    /// The secrets it uses that have none.
+    /// The secrets it uses that have none, and are fetched from nowhere.
     pub fn missing(&self, tool: &OwnTool) -> Vec<String> {
         let have = self.hidden.get(&key(&tool.name));
-        let has = |name: &String| have.is_some_and(|it| it.values.contains_key(name));
+        let fetched = self.get(&tool.name).map(|it| &it.fetched);
+        let has = |name: &String| {
+            have.is_some_and(|it| it.values.contains_key(name))
+                || fetched.is_some_and(|it| it.contains_key(name))
+        };
         tool.uses().into_iter().filter(|it| !has(it)).collect()
     }
 
-    /// The same, unless the entry is something else than `tool` by now: what
-    /// `tool` runs then has no claim to them.
-    pub fn secrets_for(&self, tool: &OwnTool) -> Option<Secrets> {
-        let still = self.get(&tool.name)?.tool.runs == tool.runs;
-        still.then(|| self.secrets(&tool.name))
+    /// The same and where its others are fetched from, unless the entry is
+    /// something else than `tool` by now: what `tool` runs then has no claim to
+    /// them.
+    pub fn secrets_for(&self, tool: &OwnTool) -> Option<(Secrets, Fetched)> {
+        let kept = self.get(&tool.name)?;
+        (kept.tool.runs == tool.runs).then(|| (self.secrets(&tool.name), kept.fetched.clone()))
+    }
+
+    /// The first secret that `tool`, in place of `change`, takes along to
+    /// something else than its value or its command was given for, unless
+    /// there is a new value among `given`. Any change of what runs could send
+    /// it anywhere: a folder, another variable or a part of the address will
+    /// do. (A sign-in is only ever good for its own address.)
+    pub fn takes_along(&self, tool: &OwnTool, given: &Secrets, change: &str) -> Option<String> {
+        let before = self.get(change)?;
+        if before.tool.runs == tool.runs && given.is_empty() {
+            return None;
+        }
+        let had = self.secrets(change);
+        let has = |name: &String| had.contains_key(name) || before.fetched.contains_key(name);
+        let mut uses = tool.uses().into_iter();
+        uses.find(|name| has(name) && !given.contains_key(name))
+    }
+
+    /// Fetch `secret` of `name` from `from`, or no longer. Whether it was: not
+    /// for what runs anything but `runs`.
+    pub fn set_fetched(
+        &mut self,
+        name: &str,
+        runs: &Runs,
+        secret: &str,
+        from: Option<FetchedFrom>,
+    ) -> io::Result<bool> {
+        let Some(kept) = self.get(name).filter(|kept| kept.tool.runs == *runs) else {
+            return Ok(false);
+        };
+        let mut kept = kept.clone();
+        match from {
+            Some(from) => kept.fetched.insert(secret.to_owned(), from),
+            None => kept.fetched.remove(secret),
+        };
+        self.save(kept, Secrets::new(), Some(name))?;
+        Ok(true)
     }
 
     /// The address of `name` as it is now.
@@ -517,7 +584,12 @@ impl Store {
     }
 
     /// Keep `kept`, in place of `change`.
-    pub fn save(&mut self, kept: Kept, secrets: Secrets, change: Option<&str>) -> io::Result<()> {
+    pub fn save(
+        &mut self,
+        mut kept: Kept,
+        secrets: Secrets,
+        change: Option<&str>,
+    ) -> io::Result<()> {
         let (new, old) = (key(kept.name()), change.map(key));
         if !self.kept.contains_key(&new) && old.is_none() && self.kept.len() >= MOST {
             return Err(io::Error::other(format!("there are {MOST} tools already")));
@@ -531,6 +603,14 @@ impl Store {
         }
         let before = old.as_ref().and_then(|old| self.hidden.get(old));
         let mut now = before.cloned().unwrap_or_default();
+        // A value takes the place of a command, and a command of a value.
+        now.values
+            .retain(|name, _| !kept.fetched.contains_key(name));
+        let tool = &kept.tool;
+        kept.fetched
+            .retain(|name, _| tool.may_fetch(name) && !secrets.contains_key(name));
+        let had = |name: &String| before.is_some_and(|it| it.values.contains_key(name));
+        let replaces = kept.fetched.keys().any(had);
         now.values.extend(secrets);
         let uses: BTreeSet<String> = kept.tool.uses();
         now.values.retain(|name, _| uses.contains(name));
@@ -544,6 +624,17 @@ impl Store {
         }
         all.insert(new.clone(), kept);
         hidden.insert(new, now);
+        if replaces {
+            // The command first: the value it replaces may be the only copy
+            // that the person has.
+            let was = self.kept.clone();
+            self.write_kept(all)?;
+            return self.write_hidden(hidden).inspect_err(|_| {
+                if let Err(error) = self.write_kept(was) {
+                    tracing::warn!(%error, "a command is kept beside the value it replaces");
+                }
+            });
+        }
         // The secrets first: an entry never waits for its own.
         self.write_hidden(hidden)?;
         self.write_kept(all)
@@ -593,6 +684,7 @@ impl Kept {
             tool,
             added_by,
             added_at,
+            fetched: Fetched::new(),
         }
     }
 
@@ -603,28 +695,316 @@ impl Kept {
 
 /// `text` without any of `secrets`, for what people and agents read.
 pub(super) fn without(secrets: &Secrets, text: &str) -> String {
-    let values = secrets.values().map(Secret::expose);
-    // One this short is in any text.
-    let values = values.filter(|value| value.len() >= 6);
-    values.fold(text.to_owned(), |text, value| {
-        let text = text.replace(value, "[secret]");
-        // As it is written in an address.
-        let query = reqwest::Url::parse_with_params("http://x/", [("x", value)]).ok();
-        let query = query
-            .as_ref()
-            .and_then(|url| url.query()?.strip_prefix("x="));
-        let path = reqwest::Url::parse(&format!("http://x/?{value}")).ok();
-        let path = path.as_ref().and_then(reqwest::Url::query);
-        let written = [query, path].into_iter().flatten();
-        written
-            .filter(|written| written.len() >= 6)
-            .fold(text, |text, written| text.replace(written, "[secret]"))
-    })
+    Blank::of(secrets).text(text)
+}
+
+/// Whether `value` only says where something is: a folder or file here, or an
+/// address with nothing in it but the host. Agents need those in answers.
+fn is_a_place(value: &str) -> bool {
+    let path = Path::new(value);
+    let host_alone = |url: reqwest::Url| {
+        let origin = url.origin().ascii_serialization();
+        matches!(url.scheme(), "http" | "https") && url.as_str().trim_end_matches('/') == origin
+    };
+    path.is_absolute() && path.exists() || reqwest::Url::parse(value).is_ok_and(host_alone)
+}
+
+/// The variables that hold a plain setting, by their whole names. Every other
+/// value is taken for a secret, whatever its name sounds like.
+const SETTINGS: [&str; 14] = [
+    "AWS_DEFAULT_REGION",
+    "AWS_REGION",
+    "ENVIRONMENT",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LOCALE",
+    "LOG_LEVEL",
+    "NODE_ENV",
+    "PYTHONIOENCODING",
+    "REGION",
+    "RUST_LOG",
+    "TIMEZONE",
+    "TZ",
+];
+
+/// Whether `value` is a plain setting, such as a region, by both its name and
+/// how it looks: a few words, and one or two short numbers at most. An agent
+/// that can't read it is stuck.
+fn is_a_setting(name: &str, value: &str) -> bool {
+    let has_digit = |part: &&str| part.bytes().any(|it| it.is_ascii_digit());
+    let parts: Vec<_> = value.split(['-', '_', '.', ':', '/']).collect();
+    SETTINGS.contains(&name)
+        && value.len() <= 32
+        && parts.iter().copied().filter(|it| has_digit(it)).count() <= 2
+        && parts.iter().all(|part| {
+            let letters = part.bytes().all(|it| it.is_ascii_alphabetic());
+            let mixed = part.bytes().all(|it| it.is_ascii_alphanumeric());
+            letters && part.len() <= 16 || mixed && part.len() <= 5
+        })
+}
+
+/// Takes secrets out of what people and agents read, and says there which
+/// saved value it was. Longest first: one can be part of another.
+#[derive(Debug, Default)]
+pub(super) struct Blank(Vec<(Secret, String)>);
+
+impl Blank {
+    pub fn of(secrets: &Secrets) -> Self {
+        let mut every = BTreeMap::new();
+        for (name, value) in secrets {
+            let value = value.expose();
+            // One this short is in any text.
+            if value.len() < 6 || is_a_place(value) || is_a_setting(name, value) {
+                continue;
+            }
+            let mut all = BTreeSet::new();
+            // A server may say only the key of a whole header.
+            let scheme = value.split_once(' ').filter(|(scheme, _)| {
+                ["basic", "bearer", "token"].contains(&scheme.to_ascii_lowercase().as_str())
+            });
+            let key = scheme.map(|(_, key)| key.trim());
+            for value in std::iter::once(value).chain(key) {
+                all.insert(value.to_owned());
+                // As it is written in an address.
+                if let Ok(url) = reqwest::Url::parse_with_params("http://x/", [("x", value)]) {
+                    let written = url.query().and_then(|it| it.strip_prefix("x="));
+                    all.extend(written.map(String::from));
+                }
+                if let Ok(url) = reqwest::Url::parse(&format!("http://x/?{value}")) {
+                    all.extend(url.query().map(String::from));
+                }
+                // As it is written in JSON, which a text can be.
+                let json = Value::from(value).to_string();
+                all.insert(json[1..json.len() - 1].to_owned());
+            }
+            for it in all.into_iter().filter(|it| it.len() >= 6) {
+                every
+                    .entry(it)
+                    .or_insert_with(|| format!("[saved value of {name}, not shown]"));
+            }
+        }
+        let mut all: Vec<_> = every.into_iter().collect();
+        all.sort_by_key(|(it, _)| std::cmp::Reverse(it.len()));
+        let secret = |(it, says): (String, String)| (Secret::new(it), says);
+        Self(all.into_iter().map(secret).collect())
+    }
+
+    /// How long the longest of them is, in bytes.
+    pub fn longest(&self) -> usize {
+        self.0.first().map_or(0, |(it, _)| it.expose().len())
+    }
+
+    /// `text` without them, also where only terminal codes or hidden characters
+    /// keep one apart: those are taken out later, and it would be whole again.
+    pub fn text(&self, text: &str) -> String {
+        let told = self.replaced(text);
+        if self.0.is_empty() {
+            return told;
+        }
+        let clean = super::clean::text(&told, usize::MAX);
+        match self.0.iter().any(|(it, _)| clean.contains(it.expose())) {
+            true => self.replaced(&clean),
+            false => told,
+        }
+    }
+
+    /// One line of it for a person, cut only once they are out.
+    pub fn line(&self, text: &str, most: usize) -> String {
+        let line = super::clean::line(&self.text(text), usize::MAX);
+        super::clean::line(&self.text(&line), most)
+    }
+
+    fn replaced(&self, text: &str) -> String {
+        let all = self.0.iter().map(|(it, says)| (it.expose(), says));
+        let there: Vec<_> = all.filter(|(it, _)| text.contains(it)).collect();
+        if there.is_empty() {
+            return text.to_owned();
+        }
+        // In one go: what stands in for one could contain another.
+        let (mut told, mut rest) = (String::with_capacity(text.len()), text);
+        while let Some(next) = rest.chars().next() {
+            match there.iter().find(|(it, _)| rest.starts_with(it)) {
+                Some((it, says)) => {
+                    told.push_str(says);
+                    rest = &rest[it.len()..];
+                }
+                None => {
+                    told.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+            }
+        }
+        told
+    }
+
+    /// Every string in `value`, its keys, pictures and sound aside.
+    pub fn value(&self, value: &mut Value) {
+        if !self.0.is_empty() {
+            super::clean::each(value, &mut |said| *said = self.text(said));
+        }
+    }
+
+    /// The same for what is no JSON yet; `None` if it is nothing without them.
+    pub fn said<T: Serialize + DeserializeOwned>(&self, said: T) -> Option<T> {
+        if self.0.is_empty() {
+            return Some(said);
+        }
+        let mut value = serde_json::to_value(said).ok()?;
+        self.value(&mut value);
+        serde_json::from_value(value).ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_value_that_is_only_a_place_should_leave_it_in_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().display().to_string();
+        let shown = |value: &str| {
+            let secrets = Secrets::from([("K".to_owned(), Secret::new(value))]);
+            Blank::of(&secrets).text(value) == value
+        };
+        for place in [&here, "https://github.com", "https://mcp.example.com:8443/"] {
+            assert!(shown(place), "{place}");
+        }
+        for secret in [
+            "/wJalrXUtnFEMI/K7MDENG",
+            "https://hooks.example.com/T0/B0/abc",
+            "https://me:pass@example.com",
+            "https://example.com?key=abc",
+            "sesame-open",
+        ] {
+            assert!(!shown(secret), "{secret}");
+        }
+    }
+
+    #[test]
+    fn given_a_plain_setting_should_leave_it_and_never_what_could_be_a_secret() {
+        let shown = |name: &str, value: &str| {
+            let secrets = Secrets::from([(name.to_owned(), Secret::new(value))]);
+            Blank::of(&secrets).text(value) == value
+        };
+        for (name, value) in [
+            ("AWS_REGION", "eu-west-1"),
+            ("NODE_ENV", "production"),
+            ("LANG", "en_US.UTF-8"),
+            ("TZ", "Europe/Amsterdam"),
+            ("LOG_LEVEL", "warning"),
+        ] {
+            assert!(shown(name, value), "{name}");
+        }
+        for (name, value) in [
+            // Another name, however much it sounds like one of a setting.
+            ("K", "eu-west-1"),
+            ("DB_PASSWD", "correct-horse-battery"),
+            ("DB_PW", "changemeplease"),
+            ("DATABASE_PASSPHRASE", "correct-horse-battery"),
+            ("DB_CREDS", "changemeplease"),
+            ("HOST_KEYS", "production"),
+            ("PROJECT_APIKEY", "production"),
+            ("PROJECT", "AB12C-DE34F-GH56I-JK78L"),
+            // It doesn't look like one.
+            ("REGION", "AB12C-DE34F-GH56I-JK78L"),
+            ("AWS_REGION", "AKIAIOSFODNN7EXAMPLE"),
+            ("LANG", "9f8e7d6c5b4a39281706"),
+        ] {
+            assert!(!shown(name, value), "{name} {value}");
+        }
+    }
+
+    #[test]
+    fn given_a_header_should_take_out_its_key_alone_too() {
+        let header = Secret::new("Bearer sk-abc123def");
+        let blank = Blank::of(&Secrets::from([("AUTH".to_owned(), header)]));
+        for said in ["invalid token sk-abc123def", "got Bearer sk-abc123def"] {
+            let told = blank.text(said);
+            assert!(told.ends_with("[saved value of AUTH, not shown]"), "{told}");
+        }
+    }
+
+    fn mailer(from: &[&str]) -> Kept {
+        let runs = Runs::Program {
+            command: "mail".into(),
+            args: Vec::new(),
+            env: ["KEY".to_owned()].into(),
+        };
+        let mut kept = Kept::new(OwnTool::new("mail", runs), None, 0);
+        if !from.is_empty() {
+            let run = from.iter().map(|it| (*it).to_owned()).collect();
+            let from = FetchedFrom::Command { run };
+            kept.fetched.insert("KEY".into(), from);
+        }
+        kept
+    }
+
+    #[test]
+    fn given_a_command_that_cannot_be_kept_should_keep_the_value() {
+        for blocked in ["tools.json", "secrets.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(dir.path().to_owned()).unwrap();
+            let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
+            store.save(mailer(&[]), typed, None).unwrap();
+            let (file, aside) = (dir.path().join(blocked), dir.path().join("aside"));
+            std::fs::rename(&file, &aside).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            std::fs::write(file.join("x"), "").unwrap();
+
+            let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
+            assert!(saved.is_err(), "{blocked}");
+            std::fs::remove_dir_all(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+            for store in [store, Store::open(dir.path().to_owned()).unwrap()] {
+                assert!(store.kept["mail"].fetched.is_empty(), "{blocked}");
+                let value = &store.hidden["mail"].values["KEY"];
+                assert_eq!(value.expose(), "typed-in", "{blocked}");
+            }
+        }
+    }
+
+    #[test]
+    fn given_an_end_between_both_files_should_keep_the_command_and_drop_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().to_owned()).unwrap();
+        let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
+        store.save(mailer(&[]), typed, None).unwrap();
+        let file = dir.path().join("secrets.json");
+        let before = std::fs::read(&file).unwrap();
+        let fetched = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
+        fetched.unwrap();
+        std::fs::write(&file, before).unwrap();
+
+        let store = Store::open(dir.path().to_owned()).unwrap();
+        assert_eq!(store.kept["mail"].fetched.len(), 1);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("typed-in"));
+    }
+
+    #[test]
+    fn given_a_secret_in_json_should_be_gone_wherever_a_reader_could_see_it() {
+        let secrets = Secrets::from([
+            ("K".to_owned(), Secret::new("a\"quoted\\key")),
+            ("L".to_owned(), Secret::new("prefix")),
+            ("M".to_owned(), Secret::new("prefix-and-more")),
+            ("N".to_owned(), Secret::new("short")),
+        ]);
+        let blank = Blank::of(&secrets);
+        let inner = serde_json::json!({"k": "a\"quoted\\key"}).to_string();
+        let mut said = serde_json::json!({
+            "deep": [{"text": inner}, "prefix-and-more", "short"],
+            "picture": {"type": "image", "data": "prefix"},
+        });
+        blank.value(&mut said);
+        assert_eq!(
+            said["deep"][0]["text"],
+            r#"{"k":"[saved value of K, not shown]"}"#
+        );
+        assert_eq!(said["deep"][1], "[saved value of M, not shown]");
+        assert_eq!(said["deep"][2], "short");
+        assert_eq!(said["picture"]["data"], "prefix");
+    }
 
     #[test]
     fn given_a_secret_should_be_gone_however_an_address_writes_it() {
@@ -634,7 +1014,7 @@ mod tests {
             reqwest::Url::parse_with_params("https://x.com/", [("k", "a+b/c d\u{e9}")]).unwrap();
         for text in ["see a+b/c d\u{e9}", url.as_str(), form.as_str()] {
             let told = without(&secrets, text);
-            assert!(told.contains("[secret]"), "{told}");
+            assert!(told.contains("[saved value of K, not shown]"), "{told}");
             assert!(!told.contains("c%20d") && !told.contains("c+d"), "{told}");
         }
     }

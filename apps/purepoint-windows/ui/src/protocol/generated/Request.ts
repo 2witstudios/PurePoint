@@ -12,6 +12,7 @@ import type { ComputerTrust } from './ComputerTrust';
 import type { ConversationAction } from './ConversationAction';
 import type { Credential } from './Credential';
 import type { Decision } from './Decision';
+import type { FetchedFrom } from './FetchedFrom';
 import type { GitHookInput } from './GitHookInput';
 import type { Grant } from './Grant';
 import type { InventoryKind } from './InventoryKind';
@@ -26,6 +27,7 @@ import type { ProjectSettings } from './ProjectSettings';
 import type { ProjectSettingsChange } from './ProjectSettingsChange';
 import type { PushDeviceRegistration } from './PushDeviceRegistration';
 import type { Replay } from './Replay';
+import type { Runs } from './Runs';
 import type { Secret } from './Secret';
 import type { SimOp } from './SimOp';
 import type { SpawnPlacement } from './SpawnPlacement';
@@ -550,6 +552,16 @@ export type Request =
   | { type: 'computer_rule_remove'; id: string }
   | { type: 'own_tool_list'; after?: string }
   | { type: 'own_tool_save'; tool: OwnTool; secrets: { [key in string]: Secret }; change?: string }
+  | {
+      type: 'own_tool_fetch';
+      name: string;
+      runs: Runs;
+      secret: string;
+      /**
+       * Without it, PurePoint has no value until one is given.
+       */
+      from?: FetchedFrom;
+    }
   | { type: 'own_tool_switch'; name: string; on: boolean }
   | { type: 'own_tool_remove'; name: string }
   | { type: 'own_tool_try'; name: string }
