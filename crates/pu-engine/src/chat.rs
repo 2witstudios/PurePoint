@@ -372,12 +372,30 @@ impl Process {
             }
             return;
         }
-        if self.only_queued.values().any(|only| *only) {
-            let line = String::from_utf8_lossy(line);
-            for (id, only) in &mut self.only_queued {
-                *only &= !line.contains(id.as_str());
-            }
+        self.note_named(line);
+    }
+
+    /// Whichever queued message this line names may have begun.
+    fn note_named(&mut self, line: &[u8]) {
+        let mut unbegun = (self.only_queued.iter_mut())
+            .filter(|(_, only)| **only)
+            .peekable();
+        if unbegun.peek().is_none() {
+            return;
         }
+        let line = String::from_utf8_lossy(line);
+        for (id, only) in unbegun {
+            *only = !line.contains(id.as_str());
+        }
+    }
+
+    /// Whether Claude, which is being stopped, says here that it drops a
+    /// message it never began. Nobody took that back: it is the daemon's again.
+    fn drops_unbegun(&self, frame: &serde_json::Value) -> bool {
+        self.stopping
+            && frame["type"] == "command_lifecycle"
+            && matches!(frame["state"].as_str(), Some("discarded" | "cancelled"))
+            && (frame["command_uuid"].as_str()).is_some_and(|id| self.never_began(id))
     }
 
     /// Whether Claude queued this message and, for all it said, never began it.
@@ -4592,6 +4610,12 @@ impl ChatSession {
         can_dispatch: bool,
     ) -> bool {
         let Ok(frame) = serde_json::from_slice::<serde_json::Value>(line) else {
+            let mut inner = self.inner.lock().await;
+            if inner.generation == generation
+                && let Some(process) = inner.process.as_mut()
+            {
+                process.note_named(line);
+            }
             return true;
         };
         self.log_frame("in", &frame);
@@ -4603,6 +4627,9 @@ impl ChatSession {
         let Some(process) = inner.process.as_mut() else {
             return false;
         };
+        if process.drops_unbegun(&frame) {
+            return true;
+        }
         let mut effects = process.driver.handle(&frame);
         if self.launch.kind == DriverKind::Claude {
             process.note_queued(&frame, line);
@@ -4716,7 +4743,8 @@ impl ChatSession {
         Some(id)
     }
 
-    /// Read what the agent still writes. `true` once that is all of it.
+    /// Read what the agent still writes. `true` once that is all of it, and
+    /// none of it was lost.
     async fn read_rest(
         self: &Arc<Self>,
         generation: u64,
@@ -4732,11 +4760,12 @@ impl ChatSession {
                 return false;
             }
         }
-        true
+        !line.lost
     }
 
     /// Whether Claude, which is being stopped, has queued messages that it
-    /// hasn't begun. A turn that ends from here on was stopped.
+    /// hasn't begun. It gets no more, and a turn that ends from here on was
+    /// stopped.
     async fn has_unbegun(&self, generation: u64) -> bool {
         let mut inner = self.inner.lock().await;
         if inner.generation != generation {
@@ -4747,6 +4776,7 @@ impl ChatSession {
         };
         let unbegun = process.only_queued.values().any(|only| *only);
         if unbegun {
+            process.stopping = true;
             process.driver.interrupt();
         }
         unbegun
@@ -4779,7 +4809,7 @@ impl ChatSession {
             tokio::select! {
                 read = read_line(&mut stdout, &mut line) => {
                     if !read {
-                        read_all = true;
+                        read_all = !line.lost;
                         break;
                     }
                     if !self.handle_line(generation, &line.bytes, &mut failed_open, true).await {
@@ -5151,6 +5181,9 @@ pub(crate) struct IncomingLine {
     pub(crate) bytes: Vec<u8>,
     oversized: bool,
     complete: bool,
+    /// Some of the output never came as a whole line: one was past the cap,
+    /// or the output ended or broke off in the middle of one.
+    lost: bool,
 }
 
 /// Read one line without its newline, dropping lines past the cap. Retain
@@ -5166,7 +5199,8 @@ pub(crate) async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
     loop {
         let chunk = match reader.fill_buf().await {
             Ok(chunk) if !chunk.is_empty() => chunk,
-            _ => {
+            ended => {
+                line.lost |= ended.is_err() || line.oversized || !line.bytes.is_empty();
                 line.complete = !line.bytes.is_empty() && !line.oversized;
                 return line.complete;
             }
@@ -5180,6 +5214,7 @@ pub(crate) async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
                 .extend_from_slice(&chunk[..take - usize::from(found)]);
             if line.bytes.len() > MAX_FRAME_BYTES {
                 line.oversized = true;
+                line.lost = true;
                 line.bytes.clear();
             }
         }
@@ -9470,28 +9505,66 @@ done
         restored.stop().await;
     }
 
+    /// What Claude writes of the message "s1", as printf's format, only once
+    /// it is asked to exit.
+    fn says_on_stop(dir: &Path, format: &str) {
+        let format = format.replace('"', r#"\""#);
+        let trap = format!(r#"trap 'printf "{format}" "$uuid"; exit 0' TERM"#);
+        std::fs::write(dir.join("on-stop"), trap).unwrap();
+    }
+
     #[tokio::test]
-    async fn given_claude_begins_a_steer_as_it_is_stopped_should_never_send_it_again() {
-        // given: it begins it only once it is asked to exit
-        let dir = tempfile::tempdir().unwrap();
-        let begins = r#"trap 'printf "{\"type\":\"command_lifecycle\",\"command_uuid\":\"%s\",\"state\":\"started\"}\n" "$uuid"; exit 0' TERM"#;
-        std::fs::write(dir.path().join("on-stop"), begins).unwrap();
-        let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
+    async fn given_claude_may_have_begun_a_steer_as_it_is_stopped_should_never_send_it_again() {
+        // given: it begins it, and the end can cut off the line that says so
+        for said in [
+            r#"{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n"#,
+            r#"{"type":"command_lifecycle","command_uuid":"%s","state":"star"#,
+            r#"{"type":"command_life"#,
+            r#"warning: {"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            says_on_stop(dir.path(), said);
+            let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
 
-        // when
-        chat.stop().await;
-        std::fs::remove_file(dir.path().join("on-stop")).unwrap();
-        submit(&chat, "next", "next").await.unwrap();
-        completed(&mut updates, "next").await;
+            // when
+            chat.stop().await;
+            std::fs::remove_file(dir.path().join("on-stop")).unwrap();
+            submit(&chat, "next", "next").await.unwrap();
+            completed(&mut updates, "next").await;
 
-        // then
-        assert_eq!(written(dir.path()), ["first", "!s1", "next"]);
-        let snapshot = chat.snapshot().await;
-        let steer = &snapshot.deliveries["s1"];
-        assert_eq!(steer.state, DeliveryState::Uncertain);
-        let notice = format!("steer-uncertain:{}", steer.message_id);
-        assert!(snapshot.items.iter().any(|item| item.id == notice));
-        chat.stop().await;
+            // then
+            assert_eq!(written(dir.path()), ["first", "!s1", "next"], "{said}");
+            let snapshot = chat.snapshot().await;
+            let steer = &snapshot.deliveries["s1"];
+            assert_eq!(steer.state, DeliveryState::Uncertain, "{said}");
+            let notice = format!("steer-uncertain:{}", steer.message_id);
+            assert!(snapshot.items.iter().any(|item| item.id == notice));
+            chat.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn given_claude_drops_a_queued_steer_as_it_is_stopped_should_hold_it_again() {
+        for state in ["discarded", "cancelled"] {
+            // given
+            let dir = tempfile::tempdir().unwrap();
+            let said = r#"{"type":"command_lifecycle","command_uuid":"%s","state":"STATE"}\n"#;
+            says_on_stop(dir.path(), &said.replace("STATE", state));
+            let (chat, _, _) = steered_in_a_tool(dir.path()).await;
+
+            // when
+            chat.stop_for_shutdown().await;
+
+            // then
+            let snapshot = chat.snapshot().await;
+            assert_eq!(snapshot.deliveries["s1"].state, DeliveryState::Queued);
+            let queued = &snapshot.queued;
+            assert_eq!(queued.len(), 1, "{state}");
+            assert_eq!(
+                (queued[0].text.as_str(), queued[0].state),
+                ("s1", QueueState::Held)
+            );
+        }
     }
 
     #[tokio::test]
