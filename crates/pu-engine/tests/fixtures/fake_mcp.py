@@ -127,7 +127,8 @@ class Chat:
             }
             if new and not params.get("inputResponses"):
                 asks = {"method": "elicitation/create", "params": question}
-                return {"resultType": "input_required", "inputRequests": {"which": asks}, "requestState": token}
+                which = token if arguments.get("names") else "which"
+                return {"resultType": "input_required", "inputRequests": {which: asks}, "requestState": token}
             if new and params["requestState"] != token:
                 raise ValueError("not the state that it gave")
             if not new:

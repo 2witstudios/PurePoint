@@ -220,7 +220,12 @@ struct LibraryToolFields: View {
         }
         .font(.system(size: 13))
         .padding(20)
-        .sheet(item: $fetching) { FetchSecretSheet(library: library, tool: tool, secret: $0.id) }
+        .sheet(item: $fetching) { sheet($0.id) }
+    }
+
+    private func sheet(_ secret: String) -> some View {
+        let then = draft
+        return FetchSecretSheet(library: library, tool: tool, secret: secret) { draft.forgetTyped(secret, in: then) }
     }
 
     @ViewBuilder
