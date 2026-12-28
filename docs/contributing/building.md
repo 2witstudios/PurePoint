@@ -92,6 +92,8 @@ Before tagging `vX.Y.Z`, move that release's entries in `CHANGELOG.md` out of `#
 2. `sign-macos`, in the protected `release` environment, re-signs the app inside-out with Developer ID (`.github/scripts/sign-macos-app.sh`), notarizes and staples it, builds the DMG, signs, notarizes and staples the DMG, and signs it for Sparkle. Sparkle's `sign_update` and `create-dmg` are downloaded at pinned versions and checked against committed SHA-256 sums.
 3. `publish` creates the GitHub release with the DMG and Linux tarballs in one step, then updates the Sparkle appcast on the `appcast` release.
 
+To try a signed app before a release, tag the commit `candidate-X.Y.Z-N` (`candidate-0.22.0-1`). The workflow then only builds, signs and notarizes the Mac app, and keeps `PurePoint-candidate-X.Y.Z-N.dmg` as an artifact of the run for 14 days (`gh run download <run> -n macos-candidate-dmg`). It publishes nothing, and the changelog entries can still be under `## [Unreleased]`. Once the release is out, install it by hand over the candidate: both have the same version, so the app isn't offered the update.
+
 Run by hand (`gh workflow run release.yml --ref <branch>`), the workflow is a Windows dry run instead: it builds and checks the Windows zips and installers as version `0.0.0`, signs nothing, skips the macOS and Linux jobs and publishes nothing (`apps/purepoint-windows/README.md`, Releases).
 
 A failed job can be re-run from the Actions page. The release is created only once every build is signed, so a re-run never replaces published assets. See DIST-005 in `docs/architecture/distribution.md` for the security model and the repository settings it relies on.

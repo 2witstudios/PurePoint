@@ -46,6 +46,40 @@ def run_text(job):
     return "\n".join(step.get("run", "") for step in steps(job))
 
 
+TAG_ONLY = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+RELEASE_RUN = ("push", "refs/tags/v9.8.7")
+CANDIDATE_RUN = ("push", "refs/tags/candidate-9.8.7-1")
+DRY_RUN = ("workflow_dispatch", "refs/heads/main")
+
+
+def holds(condition, event, ref):
+    """What GitHub makes of an `if:` that asks only for the event and the ref. Anything else in
+    one is an error here, `always()` too, so nobody can add what this doesn't understand."""
+    token = re.compile(r"\s*(?:(&&)|(\|\|)|(==)|(!=)|(!)|([(),])|('[^']*')|(github\.event_name|github\.ref)|(startsWith)(?=\())")
+    python, at, condition = [], 0, condition.strip()
+    while at < len(condition):
+        match = token.match(condition, at)
+        if not match:
+            raise ValueError(f"can't tell what this does: {condition[at:]}")
+        words = match.groups()
+        python.append({0: "and", 1: "or", 2: "==", 3: "!=", 4: "not"}.get(match.lastindex - 1, words[match.lastindex - 1]))
+        at = match.end()
+    source = " ".join(python).replace("github.event_name", "event").replace("github.ref", "ref")
+    # GitHub compares text without regard to case.
+    source = re.sub(r"'[^']*'", lambda text: text.group().lower(), source)
+    names = {"event": event.lower(), "ref": ref.lower(), "startsWith": lambda text, start: text.startswith(start)}
+    return bool(eval(source, {"__builtins__": {}}, names))
+
+
+def jobs_that_run(jobs, event, ref):
+    """Those whose condition holds and that need no job that is skipped."""
+    def runs(name):
+        needs = jobs[name].get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        return holds(jobs[name].get("if", "'yes'"), event, ref) and all(runs(need) for need in needs)
+    return {name for name in jobs if runs(name)}
+
+
 class PinningTests(unittest.TestCase):
     def test_workflows_repeat_no_keys(self):
         for path in WORKFLOWS:
@@ -107,25 +141,100 @@ class ReleaseWorkflowTests(unittest.TestCase):
         cls.jobs = cls.workflow["jobs"]
         cls.text = RELEASE.read_text()
 
-    def test_runs_only_for_version_tag_pushes(self):
+    def test_runs_only_for_version_and_candidate_tag_pushes(self):
         # PyYAML reads the bare `on` key as boolean True.
         triggers = self.workflow[True]
         self.assertEqual(list(triggers), ["push", "workflow_dispatch"])
-        self.assertEqual(triggers["push"], {"tags": ["v*"]})
+        self.assertEqual(triggers["push"], {"tags": ["v*", "candidate-*"]})
         self.assertIsNone(triggers["workflow_dispatch"])
 
-    def test_a_manual_run_is_a_windows_dry_run_that_publishes_nothing(self):
-        tag_only = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
-        for name in ("build-macos", "sign-macos", "linux", "sbom", "sign-linux", "attest", "publish"):
+    def test_each_kind_of_run_has_its_own_jobs(self):
+        for run, expected in {
+            RELEASE_RUN: set(self.jobs) - {"sign-candidate"},
+            # No Linux, Windows or SBOM, and neither attest nor publish.
+            CANDIDATE_RUN: {"version", "build-macos", "sign-candidate"},
+            DRY_RUN: {"version", "windows", "sign-windows"},
+            # Run by hand on a tag, it is still a dry run.
+            ("workflow_dispatch", RELEASE_RUN[1]): {"version", "windows", "sign-windows"},
+            ("workflow_dispatch", CANDIDATE_RUN[1]): {"version", "windows", "sign-windows"},
+        }.items():
+            with self.subTest(run=run):
+                self.assertEqual(jobs_that_run(self.jobs, *run), expected)
+        for name in ("sign-macos", "linux", "sbom", "sign-linux", "attest", "publish"):
             with self.subTest(job=name):
-                self.assertEqual(self.jobs[name]["if"], tag_only)
-        self.assertNotIn("if", self.jobs["windows"])
-        self.assertIn("workflow_dispatch", self.jobs["sign-windows"]["if"])
+                self.assertEqual(self.jobs[name]["if"], TAG_ONLY)
+
+    def test_the_check_of_conditions_sees_what_would_let_a_candidate_out(self):
+        for condition in ("github.event_name == 'push'", "startsWith(github.ref, 'refs/tags/')",
+                          "!startsWith(github.ref, 'refs/tags/v')", f"({TAG_ONLY}) || startsWith(github.ref, 'refs/tags/C')"):
+            with self.subTest(condition=condition):
+                self.assertTrue(holds(condition, *CANDIDATE_RUN))
+        for condition in ("always()", "!cancelled()", "always() && " + TAG_ONLY, "vars.PUBLISH == 'yes'", "${{ true }}"):
+            with self.subTest(condition=condition), self.assertRaises(ValueError):
+                holds(condition, *CANDIDATE_RUN)
+        # One that needs a skipped job doesn't run, whatever its own condition says.
+        jobs = {"a": {"if": TAG_ONLY}, "b": {"needs": ["a"], "if": "github.event_name == 'push'"}, "c": {}}
+        self.assertEqual(jobs_that_run(jobs, *CANDIDATE_RUN), {"c"})
+
+    def test_a_candidate_is_signed_as_a_release_is_without_the_update_key(self):
+        release, candidate = self.jobs["sign-macos"], self.jobs["sign-candidate"]
+        self.assertEqual(candidate["environment"], "release")
+        self.assertEqual(candidate["permissions"], {"contents": "read"})
+        text = json.dumps(candidate)
+        self.assertNotIn("sparkle", text.lower())
+        self.assertNotIn("appcast", text.lower())
+        self.assertEqual(set(re.findall(r"secrets\.([A-Z0-9_]+)", text)), {
+            "APPLE_CERTIFICATE_P12", "APPLE_CERTIFICATE_PASSWORD", "KEYCHAIN_PASSWORD",
+            "APPLE_ID", "APPLE_APP_PASSWORD", "APPLE_TEAM_ID",
+        })
+        # Every step of the release but those for the update feed, in the same order.
+        feed = {"Install Sparkle tools", "Sign DMG with Sparkle Ed25519", "Generate and sign appcast", "Upload appcast", "Upload DMG"}
+        *signs, upload, cleanup = steps(candidate)
+        self.assertEqual([*signs, cleanup], [step for step in steps(release) if step["name"] not in feed])
+        self.assertEqual(upload["with"], {
+            "name": "macos-candidate-dmg", "path": "${{ env.DMG_PATH }}", "if-no-files-found": "error", "retention-days": 14,
+        })
+        # What attest and publish download is something else.
+        self.assertNotIn("macos-candidate-dmg", json.dumps([self.jobs["attest"], self.jobs["publish"]]))
+        for name, value in candidate["env"].items():
+            if name != "DMG_PATH":
+                self.assertEqual(value, release["env"][name], name)
+        self.assertEqual(candidate["env"]["DMG_PATH"], "build/PurePoint-${{ github.ref_name }}.dmg")
+
+    def test_only_releases_wait_for_each_other(self):
+        # A run that joins a group cancels the one that waits there.
+        group = self.workflow["concurrency"]["group"]
+        self.assertEqual(group, "${{ " + TAG_ONLY + " && 'release' || format('release-dry-run-{0}', github.ref) }}")
+        self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], False)
+
+    def run_version_step(self, tag, event="push"):
         version = steps(self.jobs["version"])[0]
-        self.assertIn('if [ "$EVENT_NAME" = workflow_dispatch ]', version["run"])
-        self.assertIn('echo "raw=0.0.0"', version["run"])
-        # A dry run never queues behind, or cancels, a real release.
-        self.assertIn("github.event_name == 'push' && 'release'", self.workflow["concurrency"]["group"])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", version["run"]], capture_output=True, text=True,
+                env={**os.environ, "GITHUB_OUTPUT": str(output), "RELEASE_TAG": tag, "EVENT_NAME": event},
+            )
+            return result, (output.read_text() if output.exists() else "")
+
+    def test_the_version_comes_from_the_tag(self):
+        for tag, event, raw, number in (
+            ("v0.21.2", "push", "0.21.2", 2102),
+            ("candidate-0.22.0-1", "push", "0.22.0", 2200),
+            ("candidate-10.2.3-14", "push", "10.2.3", 100203),
+            ("main", "workflow_dispatch", "0.0.0", 0),
+            ("candidate-0.22.0-1", "workflow_dispatch", "0.0.0", 0),
+        ):
+            with self.subTest(tag=tag, event=event):
+                result, output = self.run_version_step(tag, event)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(output, f"raw={raw}\nbuild_number={number}\n")
+        for tag in ("v0.22", "v0.22.0-1", "vcandidate-0.22.0-1", "candidate-0.22.0", "candidate-v0.22.0-1", "candidate-0.22-1",
+                    "candidate-0.22.0-", "candidate-0.22.0-1-2", "candidate-0.22.0-a", "candidate-0.22.0-1;id"):
+            with self.subTest(tag=tag):
+                result, output = self.run_version_step(tag)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "")
 
     def test_token_permissions_are_granted_per_job(self):
         self.assertEqual(self.workflow["permissions"], {})
@@ -157,7 +266,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("--clobber", create)
 
     def test_artifacts_outlive_an_environment_approval_wait(self):
-        for name in ("build-macos", "sign-macos"):
+        for name in ("build-macos", "sign-macos", "sign-candidate"):
             for step in steps(self.jobs[name]):
                 if step.get("uses", "").startswith("actions/upload-artifact@"):
                     with self.subTest(job=name):
@@ -177,7 +286,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertNotIn("run", step if name == "attest" else {})
 
     def test_secrets_reach_only_the_protected_signing_jobs(self):
-        signers = {"sign-macos", "sign-linux", "sign-windows"}
+        signers = {"sign-macos", "sign-candidate", "sign-linux", "sign-windows"}
         for name in signers:
             with self.subTest(job=name):
                 if name == "sign-windows":
@@ -191,7 +300,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                         self.assertRegex(expression, r"^\$\{\{ github\.event_name == 'push' && secrets\.[A-Z_]+ \|\| '' \}\}$")
                 else:
                     self.assertEqual(self.jobs[name]["environment"], "release")
-                self.assertIn("refs/tags/v", self.jobs[name]["if"])
+                self.assertFalse(holds(self.jobs[name]["if"], "push", "refs/heads/main"))
         for name, job in self.jobs.items():
             if name not in signers:
                 with self.subTest(job=name):
@@ -270,7 +379,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         checkout = next(step for step in steps(version) if step.get("name") == "Checkout changelog")
         notes = next(step for step in steps(version) if step.get("id") == "notes")
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
-        self.assertEqual(checkout["if"], "github.event_name == 'push'")
+        # A candidate can come before its section is dated.
+        self.assertEqual(checkout["if"], TAG_ONLY)
         self.assertEqual(notes["if"], checkout["if"])
         self.assertEqual(notes["env"]["RELEASE_VERSION"], "${{ steps.version.outputs.raw }}")
         self.assertEqual(version["outputs"]["release_notes"], "${{ steps.notes.outputs.release_notes }}")
