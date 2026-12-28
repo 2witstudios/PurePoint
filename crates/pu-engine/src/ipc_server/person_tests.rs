@@ -1084,6 +1084,17 @@ async fn given_a_program_that_left_its_run_should_still_not_be_the_person() {
             .arg(&out)
             .args([line(&Request::AgentsWhose), line(&say_mine("ag-1"))])
             .stdin(Stdio::piped());
+            // As every run, it leads its own session: what is in the daemon's
+            // is never taken for a run's.
+            // SAFETY: setsid(2) is async-signal-safe.
+            unsafe {
+                use std::os::unix::process::CommandExt as _;
+                root.pre_exec(|| {
+                    nix::unistd::setsid()
+                        .map(drop)
+                        .map_err(std::io::Error::from)
+                });
+            }
             let mut root = root.spawn().unwrap();
             let known = match whose {
                 "agent" => callers.register(root.id(), &agent),
@@ -1111,7 +1122,8 @@ async fn given_a_program_that_left_its_run_should_still_not_be_the_person() {
             .collect();
         assert_eq!(answers.len(), 2, "{}: {said}", out.display());
         for answer in &answers {
-            assert_eq!(code(answer), PERSON_ONLY, "{}: {said}", out.display());
+            let refused = matches!(answer, Response::Error { code, .. } if code == PERSON_ONLY);
+            assert!(refused, "{}: {said}", out.display());
         }
         root.wait().unwrap();
         drop(known);
