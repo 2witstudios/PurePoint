@@ -274,7 +274,7 @@ async fn given_a_question_that_is_over_should_withdraw_it() {
     let asked = question(engine, &mine).await;
     drop(calling);
     let after = until(engine, &mine, |it| open(it).is_none()).await;
-    assert!(says(&after, "withdrawn"));
+    assert!(says(&after, "stopped waiting for your answer"));
     let late = daemon.ask(&answers(&mine, &asked.id, "once")).await;
     assert_eq!(code(&late), "NOT_FOUND");
 

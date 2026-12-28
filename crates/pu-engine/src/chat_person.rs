@@ -29,6 +29,8 @@ pub(super) struct Asked {
     texts: Vec<PlanText>,
     /// What the card says of itself, without when it ends.
     said: Card,
+    /// Nobody waits for the answer any more: the agent ended its call.
+    unawaited: bool,
     answer: oneshot::Sender<PersonAnswer>,
 }
 
@@ -68,7 +70,7 @@ impl Drop for Withdraws {
         let Some(id) = self.id.take() else { return };
         let chat = Arc::clone(&self.chat);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { chat.end_question(&id, PersonAnswer::Withdrawn).await });
+            runtime.spawn(async move { chat.no_longer_awaited(&id).await });
         }
     }
 }
@@ -300,6 +302,7 @@ impl ChatSession {
                 plan,
                 texts,
                 said: card,
+                unawaited: false,
                 answer,
             });
             let shown = Effect::event(Event::Request { request });
@@ -367,6 +370,15 @@ impl ChatSession {
     async fn end_question(&self, id: &str, answer: PersonAnswer) {
         let mut inner = self.inner.lock().await;
         self.end(&mut inner, id, answer);
+    }
+
+    async fn no_longer_awaited(&self, id: &str) {
+        let mut inner = self.inner.lock().await;
+        let mut all = inner.person_questions.iter_mut();
+        if let Some(asked) = all.find(|asked| asked.request.id == id) {
+            asked.unawaited = true;
+        }
+        self.end(&mut inner, id, PersonAnswer::Withdrawn);
     }
 
     /// `answer` is what came of the question `id`, unless something already
@@ -487,6 +499,9 @@ impl ChatSession {
             PersonAnswer::Job => "You allowed this for the job",
             PersonAnswer::No | PersonAnswer::Never => "You didn't allow this",
             PersonAnswer::Timeout => "Nobody answered in 10 minutes, so this wasn't allowed",
+            PersonAnswer::Withdrawn if asked.unawaited => {
+                "The agent stopped waiting for your answer, so you didn't allow this"
+            }
             PersonAnswer::Withdrawn | PersonAnswer::Nobody | PersonAnswer::NoPlan => {
                 "This was withdrawn before you answered, so it wasn't allowed"
             }
