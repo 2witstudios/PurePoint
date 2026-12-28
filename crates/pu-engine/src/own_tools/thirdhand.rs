@@ -48,8 +48,8 @@ pub(super) struct Thirdhand {
     app: std::path::PathBuf,
     /// Has its process start, if none answers.
     starts: Does,
-    /// Has launchd know it again, after an update that was cut off.
-    registers: Does,
+    /// Has it see to itself, after an update that was cut off.
+    mends: Does,
     /// Whether it is thirdhand at the other end.
     is_it: Arc<dyn Fn(&UnixStream) -> Fallible + Send + Sync>,
 }
@@ -72,7 +72,7 @@ impl Thirdhand {
             socket: home.join(".thirdhand").join(format!("{}.sock", mac::ID)),
             app: mac::APP.into(),
             starts: Arc::new(mac::start),
-            registers: Arc::new(mac::register),
+            mends: Arc::new(mac::mend),
             is_it: Arc::new(mac::is_it),
         })
     }
@@ -87,7 +87,7 @@ impl Thirdhand {
     pub fn at(
         socket: &Path,
         starts: impl Fn() -> Fallible + Send + Sync + 'static,
-        registers: impl Fn() -> Fallible + Send + Sync + 'static,
+        mends: impl Fn() -> Fallible + Send + Sync + 'static,
         is_it: impl Fn(&UnixStream) -> Fallible + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -95,9 +95,16 @@ impl Thirdhand {
             // Some folder that is there.
             app: socket.parent().unwrap().to_owned(),
             starts: Arc::new(starts),
-            registers: Arc::new(registers),
+            mends: Arc::new(mends),
             is_it: Arc::new(is_it),
         }
+    }
+
+    /// The same, where it isn't installed.
+    #[cfg(test)]
+    pub fn missing(mut self) -> Self {
+        self.app = "/nowhere/thirdhand.app".into();
+        self
     }
 
     /// A connection that speaks MCP from here on.
@@ -145,8 +152,8 @@ impl Thirdhand {
                 tokio::time::sleep(START_AGAIN).await;
                 continue;
             }
-            tracing::warn!(why, "registering thirdhand again");
-            apart(&self.registers).await?;
+            tracing::warn!(why, "having thirdhand start itself");
+            apart(&self.mends).await?;
             apart(&self.starts).await?;
             break;
         }
@@ -200,6 +207,7 @@ async fn greet(mut socket: UnixStream) -> Result<UnixStream, String> {
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod mac {
+    use std::io::Read as _;
     use std::os::fd::AsRawFd as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -207,6 +215,7 @@ mod mac {
 
     use tokio::net::UnixStream;
 
+    use super::{LONGEST_ANSWER, clean};
     use crate::app_proof::{Token, app_is_delivered_as, is_delivered_as};
 
     /// Its identifier, which is its launch agent's name too.
@@ -232,28 +241,40 @@ mod mac {
         })
     }
 
-    /// What thirdhand itself does after an update that was cut off, when
-    /// somebody runs `thirdhand mcp`. Nothing else changes by it.
-    pub fn register() -> Result<(), String> {
-        const WITHIN: Duration = Duration::from_secs(20);
-        let told = |why| {
-            format!(
-                "macOS doesn't know thirdhand any more, and it can't be told again: {why}. Open thirdhand once from Applications on this Mac"
-            )
-        };
+    /// Has thirdhand start its own process, as it does for `thirdhand mcp`: it
+    /// waits for an update to be over, and registers itself if that was cut
+    /// off. Registering it from here could come in the middle of one, and
+    /// would start the version that is just being replaced.
+    pub fn mend() -> Result<(), String> {
+        /// Its update takes up to 10 s to be over, and its start as long.
+        const WITHIN: Duration = Duration::from_secs(45);
+        let told = |why| format!("thirdhand can't be started on this Mac: {why}");
         app_is_delivered_as(Path::new(APP), ID).map_err(told)?;
         let mut child = Command::new(super::PROGRAM)
-            .arg("register")
+            .arg("status")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| told(error.to_string()))?;
         let until = Instant::now() + WITHIN;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(status)) => return Err(told(status.to_string())),
+                Ok(Some(status)) => {
+                    // It says what the person can do about it.
+                    let mut said = String::new();
+                    if let Some(errors) = child.stderr.take() {
+                        let _ = errors.take(LONGEST_ANSWER as u64).read_to_string(&mut said);
+                    }
+                    let said = clean::line(said.trim().trim_start_matches("thirdhand: "), 300);
+                    let why = if said.is_empty() {
+                        status.to_string()
+                    } else {
+                        said
+                    };
+                    return Err(told(why));
+                }
                 Ok(None) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -275,8 +296,8 @@ mod mac {
     /// that go with it, and has the say over results, descriptions and
     /// questions, so over what the person reads there. It is no step back from
     /// `thirdhand mcp`, which looks at nobody. What closes it is a value good
-    /// once that thirdhand sends to a Mach service of this daemon, as the app
-    /// does in [`crate::app_proof`] (HAND-ISSUE.12).
+    /// once in the first line: thirdhand's Mach service then says which process
+    /// it came from, and that has to be this one (HAND-ISSUE.12).
     pub fn is_it(socket: &UnixStream) -> Result<(), String> {
         /// `LOCAL_PEERTOKEN`, at the level `SOL_LOCAL`.
         const PEER_TOKEN: i32 = 0x006;

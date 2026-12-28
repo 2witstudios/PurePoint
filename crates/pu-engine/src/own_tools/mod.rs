@@ -753,13 +753,26 @@ impl OwnTools {
         tool: &OwnTool,
         chat: Option<(&str, &Principal)>,
     ) -> Result<Arc<Server>, Failure> {
-        let of = key(&tool.name);
         // One that uses the apps may take a connection for the agent: a yes for
         // this job would count for all who share it. So that isn't the
         // person's to choose.
         let apart = self.store(|store| store.asks_by_connection(tool));
         let apart = tool.per_chat || apart.unwrap_or(true);
-        let chat = chat.filter(|_| apart);
+        let server = self.copy(tool, chat.filter(|_| apart)).await?;
+        // It may say so only now: brought up to date, or never asked before.
+        if !apart && chat.is_some() && server.uses_computer() {
+            return self.copy(tool, chat).await;
+        }
+        Ok(server)
+    }
+
+    /// The one of `chat`, or the one that all share.
+    async fn copy(
+        &self,
+        tool: &OwnTool,
+        chat: Option<(&str, &Principal)>,
+    ) -> Result<Arc<Server>, Failure> {
+        let of = key(&tool.name);
         let whose = (of.clone(), chat.map(|(chat, _)| chat.to_owned()));
         let copy = Arc::clone(lock(&self.copies).entry(whose).or_insert_with(|| {
             Arc::new(Copy {
@@ -1794,7 +1807,13 @@ fn may_use(caller: &Principal, entry: &str, tool: &str) -> bool {
 fn chat_of(caller: &Principal, named: &str) -> String {
     match caller {
         Principal::Agent(agent) => agent.agent_id.clone(),
-        Principal::Peer(peer) => format!("{}/{named}", peer.member_id()),
+        Principal::Peer(peer) => {
+            // Its daemon vouches for the agent, while an agent could name
+            // another's chat.
+            let agent = peer.within.agent.as_ref();
+            let named = agent.map_or(format!("/{named}"), |it| it.agent_id.clone());
+            format!("{}/{named}", peer.member_id())
+        }
         Principal::Local | Principal::Terminal(_) => named.to_owned(),
     }
 }
