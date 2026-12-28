@@ -414,6 +414,73 @@ mod tests {
         operation(request).needs
     }
 
+    /// Publishing a chat goes with `admin` only as long as no agent type offers
+    /// it (HAND-5.14). The first that does needs a permission of its own for it
+    /// here, or this fails.
+    #[test]
+    fn given_an_agent_type_that_can_publish_a_chat_should_need_a_permission_of_its_own() {
+        let share = conversation_operation(&ConversationAction::Share).needs;
+        if share != Some(Permission::Admin) {
+            return;
+        }
+        let cargo = |args: &[&str]| {
+            let mut cargo = std::process::Command::new(env!("CARGO"));
+            let cargo = cargo.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+            let output = cargo.output().unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "cargo {args:?}: {error}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        // Fetches what a build of this crate alone left out, as `cargo` would.
+        let version = cargo(&["-vV"]);
+        let host = version.lines().find_map(|line| line.strip_prefix("host: "));
+        let packages = cargo(&[
+            "metadata",
+            "--format-version=1",
+            "--locked",
+            "--filter-platform",
+            host.unwrap(),
+        ]);
+        let packages: serde_json::Value = serde_json::from_str(&packages).unwrap();
+        let packages = packages["packages"].as_array().unwrap();
+        let mut dirs: Vec<_> = ["byo-agent-kit", "pu-engine"]
+            .map(|name| {
+                let package = packages.iter().find(|it| it["name"] == name).unwrap();
+                let manifest = package["manifest_path"].as_str().unwrap();
+                std::path::Path::new(manifest).with_file_name("src")
+            })
+            .into();
+        let (mut offers, mut kit_has_it) = (Vec::new(), false);
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    let is_tests = |line: &&str| {
+                        !line.starts_with(' ') && line.contains("mod ") && line.ends_with("tests {")
+                    };
+                    let code = source.lines().take_while(|line| !is_tests(line));
+                    for line in code.map(str::trim) {
+                        match line {
+                            "pub share: bool," => kit_has_it = true,
+                            // Two sets of what is offered, put together.
+                            "share: self.share || other.share," | "share: false," => {}
+                            _ if line.starts_with("share:") || line.contains(".share = ") => {
+                                offers.push(format!("{}: {line}", path.display()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(kit_has_it, "sharing has another name now: look for that");
+        assert_eq!(offers, [""; 0], "publishing needs its own permission");
+    }
+
     fn browser(op: BrowserOp) -> Request {
         Request::Browser {
             project_root: "/work".into(),

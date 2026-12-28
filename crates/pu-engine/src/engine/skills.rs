@@ -206,6 +206,20 @@ impl Engine {
         .unwrap_or(true)
     }
 
+    /// Whether writing the file at `path` changes one of the person's skills,
+    /// also one that is only linked in their folder.
+    pub(super) async fn changes_persons_skill(&self, path: &str) -> bool {
+        let Some(home) = self.skill_home() else {
+            return false;
+        };
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            super::fs_ops::changes_persons_skill(&path, &home.agents)
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     /// What a mesh member needs for a request about agent skills (`project`:
     /// the request's own, resolved); `None` for any other request. Reading
     /// comes with `spawn` in the same place. Changing a project's skills is
@@ -762,5 +776,71 @@ mod tests {
             })
             .await;
         assert!(matches!(read, Response::FsReadResult { .. }), "{read:?}");
+    }
+
+    /// The person's folder may only link to a skill, or to its one file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_linked_skill_should_leave_it_to_the_person_by_any_path() {
+        use std::os::unix::fs::symlink;
+        let (engine, _tmp, home, project) = setup().await;
+        let new = |dir: &str| {
+            let dir = project.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (review, plain, one, other) = (new("review"), new("plain"), new("one"), new("other"));
+        std::fs::write(review.join("SKILL.md"), "x").unwrap();
+        std::fs::write(one.join("one.md"), "x").unwrap();
+        std::fs::write(other.join("SKILL.md"), "x").unwrap();
+        for (target, link) in [
+            (&review, "review"),
+            (&plain, "plain"),
+            (&other, ".other"),
+            (&project.join("gone"), "gone"),
+        ] {
+            symlink(target, home.agents.join(link)).unwrap();
+        }
+        std::fs::create_dir(home.agents.join("one")).unwrap();
+        symlink(one.join("one.md"), home.agents.join("one/SKILL.md")).unwrap();
+
+        let role = pu_core::roles::Role::parse("permissions: [read, files]").unwrap();
+        let access = role.within(
+            pu_core::roles::Who::role_here("writer"),
+            &pu_core::roles::Access::full(),
+        );
+        let root = project.display().to_string();
+        let Principal::Agent(mut by) = crate::test_helpers::agent_caller("ag-1", &root) else {
+            unreachable!()
+        };
+        by.access = std::sync::Arc::new(access);
+        let by = Principal::Agent(by);
+        for (path, persons) in [
+            (home.agents.join("review/SKILL.md"), true),
+            (review.join("SKILL.md"), true),
+            (review.join("scripts.md"), true),
+            (one.join("one.md"), true),
+            // It becomes one with this file.
+            (plain.join("SKILL.md"), true),
+            (plain.join("notes.md"), false),
+            (one.join("notes.md"), false),
+            (other.join("SKILL.md"), false),
+            (project.join("SKILL.md"), false),
+        ] {
+            let write = Request::FsWrite {
+                path: path.display().to_string(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(b"edited"),
+                expected_modified_ms: None,
+                create_dirs: false,
+            };
+            let answer = engine.handle_request_as(&by, write).await;
+            match answer {
+                Response::FsWriteResult { .. } => assert!(!persons, "{path:?}"),
+                other => {
+                    assert_eq!(code(other), crate::roles::ROLE_REFUSED, "{path:?}");
+                    assert!(persons, "{path:?}");
+                }
+            }
+        }
     }
 }

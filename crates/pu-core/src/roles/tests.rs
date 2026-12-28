@@ -204,6 +204,22 @@ may_start: [tester, other]",
     assert!(full.is_within(&tester) && tester.is_within(&full));
 }
 
+/// A role that isn't named anything to start may start its own, but only with
+/// the permission for it.
+#[test]
+fn given_roles_that_start_nobody_should_compare_only_what_they_allow() {
+    let of = |name: &str, yaml: &str| role(yaml).within(Who::role_here(name), &Access::full());
+    let less = of("less", "permissions: [read]");
+    let lead = of("lead", "permissions: [read, message]");
+    assert!(less.is_within(&lead) && !lead.is_within(&less));
+    let starts = of("starts", "permissions: [read, start]");
+    assert!(less.is_within(&starts) && !starts.is_within(&lead));
+    // Whom it may start is a limit of its own.
+    let other = of("other", "permissions: [read, start]");
+    assert!(!other.is_within(&starts) && !starts.is_within(&other));
+    assert!(starts.is_within(&Access::full()) && !Access::full().is_within(&starts));
+}
+
 #[test]
 fn given_a_copy_made_by_another_should_have_only_what_both_have() {
     let copy = Access::full().within(&reviewer());
