@@ -17,8 +17,8 @@ use tokio::time::Instant;
 use super::keys::{HeldSignIn, Shut, What, new_id, packed_sign_in, purpose_of_sign_in};
 use super::server::{Failure, http_client};
 use super::signed::SignedClient;
-use super::store::{self, Kept, SignedIn};
-use super::{INVALID, OwnTools, clean, lock, refused};
+use super::store::{self, Blank, Kept, SignedIn};
+use super::{INVALID, OwnTools, lock, refused};
 
 /// How long the person has to sign in.
 const WITHIN: Duration = Duration::from_secs(15 * 60);
@@ -200,17 +200,20 @@ fn returns_home(address: &str) -> bool {
     })
 }
 
-/// What a person can do about `error`.
-fn say(error: &AuthError) -> String {
+/// What a person can do about `error`, without `secrets`: those of an address
+/// can be in it.
+fn say(error: &AuthError, secrets: &Secrets) -> String {
+    // They are out before it is cut, so no part of one stays.
+    let blank = Blank::of(secrets);
     match error {
         AuthError::NoAuthorizationSupport => {
             "the server has no sign-in. If it takes a key, give it as a header".into()
         }
         AuthError::RegistrationFailed(why) => format!(
             "the server's sign-in doesn't take new apps by itself. If it takes a key, give it as a header ({})",
-            clean::line(why, 200)
+            blank.line(why, 200)
         ),
-        error => clean::line(&error.to_string(), 400),
+        error => blank.line(&error.to_string(), 400),
     }
 }
 
@@ -345,7 +348,7 @@ impl OwnTools {
         };
         let restored = tokio::time::timeout(ANSWERS_WITHIN, restored).await;
         let restored = restored.map_err(|_| failed("it took too long".into()))?;
-        let Some(manager) = restored.map_err(|error| failed(say(&error)))? else {
+        let Some(manager) = restored.map_err(|error| failed(say(&error, secrets)))? else {
             return Ok(None);
         };
         Ok(Some(SignedClient::new(
@@ -391,7 +394,6 @@ impl OwnTools {
             Ok(url) => url,
             Err(why) => return refused(INVALID, why),
         };
-        let say = |error: &AuthError| store::without(&secrets, &say(error));
         let challenge =
             lock(&self.trouble)
                 .get(&key(name))
@@ -422,7 +424,7 @@ impl OwnTools {
         };
         let session = match tokio::time::timeout(ANSWERS_WITHIN, begin).await {
             Ok(Ok(session)) => session,
-            Ok(Err(error)) => return refused(FAILED, say(&error)),
+            Ok(Err(error)) => return refused(FAILED, say(&error, &secrets)),
             Err(_) => return refused(FAILED, "the server took too long to answer"),
         };
         let url = session.get_authorization_url().to_owned();
@@ -473,7 +475,7 @@ impl OwnTools {
         let exchange = session.handle_callback_url(address.expose());
         match tokio::time::timeout(ANSWERS_WITHIN, exchange).await {
             Ok(Ok(_)) => {}
-            Ok(Err(error)) => return refused(FAILED, store::without(&secrets, &say(&error))),
+            Ok(Err(error)) => return refused(FAILED, say(&error, &secrets)),
             Err(_) => return refused(FAILED, "the server took too long to answer"),
         }
         self.end(name);
@@ -516,6 +518,26 @@ fn address(tool: &OwnTool, secrets: &Secrets) -> Result<String, String> {
 mod tests {
     use super::super::store_of_this_computer;
     use super::*;
+
+    #[test]
+    fn given_a_saved_value_where_an_error_is_cut_should_leave_no_part_of_it() {
+        let secrets = Secrets::from([("KEY".to_owned(), Secret::new("sesame-open"))]);
+        for (error, most) in [
+            (
+                AuthError::RegistrationFailed as fn(String) -> AuthError,
+                200,
+            ),
+            (AuthError::InternalError, 400),
+        ] {
+            for before in most - 40..most {
+                let told = say(
+                    &error(format!("{}sesame-open", "x".repeat(before))),
+                    &secrets,
+                );
+                assert!(!told.contains("sesame"), "{told}");
+            }
+        }
+    }
 
     /// What renews a sign-in may end after the person signed out.
     #[tokio::test]

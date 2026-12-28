@@ -1584,6 +1584,166 @@ async fn given_a_web_server_should_send_its_headers_there_and_nowhere_else() {
     }
 }
 
+/// A web server that only fails with `status`, and says with it what it was
+/// asked.
+fn says_it_back(status: &'static str) -> u16 {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut asked = BufReader::new(stream);
+            let mut head = String::new();
+            while asked.read_line(&mut head).unwrap_or(0) > 2 {}
+            let length = head.lines().find_map(|line| {
+                let line = line.to_ascii_lowercase();
+                line.strip_prefix("content-length: ")?.parse().ok()
+            });
+            let mut body = vec![0; length.unwrap_or(0)];
+            let _ = asked.read_exact(&mut body);
+            let path = head.split(' ').nth(1).unwrap_or("/");
+            let said = head.replace("\r\n", " ");
+            let _ = write!(
+                asked.into_inner(),
+                "HTTP/1.1 {status}\r\n\
+                 Content-Type: text/plain; of=\"{path}\"\r\n\
+                 WWW-Authenticate: Bearer resource_metadata=\"http://127.0.0.1:{port}{path}\"\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{said}",
+                said.len()
+            );
+        }
+    });
+    port
+}
+
+/// In a process of its own: what the daemon would log is looked through too,
+/// which other tests at the same time would disturb.
+#[tokio::test]
+async fn given_a_saved_value_in_any_place_should_come_out_nowhere() {
+    const ALONE: &str = "PU_TEST_SAVED_VALUES";
+    if std::env::var_os(ALONE).is_some() {
+        return use_saved_values_everywhere().await;
+    }
+    let me = concat!(
+        module_path!(),
+        "::given_a_saved_value_in_any_place_should_come_out_nowhere"
+    );
+    let (_, me) = me.split_once("::").unwrap();
+    let alone = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", me, "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let all = [alone.stdout, alone.stderr].map(|it| String::from_utf8_lossy(&it).into_owned());
+    let all = all.join("\n");
+    assert!(alone.status.success(), "{all}");
+    assert!(all.contains("all of them were used"), "{all}");
+    let logged = all.contains("a tool of the person's didn't start");
+    assert!(logged, "{all}");
+    assert!(!all.contains("sesame"), "{all}");
+}
+
+/// Prints all that people and agents get to read of tools with a saved value
+/// in each place that takes one, most of which fail.
+async fn use_saved_values_everywhere() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    // As the daemon logs.
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(crate::perf::log_filter(false))
+        .init();
+    let word = "[saved value of WORD, not shown]";
+    let both = format!("said {word} [saved value of TOKEN, not shown]");
+    let absent = format!("`{word}` isn't installed");
+    let words = |all: &[&str]| all.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>();
+    let env = || ["TOKEN".to_owned()].into();
+    let program = |command: &str, args: &[&str]| Runs::Program {
+        command: command.into(),
+        args: words(args),
+        env: env(),
+    };
+    let server = |command: &str, args: &[&str], folder: Option<&str>| Runs::Server {
+        command: command.into(),
+        args: words(args),
+        env: env(),
+        folder: folder.map(str::to_owned),
+    };
+    let web = |port: &str| Runs::Web {
+        url: format!("http://127.0.0.1:{port}/${{WORD}}?key=${{WORD}}"),
+        headers: ["X-Key".to_owned()].into(),
+    };
+    let fails = "echo \"said $0 $TOKEN\" >&2; exit 3";
+    let hangs = "echo \"said $0 $TOKEN\"; exec sleep 30";
+    let leaks = ["-u", FAKE, "--leaks", "--key=${WORD}"];
+    let broke = "it broke with [saved value of TOKEN, not shown]";
+    let nobody_there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = nobody_there.local_addr().unwrap().port();
+    drop(nobody_there);
+    let [asks, breaks, odd] =
+        ["401 Unauthorized", "500 Broken", "200 OK"].map(|it| says_it_back(it).to_string());
+    let unreached = "can't be reached";
+    let cases: [(&str, Runs, &str); 12] = [
+        ("no program", program("${WORD}", &[]), &absent),
+        ("it fails", program("sh", &["-c", fails, "${WORD}"]), &both),
+        ("it hangs", program("sh", &["-c", hangs, "${WORD}"]), &both),
+        ("no server", server("${WORD}", &[], None), &absent),
+        (
+            "no folder",
+            server("sh", &[], Some("/no/${WORD}")),
+            "doesn't exist",
+        ),
+        (
+            "a server that ends",
+            server("sh", &["-c", fails, "${WORD}"], None),
+            &both,
+        ),
+        (
+            "a server that breaks",
+            server("python3", &leaks, None),
+            broke,
+        ),
+        ("nobody there", web(&closed.to_string()), unreached),
+        ("no address", web("${WORD}"), unreached),
+        ("a sign-in", web(&asks), "sign in"),
+        ("an error", web(&breaks), unreached),
+        ("another answer", web(&odd), unreached),
+    ];
+    let world = World::new();
+    for (what, runs, says) in cases {
+        let tool_name = match runs {
+            Runs::Program { .. } => "run",
+            _ => "crash",
+        };
+        let mut tool = OwnTool::new("fake", runs);
+        tool.time_limit = Some(2);
+        let value = |name: &str, value: &str| (name.to_owned(), Secret::new(value));
+        let values = [
+            value("WORD", "sesame-word"),
+            value("TOKEN", "sesame-token"),
+            value("X-Key", "sesame-header"),
+        ];
+        let uses = tool.uses();
+        let values = values.into_iter().filter(|(name, _)| uses.contains(name));
+        world.tools.remove("fake").await;
+        let saved = world.tools.save(tool, values.collect(), None, None, true);
+        let saved = saved.await;
+        let works = matches!(saved, Response::OwnTool { .. });
+        assert!(works, "{what}: {saved:?}");
+        let tried = world.tools.try_out("fake").await;
+        let catalog = world.tools.catalog(&agent("ag-1"), None, &[]).await;
+        let called = world.call(tool_name, json!({})).await.to_string();
+        let shown = world.tools.answer("fake");
+        println!("{what}: {tried:?}\n{catalog:?}\n{called}\n{shown:?}");
+        assert!(called.contains(says), "{what}: {called}");
+    }
+    for file in ["tools.json", "offers.json"] {
+        let kept = std::fs::read_to_string(world.dir.path().join("kept").join(file));
+        println!("{file}: {}", kept.unwrap());
+    }
+    println!("all of them were used");
+}
+
 /// The person's browser, as far as the way back.
 async fn signs_in(url: &str) -> String {
     let page = reqwest::Client::builder()

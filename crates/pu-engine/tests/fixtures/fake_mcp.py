@@ -66,6 +66,7 @@ tools = [
 ]
 if options.leaks:
     tools.append(tool("leak", f"Uses {os.environ['TOKEN']}"))
+    INFO["title"] = f"Fake with {os.environ['TOKEN']}"
 # Wakes who listens for changes: of the tools, and of how often it hung up.
 told, hung_up = threading.Condition(), [0]
 
