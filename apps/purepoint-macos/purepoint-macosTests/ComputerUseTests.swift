@@ -38,6 +38,7 @@ struct ComputerUseTests {
         for (rule, answer, about) in [
             (NewComputerRule(answer: .ask, what: .send, place: .anywhere), "ask", ["what": "send"]),
             (NewComputerRule(answer: .ask, what: .signIn, place: notes), "ask", ["what": "sign_in", "app": "com.apple.Notes", "app_name": "Notes"]),
+            (NewComputerRule(answer: .never, what: .keep, place: .anywhere), "never", ["what": "keep"]),
             (NewComputerRule(answer: .never, what: nil, place: notes), "never", ["app": "com.apple.Notes", "app_name": "Notes"]),
         ] {
             let sent = try JSONDecoder().decode(Sent.self, from: JSONEncoder().encode(DaemonRequest.computerRuleAdd(rule)))

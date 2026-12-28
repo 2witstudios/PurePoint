@@ -2283,6 +2283,59 @@ async fn given_a_tool_that_uses_the_apps_should_say_whether_it_can_be_held() {
     assert_eq!(about(), [("hand".to_owned(), Some(false))]);
 }
 
+/// It would refuse each call with a rule about a kind it doesn't know.
+#[tokio::test]
+async fn given_an_older_thirdhand_should_say_to_update_it_and_let_no_agent_use_it() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.tools.set_computer(Trust::Full);
+        let saying = |is: &str, computer: bool| {
+            let mut tool = match computer {
+                true => uses_the_computer(&world, speaks),
+                false => world.tool(speaks),
+            };
+            if let Runs::Server { args, .. } = &mut tool.runs {
+                args.push(format!("--is={is}"));
+            }
+            tool
+        };
+        let tried = async |tool: OwnTool| {
+            world.tools.save(tool, secrets(), Some("fake"), None, true);
+            match world.tools.try_out("fake").await {
+                Response::OwnTool { tool } => tool,
+                other => panic!("{other:?}"),
+            }
+        };
+        world.save(saying("thirdhand=0.2.0", true));
+        let info = tried(saying("thirdhand=0.2.0", true)).await;
+        assert_eq!(info.state, OwnToolState::Failed, "{speaks}");
+        let why = "update thirdhand: PurePoint works with 0.3.0 and newer, and this one is 0.2.0";
+        assert_eq!(info.problem.as_deref(), Some(why), "{speaks}");
+        let mut report = |_: Update| {};
+        let (caller, echo) = (held_to(&[None], ""), call("echo", json!({})));
+        let (nobody, calling) = (nobody(), Calling::default());
+        let refused = world
+            .tools
+            .call(&caller, echo, &mut report, &nobody, &calling)
+            .await;
+        assert!(
+            format!("{refused:?}").contains(why),
+            "{speaks}: {refused:?}"
+        );
+
+        // One that can't be held to a level is the person's own to settle, and
+        // so is any other program.
+        for (is, computer) in [
+            ("thirdhand=0.3.0", true),
+            ("thirdhand=0.1.0", false),
+            ("another=0.1.0", true),
+        ] {
+            let info = tried(saying(is, computer)).await;
+            assert_eq!(info.problem, None, "{speaks} {is}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn given_an_agent_renamed_to_nothing_should_leave_its_name_out() {
     let world = World::new();

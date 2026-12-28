@@ -67,7 +67,9 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 - **Ask me first**: agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything.
 - **Full**: agents use your apps for anything, without asking you, except where your rules say otherwise.
 
-An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
+PurePoint works with thirdhand 0.3.0 and newer. With an older one that takes a level, the tool's page says to update thirdhand, and agents can't use it until then.
+
+The first thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
 On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 

@@ -70,12 +70,14 @@ pub enum Step {
     SignIn,
     /// It needs the front of the screen.
     Front,
+    /// It saves or creates something on a web page, where others may see it.
+    Keep,
     /// Nobody can tell what it does.
     Unclear,
 }
 
 impl Step {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::See,
         Self::Change,
         Self::Send,
@@ -87,6 +89,7 @@ impl Step {
         Self::Upload,
         Self::SignIn,
         Self::Front,
+        Self::Keep,
         Self::Unclear,
     ];
 
@@ -104,6 +107,7 @@ impl Step {
             Self::Upload => "upload",
             Self::SignIn => "sign_in",
             Self::Front => "front",
+            Self::Keep => "keep",
             Self::Unclear => "unclear",
         }
     }
@@ -115,6 +119,7 @@ impl Step {
             Self::Change => "change things",
             Self::SignIn => "sign in",
             Self::Front => "come to the front of the screen",
+            Self::Keep => "save or create something",
             Self::Unclear => "do what nobody can tell the effect of",
             other => other.name(),
         }
@@ -381,6 +386,14 @@ impl About {
             .any(|it| it.as_deref() == Some(EVERY))
     }
 
+    fn near(&self) -> Near {
+        match (&self.app, &self.site) {
+            (None, None) => Near::Anywhere,
+            _ if self.is_every() => Near::Every,
+            _ => Near::Here,
+        }
+    }
+
     /// Whether it is about a place, whatever is done there.
     pub fn is_a_place(&self) -> bool {
         self.what.is_none() && self.control.is_none()
@@ -456,13 +469,21 @@ impl About {
         }
         let there = app.map(|app| format!("in {app}"));
         let there = there.or(site.as_ref().map(|site| format!("on {site}")));
-        let what = self.what.map(Step::says);
+        let what = self.what.map(|what| match (what, &self.site) {
+            // It is only on web pages, also where an app is named.
+            (Step::Keep, None) => format!("{} on websites", what.says()),
+            _ => what.says().to_owned(),
+        });
         match (what, there, button) {
             (None, Some(there), None) => format!("use {}", &there[3..]),
             (None, Some(there), Some(button)) => format!("use {button} {there}"),
             (Some(what), Some(there), None) => format!("{what} {there}"),
             (Some(what), Some(there), Some(button)) => {
                 format!("{what} {there} with {button}{exactly}")
+            }
+            // Also a rule about what nobody can tell is one, as `forbids` has it.
+            (Some(what), None, _) if self.what == Some(Step::Keep) => {
+                format!("{what} without a closer rule")
             }
             (Some(what), None, _) => format!("{what} anywhere"),
             (None, None, _) => "do nothing".into(),
@@ -493,12 +514,55 @@ fn is_under(site: &str, rule: &str) -> bool {
     same && (on.is_none() || on == port)
 }
 
+/// How close a rule is to a place.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Near {
+    /// It names none.
+    Anywhere,
+    /// Every app or every website.
+    Every,
+    /// This very one.
+    Here,
+}
+
+/// How close a rule about `keep` is to the place of `asked`, if it holds there.
+/// One without a port doesn't name a page on another port.
+fn keeps(own: &About, asked: &About) -> Option<Near> {
+    let port = |site: &Option<String>| {
+        let site = site.as_deref()?;
+        site.split_once(':').map(|(_, port)| port.to_owned())
+    };
+    let is_one = own.what == Some(Step::Keep) && own.control.is_none() && own.covers(asked);
+    let near = own.near();
+    let is_it = near != Near::Here || port(&own.site) == port(&asked.site);
+    (is_one && is_it).then_some(near)
+}
+
 /// Whether `rules`, all of one layer, say never to what `asked` is about, as
 /// far as it says so. `*` is every place without a rule of its own about the
 /// same step.
+///
+/// `keep` was `unclear` once. So a never about that holds for it too, unless a
+/// rule about `keep` is as close or closer. One for a button always holds.
 pub fn forbids(rules: &[Rule], asked: &About) -> bool {
+    if says_never(rules.iter(), asked) {
+        return true;
+    }
+    if asked.what != Some(Step::Keep) {
+        return false;
+    }
+    let lifted = rules.iter().filter_map(|it| keeps(&it.about, asked)).max();
+    let before = About {
+        what: Some(Step::Unclear),
+        ..asked.clone()
+    };
+    let holds = |rule: &&Rule| rule.about.control.is_some() || Some(rule.about.near()) > lifted;
+    says_never(rules.iter().filter(holds), &before)
+}
+
+fn says_never<'r>(rules: impl Iterator<Item = &'r Rule> + Clone, asked: &About) -> bool {
     let has_its_own = |every: &About| {
-        rules.iter().map(|rule| &rule.about).any(|own| {
+        rules.clone().map(|rule| &rule.about).any(|own| {
             let place = About {
                 what: None,
                 ..own.clone()
@@ -509,7 +573,7 @@ pub fn forbids(rules: &[Rule], asked: &About) -> bool {
             }
         })
     };
-    rules.iter().any(|rule| {
+    rules.clone().any(|rule| {
         let about = &rule.about;
         rule.answer == Answer::Never
             && about.covers(asked)

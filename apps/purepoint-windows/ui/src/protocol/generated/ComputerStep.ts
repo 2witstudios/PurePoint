@@ -15,4 +15,5 @@ export type ComputerStep =
   | 'upload'
   | 'sign_in'
   | 'front'
+  | 'keep'
   | 'unclear';
