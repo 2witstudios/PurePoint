@@ -142,7 +142,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **`pu mesh approve --to` takes a machine's name.** With a name instead of an ID the phone or tablet got in, but could do nothing on that machine. A name that no machine has is now refused, and nobody is let in. If a device you approved that way can't do anything, give it access again in Settings › Machines & devices.
-- **You can make saved prompts, agents, swarms and trigger presets for every project before you have one.** On Windows, **New** in Agents & skills was refused until the first project had loaded, and always for somebody without a project. On a Mac and iPad the menu was greyed out. The page now lists what you saved for every project then, too.
+- **You can make saved prompts, agents, swarms and trigger presets for every project before you have one.** On Windows, **New** in Agents & skills was refused until the first project had loaded, and always for somebody without a project. On a Mac and iPad the menu was greyed out. The page now lists what you saved for every project then, too. Starting one still needs a project: the button waits and says **Open a project first**.
 
 ## [0.21.1] — 2026-12-27
 

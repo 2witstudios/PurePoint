@@ -2,8 +2,8 @@
 // said and offered for them. The state's own rules are in state/libraryState.test.ts and
 // state/definitionSession.test.ts.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { SkillConflict } from '../../protocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RoleInfo, SkillConflict } from '../../protocol';
 import { DefinitionsState } from '../../state/definitionsState.ts';
 import {
   ATLAS,
@@ -18,6 +18,7 @@ import {
 } from '../../state/library.fixtures.ts';
 import { LibraryState } from '../../state/libraryState.ts';
 import { ownToolsDaemon } from '../../state/ownTools.fixtures.ts';
+import { ProjectState } from '../../state/projectState.ts';
 import { SkillsState } from '../../state/skillsState.ts';
 import { ToolsState } from '../../state/toolsState.ts';
 import { makeTestApp } from '../shell/testApp.ts';
@@ -28,6 +29,7 @@ Element.prototype.scrollIntoView = () => undefined;
 type OpenerSpyGlobal = typeof globalThis & { __PU_OPENER_SPY__?: string[] };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete (globalThis as OpenerSpyGlobal).__PU_OPENER_SPY__;
 });
 
@@ -35,7 +37,10 @@ const pu = storedSkill('pu', 'builtin', { description: 'Spawn agents' });
 const review = storedSkill('review', 'user', { description: 'Before a merge' });
 const script = `${review.dir}\\scripts\\check.sh`;
 
-async function open(initial: Parameters<typeof libraryDaemon>[0] = {}) {
+async function open(
+  initial: Parameters<typeof libraryDaemon>[0] = {},
+  projects: readonly string[] = [ATLAS, HARBOR],
+) {
   const daemon = libraryDaemon(initial);
   const library = new LibraryState({
     definitions: new DefinitionsState(daemon),
@@ -44,8 +49,7 @@ async function open(initial: Parameters<typeof libraryDaemon>[0] = {}) {
     host: daemon.host,
   });
   const app = makeTestApp();
-  app.openProject(ATLAS);
-  app.openProject(HARBOR);
+  for (const root of projects) app.openProject(root);
   const view = render(<LibraryPageView app={app} library={library} />);
   await waitFor(() => {
     expect(screen.queryByText('Loading…')).toBeNull();
@@ -443,6 +447,54 @@ describe('agents', () => {
       command: 'npm run dev',
       tags: ['a', 'b'],
     });
+  });
+});
+
+describe('with no project open', () => {
+  const everyone = { source: 'global' } as const;
+
+  it('should start nothing, and say what to do first', async () => {
+    await open(
+      {
+        prompts: { global: [storedPrompt('fix', everyone)] },
+        agents: { global: [storedAgent('reviewer', { scope: 'global' })] },
+        swarms: { global: [storedSwarm('team', { scope: 'global' })] },
+      },
+      [],
+    );
+    for (const [name, start] of [
+      ['fix', 'Spawn'],
+      ['reviewer', 'Spawn'],
+      ['team', 'Run'],
+    ] as const) {
+      fireEvent.click(row(name));
+      expect(button(start)).toBeDisabled();
+      expect(button(start)).toHaveAttribute('title', 'Open a project first');
+    }
+  });
+
+  it('given a project opened since, should offer its roles and start there', async () => {
+    const { app } = await open(
+      { agents: { global: [storedAgent('reviewer', { scope: 'global' })] } },
+      [],
+    );
+    fireEvent.click(row('reviewer'));
+    const roles = () =>
+      [...detail().getByLabelText<HTMLSelectElement>('Role').options].map(({ value }) => value);
+    expect(roles()).toEqual(['full']);
+    const spy = vi
+      .spyOn(ProjectState.prototype, 'roles')
+      .mockResolvedValue([{ name: 'reader' } as RoleInfo]);
+    act(() => {
+      app.openProject(ATLAS);
+    });
+    await waitFor(() => {
+      expect(roles()).toEqual(['full', 'reader']);
+    });
+    expect(spy.mock.contexts.map((project) => (project as ProjectState).projectRoot)).toContain(
+      ATLAS,
+    );
+    expect(button('Spawn')).toBeEnabled();
   });
 });
 
