@@ -793,6 +793,40 @@ private struct AgentChatConfirmOffers: View {
     }
 }
 
+private extension View {
+    /// Keys move the plan's list where the system lets an app move one: from iOS 18 on. Before, it
+    /// is moved by touch, or by VoiceOver.
+    @ViewBuilder
+    func scrolledByKeys(offset: CGFloat, height: CGFloat) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            modifier(AgentChatPlanKeys(offset: offset, height: height))
+        } else {
+            self
+        }
+    }
+}
+
+@available(iOS 18.0, macOS 15.0, *)
+private struct AgentChatPlanKeys: ViewModifier {
+    let offset: CGFloat
+    let height: CGFloat
+    @State private var position = ScrollPosition(edge: .top)
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .focusable()
+            .onKeyPress(phases: [.down, .repeat]) { press in
+                guard let step = AgentChatPlanQuestion.scroll(by: press.key, height: height) else { return .ignored }
+                switch step {
+                case .edge(let edge): position.scrollTo(edge: edge)
+                case .by(let distance): position.scrollTo(y: max(0, offset + distance))
+                }
+                return .handled
+            }
+    }
+}
+
 /// PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
 /// "Allow once" only once the last of them has been in view, or VoiceOver has reached it. The
 /// ways to say no work at once. A line with a longer text behind it can be unfolded, which the yes
@@ -811,8 +845,7 @@ struct AgentChatPlanQuestionCard: View {
     @State private var failed = false
     @State private var attempt = 0
     @State private var listHeight: CGFloat = 0
-    /// Where the list is, for the keys that move it.
-    @State private var position = ScrollPosition(edge: .top)
+    /// How far down the list is, for the keys that move it.
     @State private var offset: CGFloat = 0
     @State private var sawEnd = false
     /// The lines whose whole text is shown.
@@ -889,18 +922,9 @@ struct AgentChatPlanQuestionCard: View {
                 if AgentChatPlanQuestion.showsEnd(of: frame) { sawEnd = true }
             }
         }
-        .scrollPosition($position)
         .coordinateSpace(name: Self.space)
         .frame(height: listHeight)
-        .focusable()
-        .onKeyPress(phases: [.down, .repeat]) { press in
-            guard let step = AgentChatPlanQuestion.scroll(by: press.key, height: listHeight) else { return .ignored }
-            switch step {
-            case .edge(let edge): position.scrollTo(edge: edge)
-            case .by(let distance): position.scrollTo(y: max(0, offset + distance))
-            }
-            return .handled
-        }
+        .scrolledByKeys(offset: offset, height: listHeight)
         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         .onChange(of: onLastLine) { _, reached in if reached { sawEnd = true } }
     }
