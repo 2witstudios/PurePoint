@@ -139,6 +139,7 @@ pub fn print(response: &Response) {
         tools,
         never_ask,
         never_ask_since,
+        ..
     } = response
     else {
         return;
@@ -158,7 +159,7 @@ pub fn print(response: &Response) {
     if *never_ask {
         let since = never_ask_since.as_ref().map(since).unwrap_or_default();
         println!(
-            "\nNever ask me is on{since}: agents send, pay, publish and submit without asking you, with every tool. They also let in machines, phones and admins, and approve roles; `pu mesh status` shows whom they let in, and that stays when you turn this off. Where that or a rule says “ask”, the answer is yes. What is “never” stays so, and `pu audit` has the questions.\n`pu computer never-ask off` has them ask you again."
+            "\nNever ask me is on{since}: agents send, pay, publish and submit without asking you, with every tool. They also let in machines, phones and admins, and approve roles; `pu mesh status` shows whom they let in, and that stays when you turn this off. Where that or a rule says “ask”, the answer is yes. What a role may not do stays so. A rule that says “never” counts only where the tool says what its question is about, and today's thirdhand doesn't. `pu audit` has the questions.\n`pu computer never-ask off` has them ask you again."
         );
     }
     if *trust != Trust::Off {

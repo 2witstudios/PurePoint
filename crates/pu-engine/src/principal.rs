@@ -63,13 +63,18 @@ impl Principal {
                 Self::Local => Vec::new(),
                 Self::Terminal => vec![IN_A_TERMINAL.to_owned()],
                 Self::Agent(agent) => agent.and_above(),
-                Self::Peer(peer) => vec![peer.member_id().to_owned()],
+                // What a phone asks through a computer is that computer's word.
+                Self::Peer(peer) => std::iter::once(peer.member_id())
+                    .chain(peer.relay.as_deref().map(|relay| relay.member_id.as_str()))
+                    .map(str::to_owned)
+                    .collect(),
             },
             access: self.access(),
             approved: match self {
-                Self::Peer(peer) => Arc::clone(&peer.within.approved),
-                Self::Local | Self::Terminal | Self::Agent(_) => Arc::default(),
+                Self::Peer(peer) => peer.within.approved.clone(),
+                Self::Local | Self::Terminal | Self::Agent(_) => ApprovedThere::default(),
             },
+            made_from: None,
         }
     }
 
@@ -222,7 +227,7 @@ pub struct AgentCaller {
 }
 
 /// The most agents a chain names. An agent this deep keeps the nearest ones
-/// and the first, which the person started.
+/// and the first, which the person started, or who asked for that one there.
 const LONGEST_CHAIN: usize = 32;
 
 impl AgentCaller {
@@ -231,12 +236,24 @@ impl AgentCaller {
         let mut chain = vec![self.agent_id.clone()];
         chain.extend(self.started_by.iter().cloned());
         if chain.len() > LONGEST_CHAIN {
-            let first = chain.pop();
-            chain.truncate(LONGEST_CHAIN - 1);
+            // The first agent, or the members that asked for it.
+            let agents = chain.iter().take_while(|by| by.starts_with("ag-")).count();
+            let first = chain.split_off(agents.min(chain.len() - 1));
+            chain.truncate(LONGEST_CHAIN - first.len());
             chain.extend(first);
         }
         chain
     }
+}
+
+/// The role files that the person approved on the computer a launch comes
+/// from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovedThere {
+    pub digests: Arc<[String]>,
+    /// Set where that computer isn't confirmed here: then they don't count,
+    /// and this says what the person has to do.
+    pub confirm_first: Option<Arc<str>>,
 }
 
 /// Who a launch is for, and the agents that asked for it.
@@ -248,9 +265,10 @@ pub struct Launcher {
     pub agents: Vec<String>,
     /// What whoever asked may do: what is launched never gets more.
     pub access: Arc<Access>,
-    /// The digests of role files that the person approved on the computer
-    /// this comes from.
-    pub approved: Arc<[String]>,
+    pub approved: ApprovedThere,
+    /// The agent whose conversation it goes on with, which another one had
+    /// until now.
+    pub made_from: Option<Box<AgentCaller>>,
 }
 
 impl Launcher {
@@ -356,8 +374,7 @@ pub struct PeerContext {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Within {
     pub access: Arc<Access>,
-    /// The digests of the role files approved there.
-    pub approved: Arc<[String]>,
+    pub approved: ApprovedThere,
     /// Which agent, where its computer says so.
     pub agent: Option<pu_core::protocol::AddedBy>,
     /// It is the person there.
@@ -676,6 +693,7 @@ request_classes! {
         MeshInvite,
         MeshPending,
         MeshApprove,
+        MeshConfirm,
         MeshRefuse,
         // A grant check, answered only on a device's own connection (C45).
         CheckGrant,

@@ -22,7 +22,7 @@ import {
   meshMemberGrants,
   sameOps,
 } from './meshGrants.ts';
-import type { MeshRoster } from './meshMachines.ts';
+import { type MeshRoster, unconfirmedMembers } from './meshMachines.ts';
 
 // MARK: - Machines
 
@@ -386,6 +386,14 @@ export const PAGE_WORDS = {
     "<agent> made <name> an admin on <time>, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh.",
   letInHere:
     "<agent> had <here> join this mesh on <time>, while “Never ask me” was on. If you don't want that, leave the mesh.",
+  confirmTitle: 'Phones and machines that may answer for you on <name>',
+  confirmText:
+    "They're in your mesh. Until you confirm one here, it can't answer the questions that only you can, or turn “Never ask me” on. An agent on another machine may have let one in, so leave out what you don't know.",
+  confirmAll: 'These Are All Mine',
+  confirmChosen: 'The Chosen Ones Are Mine',
+  confirmOne: "It's Mine",
+  kindDevice: 'Phone or tablet',
+  kindMachine: 'Machine',
   adminListAdded: '<name> (added by <admin>)',
   adminMake: 'Make Admin…',
   adminMakeTitle: 'Make <name> an admin?',
@@ -570,6 +578,10 @@ export function pageWords(text: string, values: Readonly<Record<string, string>>
   return text.replace(/<(\w+)>/g, (placeholder, key: string) => all[key] ?? placeholder);
 }
 
+/** "Phone or tablet" or "Machine". */
+export const memberKind = ({ kind }: Pick<MeshRoster['members'][number], 'kind'>): string =>
+  kind === 'device' ? PAGE_WORDS.kindDevice : PAGE_WORDS.kindMachine;
+
 /** What an agent did so that `member` is in, a sentence for each. */
 export function letInByAgents(
   roster: Pick<MeshRoster, 'letIn' | 'members'>,
@@ -594,6 +606,17 @@ export function letInByAgents(
       }),
     );
 }
+
+/** Whom the person can confirm beside a question here: they couldn't answer it from there. */
+export const offersToConfirm = (roster: MeshRoster | null) =>
+  unconfirmedMembers(roster)
+    .filter(({ id }) => roster?.tried.has(id))
+    .map((member) => ({
+      id: member.id,
+      name: member.name,
+      kind: memberKind(member),
+      notes: roster === null ? [] : letInByAgents(roster, member.id),
+    }));
 
 /** What leaving does here: more when it is the hub, or the only admin; alone, the mesh ends. */
 export function leaveMessage(isHub: boolean, isOnlyAdmin: boolean, isAlone: boolean): string {

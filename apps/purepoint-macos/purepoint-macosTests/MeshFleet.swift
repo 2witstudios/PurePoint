@@ -42,6 +42,7 @@ nonisolated final class MeshFleet: @unchecked Sendable {
     private var agents: [String: [String]] = [:]
     private var snapshot = ""
     private var projectOrder: [String]?
+    private var others: [String: Frame] = [:]
 
     /// Dialling `member` fails so, until nil.
     func refuse(_ member: String, _ failure: MeshDeviceDialer.Failure?) { lock.withLock { refusals[member] = failure } }
@@ -55,6 +56,9 @@ nonisolated final class MeshFleet: @unchecked Sendable {
     func run(_ ids: String..., on member: String) { lock.withLock { agents[member] = ids } }
     /// What a chat's subscription answers.
     func chat(_ json: String) { lock.withLock { snapshot = json } }
+
+    /// What every machine answers a request of `kind`.
+    func always(_ kind: String, _ answer: Frame) { lock.withLock { others[kind] = answer } }
 
     /// The hub's project order, and whether `studio`, the hub, lets this iPad have it (nil doesn't).
     var order: [String]? {
@@ -142,7 +146,8 @@ nonisolated final class MeshFleet: @unchecked Sendable {
             channel.reply(["type": "conversation_receipt", "agent_id": "ag-chat", "delivery": [
                 "request_id": request["request_id"] ?? "", "message_id": "message", "turn_id": "t2", "state": "queued",
             ]])
-        default: channel.reply(["type": "error", "code": "PARSE_ERROR", "message": "Unsupported"])
+        default:
+            channel.reply(lock.withLock { others[kind] } ?? ["type": "error", "code": "PARSE_ERROR", "message": "Unsupported"])
         }
     }
 

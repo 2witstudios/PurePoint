@@ -104,7 +104,7 @@ fn request(
     let lasting = question.lasting.as_ref();
     let labels = lasting.map(labels);
     if let Some((always, _)) = labels.filter(|_| lasting.is_some_and(|it| it.always)) {
-        options.push(option(ALWAYS, always, OptionKind::AllowSession));
+        options.push(option(ALWAYS, always, OptionKind::AllowAlways));
     }
     options.push(option("no", "Don't allow", OptionKind::Deny));
     if let Some((_, never)) = labels {

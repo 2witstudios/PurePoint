@@ -11,7 +11,7 @@
 //! agent ([`ActionReply::Spawn`]: fork, open) is carried out here: a chat agent
 //! of the same type in the same place, opened from that native session.
 
-use crate::principal::Launcher;
+use crate::principal::{AgentCaller, Launcher};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -419,6 +419,14 @@ impl Engine {
                 access: Arc::new(own.within(&launched_by.above())),
                 launched_by: Launcher {
                     by: entry.launched_by.and(&launched_by),
+                    made_from: Some(Box::new(AgentCaller {
+                        agent_id: agent_id.to_owned(),
+                        run_id: String::new(),
+                        project_root: String::new(),
+                        started_by: entry.started_by.clone(),
+                        call: None,
+                        access: own,
+                    })),
                     ..launched_by
                 },
             })

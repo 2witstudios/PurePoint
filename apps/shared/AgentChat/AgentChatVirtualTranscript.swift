@@ -1554,7 +1554,7 @@ private struct VirtualTranscriptRowContent: View {
             AgentChatRequestCard(
                 request: request, items: allItems,
                 isAnswering: answering.contains(request.id), canAct: canAct,
-                fetchPlan: context.fetchPlan, onDecide: { onDecide?(request, $0) })
+                fetchPlan: context.fetchPlan, confirming: context.confirming, onDecide: { onDecide?(request, $0) })
         case .working(let agentName):
             AgentChatWorkingIndicator(agentName: agentName)
         case .compacting(let agentName, let compacting):

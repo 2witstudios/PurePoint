@@ -137,6 +137,24 @@ async function typeInto(box: HTMLElement, value: string) {
   });
 }
 
+describe('AgentChatView: a phone that could not answer', () => {
+  it('should be confirmed by its ID beside a question that only the person answers', async () => {
+    const [plain] = snapshot.requests;
+    const question = { ...plain, id: 'person:rq-1', title: 'Send it?' };
+    const confirm = vi.fn(() => Promise.resolve<string | null>('The disk is full.'));
+    const phone = { id: 'd-phone', name: 'Pocket', kind: 'Phone or tablet', notes: [] };
+    const { client } = daemon(() => ({ ...snapshot, requests: [plain, question] }) as Snapshot);
+    renderChat(client, { confirming: { offers: [phone], confirm } });
+    const offer = await screen.findByTestId('agent-chat-confirm');
+    expect(offer).toHaveTextContent(
+      '“Pocket” can’t answer this for you until you confirm it here.Phone or tablet · d-phone',
+    );
+    fireEvent.click(within(offer).getByRole('button', { name: 'It’s mine: Pocket' }));
+    expect(confirm).toHaveBeenCalledWith('d-phone');
+    expect(await within(offer).findByText('The disk is full.')).toBeVisible();
+  });
+});
+
 describe('AgentChatView: transcript', () => {
   it('given a conversation should show the bubble and a quiet group for the command and edit', async () => {
     const { client } = daemon(() => snapshot);

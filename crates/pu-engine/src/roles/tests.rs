@@ -3,6 +3,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::*;
+use crate::principal::ApprovedThere;
 
 const PROJECT: &str = "/work";
 
@@ -116,7 +117,7 @@ fn given_an_agent_should_never_answer_itself_or_approve_a_role() {
     assert_eq!(told(&full, model), None);
     let approve =
         json!({"type": "role_approve", "project_root": PROJECT, "name": "x", "digest": "d"});
-    assert!(told(&full, approve).unwrap().contains("only you"));
+    assert!(told(&full, approve).unwrap().contains("only the person"));
 }
 
 #[test]
@@ -301,9 +302,36 @@ async fn given_a_project_role_should_start_agents_only_as_it_was_approved() {
         .unwrap()
         .unwrap();
     let there = Launcher {
-        approved: vec![digest(&role.content)].into(),
+        approved: ApprovedThere {
+            digests: vec![digest(&role.content)].into(),
+            confirm_first: None,
+        },
         ..full.clone()
     };
+    // Not by a computer that isn't confirmed here, which it says.
+    let mut unconfirmed = there.clone();
+    unconfirmed.approved.confirm_first = Some("Confirm Laptop on Desk first.".into());
+    // Who names no role never hears of it.
+    let free = settle(engine.roles(), root, None, &unconfirmed, false, 0).await;
+    let as_ever = settle(engine.roles(), root, None, &there, false, 0).await;
+    assert_eq!(free.unwrap(), as_ever.unwrap());
+    let refused = settle(
+        engine.roles(),
+        root,
+        Some("builder"),
+        &unconfirmed,
+        false,
+        0,
+    )
+    .await;
+    let Err(Response::Error { code, message, .. }) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(code, ROLE_NOT_APPROVED);
+    assert!(
+        message.ends_with("Tell them: Confirm Laptop on Desk first."),
+        "{message}"
+    );
     let access = settle(engine.roles(), root, Some("builder"), &there, false, 0).await;
     let access = access.unwrap();
     assert!(access.allows(Permission::Start));
@@ -343,6 +371,16 @@ async fn given_who_starts_an_agent_should_note_who_is_above_it() {
         ),
         // A phone is the person's. Of another machine nobody says who asked.
         (by(member("d-1"), &["d-1"], Access::full()), None),
+        // Also where a machine passes it on, and what one starts of theirs.
+        (by(member("d-1"), &["d-1", "m-1"], Access::full()), None),
+        (
+            by(
+                LaunchedBy::Local,
+                &["ag-1", "d-1", "m-1"],
+                Access::without_a_role(None),
+            ),
+            Some(Who::NoRole),
+        ),
         (
             by(member("m-1"), &["m-1"], Access::full()),
             Some(there.clone()),
@@ -552,7 +590,10 @@ async fn given_a_chain_of_agents_should_never_give_back_what_one_above_lacks() {
         let sent = serde_json::to_string(&**by).unwrap();
         let by = Launcher {
             access: Arc::new(serde_json::from_str(&sent).unwrap()),
-            approved: vec![digest(builder), digest(helper)].into(),
+            approved: ApprovedThere {
+                digests: vec![digest(builder), digest(helper)].into(),
+                confirm_first: None,
+            },
             ..Launcher::default()
         };
         settle(&kept, root, Some(name), &by, false, 0).await

@@ -472,6 +472,7 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
         let member = mesh.member(kind, "phone", &[]);
         mesh.grant(&member, ops, projects);
         mesh.install(&engine);
+        crate::test_helpers::confirm(&engine, &[&member_id(&member)]).await;
         super::principal_tests::dispatch_on(engine, member, request)
             .await
             .1

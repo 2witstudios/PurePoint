@@ -1002,6 +1002,7 @@ impl Engine {
         for id in agent_ids {
             self.roles.forget(id).await;
         }
+        self.forget_said(agent_ids);
         for session in sessions {
             // Forgotten first, so nothing the stop saves can outlive the kill.
             session.forget();
@@ -1597,6 +1598,11 @@ impl Engine {
     ) -> Response {
         if pu_core::conversation::is_person_only(request_id) && !principal.is_the_person() {
             return crate::roles::person_only();
+        }
+        if pu_core::conversation::is_person_only(request_id)
+            && let Err(refused) = self.may_answer_for_the_person(principal)
+        {
+            return *refused;
         }
         if principal.is_a_computer() && crate::chat::person::is_for_good(request_id, decision) {
             return Response::error(

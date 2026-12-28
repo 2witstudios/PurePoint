@@ -139,6 +139,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "mesh_invite", "for": "computer"}),
         json!({"type": "mesh_pending"}),
         json!({"type": "mesh_approve", "member": "d-x"}),
+        json!({"type": "mesh_confirm", "members": ["d-x"]}),
         json!({"type": "mesh_refuse", "member": "d-x"}),
         json!({"type": "check_grant", "op": "status"}),
         json!({"type": "device_hello", "protocol_version": 24}),

@@ -46,6 +46,38 @@ final class AgentChatAppProof {
     }
 }
 
+/// The phones and machines that couldn't answer a question in a chat on this computer, for the person
+/// to confirm where the question stands (HAND-5.12). The Mac app fills it.
+@MainActor
+@Observable
+final class AgentChatConfirming {
+    struct Offer: Equatable, Identifiable {
+        let id: String
+        let name: String
+        /// "Phone or tablet" or "Machine".
+        let kind: String
+        /// What agents did so that it is in, a sentence for each.
+        let notes: [String]
+    }
+
+    var offers: [Offer] = []
+    private(set) var isWorking = false
+    private(set) var failure: String?
+    /// By ID; nil when it is confirmed, else why not.
+    @ObservationIgnored var confirm: ((String) async -> String?)?
+
+    func confirm(_ offer: Offer) async {
+        guard let confirm, !isWorking else { return }
+        isWorking = true
+        failure = await confirm(offer.id)
+        isWorking = false
+    }
+
+    nonisolated static func says(_ offer: Offer) -> String {
+        "“\(Roles.plainText(offer.name))” can’t answer this for you until you confirm it here."
+    }
+}
+
 nonisolated extension AgentChatPlanQuestion {
     /// The number of lines is told before the person has scrolled to the last.
     var heading: String { "What it will do, in the tool's words (\(plan.count))" }

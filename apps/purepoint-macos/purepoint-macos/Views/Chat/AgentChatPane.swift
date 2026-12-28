@@ -185,6 +185,15 @@ struct AgentChatPane: View {
 
     // MARK: - Transcript
 
+    /// Only this computer's own chats: whoever is confirmed may answer here.
+    private var confirming: AgentChatConfirming? {
+        #if os(macOS)
+        appState.observedProject(forAgentId: agent.id)?.isRemote == false ? appState.chatConfirming : nil
+        #else
+        nil
+        #endif
+    }
+
     private func transcriptContext(
         _ conversation: AgentConversation, workspace: AgentChatWorkspace?
     ) -> AgentChatTranscriptContext {
@@ -194,6 +203,7 @@ struct AgentChatPane: View {
             deliveriesByMessage: deliveryIndex.value(
                 for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
             fetchAttachment: conversation.fetchAttachment, fetchPlan: conversation.fetchPlan,
+            confirming: confirming,
             onOpenFile: onOpenFile.map { open -> (String) -> Void in
                 { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
             },
@@ -259,7 +269,7 @@ struct AgentChatPane: View {
             context: transcriptContext(conversation, workspace: workspace))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
-            fetchPlan: conversation.fetchPlan, onDecide: { conversation.respond(to: $0, decision: $1) })
+            fetchPlan: conversation.fetchPlan, confirming: confirming, onDecide: { conversation.respond(to: $0, decision: $1) })
         AgentChatActivityIndicator(
             agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
             showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty

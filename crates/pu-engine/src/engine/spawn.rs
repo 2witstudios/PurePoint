@@ -204,6 +204,7 @@ impl Engine {
         let given = self.roles.give(&agent_id, &access).await;
         let launch = async {
             given?;
+            self.note_a_start(&agent_id, &launched_by)?;
             self.chat_launch(
                 &project_root,
                 &agent_cfg,
@@ -218,6 +219,7 @@ impl Engine {
             Ok(launch) => launch,
             Err(e) => {
                 self.roles.forget(&agent_id).await;
+                self.forget_said(std::slice::from_ref(&agent_id));
                 forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
@@ -1284,9 +1286,11 @@ impl Engine {
 
         // C12 step 3, then step 4 as soon as the process exists: the prompt
         // is delivered only after the run is recorded as running.
-        let started = match (self.roles.give(&agent_id, &access).await, &run) {
+        let given = self.roles.give(&agent_id, &access).await;
+        let noted = given.and_then(|()| self.note_a_start(&agent_id, &launched_by));
+        let started = match (noted, &run) {
             (Ok(()), Some(run)) => run.starting().await,
-            (given, _) => given,
+            (noted, _) => noted,
         };
         let spawned = match started {
             Ok(()) => self

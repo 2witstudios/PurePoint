@@ -97,7 +97,7 @@ import { useChatTriggers } from '../../state/chatTriggers.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
-import { AgentChatRequestCard } from './AgentChatApprovals.tsx';
+import { AgentChatRequestCard, type Confirming } from './AgentChatApprovals.tsx';
 import { AgentChatBanners, type BannerActions } from './AgentChatBanners.tsx';
 import {
   AgentChatComposer,
@@ -120,6 +120,8 @@ import {
   type TranscriptContext,
 } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
+import { offersToConfirm } from '../../model/machinesPage.ts';
+import { refusalMessage } from '../../model/meshMachines.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -135,6 +137,8 @@ export interface AgentChatHost {
   /** Show how much agents may do with them, in Settings. */
   readonly openComputerUse?: () => void;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
+  /** Whom the person can confirm beside a question; absent where the chat isn't this PC's. */
+  readonly confirming?: Confirming;
   /** Mesh member names, for messages from another machine or device. */
   readonly meshMemberNames?: MeshMemberNames | undefined;
   /** The worktree's branch; absent outside a worktree. */
@@ -209,9 +213,10 @@ export function AgentChatPane({
   const projectRoot = project?.projectRoot ?? null;
   const triggers = agent?.triggers ?? null;
   const role = agent?.role ?? null;
+  const isLocal = project?.isRemote === false;
   // Another computer tells only its own app.
   const client = app.client(agentId);
-  const computer = useChatComputer(project?.isRemote === false ? client : null, agentId);
+  const computer = useChatComputer(isLocal ? client : null, agentId);
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
@@ -220,6 +225,16 @@ export function AgentChatPane({
   const meshMemberNames = useMemo(
     () => new Map(meshRoster?.members.map((member) => [member.id, member.name])),
     [meshRoster],
+  );
+  const confirming = useMemo(
+    (): Confirming => ({
+      offers: offersToConfirm(meshRoster),
+      confirm: async (id) => {
+        const refusal = await app.mesh.confirmMembers([id]);
+        return refusal && refusalMessage(refusal, null, app.mesh.roster);
+      },
+    }),
+    [app, meshRoster],
   );
   /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
   const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
@@ -246,6 +261,7 @@ export function AgentChatPane({
         app.openSettings('computerUse');
       },
       agentNames,
+      ...(isLocal && { confirming }),
       meshMemberNames,
       branch: worktree?.branch ?? null,
       baseBranch: worktree?.baseBranch ?? null,
@@ -295,6 +311,8 @@ export function AgentChatPane({
     workspaceId,
     leafId,
     agentNames,
+    isLocal,
+    confirming,
     meshMemberNames,
     isListed,
     role,
@@ -1095,6 +1113,7 @@ export function AgentChatView({
                     }}
                     openUrl={openUrl}
                     loadPlan={loadPlan}
+                    confirming={host.confirming}
                   />
                 ))}
                 {bannerViews}

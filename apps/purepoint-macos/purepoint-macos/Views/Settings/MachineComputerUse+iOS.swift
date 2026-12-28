@@ -13,7 +13,8 @@ struct MachineComputerUse: View {
 
     var body: some View {
         NeverAskCard(
-            isOn: current.neverAsk, since: current.neverAskSince, computer: name, isChanging: isChanging, failure: failure
+            isOn: current.neverAsk, since: current.neverAskSince, computer: name, isChanging: isChanging, failure: failure,
+            confirmFirst: current.confirmFirst
         ) { on in
             isChanging = true
             do {

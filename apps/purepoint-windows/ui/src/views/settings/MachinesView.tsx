@@ -677,6 +677,7 @@ export function MachinesView({
     return (
       <MachineDetail
         row={row}
+        confirm={(members) => mesh.confirmMembers(members)}
         machine={machineOf(row)}
         roster={roster}
         version={version}
@@ -750,6 +751,7 @@ export function MachinesView({
     return (
       <DeviceDetail
         row={row}
+        confirm={(members) => mesh.confirmMembers(members)}
         access={access}
         roster={roster}
         sessions={state.sessions ?? []}
@@ -779,6 +781,7 @@ export function MachinesView({
   const thisPcDetail = (row: MeshComputerRow) => (
     <ThisPcDetail
       row={row}
+      confirm={(members) => mesh.confirmMembers(members)}
       roster={roster}
       version={version}
       nowSeconds={nowSeconds}

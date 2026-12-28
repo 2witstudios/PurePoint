@@ -47,6 +47,7 @@ struct MachineDetail: View {
                 MachineMenu { menu }.disabled(page.working)
             }
             LetInNotices(member: item.id)
+            ConfirmMembersCard(only: item.id)
             MachineUpdateCard(item: item, canUpdate: allowed.contains(.update), update: confirmUpdate)
             MachineConnectionCard(item: item, mayUpdate: mayUpdate)
             SettingsCard(title: "What this machine can do") {
@@ -256,6 +257,7 @@ struct ThisMachineDetail: View {
                 }
             }
             LetInNotices(member: item.id)
+            ConfirmMembersCard()
             ForEach(roster.unboundSocketWarnings, id: \.self) { SettingsNotice(title: $0, tone: .warn) }
             reachableCard
             meshCard
@@ -409,6 +411,89 @@ private struct LetInNotices: View {
     }
 }
 
+/// Which phones and machines may answer for the person on this Mac (HAND-5.12): those they haven't
+/// confirmed here, together but for the ones that an agent let in. Nothing while there are none.
+/// Where it first matters: at "Never ask me", under Machines & devices, and once this Mac joined.
+struct ConfirmMembersCard: View {
+    /// One member's, on its own page.
+    var only: String?
+    @Environment(AppState.self) private var appState
+    @State private var leftOut: Set<String> = []
+    @State private var isWorking = false
+    @State private var failure: String?
+
+    private typealias Words = MachinesPage.Words
+
+    var body: some View {
+        let roster = appState.meshRoster
+        let open = roster.unconfirmed.filter { only == nil || $0.id == only }
+        let together = open.filter { !roster.isByAnAgent($0.id) }
+        let apart = open.filter { roster.isByAnAgent($0.id) }
+        if !open.isEmpty {
+            SettingsCard(title: Words.confirmTitle.replacingOccurrences(of: "<name>", with: appState.localMachineName)) {
+                SettingsCardSection {
+                    Text(Words.confirmText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let failure {
+                        Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if only == nil, !together.isEmpty {
+                    SettingsCardSection {
+                        ForEach(together, id: \.id) { member in
+                            Toggle(isOn: Binding(
+                                get: { !leftOut.contains(member.id) },
+                                set: { if $0 { leftOut.remove(member.id) } else { leftOut.insert(member.id) } })
+                            ) { label(member) }
+                                .toggleStyle(.checkbox).disabled(isWorking)
+                        }
+                        let chosen = together.map(\.id).filter { !leftOut.contains($0) }
+                        Button(chosen.count == together.count ? Words.confirmAll : Words.confirmChosen) { confirm(chosen) }
+                            .buttonStyle(SettingsButtonStyle(kind: .primary)).disabled(isWorking || chosen.isEmpty)
+                            .accessibilityIdentifier("machines-confirm-all")
+                    }
+                }
+                ForEach(only == nil ? apart : open, id: \.id) { member in
+                    SettingsCardSection {
+                        label(member)
+                        if roster.isByAnAgent(member.id), only == nil {
+                            ForEach(roster.letInByAgents(member.id), id: \.self) {
+                                Text(verbatim: $0).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Button(Words.confirmOne) { confirm([member.id]) }
+                            .buttonStyle(SettingsButtonStyle()).disabled(isWorking)
+                            .accessibilityLabel("\(Words.confirmOne): \(Roles.plainText(member.name))")
+                            .accessibilityIdentifier("machines-confirm-\(member.id)")
+                    }
+                }
+            }
+            .font(.system(size: 12.5))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("machines-confirm")
+        }
+    }
+
+    /// Anybody can have a name, so the ID stands beside it.
+    private func label(_ member: MeshDeviceCatalog.RosterMember) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: Roles.plainText(member.name))
+            Text(verbatim: "\(member.kind == "device" ? Words.kindDevice : Words.kindMachine) · \(member.id)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func confirm(_ members: [String]) {
+        isWorking = true
+        Task {
+            failure = await appState.meshConfirm(members)
+            isWorking = false
+        }
+    }
+}
+
 // MARK: - Phones and tablets
 
 /// A phone or tablet: what it may do, on which machines, as an admin chooses it.
@@ -442,6 +527,7 @@ struct DeviceDetail: View {
                 }
             }
             LetInNotices(member: item.id)
+            ConfirmMembersCard(only: item.id)
             SettingsCard(title: MachinesPage.Words.deviceAccessTitle) {
                 if isAdmin {
                     Button("Customize…") { page.sheet = .customize(item) }

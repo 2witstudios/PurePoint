@@ -73,6 +73,13 @@ struct ComputerUseTests {
         }
     }
 
+    @Test func whatToConfirmFirstIsReadOnlyWhereItIsSaid() throws {
+        for (rest, says) in [("}", nil), (#","confirm_first":"Confirm Pocket on Desk first"}"#, "Confirm Pocket on Desk first")] {
+            let line = #"{"trust":"ask","rules":[],"tools":[],"never_ask":false"# + rest
+            #expect(try JSONDecoder().decode(ComputerUse.self, from: Data(line.utf8)).confirmFirst == says)
+        }
+    }
+
     /// A reply that was lost on the way is no failure if the machine kept what was chosen.
     @Test func aLostReplyIsReadOnceMore() async throws {
         struct Lost: Error {}
