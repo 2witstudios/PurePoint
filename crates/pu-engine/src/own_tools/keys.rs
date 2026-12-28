@@ -923,6 +923,8 @@ impl OwnTools {
         if !self.store(store::Store::settle_list).map_err(cannot)? {
             return Err(Shut::Other("the tools' settings can't be kept".into()));
         }
+        // What the last try left there.
+        self.sweep_in(&self.keys.vault).await;
         let mut all = self.store(|store| store.keys_in(file::NAME));
         let all = all
             .as_mut()

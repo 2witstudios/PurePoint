@@ -697,8 +697,11 @@ async fn given_a_list_that_cannot_be_kept_should_lose_no_key() {
                 world.sweeps().await;
                 let copies = world.values();
                 world.moves().await;
-                assert!(world.values() <= copies.max(2), "one more with each try");
                 let case = format!("{what}, {fails:?}, {goes_on}");
+                assert!(
+                    world.values() <= copies.max(2),
+                    "{case}: one more try, one more copy"
+                );
                 if goes_on {
                     // The folder takes files again.
                     FAILS.take();
