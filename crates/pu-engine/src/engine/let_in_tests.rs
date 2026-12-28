@@ -9,7 +9,7 @@ use serde_json::json;
 use super::super::Engine;
 use crate::principal::Principal;
 use crate::roles::PERSON_ONLY;
-use crate::test_helpers::{MeshComputer, TestKey, agent_caller};
+use crate::test_helpers::{MeshComputer, TestKey, agent_caller, begin_agent};
 
 fn code(response: &Response) -> &str {
     match response {
@@ -78,9 +78,18 @@ async fn given_a_person_who_is_never_asked_should_let_only_an_agent_without_a_ro
     let Principal::Agent(mut typed) = free.clone() else {
         unreachable!()
     };
-    typed.started_by = ["ag-0", crate::principal::IN_A_TERMINAL]
-        .map(String::from)
-        .into();
+    typed.agent_id = "ag-typed".into();
+    let terminal = crate::principal::Launcher {
+        agents: vec![crate::principal::IN_A_TERMINAL.into()],
+        ..Default::default()
+    };
+    engine.note_a_start("ag-0", &terminal, false).unwrap();
+    let above = Principal::Agent(crate::principal::AgentCaller {
+        agent_id: "ag-0".into(),
+        ..typed.clone()
+    });
+    let above = above.launcher();
+    engine.note_a_start("ag-typed", &above, false).unwrap();
     let typed = Principal::Agent(typed);
     let ask = |value| serde_json::from_value::<Request>(value).unwrap();
     let lets_in = [
@@ -129,7 +138,7 @@ async fn given_an_agent_that_lets_somebody_in_should_show_it_until_they_are_out(
     let mesh = MeshComputer::create();
     let engine = &mesh.engine;
     never_ask(engine, true);
-    let agent = agent_caller("ag-1", "/nowhere");
+    let agent = begin_agent(engine, "ag-1");
     let phone = hold(&mesh, "phone-1");
     let by_person = hold(&mesh, "phone-2");
 
@@ -173,7 +182,7 @@ async fn given_no_way_to_write_it_down_should_let_nobody_in() {
     never_ask(&mesh.engine, true);
     let phone = hold(&mesh, "phone-1");
     std::fs::create_dir(mesh.store.dir().join(super::FILE)).unwrap();
-    let agent = agent_caller("ag-1", "/nowhere");
+    let agent = begin_agent(&mesh.engine, "ag-1");
     let refused = mesh.engine.handle_request_as(&agent, approve(&phone)).await;
     assert_eq!(code(&refused), "IO_ERROR");
     let policy = mesh.store.policy().unwrap().unwrap();
@@ -261,7 +270,7 @@ async fn given_a_computer_that_leaves_should_keep_whom_its_agents_let_in() {
     let mesh = MeshComputer::create();
     let engine = &mesh.engine;
     never_ask(engine, true);
-    let agent = agent_caller("ag-1", "/nowhere");
+    let agent = begin_agent(engine, "ag-1");
     let phone = hold(&mesh, "phone-1");
     let done = engine.handle_request_as(&agent, approve(&phone)).await;
     assert_eq!(code(&done), "", "{done:?}");
