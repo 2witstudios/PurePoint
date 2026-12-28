@@ -23,9 +23,10 @@ pub async fn run(socket: &Path, not_mine: Vec<String>, json: bool) -> Result<(),
     output::print_response(&reply, json)
 }
 
-pub fn print(agents: &[WhoseAgent], lost: bool) {
+pub fn print(agents: &[WhoseAgent], not_mine: &[WhoseAgent], lost: bool) {
     says(agents, lost)
         .iter()
+        .chain(&says_not_mine(not_mine))
         .for_each(|line| println!("{line}"));
 }
 
@@ -40,21 +41,39 @@ fn says(agents: &[WhoseAgent], lost: bool) -> Vec<String> {
         "PurePoint has no note of who started these agents and told them something:"
     };
     let mut lines = vec![why.to_owned()];
-    // An agent can name itself, so nothing the terminal would obey.
-    lines.extend(agents.iter().map(|agent| {
-        let project = agent.project.as_deref().map_or("Home".into(), printable);
-        let kind = if agent.terminal { "terminal" } else { "agent" };
-        let from = agent.from.as_deref().map(printable);
-        let from = from.map_or(String::new(), |from| format!("  started from {from}"));
-        let name = printable(&agent.name);
-        format!("  {}  {kind}  {name}  ({project}){from}", agent.id)
-    }));
+    lines.extend(agents.iter().map(line));
     let there = if cfg!(any(target_os = "macos", windows)) {
         "in the app under Settings › Computer use, or on your iPhone or iPad"
     } else {
         "on your iPhone or iPad"
     };
     lines.push(format!("They work as before, but can't act for you, or add or change your tools and skills, until you say that they're yours: {there}, once it is confirmed here (`pu mesh confirm`). For the others: `pu whose --not-mine <ID>…`"));
+    lines
+}
+
+/// One of them. An agent can name itself, so nothing the terminal would obey.
+fn line(agent: &WhoseAgent) -> String {
+    let project = agent.project.as_deref().map_or("Home".into(), printable);
+    let kind = if agent.terminal { "terminal" } else { "agent" };
+    let from = agent.from.as_deref().map(printable);
+    let from = from.map_or(String::new(), |from| format!("  started from {from}"));
+    let on = agent.said_on.as_deref().map(printable);
+    let on = on.map_or(String::new(), |on| {
+        format!("  you said it was yours on {on}, which can't answer for you now")
+    });
+    let name = printable(&agent.name);
+    format!("  {}  {kind}  {name}  ({project}){from}{on}", agent.id)
+}
+
+/// The way back, for those of which the person said that they aren't theirs.
+fn says_not_mine(agents: &[WhoseAgent]) -> Vec<String> {
+    if agents.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![
+        "You said that these aren't yours. You can change that where you say which are:".to_owned(),
+    ];
+    lines.extend(agents.iter().map(line));
     lines
 }
 
@@ -94,6 +113,7 @@ mod tests {
             project: Some("shop".into()),
             terminal: false,
             from: Some("laptop".into()),
+            said_on: None,
         }
     }
 
@@ -119,5 +139,18 @@ mod tests {
         assert_eq!(hints(0), None);
         assert!(hints(1).unwrap().contains("1 agent here"));
         assert_eq!(says(&[], true).len(), 1);
+        assert_eq!(says_not_mine(&[]).len(), 0);
+    }
+
+    #[test]
+    fn given_one_that_is_not_theirs_should_say_that_they_can_change_it() {
+        let mut one = agent("ag-1", "cart");
+        one.said_on = Some("old phone".into());
+        let shown = says_not_mine(&[one]);
+        assert!(shown[0].contains("You can change that"), "{shown:?}");
+        assert!(
+            shown[1].contains("yours on old phone, which can't"),
+            "{shown:?}"
+        );
     }
 }

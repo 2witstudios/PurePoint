@@ -1025,6 +1025,19 @@
   accent-color: var(--settings-accent);
 }
 
+.machines-confirm-part summary {
+  color: var(--secondary-text);
+  cursor: default;
+}
+
+.machines-whose-not {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
 .machines-confirm-part p {
   margin: 0;
   line-height: 1.5;

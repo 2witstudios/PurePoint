@@ -19,12 +19,15 @@ type Asked = Extract<Response, { type: 'agents_whose' }>;
 const READ_EVERY_MS = 15_000;
 
 /** What it is and where, with its ID: an agent can name itself. */
-function about({ id, terminal, project, from }: WhoseAgent): string {
+function about({ id, terminal, project, from, said_on }: WhoseAgent): string {
   const parts = [
     terminal === true ? PAGE_WORDS.kindTerminal : PAGE_WORDS.kindAgent,
     project === undefined ? PAGE_WORDS.whoseHome : plainText(project),
   ];
   if (from !== undefined) parts.push(pageWords(PAGE_WORDS.whoseFrom, { name: plainText(from) }));
+  if (said_on !== undefined) {
+    parts.push(pageWords(PAGE_WORDS.whoseSaidOn, { name: plainText(said_on) }));
+  }
   return [...parts, id].join(' · ');
 }
 
@@ -66,17 +69,14 @@ export function WhoseAgentsCard({ client = localDaemonClient }: { client?: Daemo
     };
   }, [saving, send]);
 
-  if (asked === null || asked.agents.length === 0) return null;
+  if (asked === null) return null;
   const { agents, lost } = asked;
+  const notMine = asked.not_mine ?? [];
+  if (agents.length === 0 && notMine.length === 0) return null;
   const mine = agents.filter(({ id }) => chosen.has(id)).map(({ id }) => id);
-  const answer = async () => {
+  const say = async (theirs: string[], not: string[]) => {
     setSaving(true);
-    const refused = await send({
-      type: 'agents_say_whose',
-      mine,
-      // Exactly those that were shown.
-      not_mine: agents.filter(({ id }) => !chosen.has(id)).map(({ id }) => id),
-    });
+    const refused = await send({ type: 'agents_say_whose', mine: theirs, not_mine: not });
     // One of them may be gone.
     if (refused !== null) await send({ type: 'agents_whose' });
     setFailure(refused);
@@ -84,50 +84,83 @@ export function WhoseAgentsCard({ client = localDaemonClient }: { client?: Daemo
   };
   return (
     <Card title={PAGE_WORDS.whoseTitle} testId="whose-agents">
-      <p className="machines-text">
-        {lost ? PAGE_WORDS.whoseLost : PAGE_WORDS.whoseUnknown} {PAGE_WORDS.whoseMeans}
-      </p>
+      {agents.length > 0 && (
+        <p className="machines-text">
+          {lost ? PAGE_WORDS.whoseLost : PAGE_WORDS.whoseUnknown} {PAGE_WORDS.whoseMeans}
+        </p>
+      )}
       {failure !== null && (
         <p className="machines-text settings-error" role="alert">
           {failure}
         </p>
       )}
-      <div className="machines-confirm-part">
-        {agents.map((agent) => (
-          <label key={agent.id}>
-            <input
-              type="checkbox"
-              checked={chosen.has(agent.id)}
-              disabled={saving}
-              onChange={({ target }) => {
-                const next = new Set(chosen);
-                if (target.checked) next.add(agent.id);
-                else next.delete(agent.id);
-                setChosen(next);
-              }}
-            />
-            <span className="machines-confirm-member">
-              {plainText(agent.name)}
-              <small>{about(agent)}</small>
-            </span>
-          </label>
-        ))}
-        <button
-          type="button"
-          className="settings-button"
-          disabled={saving}
-          onClick={() => {
-            void answer();
-          }}
-        >
-          {mine.length === 0
-            ? PAGE_WORDS.whoseNone
-            : mine.length === agents.length
-              ? PAGE_WORDS.confirmAll
-              : PAGE_WORDS.confirmChosen}
-        </button>
-        <small className="machines-confirm-note">{PAGE_WORDS.whoseCareful}</small>
-      </div>
+      {agents.length > 0 && (
+        <div className="machines-confirm-part">
+          {agents.map((agent) => (
+            <label key={agent.id}>
+              <input
+                type="checkbox"
+                checked={chosen.has(agent.id)}
+                disabled={saving}
+                onChange={({ target }) => {
+                  const next = new Set(chosen);
+                  if (target.checked) next.add(agent.id);
+                  else next.delete(agent.id);
+                  setChosen(next);
+                }}
+              />
+              <span className="machines-confirm-member">
+                {plainText(agent.name)}
+                <small>{about(agent)}</small>
+              </span>
+            </label>
+          ))}
+          <button
+            type="button"
+            className="settings-button"
+            disabled={saving}
+            onClick={() => {
+              // Exactly those that were shown.
+              const others = agents.filter(({ id }) => !chosen.has(id));
+              void say(
+                mine,
+                others.map(({ id }) => id),
+              );
+            }}
+          >
+            {mine.length === 0
+              ? PAGE_WORDS.whoseNone
+              : mine.length === agents.length
+                ? PAGE_WORDS.confirmAll
+                : PAGE_WORDS.confirmChosen}
+          </button>
+          <small className="machines-confirm-note">{PAGE_WORDS.whoseCareful}</small>
+        </div>
+      )}
+      {notMine.length > 0 && (
+        <details className="machines-confirm-part">
+          <summary>{`${PAGE_WORDS.whoseNot} (${String(notMine.length)})`}</summary>
+          {notMine.map((agent) => (
+            <div key={agent.id} className="machines-whose-not">
+              <span className="machines-confirm-member">
+                {plainText(agent.name)}
+                <small>{about(agent)}</small>
+              </span>
+              <button
+                type="button"
+                className="settings-button"
+                aria-label={`${PAGE_WORDS.whoseBack}: ${plainText(agent.name)}`}
+                disabled={saving}
+                onClick={() => {
+                  void say([agent.id], []);
+                }}
+              >
+                {PAGE_WORDS.whoseBack}
+              </button>
+            </div>
+          ))}
+        </details>
+      )}
     </Card>
   );
 }

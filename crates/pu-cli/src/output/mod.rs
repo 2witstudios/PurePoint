@@ -546,7 +546,12 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
             );
         }
         Response::ComputerTrust { .. } => crate::commands::computer::print(response),
-        Response::AgentsWhose { agents, lost, .. } => crate::commands::whose::print(agents, *lost),
+        Response::AgentsWhose {
+            agents,
+            not_mine,
+            lost,
+            ..
+        } => crate::commands::whose::print(agents, not_mine, *lost),
         Response::OwnTools { .. }
         | Response::OwnTool { .. }
         | Response::OwnToolsFound { .. }

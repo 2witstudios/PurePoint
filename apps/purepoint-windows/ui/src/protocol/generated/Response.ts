@@ -776,12 +776,17 @@ export type Response =
       type: 'agents_whose';
       agents: Array<WhoseAgent>;
       /**
+       * Those of which the person said that they aren't theirs. Nobody asks
+       * about them, and the person can still say that one is.
+       */
+      not_mine?: Array<WhoseAgent>;
+      /**
        * PurePoint had a note of who is behind them, and lost it.
        */
       lost: boolean;
       /**
-       * What the person has to do before this phone or tablet can say that
-       * one is theirs.
+       * What the person has to do before this phone or tablet can say
+       * whose they are.
        */
       confirm_first?: string;
     }

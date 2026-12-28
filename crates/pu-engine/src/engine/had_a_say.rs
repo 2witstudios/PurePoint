@@ -63,6 +63,12 @@ struct Kept {
     /// that one's too ([`both`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     starts: BTreeMap<String, Vec<String>>,
+    /// By agent or terminal that nobody knew, the phone or tablet on which the
+    /// person said that it is theirs, and who passed that on. They count as
+    /// those of `agents` do. Apart from them, so that the person can say it
+    /// again once that phone doesn't count any more, and takes nobody else off.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    said_on: BTreeMap<String, BTreeSet<String>>,
     /// Those that aren't known, and of which the person said that they aren't
     /// theirs.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -83,6 +89,12 @@ impl Kept {
     fn knows(&self, agent: &str) -> bool {
         // Another machine's agents and terminals have only its name here.
         self.nowhere || !agent.starts_with("ag-") || self.known.contains(agent)
+    }
+
+    /// Who had a say in `agent`, or spoke for it.
+    fn behind(&self, agent: &str) -> impl Iterator<Item = &String> {
+        let (said, spoke) = (self.agents.get(agent), self.said_on.get(agent));
+        said.into_iter().chain(spoke).flatten()
     }
 
     fn add(&mut self, agent: &str, say: &Say, begins: bool) {
@@ -408,7 +420,8 @@ impl Engine {
             for agent in agents {
                 next.starts.remove(agent);
                 next.not_mine.remove(agent);
-                let of = next.agents.remove(agent).unwrap_or_default();
+                let mut of = next.agents.remove(agent).unwrap_or_default();
+                of.extend(next.said_on.remove(agent).unwrap_or_default());
                 // Of one that isn't known, nobody knows it later either.
                 if next.known.remove(agent) {
                     let of: Vec<_> = of.into_iter().collect();
@@ -428,7 +441,7 @@ impl Engine {
 
     fn said_to(&self, agent: &str) -> Say {
         self.with_said(|kept, _| Say {
-            members: kept.agents.get(agent).cloned().unwrap_or_default(),
+            members: kept.behind(agent).cloned().collect(),
             starts: Vec::new(),
             all: kept.knows(agent),
         })
@@ -679,12 +692,11 @@ impl Engine {
         let unconfirmed = self.not_confirmed(say.elsewhere());
         let policy = self.mesh_policy();
         let is_in = |id: &&String| policy.as_ref().is_some_and(|it| it.member(id).is_some());
-        if !unconfirmed.iter().all(|id| is_in(&id)) {
+        let gone: Vec<_> = unconfirmed.iter().filter(|id| !is_in(id)).collect();
+        if !gone.is_empty() {
             return Err(refusal(
                 PERSON_ONLY,
-                format!(
-                    "a phone or machine that is no longer in this mesh had a say in {here}, so only {anew}"
-                ),
+                self.says_gone(principal, &gone, here, anew),
             ));
         }
         let Some(says) = self.says_confirm(&unconfirmed) else {

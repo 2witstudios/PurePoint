@@ -6,6 +6,7 @@ extension WhoseAgent {
     var about: String {
         var parts = [terminal == true ? WhoseWords.terminal : WhoseWords.agent, project.map(Roles.plainText) ?? WhoseWords.home]
         if let from { parts.append(WhoseWords.from.replacingOccurrences(of: "<name>", with: Roles.plainText(from))) }
+        if let saidOn { parts.append(WhoseWords.saidOn.replacingOccurrences(of: "<name>", with: Roles.plainText(saidOn))) }
         return (parts + [id]).joined(separator: " · ")
     }
 }
@@ -50,8 +51,8 @@ final class WhoseAgentsState {
     }
     #endif
 
-    /// What there is to ask; nil while there is nothing.
-    var open: WhoseAgents? { current.flatMap { $0.agents.isEmpty ? nil : $0 } }
+    /// What there is to ask, or to take back; nil while there is nothing.
+    var open: WhoseAgents? { current.flatMap { $0.agents.isEmpty && ($0.notMine ?? []).isEmpty ? nil : $0 } }
 
     /// Reads it again and again while it is on screen: an agent can become unknown, or be answered for
     /// elsewhere.
@@ -66,11 +67,17 @@ final class WhoseAgentsState {
 
     /// Those that are chosen are the person's, and the others that were shown aren't.
     func answer() async {
-        guard !isSaving, let shown = open else { return }
+        guard let ids = open?.agents.map(\.id), !ids.isEmpty else { return }
+        await say(mine: ids.filter(chosen.contains), notMine: ids.filter { !chosen.contains($0) })
+    }
+
+    /// One of which the person said that it isn't theirs is, after all.
+    func takeBack(_ agent: WhoseAgent) async { await say(mine: [agent.id], notMine: []) }
+
+    private func say(mine: [String], notMine: [String]) async {
+        guard !isSaving else { return }
         isSaving = true
-        let ids = shown.agents.map(\.id)
-        let refused = await run(
-            .agentsSayWhose(mine: ids.filter(chosen.contains), notMine: ids.filter { !chosen.contains($0) }))
+        let refused = await run(.agentsSayWhose(mine: mine, notMine: notMine))
         // One of them may be gone.
         if refused != nil { _ = await run(.agentsWhose) }
         failure = refused

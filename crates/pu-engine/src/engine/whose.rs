@@ -19,6 +19,15 @@ struct Listed {
     by: Option<String>,
 }
 
+/// By which ID it is kept who had a say in `principal`.
+fn kept_as(principal: &Principal) -> Option<&String> {
+    match principal {
+        Principal::Agent(agent) => Some(&agent.agent_id),
+        Principal::Terminal(terminal) => terminal.agent_id.as_ref(),
+        Principal::Local | Principal::Peer(_) => None,
+    }
+}
+
 /// Whether `by` is a phone or a computer.
 fn is_elsewhere(by: &str) -> bool {
     pu_core::mesh::is_device(by) || pu_core::mesh::is_computer(by)
@@ -42,6 +51,7 @@ fn listed(roots: &[PathBuf], has_home: bool) -> BTreeMap<String, Listed> {
                 project: project.clone(),
                 terminal: entry.agent_type == "terminal" || entry.command.is_some(),
                 from: None,
+                said_on: None,
             };
             let mut by = elsewhere(&entry.started_by).into_iter();
             let by = by.find(|by| is_elsewhere(by));
@@ -52,9 +62,26 @@ fn listed(roots: &[PathBuf], has_home: bool) -> BTreeMap<String, Listed> {
 }
 
 impl Kept {
-    /// Whether the person is still asked about `agent`.
-    fn asks_about(&self, agent: &str) -> bool {
+    /// Whether nobody knows who is behind `agent`, and the person hasn't said
+    /// it either.
+    fn is_open(&self, agent: &str) -> bool {
         !self.knows(agent) && !self.not_mine.contains(agent)
+    }
+
+    /// The phone on which the person said that `agent` is theirs, if it isn't
+    /// among those `confirmed` any more: then they are asked again.
+    fn said_in_vain(&self, agent: &str, confirmed: &[String]) -> Option<&String> {
+        let mut on = self.said_on.get(agent)?.iter();
+        on.find(|id| !confirmed.contains(id))
+    }
+
+    /// Whether all that `by` had to do with `agent` is that the person said on
+    /// it that the agent is theirs.
+    fn only_spoke_for(&self, agent: &str, by: &str) -> bool {
+        let has = |all: &BTreeMap<String, BTreeSet<String>>| {
+            all.get(agent).is_some_and(|of| of.contains(by))
+        };
+        has(&self.said_on) && !has(&self.agents)
     }
 }
 
@@ -77,23 +104,37 @@ impl Engine {
     }
 
     fn still_asks(&self, principal: &Principal, listed: BTreeMap<String, Listed>) -> Response {
-        let (open, lost) = self.with_said(|kept, _| {
-            let listed = listed.into_values();
-            let open = listed.filter(|it| kept.asks_about(&it.agent.id));
-            // What this computer noted itself, an agent can't have changed.
-            let open = open.map(|mut it| {
-                let mut noted = kept.starts.get(&it.agent.id).into_iter().flatten();
+        let confirmed = self.confirmed_here();
+        let (mut open, mut not_mine) = (Vec::new(), Vec::new());
+        let lost = self.with_said(|kept, _| {
+            for mut it in listed.into_values() {
+                let id = &it.agent.id;
+                let vain = kept.said_in_vain(id, &confirmed).cloned();
+                let of = match () {
+                    () if kept.not_mine.contains(id) => &mut not_mine,
+                    () if vain.is_some() || kept.is_open(id) => &mut open,
+                    () => continue,
+                };
+                // What this computer noted itself, an agent can't have changed.
+                let mut noted = kept.starts.get(id).into_iter().flatten();
                 it.by = noted.find(|by| is_elsewhere(by)).cloned().or(it.by);
-                it
-            });
-            (open.collect::<Vec<_>>(), kept.lost)
+                of.push((it, vain));
+            }
+            kept.lost
         });
-        let agents = open.into_iter().map(|Listed { agent, by }| WhoseAgent {
-            from: by.map(|by| self.machine_name(Some(&by))),
-            ..agent
-        });
+        let named = |all: Vec<(Listed, Option<String>)>| {
+            let name = |id: Option<String>| id.map(|id| self.machine_name(Some(&id)));
+            let all = all.into_iter();
+            all.map(|(Listed { agent, by }, said_on)| WhoseAgent {
+                from: name(by),
+                said_on: name(said_on),
+                ..agent
+            })
+            .collect()
+        };
         Response::AgentsWhose {
-            agents: agents.collect(),
+            agents: named(open),
+            not_mine: named(not_mine),
             lost,
             confirm_first: self.confirm_first(principal),
         }
@@ -103,19 +144,17 @@ impl Engine {
     /// calls this made sure that the person asks, and at this computer for
     /// `mine` in the app ([`crate::roles::says_mine`]).
     ///
-    /// A phone that says `mine` has a say in that agent from then on, as with a
-    /// message: it counts only as long as the phone is confirmed, also where
-    /// that ends while this is being answered.
+    /// Said on a phone, `mine` counts only as long as the phone is confirmed,
+    /// also where that ends while this is being answered. After that they are
+    /// asked again.
     pub(in crate::engine) async fn agents_say_whose(
         &self,
         principal: &Principal,
         mine: Vec<String>,
         not_mine: Vec<String>,
     ) -> Response {
-        // That one isn't theirs only takes away.
-        if !mine.is_empty()
-            && let Err(refused) = self.may_answer_for_the_person(principal)
-        {
+        // Also that one isn't theirs: it would end what the person has.
+        if let Err(refused) = self.may_answer_for_the_person(principal) {
             return *refused;
         }
         let listed = self.all_listed().await;
@@ -138,19 +177,21 @@ impl Engine {
         let written = self.with_said(|kept, unsaved| {
             let mut next = kept.clone();
             for id in &mine {
+                // In the place of one that doesn't count any more.
+                next.said_on.remove(id);
                 if !says_so.is_empty() {
-                    let of = next.agents.entry(id.clone()).or_default();
-                    of.extend(says_so.iter().cloned());
+                    next.said_on.insert(id.clone(), says_so.clone());
                 }
                 next.known.insert(id.clone());
                 next.not_mine.remove(id);
             }
             for id in not_mine.iter().filter(|id| listed.contains_key(*id)) {
                 next.known.remove(id);
+                next.said_on.remove(id);
                 next.not_mine.insert(id.clone());
             }
             // Whatever is unknown later isn't because of that.
-            next.lost &= listed.keys().any(|id| next.asks_about(id));
+            next.lost &= listed.keys().any(|id| next.is_open(id));
             self.write_said(&mut next)?;
             *unsaved = false;
             *kept = next;
@@ -176,11 +217,7 @@ impl Engine {
     /// Why `principal`, of which nobody knows who is behind it, may not do
     /// something, and what the person can do about it, and where.
     pub(super) fn says_unknown(&self, principal: &Principal, here: &str, anew: &str) -> String {
-        let (id, is_agent) = match principal {
-            Principal::Agent(agent) => (Some(&agent.agent_id), true),
-            Principal::Terminal(terminal) => (terminal.agent_id.as_ref(), false),
-            Principal::Local | Principal::Peer(_) => (None, false),
-        };
+        let (id, is_agent) = (kept_as(principal), matches!(principal, Principal::Agent(_)));
         let (said_no, lost) = self.with_said(|kept, _| {
             let said_no = id.is_some_and(|id| kept.not_mine.contains(id));
             (said_no, kept.lost)
@@ -199,21 +236,54 @@ impl Engine {
             "it has no note of it"
         };
         let unknown = format!("PurePoint doesn't know who had a say in {here}: {why}");
-        let asked = id.filter(|id| {
-            let home = self.home_scope_on_disk().is_some();
-            listed(&self.roots_of_agents(), home).contains_key(*id)
+        match self.can_say(principal) {
+            Some(can) => format!("{unknown}. {can}. Without that, only {anew}"),
+            None => format!("{unknown}. So only {anew}"),
+        }
+    }
+
+    /// Why `principal` may not do something when `gone`, who aren't in the mesh
+    /// any more, had a say in it, and what helps.
+    pub(super) fn says_gone(
+        &self,
+        principal: &Principal,
+        gone: &[&String],
+        here: &str,
+        anew: &str,
+    ) -> String {
+        let id = kept_as(principal);
+        // Where they only spoke for it, the person can say it again.
+        let only_said = id.is_some_and(|id| {
+            self.with_said(|kept, _| gone.iter().all(|by| kept.only_spoke_for(id, by)))
         });
-        let Some(id) = asked else {
-            return format!("{unknown}. So only {anew}");
-        };
+        let can = only_said.then(|| self.can_say(principal)).flatten();
+        match can {
+            Some(can) => format!(
+                "the person said whose {here} is on a phone that is no longer in this mesh. {can}. Without that, only {anew}"
+            ),
+            None => format!(
+                "a phone or machine that is no longer in this mesh had a say in {here}, so only {anew}"
+            ),
+        }
+    }
+
+    /// That the person can say that `principal` is theirs, and where, if they
+    /// can.
+    fn can_say(&self, principal: &Principal) -> Option<String> {
+        let id = kept_as(principal)?;
+        let home = self.home_scope_on_disk().is_some();
+        if !listed(&self.roots_of_agents(), home).contains_key(id) {
+            return None;
+        }
+        let is_agent = matches!(principal, Principal::Agent(_));
         let can = if is_agent {
             "The person can say that you are theirs"
         } else {
             "You can say that it is yours"
         };
         let place = crate::roles::WHERE_TO_SAY_MINE;
-        format!(
-            "{unknown}. {can} ({id}): at “Which of these are yours?” {place}. Without that, only {anew}"
-        )
+        Some(format!(
+            "{can} ({id}): at “Which of these are yours?” {place}"
+        ))
     }
 }

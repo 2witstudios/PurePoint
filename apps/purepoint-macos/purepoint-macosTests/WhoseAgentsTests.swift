@@ -54,6 +54,34 @@ struct WhoseAgentsTests {
         #expect(state.open?.confirmFirst == says)
     }
 
+    @Test func oneThatTheySaidIsNotTheirsTheyCanTakeBack() async throws {
+        var sent: [DaemonRequest] = []
+        let line = #"{"type":"agents_whose","agents":[],"not_mine":[\#(Self.cart)],"lost":false}"#
+        let reply = try JSONDecoder().decode(DaemonResponse.self, from: Data(line.utf8))
+        let state = WhoseAgentsState { request in
+            sent.append(request)
+            if case .agentsSayWhose = request { return try Self.reply([]) }
+            return reply
+        }
+        await read(state)
+        let said = try #require(state.open?.notMine?.first)
+        // Nothing is asked, so there is nothing to answer.
+        await state.answer()
+        #expect(sent.count == 1)
+        await state.takeBack(said)
+        guard case .agentsSayWhose(let mine, let notMine) = try #require(sent.last) else {
+            Issue.record("it said nothing")
+            return
+        }
+        #expect(mine == ["ag-1"] && notMine.isEmpty && state.open == nil)
+    }
+
+    @Test func oneSaidOnAPhoneThatCountsNoMoreSaysSo() throws {
+        let line = #"{"id":"ag-1","name":"cart","said_on":"old iPhone"}"#
+        let agent = try JSONDecoder().decode(WhoseAgent.self, from: Data(line.utf8))
+        #expect(agent.about.contains("yours on old iPhone, which can’t answer for you now"))
+    }
+
     @Test func nothingIsAskedWhileEveryAgentIsKnown() async throws {
         let state = WhoseAgentsState { _ in try Self.reply([]) }
         await read(state)

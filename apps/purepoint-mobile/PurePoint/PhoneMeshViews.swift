@@ -238,36 +238,56 @@ private struct PhoneWhoseSection: View {
 
     var body: some View {
         Section {
-            Text(verbatim: "\(machine): \(open.why) \(WhoseWords.means)").font(.footnote).foregroundStyle(Theme.muted)
             if let first = open.confirmFirst {
                 Text(verbatim: first).font(.footnote).foregroundStyle(Theme.ink).textSelection(.enabled)
                     .accessibilityIdentifier("devices-whose-confirm-first")
             }
-            ForEach(open.agents) { agent in
-                Toggle(isOn: Binding(
-                    get: { state.chosen.contains(agent.id) },
-                    set: { if $0 { state.chosen.insert(agent.id) } else { state.chosen.remove(agent.id) } })
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: Roles.plainText(agent.name)).foregroundStyle(Theme.ink)
-                        Text(verbatim: agent.about).font(.footnote).foregroundStyle(Theme.muted)
+            if !open.agents.isEmpty { asked }
+            if let said = open.notMine, !said.isEmpty {
+                DisclosureGroup("\(machine): \(WhoseWords.not) (\(said.count))") {
+                    ForEach(said) { agent in
+                        VStack(alignment: .leading, spacing: 6) {
+                            name(agent)
+                            Button(WhoseWords.back) { Task { await state.takeBack(agent) } }
+                                .disabled(isOff).accessibilityIdentifier("devices-whose-back-\(agent.id)")
+                        }
                     }
                 }
-                // That none of them is theirs, it can say all the same.
-                .tint(Theme.accent).disabled(state.isSaving || open.confirmFirst != nil)
-                .accessibilityIdentifier("devices-whose-\(agent.id)")
+                .font(.footnote).foregroundStyle(Theme.ink).tint(Theme.accent)
+                .accessibilityIdentifier("devices-whose-not-mine")
             }
-            Button(open.answer(open.agents.count { state.chosen.contains($0.id) })) { Task { await state.answer() } }
-                .disabled(state.isSaving).accessibilityIdentifier("devices-whose-answer")
             if let failure = state.failure {
                 Text(verbatim: failure).foregroundStyle(Theme.danger).textSelection(.enabled)
             }
         } header: {
             Text(WhoseWords.title)
         } footer: {
-            Text(WhoseWords.careful)
+            if !open.agents.isEmpty { Text(WhoseWords.careful) }
         }
         .listRowBackground(Theme.surface)
+    }
+
+    private var isOff: Bool { state.isSaving || open.confirmFirst != nil }
+
+    @ViewBuilder private var asked: some View {
+        Text(verbatim: "\(machine): \(open.why) \(WhoseWords.means)").font(.footnote).foregroundStyle(Theme.muted)
+        ForEach(open.agents) { agent in
+            Toggle(isOn: Binding(
+                get: { state.chosen.contains(agent.id) },
+                set: { if $0 { state.chosen.insert(agent.id) } else { state.chosen.remove(agent.id) } })
+            ) { name(agent) }
+            .tint(Theme.accent).disabled(isOff)
+            .accessibilityIdentifier("devices-whose-\(agent.id)")
+        }
+        Button(open.answer(open.agents.count { state.chosen.contains($0.id) })) { Task { await state.answer() } }
+            .disabled(isOff).accessibilityIdentifier("devices-whose-answer")
+    }
+
+    private func name(_ agent: WhoseAgent) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: Roles.plainText(agent.name)).foregroundStyle(Theme.ink)
+            Text(verbatim: agent.about).font(.footnote).foregroundStyle(Theme.muted)
+        }
     }
 }
 

@@ -6,8 +6,8 @@ import { WhoseAgentsCard } from './WhoseAgents.tsx';
 const cart: WhoseAgent = { id: 'ag-1', name: 'Fix the cart', project: 'shop' };
 const shell: WhoseAgent = { id: 'ag-2', name: 'zsh', terminal: true, from: 'laptop' };
 
-function renderCard(agents: WhoseAgent[], lost = false) {
-  let now: Response = { type: 'agents_whose', agents, lost };
+function renderCard(agents: WhoseAgent[], lost = false, notMine: WhoseAgent[] = []) {
+  let now: Response = { type: 'agents_whose', agents, lost, not_mine: notMine };
   const sent: Request[] = [];
   const daemon = { refuses: false };
   const client = {
@@ -79,6 +79,27 @@ describe('“Which of these are yours?”', () => {
         not_mine: ['ag-2'],
       });
     });
+  });
+
+  it('should let them take back that one is not theirs, in the same place', async () => {
+    const { sent } = renderCard([], false, [cart]);
+    const card = await theCard();
+    expect(card).toHaveTextContent('You said that these aren’t yours (1)');
+    // Nothing is asked.
+    expect(card).not.toHaveTextContent('has no note');
+    expect(within(card).queryByRole('checkbox')).toBeNull();
+    fireEvent.click(within(card).getByText('This One Is Mine'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('whose-agents')).toBeNull();
+    });
+    expect(sent.at(-1)).toEqual({ type: 'agents_say_whose', mine: ['ag-1'], not_mine: [] });
+  });
+
+  it('should say why it asks again about one they called theirs on another phone', async () => {
+    renderCard([{ ...cart, said_on: 'old iPhone' }]);
+    expect(await theCard()).toHaveTextContent(
+      'you said it was yours on old iPhone, which can’t answer for you now',
+    );
   });
 
   it('should stay, and say why, when the answer was not taken', async () => {

@@ -956,11 +956,17 @@ mod ways_in {
         };
         let theirs = json!({"type": "agents_say_whose", "mine": ["ag-copied"]});
         assert!(first().await.unwrap().starts_with("Confirm phone on "));
-        match say(theirs.clone()).await {
-            Response::Error { code, .. } => assert_eq!(code, NOT_CONFIRMED),
-            other => panic!("{other:?}"),
+        // Nor that it isn't: that would end what the person has.
+        let not = json!({"type": "agents_say_whose", "not_mine": ["ag-copied", mine]});
+        for said in [theirs.clone(), not] {
+            match say(said).await {
+                Response::Error { code, .. } => assert_eq!(code, NOT_CONFIRMED),
+                other => panic!("{other:?}"),
+            }
         }
+        assert_eq!(asked_about(&engine).await.0, ["ag-copied"]);
         assert_eq!(refused(&engine, &copied).0, PERSON_ONLY);
+        clean(&engine, &mine);
 
         confirm(&engine, &[id(&phone)]).await;
         assert_eq!(first().await, None);
@@ -1037,7 +1043,45 @@ mod ways_in {
         let (code, says) = refused(&engine, &agent("ag-copied"));
         assert_eq!(code, PERSON_ONLY);
         assert!(says.contains("no longer in this mesh"), "{says}");
+        assert!(says.contains("“Which of these are yours?”"), "{says}");
         clean(&engine, "ag-here");
+    }
+
+    /// The card asks again about those that were called theirs on a phone that
+    /// doesn't count any more, and about no other.
+    #[tokio::test]
+    async fn given_a_phone_that_was_replaced_should_ask_again_about_the_agents_it_spoke_for() {
+        let (mesh, engine, phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        for id in ["ag-said", "ag-told"] {
+            only_listed(&root, id, &mine);
+        }
+        confirm(&engine, &[id(&phone)]).await;
+        let theirs = json!({"type": "agents_say_whose", "mine": ["ag-said", "ag-told"]});
+        no_error(&engine.handle_request_as(&phone, ask(theirs)).await);
+        no_error(&engine.handle_request_as(&phone, send("ag-told")).await);
+        assert_eq!(asked_about(&engine).await, (vec![], false));
+
+        let removed = json!({"type": "mesh_revoke", "member": id(&phone)});
+        no_error(&engine.handle_request(ask(removed)).await);
+        for engine in [&engine, &with_project(&mesh, &root).await] {
+            match engine.handle_request(Request::AgentsWhose).await {
+                Response::AgentsWhose { agents, .. } => {
+                    let ids: Vec<_> = agents.iter().map(|it| it.id.as_str()).collect();
+                    assert_eq!(ids, ["ag-said", "ag-told"]);
+                    assert!(agents.iter().all(|it| it.said_on.is_some()));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let again = json!({"type": "agents_say_whose", "mine": ["ag-said", "ag-told"]});
+        assert_eq!(whose(&engine, again).await, (vec![], false));
+        clean(&engine, "ag-said");
+        // Its message stays noted, whatever the person says of the agent.
+        let (code, says) = refused(&engine, &agent("ag-told"));
+        assert_eq!(code, PERSON_ONLY);
+        assert!(!says.contains("Which of these"), "{says}");
     }
 
     /// Then it says so, until the person has said whose those from before are.
@@ -1084,9 +1128,17 @@ mod ways_in {
             asked_about(&engine).await,
             (vec!["ag-copied".into()], false)
         );
+        let not_mine = async || match engine.handle_request(Request::AgentsWhose).await {
+            Response::AgentsWhose { not_mine, .. } => not_mine,
+            other => panic!("{other:?}"),
+        };
+        let said_no = not_mine().await;
+        assert_eq!(said_no.len(), 1);
+        assert_eq!(said_no[0].id, phones);
         let said = json!({"type": "agents_say_whose", "mine": [phones]});
         whose(&engine, said).await;
         clean(&engine, &phones);
+        assert_eq!(not_mine().await, []);
     }
 
     #[tokio::test]

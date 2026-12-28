@@ -18,4 +18,9 @@ export type WhoseAgent = {
    * nothing here is no proof.
    */
   from?: string;
+  /**
+   * The phone or tablet on which the person said that it is theirs, and
+   * that may not answer for them any more: so they are asked again.
+   */
+  said_on?: string;
 };

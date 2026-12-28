@@ -300,17 +300,27 @@ nonisolated struct WhoseAgent: Decodable, Equatable, Identifiable, Sendable {
     let terminal: Bool?
     /// The phone or machine that started it, as the project's list says.
     let from: String?
+    /// The phone or tablet on which the person said that it is theirs, and that can't answer for them now.
+    let saidOn: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, project, terminal, from
+        case saidOn = "said_on"
+    }
 }
 
 nonisolated struct WhoseAgents: Decodable, Equatable, Sendable {
     let agents: [WhoseAgent]
+    /// Those of which the person said that they aren't theirs; they can take that back.
+    let notMine: [WhoseAgent]?
     /// PurePoint had a note of who is behind them, and lost it.
     let lost: Bool
-    /// What the person has to do before this device can say that one is theirs.
+    /// What the person has to do before this device can say whose they are.
     let confirmFirst: String?
 
     enum CodingKeys: String, CodingKey {
         case agents, lost
+        case notMine = "not_mine"
         case confirmFirst = "confirm_first"
     }
 }
@@ -324,11 +334,14 @@ nonisolated enum WhoseWords {
     static let means =
         "Until you answer, they can't act for you under “Never ask me”, or add or change your tools and skills. Everything else goes on as before."
     static let careful =
-        "Choose the ones that only you started and told something. You aren't asked about the others again, and they stay as they are."
+        "Choose the ones that only you started and told something. The others stay as they are, and you aren't asked about them again. You can change that here."
     static let none = "None of These Are Mine"
     static let chosen = "The Chosen Ones Are Mine"
     static let all = "These Are All Mine"
     static let from = "started from <name>"
+    static let saidOn = "you said it was yours on <name>, which can’t answer for you now"
+    static let not = "You said that these aren’t yours"
+    static let back = "This One Is Mine"
     static let home = "Home"
     static let agent = "Agent"
     static let terminal = "Terminal"

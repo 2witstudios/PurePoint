@@ -1432,9 +1432,10 @@ pub enum Request {
     /// The person says which of them are theirs, by ID alone, and which
     /// aren't. Those of `mine` count from then on as if they had started them
     /// here; those of `not_mine` stay as they are, and nobody is asked about
-    /// them again. Never an agent's to say, whatever the person chose, and
-    /// `mine` not a terminal's: only PurePoint's app here can say that, or a
-    /// phone or tablet that is confirmed here. → `AgentsWhose`
+    /// them again, but `mine` still takes them. Never an agent's to say,
+    /// whatever the person chose, and `mine` not a terminal's: only PurePoint's
+    /// app here can say that. A phone or tablet has to be confirmed here for
+    /// both. → `AgentsWhose`
     AgentsSayWhose {
         #[serde(default)]
         mine: Vec<String>,
@@ -1919,6 +1920,11 @@ pub struct WhoseAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub from: Option<String>,
+    /// The phone or tablet on which the person said that it is theirs, and
+    /// that may not answer for them any more: so they are asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub said_on: Option<String>,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).
@@ -3012,11 +3018,16 @@ pub enum Response {
     /// The question which agents are the person's: open while `agents` has one.
     AgentsWhose {
         agents: Vec<WhoseAgent>,
+        /// Those of which the person said that they aren't theirs. Nobody asks
+        /// about them, and the person can still say that one is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        not_mine: Vec<WhoseAgent>,
         /// PurePoint had a note of who is behind them, and lost it.
         #[serde(default)]
         lost: bool,
-        /// What the person has to do before this phone or tablet can say that
-        /// one is theirs.
+        /// What the person has to do before this phone or tablet can say
+        /// whose they are.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         confirm_first: Option<String>,

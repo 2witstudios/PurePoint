@@ -409,9 +409,12 @@ export const PAGE_WORDS = {
   whoseMeans:
     "Until you answer, they can't act for you under “Never ask me”, or add or change your tools and skills. Everything else goes on as before.",
   whoseCareful:
-    "Choose the ones that only you started and told something. You aren't asked about the others again, and they stay as they are.",
+    "Choose the ones that only you started and told something. The others stay as they are, and you aren't asked about them again. You can change that here.",
   whoseNone: 'None of These Are Mine',
   whoseFrom: 'started from <name>',
+  whoseSaidOn: 'you said it was yours on <name>, which can’t answer for you now',
+  whoseNot: 'You said that these aren’t yours',
+  whoseBack: 'This One Is Mine',
   whoseHome: 'Home',
   kindAgent: 'Agent',
   kindTerminal: 'Terminal',
