@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
@@ -416,6 +416,52 @@ pub fn ensure_stderr_log() {
     unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
 }
 
+/// How the daemon's log begins, which tells it from an older one.
+const LOG_BEGINS: &str = "# PurePoint's daemon log.";
+
+/// Empty the daemon's log at `path` if an older version began it, once: it can
+/// have a key in it that stood in the address of one of the person's tools
+/// (HAND-ISSUE.3). And only its owner may read it.
+///
+/// It is emptied in place. Who has it open to add to it, as this daemon's
+/// stderr is, goes on doing so.
+pub fn renew_log(path: &Path) -> std::io::Result<()> {
+    let mut log = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // The person can have it point elsewhere, such as to `/dev/null`.
+    if !log.metadata()?.is_file() {
+        return Ok(());
+    }
+    let emptied = empty_if_older(&mut log);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = log.set_permissions(std::fs::Permissions::from_mode(0o600));
+        emptied.and(private)
+    }
+    #[cfg(not(unix))]
+    emptied
+}
+
+fn empty_if_older(log: &mut File) -> std::io::Result<()> {
+    let mut begins = Vec::new();
+    let most = LOG_BEGINS.len() as u64;
+    log.by_ref().take(most).read_to_end(&mut begins)?;
+    if begins == LOG_BEGINS.as_bytes() {
+        return Ok(());
+    }
+    let why = match begins.is_empty() {
+        true => "",
+        false => " What an older version wrote was removed: it could have a tool's key in it.",
+    };
+    log.set_len(0)?;
+    log.rewind()?;
+    log.write_all(format!("{LOG_BEGINS}{why}\n").as_bytes())
+}
+
 /// Block until process `pid` exits (returns at once if it already has or
 /// cannot be opened): `--parent-pid` waits on the parent's handle.
 #[cfg(windows)]
@@ -454,6 +500,54 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn given_a_log_of_an_older_version_should_empty_it_once_and_leave_it_usable() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("daemon.log");
+        let read = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "error for url (https://x.com/?key=made-up)\n").unwrap();
+        // As the launcher opened it for this daemon.
+        let mut held = OpenOptions::new().append(true).open(&path).unwrap();
+        renew_log(&path).unwrap();
+        writeln!(held, "it goes on").unwrap();
+        let first = read();
+        assert!(!first.contains("made-up"), "{first}");
+        let lines: Vec<_> = first.lines().collect();
+        assert_eq!(lines.len(), 2, "{first}");
+        assert!(lines[0].contains("was removed"), "{first}");
+        assert_eq!(lines[1], "it goes on");
+        renew_log(&path).unwrap();
+        writeln!(held, "and on").unwrap();
+        assert_eq!(read(), format!("{first}and on\n"), "not again");
+    }
+
+    #[test]
+    fn given_a_new_log_or_none_should_say_nothing_was_removed() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("daemon.log");
+        renew_log(&path).unwrap();
+        assert!(!path.exists());
+        std::fs::write(&path, "").unwrap();
+        renew_log(&path).unwrap();
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(log, format!("{LOG_BEGINS}\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_log_that_others_can_read_should_keep_it_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("daemon.log");
+        for began in ["older\n", LOG_BEGINS] {
+            std::fs::write(&path, began).unwrap();
+            let shared = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&path, shared).unwrap();
+            renew_log(&path).unwrap();
+            assert_eq!(mode(&path), 0o600, "{began}");
+        }
     }
 
     #[cfg(unix)]

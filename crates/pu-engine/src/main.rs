@@ -163,6 +163,17 @@ async fn daemon_run() {
         std::process::exit(1);
     }
 
+    // Whose home this is, and not a daemon beside it (tests, development).
+    let owned_home = global_dir
+        .as_deref()
+        .filter(|dir| socket.parent() == Some(*dir));
+    if owned_home.is_some()
+        && let Ok(log) = paths::daemon_log_path()
+        && let Err(error) = daemon_lifecycle::renew_log(&log)
+    {
+        tracing::warn!(%error, log = %log.display(), "the log of an older version couldn't be emptied. It can have a key in it that stood in a tool's address: replace such a key, and delete the file");
+    }
+
     tracing::info!(pid = std::process::id(), socket = %socket.display(), managed, "starting pu-engine");
 
     // Apps launched by launchd get a 256-fd soft limit. Every agent holds PTY
@@ -208,9 +219,6 @@ async fn daemon_run() {
         }
     }
     // Before anything writes a manifest: that would drop the old fields.
-    let owned_home = global_dir
-        .as_deref()
-        .filter(|dir| socket.parent() == Some(*dir));
     engine.migrate_all_triggers(owned_home).await;
     // Which runs disclaim macOS responsibility (C14 Rev 2.2.6), and the
     // trampoline chats and sidecars start through when they do.

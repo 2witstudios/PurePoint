@@ -31,7 +31,7 @@ PurePoint uses flat files for all storage:
 | `daemon.sock.lock` | Single-instance daemon lock (`flock`) |
 | `daemon.sock.pid` | Daemon process ID |
 | `daemon.sock` | Unix domain socket for IPC |
-| `daemon.log` | Daemon log output |
+| `daemon.log` | Daemon log output, for its owner only. The first line tells it from one of an older version, which the daemon empties at its start (`daemon_lifecycle::renew_log`) |
 | `worktrees/{name}-{hash8}/` | A project's worktree home: its worktrees, `.pu-project.json` marker and `.trash` (moved by `worktrees.dir`) |
 | `templates/` | Global prompt templates |
 | `agents/` | Global agent definitions |

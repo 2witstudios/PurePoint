@@ -104,6 +104,54 @@ async fn given_a_killed_daemons_lock_still_held_the_next_should_wait_and_start()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_log_that_cannot_be_emptied_should_say_so_and_start() {
+    let home = TempDir::new().unwrap();
+    let socket = home.path().join(".pu").join("daemon.sock");
+    // Nothing that can be emptied.
+    std::fs::create_dir_all(home.path().join(".pu/daemon.log")).unwrap();
+    let mut daemon = engine(home.path(), &socket).spawn().unwrap();
+    let mut said = BufReader::new(daemon.stderr.take().unwrap()).lines();
+    let first = async {
+        while let Some(line) = said.next_line().await.unwrap() {
+            if line.contains("couldn't be emptied") {
+                return true;
+            }
+        }
+        false
+    };
+    let first = tokio::time::timeout(Duration::from_secs(10), first).await;
+    assert!(first.expect("it says so"));
+    tokio::spawn(async move { while let Ok(Some(_)) = said.next_line().await {} });
+    wait_healthy(&socket, &mut daemon).await;
+    daemon.kill().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_older_log_should_empty_it_at_the_first_start_only() {
+    let home = TempDir::new().unwrap();
+    let socket = home.path().join(".pu").join("daemon.sock");
+    let log = home.path().join(".pu/daemon.log");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "older\n").unwrap();
+    let mut before = String::new();
+    for _ in 0..2 {
+        let held = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let mut command = engine(home.path(), &socket);
+        let mut daemon = command.stderr(held).spawn().unwrap();
+        wait_healthy(&socket, &mut daemon).await;
+        daemon.kill().await.unwrap();
+        let now = std::fs::read_to_string(&log).unwrap();
+        assert!(!now.contains("older\n"), "{now}");
+        assert_eq!(now.matches("was removed").count(), 1, "{now}");
+        assert!(
+            now.len() > before.len() && now.starts_with(&before),
+            "{now}"
+        );
+        before = now;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_running_daemon_second_instance_should_exit_with_already_running() {
     let home = TempDir::new().unwrap();
     let socket = home.path().join(".pu").join("daemon.sock");

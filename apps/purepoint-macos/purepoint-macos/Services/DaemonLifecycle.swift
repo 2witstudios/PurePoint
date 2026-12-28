@@ -240,7 +240,7 @@ private actor DaemonLauncher {
         // the old daemon may still be writing, and without O_APPEND each process
         // keeps its own offset and overwrites the other's lines.
         let logFile = puDir.appendingPathComponent("daemon.log")
-        let logFd = open(logFile.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
+        let logFd = open(logFile.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
         defer { if logFd >= 0 { close(logFd) } }
         let process = try DaemonProcess.start(
             binaryPath, environment: account.daemonEnvironment(inherited: ProcessInfo.processInfo.environment),
