@@ -2323,7 +2323,12 @@ async fn given_an_older_thirdhand_should_say_to_update_it_and_let_no_agent_use_i
             format!("{refused:?}").contains(why),
             "{speaks}: {refused:?}"
         );
-        assert!(!world.log().iter().any(|line| line.starts_with("got ")));
+        assert!(
+            !world
+                .log()
+                .iter()
+                .any(|line| line.starts_with("tools/call"))
+        );
 
         // One that can't be held to a level is the person's own to settle, and
         // so is any other program.
