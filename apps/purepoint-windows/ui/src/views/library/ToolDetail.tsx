@@ -7,7 +7,7 @@ import { FetchSecretSheet } from './ToolSheets.tsx';
 import {
   canFetch,
   fetchCommand,
-  hasSecret,
+  secretHint,
   isToolComplete,
   referencedSecrets,
   signedInText,
@@ -364,8 +364,8 @@ function SecretFields({
   const what = draft.kind === 'web' ? 'header' : 'variable';
   const hint = (name: string) => {
     const command = fetchCommand(info, name.trim());
-    if (command !== null) return `Fetched with ${command}`;
-    return hasSecret(info, name.trim()) ? 'Saved. Type to replace it' : 'Needs a value';
+    if (command !== null) return { text: `Fetched with ${command}`, help: command };
+    return secretHint(info, name.trim());
   };
   const command = (name: string) => {
     if (!canFetch(tool, draft, name)) return <span />;
@@ -478,7 +478,7 @@ function SecretInput({
   onChange,
 }: {
   name: string;
-  hint: string;
+  hint: { readonly text: string; readonly help?: string };
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -488,7 +488,9 @@ function SecretInput({
       className="library-input"
       autoComplete="off"
       aria-label={`Value of ${name}`}
-      placeholder={hint}
+      placeholder={hint.text}
+      title={hint.help}
+      aria-description={hint.help}
       disabled={name.trim() === ''}
       value={value}
       onChange={(event) => {

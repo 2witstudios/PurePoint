@@ -25,6 +25,8 @@ pub(super) enum Without {
     Changed,
     /// Nobody has given these a value.
     Missing(Vec<String>),
+    /// What was saved of these is gone, or is something else.
+    TypeAgain(Vec<String>),
     /// This is wrong with a command.
     Failed(String),
 }
@@ -117,7 +119,7 @@ impl OwnTools {
             |why: Shut, names: Vec<String>| Without::Failed(why.says(&What::of(tool, names)));
         let (mut secrets, again) = read.map_err(|why| failed(why, held.into_keys().collect()))?;
         if !again.is_empty() {
-            return Err(failed(Shut::TypeAgain, again));
+            return Err(Without::TypeAgain(again));
         }
         if !fetched.is_empty() {
             // Without the names of any secret: nothing has a value yet.

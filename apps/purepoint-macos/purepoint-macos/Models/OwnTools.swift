@@ -179,6 +179,8 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
     var problem: String?
     /// The secrets it uses that nobody has given a value.
     var missing: [String] = []
+    /// Those whose saved value was changed or removed outside PurePoint.
+    var typeAgain: [String] = []
     /// Those that are fetched each time it starts.
     var fetched: [String: FetchedFrom] = [:]
     /// Agents can change what it runs, so they can get at its secrets.
@@ -193,6 +195,7 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
         case tool, state, problem, missing, fetched, offers
         case isChangeable = "changeable"
         case aboutKeys = "about_keys"
+        case typeAgain = "type_again"
         case addedBy = "added_by"
         case addedAt = "added_at"
         case signIn = "sign_in"
@@ -210,6 +213,7 @@ nonisolated struct OwnToolInfo: Decodable, Equatable, Sendable {
         state = try container.decode(State.self, forKey: .state)
         problem = try container.decodeIfPresent(String.self, forKey: .problem)
         missing = try container.decodeIfPresent([String].self, forKey: .missing) ?? []
+        typeAgain = try container.decodeIfPresent([String].self, forKey: .typeAgain) ?? []
         fetched = try container.decodeIfPresent([String: FetchedFrom].self, forKey: .fetched) ?? [:]
         isChangeable = try container.decodeIfPresent(Bool.self, forKey: .isChangeable) ?? false
         aboutKeys = try container.decodeIfPresent(String.self, forKey: .aboutKeys)
@@ -305,7 +309,7 @@ nonisolated extension ListedTool {
         switch info.state {
         case .off: "Off"
         case .needsSignIn: "Sign in"
-        case .failed: info.missing.isEmpty ? "Not working" : "Needs a value"
+        case .failed: info.missing.isEmpty && info.typeAgain.isEmpty ? "Not working" : "Needs a value"
         case .starting: "Starting…"
         case .ready, .running: ""
         }
@@ -324,8 +328,10 @@ nonisolated extension ListedTool {
                 fix: .signIn)
         case .failed where !info.missing.isEmpty:
             let have = info.missing.count > 1 ? "have values" : "has a value"
-            return .init(
-                text: "Agents can’t use it until \(info.missing.joined(separator: " and ")) \(have).", fix: .value)
+            let until = "Agents can’t use it until \(info.missing.joined(separator: " and ")) \(have)."
+            return .init(text: info.problem ?? until, fix: .value)
+        case .failed where !info.typeAgain.isEmpty:
+            return .init(text: info.problem ?? "Type it again.", fix: .value)
         case .failed: return .init(text: info.problem ?? "It could not be started.", fix: .retry)
         case .off, .ready, .starting, .running: return nil
         }
@@ -490,6 +496,13 @@ nonisolated struct ToolDraft: Equatable, Sendable {
         return typed.reduce(into: [:]) { kept, typed in
             if !typed.0.isEmpty, !typed.1.isEmpty { kept[typed.0] = typed.1 }
         }
+    }
+
+    /// What the empty field of `name` says, and the longer text for its tip and VoiceOver.
+    func hint(_ name: String, in info: OwnToolInfo) -> (text: String, help: String) {
+        if let from = info.fetched[name] { return ("Fetched with \(from.line)", from.line) }
+        if info.typeAgain.contains(name) { return ("Type it again", "") }
+        return isKept(name, in: info) ? ("Saved", "Saved. Type to replace it") : ("Needs a value", "")
     }
 
     /// Whether the daemon has a value for `name`, as far as `info` says.

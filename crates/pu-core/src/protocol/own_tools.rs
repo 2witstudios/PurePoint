@@ -169,6 +169,11 @@ pub struct OwnToolInfo {
     /// The secrets it uses that nobody has given a value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+    /// Those whose saved value was changed or removed outside PurePoint. The
+    /// person can only type them again; `problem` says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub type_again: Vec<String>,
     /// Those that are fetched each time it starts, and from where.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]

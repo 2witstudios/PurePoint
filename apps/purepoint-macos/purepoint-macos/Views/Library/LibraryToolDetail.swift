@@ -99,6 +99,8 @@ extension LibraryDetail {
         }
         .padding(.horizontal, 20).padding(.vertical, 8)
         .frame(minHeight: 44)
+        // As tall as its text: else the page takes 44 for enough, and its top is cut.
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color.orange.opacity(0.12))
         .overlay(alignment: .bottom) { SettingsLine() }
     }
@@ -315,22 +317,19 @@ struct LibraryToolFields: View {
     private func value(_ name: String, _ typed: Binding<String>) -> some View {
         let name = name.trimmingCharacters(in: .whitespaces)
         let from = info.fetched[name]
-        SecureField("Value of \(name)", text: typed, prompt: Text(hint(name, from)))
+        let hint = draft.hint(name, in: info)
+        SecureField("Value of \(name)", text: typed, prompt: Text(hint.text))
             .textFieldStyle(.roundedBorder)
             // Never the person's own password.
             .textContentType(.oneTimeCode)
             .disabled(name.isEmpty)
-            .help(from?.line ?? "")
+            .help(hint.help)
+            .accessibilityHint(hint.help)
         if draft.canFetch(name, in: info) {
             Button(from == nil ? "Use a command…" : "Change…") { fetching = Fetching(id: name) }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(from == nil ? "Fetch \(name) with a command" : "Change the command for \(name)")
         }
-    }
-
-    private func hint(_ name: String, _ from: OwnToolInfo.FetchedFrom?) -> String {
-        if let from { return "Fetched with \(from.line)" }
-        return draft.isKept(name, in: info) ? "Saved. Type to replace it" : "Needs a value"
     }
 }
 

@@ -396,7 +396,7 @@ impl OwnTools {
                 .get(&key(name))
                 .and_then(|trouble| match &trouble.failure {
                     Failure::SignIn(challenge) => challenge.clone(),
-                    Failure::Other(_) => None,
+                    Failure::TypeAgain(_) | Failure::Other(_) => None,
                 });
         let begin = async {
             let keeper = Keeper {

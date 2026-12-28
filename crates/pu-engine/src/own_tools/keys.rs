@@ -58,6 +58,11 @@ pub(crate) trait Vault: Send + Sync {
         None
     }
 
+    /// Why this build can keep nothing here, whatever the person does.
+    fn never_keeps(&self) -> Option<Shut> {
+        None
+    }
+
     /// Whether [`file::File`] takes its place on a computer that never had it.
     fn has_stand_in(&self) -> bool {
         false
@@ -204,6 +209,15 @@ impl What {
     }
 }
 
+/// `text`, which may be another program's, with a full stop.
+pub(super) fn sentence(mut text: String) -> String {
+    text.truncate(text.trim_end().len());
+    if !text.ends_with(['.', '!', '?', '…', ':']) {
+        text.push('.');
+    }
+    text
+}
+
 impl Shut {
     /// What is wrong with `what`, and what the person can do.
     pub(super) fn says(&self, what: &What) -> String {
@@ -224,38 +238,45 @@ impl Shut {
         };
         match self {
             Self::Locked => format!(
-                "{names} {is} out of reach, because {STORE} {IS_LOCKED}. Unlock it, then try again. What is saved there stays"
+                "{names} {is} out of reach, because {STORE} {IS_LOCKED}. Unlock it, then try again. Nothing saved there is lost."
             ),
             Self::NobodyLoggedIn => format!(
-                "{names} {is} out of reach, because nobody is logged in at this computer. Log in there{}",
+                "{names} {is} out of reach, because nobody is logged in at this computer. Log in there{}.",
                 or(&format!(", or have a command fetch {it}{HOW}"))
             ),
-            Self::Elsewhere => format!(
-                "PurePoint was started over SSH, so it can't reach {names} in this Mac's keychain. {} PurePoint and open the app on that Mac; that ends the agents running now",
+            // Opening the app isn't enough: it goes on with the daemon that runs.
+            Self::Elsewhere => {
+                let computer = crate::engine::computer_name();
+                format!(
+                    "PurePoint on {computer} was started over SSH, so it can't reach {names} in the keychain. {} `pu daemon stop` there and open the app on {computer}. That ends the agents running now.",
+                    match can_fetch {
+                        true => format!("Fetch {it} with a command, or run"),
+                        false => "Run".into(),
+                    }
+                )
+            }
+            Self::Unsigned => {
+                let isnt = "This build of PurePoint isn't signed, so it can't keep";
                 match can_fetch {
-                    true => format!("Use a command for {it}, or stop"),
-                    false => "Stop".into(),
+                    true => format!("{isnt} keys. Fetch {names} with a command."),
+                    false => format!("{isnt} {names}."),
                 }
-            ),
-            Self::Unsigned => format!(
-                "This build of PurePoint isn't signed, so it can't keep {names}{}",
-                or(". Use a command instead")
-            ),
+            }
             Self::NoStore => format!(
                 "{names} can't be kept, because this computer has no keyring that runs. {}",
                 match can_fetch {
-                    true => format!("Have a command fetch {it}: `pu tool fetch`"),
-                    false => "It needs one, such as GNOME Keyring or KWallet".into(),
+                    true => format!("Have a command fetch {it}: `pu tool fetch`."),
+                    false => "It needs one, such as GNOME Keyring or KWallet.".into(),
                 }
             ),
             Self::Asks => format!(
-                "{STORE} would ask you before it gives or takes {names}, and PurePoint doesn't let it: agents would wait{}",
+                "{STORE} would ask you before it gives or takes {names}, and PurePoint doesn't let it: agents would wait{}.",
                 or(&format!(". Have a command fetch {it}{HOW}"))
             ),
             Self::TypeAgain => format!(
-                "{names} {has} to be typed again: what was saved was changed or removed outside PurePoint"
+                "{names} {has} to be typed again: what was saved was changed or removed outside PurePoint."
             ),
-            Self::Other(why) => format!("{STORE} doesn't give or take {names}: {why}"),
+            Self::Other(why) => sentence(format!("{STORE} doesn't give or take {names}: {why}")),
         }
     }
 }
@@ -301,6 +322,10 @@ impl Vault for Nothing {
             What::Values(_) => ABOUT_UNSIGNED,
         };
         (self.0 == Shut::Unsigned).then_some(about)
+    }
+
+    fn never_keeps(&self) -> Option<Shut> {
+        Some(self.0.clone()).filter(|why| *why == Shut::Unsigned)
     }
 
     fn read(&self, _: &str) -> Result<Vec<u8>, Shut> {
@@ -1103,6 +1128,11 @@ impl Vault for Memory {
 
     fn takes_over(&self) -> bool {
         !self.is_development.load(Relaxed)
+    }
+
+    fn never_keeps(&self) -> Option<Shut> {
+        let shut = self.shut.lock().unwrap().clone();
+        shut.filter(|why| *why == Shut::Unsigned)
     }
 
     fn has_stand_in(&self) -> bool {

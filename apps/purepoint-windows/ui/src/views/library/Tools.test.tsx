@@ -167,7 +167,9 @@ describe('a tool', () => {
       expect(detail().queryByRole('button', { name: 'Save' })).toBeNull();
     });
     expect(detail().getByLabelText('Value of Authorization')).toHaveValue('');
-    expect(detail().getByPlaceholderText('Saved. Type to replace it')).toBeInTheDocument();
+    expect(detail().getByPlaceholderText('Saved')).toHaveAccessibleDescription(
+      'Saved. Type to replace it',
+    );
   });
 
   it('should not write over a change made elsewhere', async () => {

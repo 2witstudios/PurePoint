@@ -7,6 +7,7 @@ import {
   newTool,
   placeFor,
   referencedSecrets,
+  secretHint,
   splitCommand,
   suggestedName,
   toolDraft,
@@ -148,8 +149,29 @@ describe('what is said of one', () => {
       text: 'Agents can’t use it until A and B have values.',
       fix: 'value',
     });
+    const problem = 'KEY has to be typed again.';
+    const again = toolInfo(webTool('x'), { state: 'failed', type_again: ['KEY'], problem });
+    expect(toolNote(again)?.text).toBe('Needs a value');
+    expect(toolTrouble({ tool: 'x', info: again })).toEqual({ text: problem, fix: 'value' });
+    const unsigned = { ...failed, problem: 'This build can’t keep keys.' };
+    expect(toolTrouble({ tool: 'x', info: unsigned })?.text).toBe(unsigned.problem);
     const ended = toolInfo(webTool('x'), { state: 'needs_sign_in', sign_in: { state: 'expired' } });
     expect(toolTrouble({ tool: 'x', info: ended })?.text).toContain('has ended');
+  });
+});
+
+describe('secretHint', () => {
+  it('should not call a value saved that has to be typed again', () => {
+    const tool = {
+      ...webTool('x'),
+      runs: { kind: 'web' as const, url: 'https://a', headers: ['KEY'] },
+    };
+    expect(secretHint(toolInfo(tool), 'KEY')).toEqual({
+      text: 'Saved',
+      help: 'Saved. Type to replace it',
+    });
+    expect(secretHint(toolInfo(tool, { missing: ['KEY'] }), 'KEY').text).toBe('Needs a value');
+    expect(secretHint(toolInfo(tool, { type_again: ['KEY'] }), 'KEY').text).toBe('Type it again');
   });
 });
 

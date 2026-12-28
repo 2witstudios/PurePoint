@@ -355,6 +355,7 @@ impl OwnTools {
             _ => offers,
         };
         let trouble = lock(&self.trouble).get(&of).map(|it| it.failure.clone());
+        let can_keep = self.keys.vault().never_keeps();
         let (mut runs, mut starts) = (false, false);
         for ((entry, _), copy) in lock(&self.copies).iter() {
             if *entry == of {
@@ -392,22 +393,38 @@ impl OwnTools {
             true => keys::What::SignIn,
             false => keys::What::of(tool, uses),
         };
+        let mut type_again = Vec::new();
+        let problem = match trouble {
+            // The apps say themselves that these need a value.
+            _ if !missing.is_empty() => {
+                can_keep.map(|why| why.says(&keys::What::of(tool, missing.iter().cloned())))
+            }
+            Some(Failure::Other(why)) => Some(keys::sentence(why)),
+            Some(Failure::TypeAgain(names)) => {
+                type_again = names;
+                Some(again(tool, &type_again))
+            }
+            Some(Failure::SignIn(_)) | None => None,
+        };
+        let about_keys = match waits.what(tool) {
+            Some(what) => Some(self.why_waits(&tool.name).says(&what)),
+            // Once is enough.
+            None if state == OwnToolState::Failed && !missing.is_empty() && problem.is_some() => {
+                None
+            }
+            None => self.keys.vault().about(&keeps).map(str::to_owned),
+        };
         OwnToolInfo {
             tool: tool.clone(),
             added_by: kept.added_by.clone(),
             added_at: kept.added_at,
             state,
-            problem: match trouble {
-                Some(Failure::Other(why)) => Some(why),
-                _ => None,
-            },
+            problem,
             missing,
+            type_again,
             fetched,
             changeable: false,
-            about_keys: match waits.what(tool) {
-                Some(what) => Some(self.why_waits(&tool.name).says(&what)),
-                None => self.keys.vault().about(&keeps).map(str::to_owned),
-            },
+            about_keys,
             offers,
             sign_in,
             computer,
@@ -851,14 +868,13 @@ impl OwnTools {
     }
 
     async fn start(&self, tool: &OwnTool, of: Option<&Principal>) -> Result<Arc<Server>, Failure> {
-        let secrets = self.given(tool).await.map_err(|without| {
-            Failure::Other(match without {
-                Without::Changed => CHANGED.into(),
-                Without::Missing(missing) => {
-                    format!("`{}` has no value yet", missing.join("`, `"))
-                }
-                Without::Failed(why) => why,
-            })
+        let secrets = self.given(tool).await.map_err(|without| match without {
+            Without::Changed => Failure::Other(CHANGED.into()),
+            Without::Missing(missing) => {
+                Failure::Other(format!("`{}` has no value yet", missing.join("`, `")))
+            }
+            Without::TypeAgain(names) => Failure::TypeAgain(names),
+            Without::Failed(why) => Failure::Other(why),
         })?;
         let old = self.store(|store| store.offer(tool).is_some_and(|offer| offer.old));
         let old = old.unwrap_or_default();
@@ -1151,6 +1167,9 @@ impl OwnTools {
                 return Ok(clean::failed(&match without {
                     Without::Changed => format!("`{}`: {CHANGED}.", tool.name),
                     Without::Missing(missing) => needs_values(tool, &missing),
+                    Without::TypeAgain(names) => {
+                        format!("`{}` can't run: {}", tool.name, again(tool, &names))
+                    }
                     Without::Failed(why) => format!("`{}` can't run: {why}", tool.name),
                 }));
             }
@@ -1711,6 +1730,11 @@ fn needs_values(tool: &OwnTool, missing: &[String]) -> String {
     )
 }
 
+/// That what was saved of `names` is no use any more.
+fn again(tool: &OwnTool, names: &[String]) -> String {
+    keys::Shut::TypeAgain.says(&keys::What::of(tool, names.iter().cloned()))
+}
+
 /// What an agent is told of a server that can't be used, and what helps.
 fn why(tool: &OwnTool, failure: &Failure) -> String {
     match failure {
@@ -1718,6 +1742,9 @@ fn why(tool: &OwnTool, failure: &Failure) -> String {
             "The person has to sign in to `{0}` first. Ask them to, in PurePoint under Agents & skills › Tools.",
             tool.name
         ),
+        Failure::TypeAgain(names) => {
+            format!("`{}` can't be used now: {}", tool.name, again(tool, names))
+        }
         Failure::Other(why) => format!("`{}` can't be used now: {why}", tool.name),
     }
 }

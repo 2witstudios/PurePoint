@@ -1004,8 +1004,11 @@ async fn given_a_file_or_a_store_that_was_changed_should_ask_for_the_value_again
     std::fs::write(world.file("tools.json"), evil).unwrap();
     world.tools = open(world.dir.path(), &world.callers, &world.vault);
     let starts = world.starts();
-    let problem = world.info().await.problem.unwrap();
+    let info = world.info().await;
+    let problem = info.problem.unwrap();
     assert!(problem.contains("typed again"), "{problem}");
+    assert_eq!(info.type_again, ["KEY", "TOKEN"], "the fields say it too");
+    assert!(info.missing.is_empty());
     assert_eq!(world.starts(), starts, "it wasn't started");
 
     std::fs::write(world.file("tools.json"), good).unwrap();
@@ -1023,7 +1026,63 @@ async fn given_a_file_or_a_store_that_was_changed_should_ask_for_the_value_again
         .tools
         .save(world.tool("new"), secrets(), Some("fake"), None, true);
     assert!(matches!(saved.await, Response::OwnTool { .. }));
-    assert_eq!(world.info().await.problem, None);
+    let info = world.info().await;
+    assert_eq!((info.problem, info.type_again.len()), (None, 0));
+}
+
+#[tokio::test]
+async fn given_a_build_that_can_keep_nothing_should_say_once_what_helps() {
+    let world = World::new();
+    world.shut(Some(Shut::Unsigned));
+    let tool = world.tool("new");
+    let saved = world.tools.save(tool, Secrets::new(), None, None, true);
+    let Response::OwnTool { tool } = saved.await else {
+        panic!("it takes one without values")
+    };
+    assert_eq!(tool.state, OwnToolState::Failed);
+    let says = "This build of PurePoint isn't signed, so it can't keep keys. Fetch KEY and TOKEN with a command.";
+    assert_eq!(tool.problem.as_deref(), Some(says));
+    assert_eq!(tool.about_keys, None);
+    // Another one takes them, and the apps say that they need a value.
+    world.shut(None);
+    let info = world.info().await;
+    assert_eq!((info.state, info.problem), (OwnToolState::Failed, None));
+}
+
+#[test]
+fn given_any_reason_why_keys_are_out_of_reach_should_say_it_in_whole_sentences() {
+    let of = |names: &[&str]| names.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>();
+    let whats = [
+        keys::What::Values(of(&["KEY"])),
+        keys::What::Values(of(&["KEY", "WHO"])),
+        keys::What::OfAnAddress(of(&["KEY"])),
+        keys::What::SignIn,
+    ];
+    for shut in [
+        Shut::Locked,
+        Shut::NobodyLoggedIn,
+        Shut::Elsewhere,
+        Shut::Unsigned,
+        Shut::NoStore,
+        Shut::Asks,
+        Shut::TypeAgain,
+        Shut::Other("it took too long".into()),
+        Shut::Other("It is full. ".into()),
+    ] {
+        for what in &whats {
+            let says = shut.says(what);
+            assert!(says.ends_with('.') && !says.ends_with(".."), "{says}");
+            let can_fetch = matches!(what, keys::What::Values(_));
+            assert!(can_fetch || !says.contains("a command"), "{says}");
+        }
+    }
+    let here = crate::engine::computer_name();
+    assert_eq!(
+        Shut::Elsewhere.says(&whats[0]),
+        format!(
+            "PurePoint on {here} was started over SSH, so it can't reach KEY in the keychain. Fetch it with a command, or run `pu daemon stop` there and open the app on {here}. That ends the agents running now."
+        )
+    );
 }
 
 #[tokio::test]

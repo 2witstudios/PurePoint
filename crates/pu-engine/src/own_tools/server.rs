@@ -61,6 +61,8 @@ pub(super) enum Failure {
     /// The person has to sign in. With the server's word on where, if it
     /// gave one.
     SignIn(Option<String>),
+    /// The person has to type the values of these again.
+    TypeAgain(Vec<String>),
     Other(String),
 }
 
