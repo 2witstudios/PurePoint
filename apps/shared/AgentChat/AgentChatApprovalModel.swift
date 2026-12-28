@@ -58,6 +58,8 @@ final class AgentChatConfirming {
         let kind: String
         /// What agents did so that it is in, a sentence for each.
         let notes: [String]
+        /// What confirming it lets it do, and when not to.
+        let means: String
     }
 
     var offers: [Offer] = []
@@ -66,10 +68,17 @@ final class AgentChatConfirming {
     /// By ID; nil when it is confirmed, else why not.
     @ObservationIgnored var confirm: ((String) async -> String?)?
 
-    func confirm(_ offer: Offer) async {
-        guard let confirm, !isWorking else { return }
+    /// The same for one that isn't theirs: it isn't offered again.
+    @ObservationIgnored var notMine: ((String) async -> String?)?
+
+    func confirm(_ offer: Offer) async { await say(confirm, of: offer) }
+
+    func notMine(_ offer: Offer) async { await say(notMine, of: offer) }
+
+    private func say(_ told: ((String) async -> String?)?, of offer: Offer) async {
+        guard let told, !isWorking else { return }
         isWorking = true
-        failure = await confirm(offer.id)
+        failure = await told(offer.id)
         isWorking = false
     }
 

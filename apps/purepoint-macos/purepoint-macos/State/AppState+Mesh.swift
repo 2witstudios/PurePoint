@@ -94,6 +94,8 @@ extension AppState {
         meshRoster = roster
         #if os(macOS)
         offerConfirming()
+        if roster.askWhose { asksWhose = true }
+        if roster.unconfirmed.isEmpty { asksWhose = false }
         #endif
         meshMemberNames = roster.memberNames
         reloadMachines()
@@ -396,15 +398,33 @@ extension AppState {
         return failure
     }
 
+    /// The person says that `member` isn't theirs, or not any more: it stays in the mesh (HAND-5.15).
+    /// Nil when it is so, else why not.
+    func meshNotMine(_ member: String) async -> String? {
+        let failure = await meshAdminRequest(.meshNotMine(member: member))
+        await meshAdminDone()
+        return failure
+    }
+
+    /// The person closed "Which of these are yours?", and isn't asked again on this Mac.
+    func meshAskedWhose() async {
+        asksWhose = false
+        guard meshRoster.askWhose else { return }
+        _ = await meshAdminRequest(.meshAskedWhose)
+        await meshAdminDone()
+    }
+
     /// Who is offered beside a question here: they couldn't answer it from there.
     private func offerConfirming() {
         let roster = meshRoster
         chatConfirming.confirm = { [weak self] in await self?.meshConfirm([$0]) }
+        chatConfirming.notMine = { [weak self] in await self?.meshNotMine($0) }
         let offers = roster.unconfirmed.filter { roster.tried.contains($0.id) }.map { member in
             AgentChatConfirming.Offer(
                 id: member.id, name: member.name,
                 kind: member.kind == "device" ? MachinesPage.Words.kindDevice : MachinesPage.Words.kindMachine,
-                notes: roster.letInByAgents(member.id))
+                notes: roster.letInByAgents(member.id),
+                means: MachinesPage.Words.confirmMeans(isDevice: member.kind == "device"))
         }
         if chatConfirming.offers != offers { chatConfirming.offers = offers }
     }

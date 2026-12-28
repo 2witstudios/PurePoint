@@ -133,6 +133,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// The person says that `members`, by ID, may answer for them on this computer (HAND-5.12).
     /// Answers as `meshStatus`.
     case meshConfirm(members: [String])
+    case meshNotMine(member: String)
+    case meshAskedWhose
     /// On an admin: refuse a pending member (C46).
     case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
@@ -458,6 +460,11 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshConfirm(let members):
             try container.encode("mesh_confirm", forKey: .key("type"))
             try container.encode(members, forKey: .key("members"))
+        case .meshNotMine(let member):
+            try container.encode("mesh_not_mine", forKey: .key("type"))
+            try container.encode(member, forKey: .key("member"))
+        case .meshAskedWhose:
+            try container.encode("mesh_asked_whose", forKey: .key("type"))
         case .meshRefuse(let member):
             try container.encode("mesh_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))

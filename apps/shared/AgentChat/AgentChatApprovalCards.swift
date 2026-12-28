@@ -748,10 +748,15 @@ private struct AgentChatConfirmOffers: View {
                 ForEach(offer.notes, id: \.self) {
                     Text(verbatim: $0).font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
                 }
-                Button("It’s Mine") { Task { await confirming.confirm(offer) } }
-                    .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
-                    .disabled(confirming.isWorking)
-                    .accessibilityLabel("It’s mine: \(Roles.plainText(offer.name))")
+                Text(verbatim: offer.means).font(.system(size: 13))
+                HStack(spacing: 8) {
+                    Button("It's Mine") { Task { await confirming.confirm(offer) } }
+                        .accessibilityLabel("It’s mine: \(Roles.plainText(offer.name))")
+                    Button("Not Mine") { Task { await confirming.notMine(offer) } }
+                        .accessibilityLabel("Not mine: \(Roles.plainText(offer.name))")
+                }
+                .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
+                .disabled(confirming.isWorking)
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

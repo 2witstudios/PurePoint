@@ -22,6 +22,8 @@ final class AppState {
     var meshRoster: MeshRoster = .none
     /// Whom the person can confirm beside a question in this computer's chats (HAND-5.12).
     let chatConfirming = AgentChatConfirming()
+    /// "Which of these are yours?" is up. Once it is, it stays until the person closes it.
+    var asksWhose = false
     /// Every mesh member's roster name by its ID, this device's own included, for the chats' sender
     /// labels. From this machine's own roster: a daemon refuses `mesh_status` to another member.
     var meshMemberNames: [String: String] = [:]

@@ -412,7 +412,8 @@ private struct LetInNotices: View {
 }
 
 /// Which phones and machines may answer for the person on this Mac (HAND-5.12): those they haven't
-/// confirmed here, together but for the ones that an agent let in. Nothing while there are none.
+/// confirmed here, together but for the ones that an agent let in. Nothing while there are none; on
+/// the page of one that is confirmed, the way to take that back.
 /// Where it first matters: at "Never ask me", under Machines & devices, and once this Mac joined.
 struct ConfirmMembersCard: View {
     /// One member's, on its own page.
@@ -429,14 +430,12 @@ struct ConfirmMembersCard: View {
         let open = roster.unconfirmed.filter { only == nil || $0.id == only }
         let together = open.filter { !roster.isByAnAgent($0.id) }
         let apart = open.filter { roster.isByAnAgent($0.id) }
+        if let only, roster.known?.contains(only) == true { mine(only) }
         if !open.isEmpty {
             SettingsCard(title: Words.confirmTitle.replacingOccurrences(of: "<name>", with: appState.localMachineName)) {
                 SettingsCardSection {
                     Text(Words.confirmText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let failure {
-                        Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    whyNot
                 }
                 if only == nil, !together.isEmpty {
                     SettingsCardSection {
@@ -475,6 +474,32 @@ struct ConfirmMembersCard: View {
         }
     }
 
+    @ViewBuilder private var whyNot: some View {
+        if let failure {
+            Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// `member` may answer for the person here.
+    private func mine(_ member: String) -> some View {
+        let named = { (text: String) in text.replacingOccurrences(of: "<name>", with: appState.localMachineName) }
+        return SettingsCard(title: named(Words.mineTitle)) {
+            SettingsCardSection {
+                Text(verbatim: named(Words.mineText)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                whyNot
+                Button(Words.mineEnd) { say { await appState.meshNotMine(member) } }
+                    .buttonStyle(SettingsButtonStyle()).disabled(isWorking)
+                    .accessibilityIdentifier("machines-not-mine")
+                Text(Words.mineEndText).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 12.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("machines-mine")
+    }
+
     /// Anybody can have a name, so the ID stands beside it.
     private func label(_ member: MeshDeviceCatalog.RosterMember) -> some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -485,12 +510,44 @@ struct ConfirmMembersCard: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func confirm(_ members: [String]) {
+    private func confirm(_ members: [String]) { say { await appState.meshConfirm(members) } }
+
+    private func say(_ told: @escaping () async -> String?) {
         isWorking = true
         Task {
-            failure = await appState.meshConfirm(members)
+            failure = await told()
             isWorking = false
         }
+    }
+}
+
+/// "Which of these are yours?" (HAND-5.15): after an update, a Mac whose mesh has phones or machines,
+/// none of them confirmed, asks once by itself, in the words of Settings › Machines & devices.
+/// "Later" is for good; Settings keeps the list.
+struct WhoseQuestion: View {
+    @Environment(AppState.self) private var appState
+    @State private var height: CGFloat = 0
+
+    private typealias Words = MachinesPage.Words
+
+    var body: some View {
+        SettingsSheet(title: Words.whoseTitle, width: 520) {
+            ScrollView {
+                ConfirmMembersCard().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
+            .frame(height: min(height, 420))
+            Text(Words.whoseLaterText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } buttons: {
+            // Return confirms nobody.
+            Button(appState.meshRoster.askWhose ? Words.whoseLater : Words.whoseDone) {
+                Task { await appState.meshAskedWhose() }
+            }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("whose-question-close")
+        }
+        .interactiveDismissDisabled()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("whose-question")
     }
 }
 

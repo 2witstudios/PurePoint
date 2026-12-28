@@ -119,6 +119,8 @@ nonisolated struct MeshRoster: Equatable, Sendable {
     var known: Set<String>? = nil
     /// Those of the others that the person may have wanted to answer from.
     var tried: Set<String> = []
+    /// The person is to be asked once, by itself, which of the others are theirs (HAND-5.15).
+    var askWhose = false
     /// The policy names an added admin, or one whose role ended: a machine too old to read that misses
     /// every change. Only the daemon can tell, not the list of admins.
     var addedAdmins = false
@@ -288,6 +290,7 @@ nonisolated struct MeshRoster: Equatable, Sendable {
             hub: reply.hub, conflict: reply.policyConflict, admins: admins,
             letIn: (reply.letIn ?? []).compactMap(\.value),
             known: reply.known.map(Set.init), tried: Set(reply.tried ?? []),
+            askWhose: reply.askWhose ?? false,
             addedAdmins: mesh.addedAdmins ?? false, founding: mesh.founding ?? false, rootKey: mesh.rootKey ?? false)
     }
 
@@ -304,11 +307,13 @@ nonisolated struct MeshRoster: Equatable, Sendable {
         let letIn: [Lossy<LetIn>]?
         let known: [String]?
         let tried: [String]?
+        let askWhose: Bool?
         private enum CodingKeys: String, CodingKey {
             case type, mesh, policy, devices, listening, hub, admins, known, tried
             case unboundMachineSockets = "unbound_machine_sockets"
             case policyConflict = "policy_conflict"
             case letIn = "let_in"
+            case askWhose = "ask_whose"
         }
     }
 

@@ -249,6 +249,11 @@ nonisolated enum MachinesPage {
                 .replacingOccurrences(of: "<hub>", with: hub).replacingOccurrences(of: "<name>", with: name)
         }
 
+        /// What confirming a member lets it do, and when not to.
+        static func confirmMeans(isDevice: Bool) -> String {
+            ([confirmMeans] + (isDevice ? [] : [confirmCovers]) + [confirmCareful]).joined(separator: " ")
+        }
+
         /// What making this machine the hub does, and which hub it replaces.
         static func makeHub(replacing hub: String?) -> String {
             ([hubMakeText] + (hub == nil ? [] : [hubMakeReplaces])).map { text($0, hub: hub ?? "") }.joined(separator: " ")

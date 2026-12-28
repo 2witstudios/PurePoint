@@ -254,6 +254,7 @@ struct ContentView: View {
         }
         #if os(macOS)
         .modifier(MachinesDialogs(page: appState.sidebarMachines))
+        .sheet(isPresented: Bindable(appState).asksWhose) { WhoseQuestion().environment(appState) }
         #endif
         .sheet(item: Bindable(appState).publishProject) { model in
             PublishProjectSheet(model: model).environment(appState)
