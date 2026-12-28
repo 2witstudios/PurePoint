@@ -10,7 +10,7 @@ const LEVEL: &str = "level:";
 
 /// `content` with `level` for the apps; `None`: what the computer allows.
 pub fn with_level(content: &str, level: Option<Trust>) -> Result<String, String> {
-    let before = told(Role::parse(content)?);
+    let before = told(Role::written(content)?);
     let rules = before.computer.clone().map(|it| it.rules);
     let rules = rules.unwrap_or_default();
     let wanted = told(Role {
@@ -20,7 +20,7 @@ pub fn with_level(content: &str, level: Option<Trust>) -> Result<String, String>
     if before == wanted {
         return Ok(content.to_owned());
     }
-    let fits = |text: &String| Role::parse(text).is_ok_and(|role| told(role) == wanted);
+    let fits = |text: &String| Role::written(text).is_ok_and(|role| told(role) == wanted);
     candidates(content, level).into_iter().find(fits).ok_or_else(|| {
         "PurePoint can't change the level in a file written like this: open it and set `level` under `computer`".into()
     })
@@ -190,6 +190,17 @@ mod tests {
                 "computer: {level: \"ask\"}\n# end\n",
                 off,
                 "computer: {level: off}\n# end\n",
+            ),
+            // A rule that doesn't count stays in the file, also as the only one.
+            (
+                "computer:\n  level: full\n  rules:\n    - {what: upload, answer: allow}\n",
+                None,
+                "computer:\n  rules:\n    - {what: upload, answer: allow}\n",
+            ),
+            (
+                "computer: {level: full, rules: [{what: upload, answer: allow}]}\n",
+                None,
+                "computer: {rules: [{what: upload, answer: allow}]}\n",
             ),
             // A button that is called that is not the level.
             (

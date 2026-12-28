@@ -393,6 +393,11 @@ impl About {
         site.is_some_and(|site| site.ends_with(UNENCRYPTED))
     }
 
+    /// Whether it is about giving websites files, whichever they are.
+    pub fn is_every_file(&self) -> bool {
+        self.what == Some(Step::Upload) && self.control.is_none()
+    }
+
     /// What a “Never” to a question about this is about: that button, whatever
     /// is filled in and whatever it does.
     pub fn never(&self) -> Self {
@@ -577,7 +582,7 @@ impl Rule {
             return Err("`exactly` only comes from a question that was answered".into());
         }
         self.check()?;
-        if self.answer == Answer::Allow && self.about.what == Some(Step::Upload) {
+        if self.answer == Answer::Allow && self.about.is_every_file() {
             return Err(EVERY_FILE.into());
         }
         Ok(())
@@ -765,7 +770,8 @@ impl Computer {
             return Err(format!("`rules` are at most {MOST_RULES}"));
         }
         let numbered = self.rules.iter().enumerate();
-        for (at, rule) in numbered {
+        // Those are left out next, but count for the number: it is the one in the file.
+        for (at, rule) in numbered.filter(|(_, rule)| !rule.is_left_out()) {
             rule.check()
                 .map_err(|error| format!("rule {} of `computer`: {error}", at + 1))?;
         }

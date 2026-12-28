@@ -993,4 +993,9 @@ fn given_a_rule_for_every_file_should_leave_out_that_one_alone_and_say_where_it_
     // Any other mistake still refuses all of it.
     let content = file("    - {what: upload, answer: allow}\n    - {what: pay}\n");
     assert!(Role::parse(&content).is_err() && left_out(&content).is_none());
+    // Its number is the one it has in the file.
+    let broken =
+        "    - {what: upload, answer: allow}\n    - {app: '*', site: x.com, answer: ask}\n";
+    let why = Role::parse(&file(broken)).unwrap_err();
+    assert!(why.contains("rule 2 of `computer`"), "{why}");
 }
