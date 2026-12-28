@@ -74,6 +74,15 @@ export class ToolSession {
     this.store.setState({ changed: isSame ? null : next });
   }
 
+  /** Drop the value typed for `secret`: a later save would put it in place of its command. */
+  forgetTyped(secret: string): void {
+    const { named, values } = this.draft;
+    this.edit({
+      named: named.map((row) => (row.name.trim() === secret ? { ...row, value: '' } : row)),
+      values: Object.fromEntries(Object.entries(values).filter(([name]) => name !== secret)),
+    });
+  }
+
   async refresh(): Promise<void> {
     if (this.editor.currentFile === null) await this.editor.openFile(this.saved.id, GUIDE_FILE);
     else if (!this.isUnsaved) await this.editor.checkForExternalChanges();

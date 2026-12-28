@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::store::{Blank, without};
+use super::store::{Blank, Lacks, without};
 use super::{Tasks, Update, clean};
 use crate::callers::Registered;
 use crate::chat::{AgentStream, end_with_descendants};
@@ -178,38 +178,50 @@ impl ClientHandler for Handler {
 
 /// The end of what a process printed as errors.
 #[derive(Clone, Default)]
-pub(super) struct LastWords(Arc<Mutex<VecDeque<u8>>>);
+pub(super) struct LastWords(Arc<Mutex<Said>>);
+
+#[derive(Clone, Default)]
+struct Said {
+    bytes: VecDeque<u8>,
+    /// Something came before them.
+    lacks_start: bool,
+    /// Nothing comes after them. Until then, the last may be half of a secret.
+    has_ended: bool,
+}
 
 impl LastWords {
     pub(super) async fn listen(self, mut from: impl AsyncRead + Unpin) {
         let mut some = [0; 4096];
-        while let Ok(read @ 1..) = from.read(&mut some).await {
+        while let Ok(read) = from.read(&mut some).await {
             let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            last.extend(&some[..read]);
-            let extra = last.len().saturating_sub(LAST_WORDS);
-            last.drain(..extra);
+            if read == 0 {
+                last.has_ended = true;
+                return;
+            }
+            last.bytes.extend(&some[..read]);
+            let extra = last.bytes.len().saturating_sub(LAST_WORDS);
+            last.bytes.drain(..extra);
+            last.lacks_start |= extra > 0;
         }
     }
 
     pub(super) fn text(&self, blank: &Blank) -> String {
-        let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut bytes: Vec<u8> = last.iter().copied().collect();
-        drop(last);
-        let mut is_whole = bytes.len() < LAST_WORDS;
+        let last = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut bytes = Vec::from(last.bytes);
+        let mut lacks = Lacks {
+            start: last.lacks_start,
+            end: !last.has_ended,
+        };
         // Its first line may lack its beginning, and with it part of a secret.
         // It goes, unless there is no other.
-        if !is_whole
+        if lacks.start
             && let Some(end) = bytes.iter().position(|it| *it == b'\n')
             && !bytes[end..].trim_ascii().is_empty()
         {
             bytes.drain(..end);
-            is_whole = true;
+            lacks.start = false;
         }
-        let said = String::from_utf8_lossy(&bytes);
-        let said = match is_whole {
-            true => blank.text(&said),
-            false => blank.end_of(&said),
-        };
+        let said = blank.part(&String::from_utf8_lossy(&bytes), lacks);
         let said = clean::text(&said, usize::MAX);
         // What went wrong comes last.
         let lines: Vec<_> = said
@@ -222,6 +234,21 @@ impl LastWords {
             Some((at, _)) if at > 0 => format!("…{}", &last[at..]),
             _ => last,
         }
+    }
+}
+
+/// Comes after what was read so far: nobody knows yet what follows it.
+#[cfg(test)]
+pub(super) struct GoesOn;
+
+#[cfg(test)]
+impl AsyncRead for GoesOn {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _context: &mut std::task::Context<'_>,
+        _into: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::Error::other("given up")))
     }
 }
 
@@ -894,6 +921,7 @@ mod tests {
     async fn given_one_long_line_of_errors_should_show_its_end_and_no_part_of_a_secret() {
         let secrets = [("K".to_owned(), Secret::new("sesame-open"))].into();
         let blank = Blank::of(&secrets);
+        let begins_with = "sesame-open";
         for before in 0..14 {
             let begins = format!("{}sesame-open", "1".repeat(before));
             let ends = " it broke at line 5";
@@ -906,6 +934,17 @@ mod tests {
                 assert!(told.ends_with("it broke at line 5"), "{told}");
                 let told = told.replace("[saved value of K, not shown]", "");
                 assert!(!told.contains(['s', 'm', 'p']), "{told}");
+            }
+        }
+        // It goes on, and stopped anywhere.
+        for end in 0..=begins_with.len() {
+            for before in ["", "it began\n", &"0".repeat(LAST_WORDS)] {
+                let words = LastWords::default();
+                let printed = format!("{before}key: {}", &begins_with[..end]);
+                words.clone().listen(printed.as_bytes().chain(GoesOn)).await;
+                let told = words.text(&blank);
+                let told = told.replace("[saved value of K, not shown]", "");
+                assert!(told.trim_end().ends_with("key:"), "{told}");
             }
         }
         // Where it has lines, the first goes whole.

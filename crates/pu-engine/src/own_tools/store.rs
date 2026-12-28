@@ -766,12 +766,11 @@ fn is_a_setting(name: &str, value: &str) -> bool {
 #[derive(Debug, Default)]
 pub(super) struct Blank(Vec<(Secret, String)>);
 
-/// Which end of a text was cut off before anything could be taken out of it.
-#[derive(Clone, Copy)]
-enum Lacks {
-    Nothing,
-    Start,
-    End,
+/// Which ends of a text were cut off before anything could be taken out of it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Lacks {
+    pub start: bool,
+    pub end: bool,
 }
 
 /// Where something of a [`Blank`] is in a text.
@@ -826,18 +825,16 @@ impl Blank {
     /// `text` without them, also where only terminal codes or hidden characters
     /// keep one apart: those are taken out later, and it would be whole again.
     pub fn text(&self, text: &str) -> String {
-        self.told(text, Lacks::Nothing)
-    }
-
-    /// The same of `text` that may lack its beginning, and with it that of one
-    /// of them.
-    pub fn end_of(&self, text: &str) -> String {
-        self.told(text, Lacks::Start)
+        self.part(text, Lacks::default())
     }
 
     /// The same of `text` that may lack its end.
     pub fn start_of(&self, text: &str) -> String {
-        self.told(text, Lacks::End)
+        let lacks = Lacks {
+            start: false,
+            end: true,
+        };
+        self.part(text, lacks)
     }
 
     /// One line of it for a person, cut only once they are out.
@@ -846,18 +843,17 @@ impl Blank {
         super::clean::line(&self.text(&line), most)
     }
 
+    /// The same of `text` that may lack an end, and with it part of one of them.
     /// Every place is known before anything is taken out: one can be part of
     /// another or run into it, and no cut may leave a piece of one.
-    fn told(&self, text: &str, lacks: Lacks) -> String {
+    pub fn part(&self, text: &str, lacks: Lacks) -> String {
         if self.0.is_empty() {
             return text.to_owned();
         }
-        let text = match lacks {
-            Lacks::Nothing => text,
-            // Half a character is none.
-            Lacks::Start => text.trim_start_matches('\u{fffd}'),
-            Lacks::End => text.trim_end_matches('\u{fffd}'),
-        };
+        // Half a character is none.
+        let half = |is_cut: bool| move |c: char| is_cut && c == '\u{fffd}';
+        let text = text.trim_start_matches(half(lacks.start));
+        let text = text.trim_end_matches(half(lacks.end));
         let mut all = self.places(text, lacks);
         if text.chars().any(super::clean::hidden) {
             // As a reader sees it, and where that is in `text`.
@@ -906,42 +902,22 @@ impl Blank {
         let mut all = Vec::new();
         for (it, says) in &self.0 {
             let it = it.expose();
-            let mut from = 0;
-            while let Some(found) = text[from..].find(it) {
-                let start = from + found;
-                from = start + it.len();
-                all.push(Place {
-                    start,
-                    end: from,
-                    says: Some(says),
-                });
-                // Another can begin before that one ends.
-                let mut next = start + 1;
-                while next < from {
-                    if bytes[next..].starts_with(it.as_bytes()) {
-                        from = next + it.len();
-                        all.push(Place {
-                            start: next,
-                            end: from,
-                            says: Some(says),
-                        });
-                    }
-                    next += 1;
-                }
-            }
+            all.extend(runs_of(it, text).map(|(start, end)| Place {
+                start,
+                end,
+                says: Some(says),
+            }));
         }
         let longest = self.0.first().map_or(0, |(it, _)| it.expose().len());
-        let piece = match lacks {
-            Lacks::Nothing => None,
-            Lacks::Start => Some(0..text.ceil_char_boundary(longest)),
-            Lacks::End => (bytes.len().saturating_sub(longest)..bytes.len())
-                .find(|at| {
-                    let mut all = self.0.iter();
-                    all.any(|(it, _)| it.expose().as_bytes().starts_with(&bytes[*at..]))
-                })
-                .map(|at| at..bytes.len()),
+        let first = lacks.start.then(|| 0..text.ceil_char_boundary(longest));
+        let begins = |at: &usize| {
+            let mut all = self.0.iter();
+            all.any(|(it, _)| it.expose().as_bytes().starts_with(&bytes[*at..]))
         };
-        all.extend(piece.map(|it| Place {
+        let last = (bytes.len().saturating_sub(longest)..bytes.len())
+            .find(|at| lacks.end && begins(at))
+            .map(|at| at..bytes.len());
+        all.extend(first.into_iter().chain(last).map(|it| Place {
             start: it.start,
             end: it.end,
             says: None,
@@ -994,9 +970,70 @@ impl Blank {
     }
 }
 
+/// From where to where `it` is in `text`, also where one begins before another
+/// ends: those are one run. Each byte is looked at a few times at most, however
+/// `it` repeats itself (Knuth, Morris and Pratt).
+fn runs_of<'a>(it: &'a str, text: &'a str) -> impl Iterator<Item = (usize, usize)> + use<> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    // Most texts have none, and this is the quickest way to know.
+    let Some(first) = text.find(it) else {
+        return runs.into_iter();
+    };
+    let it = it.as_bytes();
+    // For each beginning of `it`, how much of its end begins `it` again.
+    let mut again = vec![0; it.len()];
+    let mut same = 0;
+    for at in 1..it.len() {
+        while same > 0 && it[at] != it[same] {
+            same = again[same - 1];
+        }
+        same += usize::from(it[at] == it[same]);
+        again[at] = same;
+    }
+    let mut same = 0;
+    for (at, byte) in text.bytes().enumerate().skip(first) {
+        while same > 0 && byte != it[same] {
+            same = again[same - 1];
+        }
+        same += usize::from(byte == it[same]);
+        if same == it.len() {
+            let (start, end) = (at + 1 - it.len(), at + 1);
+            match runs.last_mut() {
+                Some(last) if start < last.1 => last.1 = end,
+                _ => runs.push((start, end)),
+            }
+            same = again[same - 1];
+        }
+    }
+    runs.into_iter()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_secret_that_repeats_itself_should_find_every_place_at_once() {
+        for (it, text, runs) in [
+            ("aaaaaa", "aaaaa", vec![]),
+            ("aaaaaa", "aaaaaaaa b aaaaaa", vec![(0, 8), (11, 17)]),
+            ("ababab", "xababababab", vec![(1, 11)]),
+            ("ababab", "abababababab", vec![(0, 12)]),
+            // One after another, and none runs into the next.
+            ("abcabd", "abcabdabcabcabd", vec![(0, 6), (9, 15)]),
+            ("äöäöä", "ä äöäöäöä", vec![(3, 17)]),
+        ] {
+            let found: Vec<_> = runs_of(it, text).collect();
+            assert_eq!(found, runs, "{it} in {text}");
+        }
+        // Compared at each place, this would take minutes.
+        let secrets = Secrets::from([("K".to_owned(), Secret::new("a".repeat(100_000)))]);
+        let begun = std::time::Instant::now();
+        let told = Blank::of(&secrets).text(&"a".repeat(4_000_000));
+        assert_eq!(told, "[saved value of K, not shown]");
+        let took = begun.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
 
     #[test]
     fn given_a_value_that_is_only_a_place_should_leave_it_in_answers() {
@@ -1198,17 +1235,28 @@ mod tests {
             });
             parts.find(|part| words.contains(part.as_str()))
         };
+        let lacks = Lacks {
+            start: true,
+            end: false,
+        };
         for at in 0..=text.len() {
+            // As much as is kept at most, from the middle.
+            for upto in at..=text.len() {
+                let both = Lacks { end: true, ..lacks };
+                let part = String::from_utf8_lossy(&text.as_bytes()[at..upto]);
+                let part = blank.part(&part, both);
+                assert_eq!(shows(&part), None, "from {at} to {upto}: {part}");
+            }
             let (start, end) = text.as_bytes().split_at(at);
             let start = blank.start_of(&String::from_utf8_lossy(start));
             assert_eq!(shows(&start), None, "to {at}: {start}");
-            let end = blank.end_of(&String::from_utf8_lossy(end));
+            let end = blank.part(&String::from_utf8_lossy(end), lacks);
             assert_eq!(shows(&end), None, "from {at}: {end}");
         }
         // No more than that goes.
         assert_eq!(blank.start_of("it is 5 and ses"), "it is 5 and ");
         assert_eq!(blank.start_of("it is 5 and more"), "it is 5 and more");
-        let end = blank.end_of(&format!("{} it is 5", "x".repeat(20)));
+        let end = blank.part(&format!("{} it is 5", "x".repeat(20)), lacks);
         assert!(end.ends_with("x it is 5"), "{end}");
     }
 

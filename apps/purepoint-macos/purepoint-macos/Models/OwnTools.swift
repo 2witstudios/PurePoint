@@ -512,6 +512,12 @@ nonisolated struct ToolDraft: Equatable, Sendable {
         return machineId == nil && runs == info.tool.runs && (saved.kind == .web ? isNamed && !isPart : isNamed || isPart)
     }
 
+    /// Drop the value typed for `secret`: a later save would put it in place of its command.
+    mutating func forgetTyped(_ secret: String) {
+        values[secret] = nil
+        for at in named.indices where trimmed(named[at].name) == secret { named[at].value = "" }
+    }
+
     mutating func addName() { named.append(.init(id: (named.map(\.id).max() ?? -1) + 1, name: "")) }
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
