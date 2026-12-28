@@ -379,7 +379,7 @@ async fn now_in(daemon: &Daemon, named: &str) -> Value {
         by_an_agent(&mut row, &let_in, &member.id);
         if to_confirm(known.as_deref(), &member.id, &mesh.member_id) {
             row["not_confirmed_here"] = json!(
-                "Until the person confirms it on this machine, under Settings › Machines & devices, it can't answer for them what only they can, turn on “Never ask me”, or approve roles for here. Tell them. The rest works."
+                "Until the person confirms it on this machine, under Settings › Machines & devices, it can't answer for them what only they can, turn on “Never ask me”, or approve roles for here, nor can an agent it had a say in let others in. Tell them. The rest works."
             );
         }
     }

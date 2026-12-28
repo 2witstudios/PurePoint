@@ -803,7 +803,7 @@ fn next(code: &str) -> &'static str {
             "Only the person can switch it on. Say what you would have done, and don't look for another way."
         }
         "ROLE_NOT_APPROVED" => {
-            "Ask the person to approve it, and tell them its name. If they chose never to be asked, role_approve may do it. Until then leave out `role`, or use a built-in one."
+            "Pass on what the message says, with the role's name. If they never approved it and chose never to be asked, role_approve may do it. Until then leave out `role`, or use a built-in one."
         }
         "RECOVERY_KEY_NEEDED" => {
             "Only the person has the recovery key, which has no place in a chat. Ask them to do this themselves, with `pu mesh revoke` in a terminal."

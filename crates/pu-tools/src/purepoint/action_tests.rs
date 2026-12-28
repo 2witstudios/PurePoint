@@ -1663,6 +1663,26 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
     )));
 }
 
+/// Its admin role ended after the list was read, so it came back without.
+#[tokio::test]
+async fn given_a_former_admin_that_came_back_as_none_should_say_so() {
+    let fake = fake(|request| match request {
+        Request::MeshStatus => Some(a_mesh_with_guests()),
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": [
+            {"member_id": "d-phone", "kind": "device", "fingerprint": "d-ph", "name": "phone",
+             "at": 0, "expires_at": 60, "via": "m-here", "returning": "admin"}]})),
+        Request::MeshApprove { .. } => Some(json!({"type": "mesh_policy_result", "version": 2,
+            "envelope": {"format": 1, "alg": "", "policy": {}, "signer": "m-here", "sig": "",
+                "admins": {"set": {}, "sig": ""}}})),
+        _ => None,
+    });
+    let back = json!({"action": "approve", "member": "d-ph", "admin": true});
+    let done = fake.call("mesh_change", back).await;
+    assert_eq!(done["state"], "done", "{done:#}");
+    assert_eq!(done["problem"], "It is in, but no admin.", "{done:#}");
+    assert!(done["next"].as_str().unwrap().contains("add_admin"));
+}
+
 /// The person turned the setting off between the two steps.
 #[tokio::test]
 async fn given_a_machine_that_got_in_but_may_be_no_admin_should_leave_that_to_the_person() {
