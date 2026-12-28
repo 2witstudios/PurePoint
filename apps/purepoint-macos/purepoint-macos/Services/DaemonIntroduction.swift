@@ -16,6 +16,7 @@ nonisolated final class DaemonIntroduction: Sendable {
 
     static let service = "dev.purepoint.thirdhand.introduce"
     static let version: Int64 = 1
+    static let app = "/Applications/thirdhand.app"
 
     private struct State: @unchecked Sendable {
         var daemon: DaemonProcess?
@@ -24,7 +25,7 @@ nonisolated final class DaemonIntroduction: Sendable {
         /// Another try is already due.
         var waits = false
         var pauses = Pauses()
-        /// When the connection there is was made.
+        /// When it was tried last.
         var since = DispatchTime.now()
     }
 
@@ -44,13 +45,18 @@ nonisolated final class DaemonIntroduction: Sendable {
     }
 
     private let connect: @Sendable () -> xpc_connection_t
+    private let isInstalled: @Sendable () -> Bool
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let queue: DispatchQueue
 
     /// Tests bring an end of their own to connect to.
-    init(connect: (@Sendable (DispatchQueue) -> xpc_connection_t)? = nil) {
+    init(
+        isInstalled: @escaping @Sendable () -> Bool = { FileManager.default.fileExists(atPath: app) },
+        connect: (@Sendable (DispatchQueue) -> xpc_connection_t)? = nil
+    ) {
         let queue = DispatchQueue(label: "purepoint.daemon.introduction")
         self.queue = queue
+        self.isInstalled = isInstalled
         self.connect = {
             connect?(queue) ?? xpc_connection_create_mach_service(DaemonIntroduction.service, queue, 0)
         }
@@ -101,6 +107,12 @@ nonisolated final class DaemonIntroduction: Sendable {
         guard kill(daemon.pid, 0) == 0 else {
             state.withLock { if $0.daemon == daemon { $0.daemon = nil } }
             return
+        }
+        // macOS writes a line into its log for each try at a service that isn't there. Most Macs have no
+        // thirdhand, so there only its app is looked for.
+        guard isInstalled() else {
+            state.withLock { $0.since = .now() }
+            return sendLater()
         }
         let connection = connect()
         // Who listens there isn't checked. What is said is only the daemon's name, and nobody can do more

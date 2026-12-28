@@ -94,7 +94,10 @@ struct DaemonProcessTests {
         xpc_connection_activate(listener)
         defer { xpc_connection_cancel(listener) }
         let endpoint = xpc_endpoint_create(listener)
-        let introduction = DaemonIntroduction { queue in
+        let installed = OSAllocatedUnfairLock(initialState: false)
+        let tries = OSAllocatedUnfairLock(initialState: 0)
+        let introduction = DaemonIntroduction(isInstalled: { installed.withLock { $0 } }) { queue in
+            tries.withLock { $0 += 1 }
             let connection = xpc_connection_create_from_endpoint(endpoint)
             xpc_connection_set_target_queue(connection, queue)
             return connection
@@ -103,6 +106,10 @@ struct DaemonProcessTests {
         let began = ContinuousClock.now
         introduction.introduce(daemon)
         #expect(ContinuousClock.now - began < .seconds(1))
+        // Nothing is tried without the app, and what is installed later is found.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(tries.withLock { $0 } == 0)
+        installed.withLock { $0 = true }
         try await until { heard.withLock { !$0.isEmpty } }
         // Longer than the first pause.
         try await Task.sleep(for: .seconds(1.5))
