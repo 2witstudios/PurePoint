@@ -868,6 +868,34 @@
     }
   },
   {
+    "name": "role_approve",
+    "title": "Approve a role",
+    "description": "Let agents start in a role as its file is now. Refused to you, unless PurePoint started you without a role and the person chose never to be asked. The first call only shows the file and returns `confirm` for the second.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "description": "`confirm` of the call before, once you have read the file.",
+          "type": "string"
+        },
+        "role": {
+          "description": "Its name, from definition_list.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "checks_list",
     "title": "List checks",
     "description": "List the commands that have to succeed before a commit or push in this project.",
@@ -1079,7 +1107,7 @@
   {
     "name": "mesh_change",
     "title": "Change the mesh",
-    "description": "Change which machines and phones belong together and what they may do. Do it when the person wants that. Letting one in is done in PurePoint.",
+    "description": "Change which machines and phones belong together and what they may do. Do it when the person wants that. `join`, `approve` and `add_admin` are refused to you, unless PurePoint started you without a role and they chose never to be asked.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1098,6 +1126,21 @@
             {
               "const": "invite",
               "description": "Get a code for a new machine, or a phone's. An admin still has to let it in.",
+              "type": "string"
+            },
+            {
+              "const": "join",
+              "description": "Have this machine ask to join a mesh.",
+              "type": "string"
+            },
+            {
+              "const": "approve",
+              "description": "Let in one that waits to join. Take its code from the person or its own screen, not from mesh_show: a stranger's could be there.",
+              "type": "string"
+            },
+            {
+              "const": "add_admin",
+              "description": "Make a member an admin, who may let others in.",
               "type": "string"
             },
             {
@@ -1139,6 +1182,20 @@
           },
           "type": "array"
         },
+        "admin": {
+          "default": false,
+          "description": "For `approve`: as an admin.",
+          "type": "boolean"
+        },
+        "anyway": {
+          "default": false,
+          "description": "For a new admin: go on without machines that can't be reached.",
+          "type": "boolean"
+        },
+        "code": {
+          "description": "For `join`: from `invite` on a machine in the mesh.",
+          "type": "string"
+        },
         "forget_key": {
           "default": false,
           "description": "For `leave`, on an admin: also forget the mesh's key. If no other admin has it, only the person's recovery key brings it back.",
@@ -1149,7 +1206,7 @@
           "type": "string"
         },
         "level": {
-          "description": "For `grant`: `view`, `control` or `manage`, each with what comes before it.",
+          "description": "For `grant`, or a phone you `approve` (default `manage`): each has what comes before it.",
           "enum": [
             "view",
             "control",
@@ -1158,7 +1215,7 @@
           "type": "string"
         },
         "member": {
-          "description": "Whom it is about: a name or ID from mesh_show. For `refuse` also the code it shows.",
+          "description": "A name or ID from mesh_show. For `approve` and `refuse` the code it shows, or its ID.",
           "type": "string"
         },
         "name": {
@@ -1166,7 +1223,7 @@
           "type": "string"
         },
         "operations": {
-          "description": "For `grant` and `ungrant`: single operations, as mesh_show names them. Default for `ungrant`: all.",
+          "description": "In place of `level`, and for `ungrant` (default all): single operations, as mesh_show names them.",
           "items": {
             "type": "string"
           },
@@ -1185,7 +1242,7 @@
           "type": "array"
         },
         "to": {
-          "description": "And on which machine. Also `*computers`.",
+          "description": "And on which machine. Also `*computers`, `approve`'s default.",
           "type": "string"
         }
       },
