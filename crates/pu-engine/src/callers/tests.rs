@@ -290,6 +290,43 @@ async fn given_what_an_agents_command_left_running_should_still_be_the_agent() {
     }
 }
 
+/// On a busy machine a short command can be over before the daemon registers it,
+/// and macOS tells nothing of a process that has ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_command_that_ended_before_it_was_registered_should_still_know_what_it_left() {
+    let mut run = start(Command::new("sh").args(["-c", "(sleep 30 & echo $!)"]));
+    let left = printed(&mut run);
+    let pid = run.pid();
+    let started = std::time::Instant::now();
+    while !crate::os::is_zombie(pid.cast_signed()) {
+        assert!(started.elapsed() < Duration::from_secs(20), "never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
+    let asker = crate::test_helpers::agent_caller("ag-1", "/work");
+    let registered = callers.register(pid, &asker);
+    assert!(!registered.lives());
+    let agent = async || {
+        agent_of(
+            callers
+                .by_process(Some(left))
+                .await
+                .map(|known| known.caller),
+        )
+    };
+    let while_registered = agent().await;
+    let _ = run.0.try_wait();
+    drop(registered);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after = agent().await;
+    // SAFETY: a plain kill of the process this test made.
+    unsafe { libc::kill(left.cast_signed(), libc::SIGKILL) };
+    assert_eq!(while_registered.as_deref(), Some("ag-1"));
+    assert_eq!(after.as_deref(), Some("ag-1"));
+}
+
 /// It names the agent's own run also from a command inside a command, whose
 /// own ID nothing knows once it is over.
 #[tokio::test]

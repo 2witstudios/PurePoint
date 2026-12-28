@@ -322,9 +322,9 @@ impl Callers {
     /// Its process is `pid`. To be called as soon as that exists: until then
     /// what it asks for waits.
     pub(crate) fn started(&self, run_id: &str, pid: u32) {
-        let root = Process::of(pid);
+        let root = Process::just_started(pid);
         if let Some(run) = self.runs().live.get_mut(run_id) {
-            run.root = root;
+            run.root = Some(root);
         }
         self.changed.notify_waiters();
     }
@@ -336,9 +336,8 @@ impl Callers {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut registered = self.enlist(pid, caller);
         #[cfg(unix)]
-        if caller.behind_a_process() != Principal::Local
-            && let Some(root) = Process::of(pid)
-        {
+        if caller.behind_a_process() != Principal::Local {
+            let root = Process::just_started(pid);
             crate::guardian::tracker::track(&registered.id, (pid, root.started));
             registered.tracked = true;
         }
@@ -438,7 +437,7 @@ impl Callers {
         if who == Principal::Local {
             who = Principal::Terminal(TerminalCaller::default());
         }
-        self.add(&id, who, of, Process::of(pid));
+        self.add(&id, who, of, Some(Process::just_started(pid)));
         Registered {
             callers: Arc::clone(self),
             id,

@@ -29,6 +29,20 @@ impl Process {
         imp::read(pid).ok()
     }
 
+    /// The process `pid` that the daemon just started, which leads its own
+    /// session or group. It can have ended already, and macOS tells nothing of
+    /// one that has. Until the daemon collects it nothing else takes its ID, so
+    /// what it left running is still found by its group.
+    pub fn just_started(pid: u32) -> Self {
+        Self::of(pid).unwrap_or(Self {
+            pid,
+            parent: 0,
+            started: 0,
+            group: pid,
+            session: pid,
+        })
+    }
+
     /// Whether it is `root`, or in the session or group `root` leads.
     pub fn belongs_to(&self, root: &Process) -> bool {
         if self.pid == root.pid {

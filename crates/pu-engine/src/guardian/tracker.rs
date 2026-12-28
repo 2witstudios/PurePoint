@@ -43,7 +43,8 @@ fn runs() -> std::sync::MutexGuard<'static, Option<HashMap<String, Tracked>>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Start learning `run_id`'s members; `root` leads its own session.
+/// Start learning `run_id`'s members; `root` leads its own session. If it has
+/// ended already, no scan sees it, and what it left is known by its ID.
 pub fn track(run_id: &str, root: Member) {
     let tree = RunTree {
         root: Some(root),
@@ -55,7 +56,7 @@ pub fn track(run_id: &str, root: Member) {
         run_id.to_string(),
         Tracked {
             tree,
-            leaders: HashSet::new(),
+            leaders: HashSet::from([root]),
             gone: None,
         },
     );
