@@ -421,20 +421,26 @@ const LOG_BEGINS: &str = "# PurePoint's daemon log.";
 
 /// Empty the daemon's log at `path` if an older version began it, once: it can
 /// have a key in it that stood in the address of one of the person's tools
-/// (HAND-ISSUE.3). And only its owner may read it.
+/// (HAND-ISSUE.3). And only its owner may read it. For the one daemon that has
+/// the lock of this home.
 ///
 /// It is emptied in place. Who has it open to add to it, as this daemon's
-/// stderr is, goes on doing so.
+/// stderr is, goes on doing so. A link is left alone: what it leads to can be
+/// more than this log.
 pub fn renew_log(path: &Path) -> std::io::Result<()> {
-    let mut log = match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(log) => log,
+    let is_link = match path.symlink_metadata() {
+        Ok(it) => it.is_symlink(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    // The person can have it point elsewhere, such as to `/dev/null`.
-    if !log.metadata()?.is_file() {
-        return Ok(());
+    if is_link {
+        // Such as to `/dev/null`, or to nothing.
+        if !path.is_file() || !is_older(&mut File::open(path)?)? {
+            return Ok(());
+        }
+        return Err(std::io::Error::other("it is a link to another file"));
     }
+    let mut log = OpenOptions::new().read(true).write(true).open(path)?;
     let emptied = empty_if_older(&mut log);
     #[cfg(unix)]
     {
@@ -446,16 +452,19 @@ pub fn renew_log(path: &Path) -> std::io::Result<()> {
     emptied
 }
 
-fn empty_if_older(log: &mut File) -> std::io::Result<()> {
+/// Whether there is something in `log` that this version didn't begin.
+fn is_older(log: &mut File) -> std::io::Result<bool> {
     let mut begins = Vec::new();
     let most = LOG_BEGINS.len() as u64;
     log.by_ref().take(most).read_to_end(&mut begins)?;
-    if begins == LOG_BEGINS.as_bytes() {
-        return Ok(());
-    }
-    let why = match begins.is_empty() {
-        true => "",
-        false => " What an older version wrote was removed: it could have a tool's key in it.",
+    Ok(!begins.is_empty() && begins != LOG_BEGINS.as_bytes())
+}
+
+fn empty_if_older(log: &mut File) -> std::io::Result<()> {
+    let why = match is_older(log)? {
+        true => " What an older version wrote was removed: it could have a tool's key in it.",
+        false if log.metadata()?.len() > 0 => return Ok(()),
+        false => "",
     };
     log.set_len(0)?;
     log.rewind()?;
@@ -533,6 +542,42 @@ mod tests {
         renew_log(&path).unwrap();
         let log = std::fs::read_to_string(&path).unwrap();
         assert_eq!(log, format!("{LOG_BEGINS}\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_log_that_is_a_link_should_leave_what_it_leads_to_alone() {
+        let tmp = TempDir::new().unwrap();
+        let (path, other) = (tmp.path().join("daemon.log"), tmp.path().join("other"));
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        renew_log(&path).unwrap();
+        assert!(!other.exists(), "it led to nothing");
+        std::fs::write(&other, "of several programs\n").unwrap();
+        let shared = mode(&other);
+        assert!(renew_log(&path).unwrap_err().to_string().contains("link"));
+        let left = std::fs::read_to_string(&other).unwrap();
+        assert_eq!(left, "of several programs\n");
+        assert_eq!(mode(&other), shared);
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        renew_log(&path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_log_that_cannot_be_read_should_leave_it_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("daemon.log");
+        std::fs::write(&path, "older\n").unwrap();
+        let only = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+        only(0o200).unwrap();
+        // Root can read everything.
+        if File::open(&path).is_err() {
+            assert!(renew_log(&path).is_err());
+            only(0o600).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "older\n");
+        }
     }
 
     #[cfg(unix)]
