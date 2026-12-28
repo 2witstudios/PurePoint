@@ -1488,8 +1488,15 @@ mod batch_kill_tests {
     /// within the 1s budget.
     #[tokio::test]
     async fn given_five_agents_to_kill_should_have_all_exited_and_reported_within_one_second() {
+        // Each says when it is up. A shell that still starts ignores the
+        // polite signal, and is killed after the whole grace period.
+        let up = tempfile::tempdir().unwrap();
+        let command = format!(
+            "/bin/sh -c ': > \"$1/$$\"; exec /bin/sleep 60' up '{}'",
+            up.path().display()
+        );
         let (engine, first, tmp) =
-            crate::test_helpers::init_and_spawn_command(Some("/bin/sleep 60")).await;
+            crate::test_helpers::init_and_spawn_command(Some(&command)).await;
         let root = tmp.path().join("project").to_string_lossy().into_owned();
         let mut ids = vec![first];
         for _ in 0..4 {
@@ -1498,7 +1505,7 @@ mod batch_kill_tests {
                     serde_json::from_value(serde_json::json!({
                         "type": "spawn", "project_root": root, "root": true,
                         "agent": "terminal", "prompt": "",
-                        "command": "/bin/sleep 60",
+                        "command": command,
                     }))
                     .unwrap(),
                 )
@@ -1508,6 +1515,13 @@ mod batch_kill_tests {
             };
             ids.push(agent_id);
         }
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while std::fs::read_dir(up.path()).unwrap().count() < ids.len() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("not all of them started");
         let handles: Vec<_> = {
             let sessions = engine.sessions.lock().await;
             ids.iter().map(|id| sessions[id].exit_rx.clone()).collect()
