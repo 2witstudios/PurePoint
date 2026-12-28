@@ -601,12 +601,20 @@ impl Store {
         if replaces {
             // The command first: the value it replaces may be the only copy
             // that the person has.
-            let was = self.kept.clone();
-            self.write_kept(all)?;
-            return self.write_hidden(hidden).inspect_err(|_| {
-                if let Err(error) = self.write_kept(was) {
-                    tracing::warn!(%error, "a command is kept beside the value it replaces");
+            let was = (self.kept.clone(), self.hidden.clone());
+            // Either can fail once its file is the new one already. So what was
+            // is written again, the value before its command goes.
+            let done = match self.write_kept(all) {
+                Ok(()) => self
+                    .write_hidden(hidden)
+                    .map_err(|why| (why, self.write_hidden(was.1))),
+                Err(why) => Err((why, Ok(()))),
+            };
+            return done.map_err(|(why, value)| {
+                if let Err(error) = value.and_then(|()| self.write_kept(was.0)) {
+                    tracing::warn!(%error, "a command is kept for a value that it was to replace");
                 }
+                why
             });
         }
         // The secrets first: an entry never waits for its own.
@@ -648,8 +656,29 @@ impl Store {
     fn write(&self, name: &str, what: &impl Serialize) -> io::Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
         create_private_dir(dir)?;
-        write_private_file(&dir.join(name), &serde_json::to_vec_pretty(what)?)
+        write_private_file(&dir.join(name), &serde_json::to_vec_pretty(what)?)?;
+        #[cfg(test)]
+        fails_after(name)?;
+        Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files whose next writes say that they failed, and are done.
+    static FAILS_AFTER: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// As when a folder can't be synced once the file is in it.
+#[cfg(test)]
+fn fails_after(name: &str) -> io::Result<()> {
+    FAILS_AFTER.with_borrow_mut(|all| match all.iter().position(|it| *it == name) {
+        Some(at) => {
+            all.remove(at);
+            Err(io::Error::other("it isn't sure to stay"))
+        }
+        None => Ok(()),
+    })
 }
 
 impl Kept {
@@ -723,6 +752,22 @@ fn is_a_setting(name: &str, value: &str) -> bool {
 #[derive(Debug, Default)]
 pub(super) struct Blank(Vec<(Secret, String)>);
 
+/// Which end of a text was cut off before anything could be taken out of it.
+#[derive(Clone, Copy)]
+enum Lacks {
+    Nothing,
+    Start,
+    End,
+}
+
+/// Where something of a [`Blank`] is in a text.
+struct Place<'a> {
+    start: usize,
+    end: usize,
+    /// What to say there. Of a piece at a cut, nothing.
+    says: Option<&'a str>,
+}
+
 impl Blank {
     pub fn of(secrets: &Secrets) -> Self {
         let mut every = BTreeMap::new();
@@ -764,23 +809,21 @@ impl Blank {
         Self(all.into_iter().map(secret).collect())
     }
 
-    /// How long the longest of them is, in bytes.
-    pub fn longest(&self) -> usize {
-        self.0.first().map_or(0, |(it, _)| it.expose().len())
-    }
-
     /// `text` without them, also where only terminal codes or hidden characters
     /// keep one apart: those are taken out later, and it would be whole again.
     pub fn text(&self, text: &str) -> String {
-        let told = self.replaced(text);
-        if self.0.is_empty() {
-            return told;
-        }
-        let clean = super::clean::text(&told, usize::MAX);
-        match self.0.iter().any(|(it, _)| clean.contains(it.expose())) {
-            true => self.replaced(&clean),
-            false => told,
-        }
+        self.told(text, Lacks::Nothing)
+    }
+
+    /// The same of `text` that may lack its beginning, and with it that of one
+    /// of them.
+    pub fn end_of(&self, text: &str) -> String {
+        self.told(text, Lacks::Start)
+    }
+
+    /// The same of `text` that may lack its end.
+    pub fn start_of(&self, text: &str) -> String {
+        self.told(text, Lacks::End)
     }
 
     /// One line of it for a person, cut only once they are out.
@@ -789,33 +832,125 @@ impl Blank {
         super::clean::line(&self.text(&line), most)
     }
 
-    fn replaced(&self, text: &str) -> String {
-        let all = self.0.iter().map(|(it, says)| (it.expose(), says));
-        let there: Vec<_> = all.filter(|(it, _)| text.contains(it)).collect();
-        if there.is_empty() {
+    /// Every place is known before anything is taken out: one can be part of
+    /// another or run into it, and no cut may leave a piece of one.
+    fn told(&self, text: &str, lacks: Lacks) -> String {
+        if self.0.is_empty() {
             return text.to_owned();
         }
-        // In one go: what stands in for one could contain another.
-        let (mut told, mut rest) = (String::with_capacity(text.len()), text);
-        while let Some(next) = rest.chars().next() {
-            match there.iter().find(|(it, _)| rest.starts_with(it)) {
-                Some((it, says)) => {
-                    told.push_str(says);
-                    rest = &rest[it.len()..];
-                }
-                None => {
-                    told.push(next);
-                    rest = &rest[next.len_utf8()..];
-                }
+        let text = match lacks {
+            Lacks::Nothing => text,
+            // Half a character is none.
+            Lacks::Start => text.trim_start_matches('\u{fffd}'),
+            Lacks::End => text.trim_end_matches('\u{fffd}'),
+        };
+        let mut all = self.places(text, lacks);
+        if text.chars().any(|c| super::clean::hidden(c)) {
+            // As a reader sees it, and where that is in `text`.
+            let mut clean = String::with_capacity(text.len());
+            let mut at = Vec::with_capacity(text.len() + 1);
+            let mut end = 0;
+            for (from, c) in super::clean::shown(text) {
+                clean.push(c);
+                at.extend((0..c.len_utf8()).map(|n| from + n));
+                end = from + c.len_utf8();
             }
+            let places = self.places(&clean, lacks).into_iter();
+            all.extend(places.filter(|it| it.end > it.start).map(|it| Place {
+                start: if it.start == 0 { 0 } else { at[it.start] },
+                end: if it.end == clean.len() {
+                    end
+                } else {
+                    at[it.end - 1] + 1
+                },
+                ..it
+            }));
         }
+        if all.is_empty() {
+            return text.to_owned();
+        }
+        all.sort_by_key(|it| (it.start, std::cmp::Reverse(it.end)));
+        let mut told = String::with_capacity(text.len());
+        let (mut from, mut all) = (0, all.into_iter().peekable());
+        while let Some(mut one) = all.next() {
+            while let Some(more) = all.next_if(|more| more.start < one.end) {
+                one.end = one.end.max(more.end);
+                one.says = one.says.and(more.says).and(one.says);
+            }
+            told.push_str(&text[from..one.start]);
+            told.push_str(one.says.unwrap_or_default());
+            from = one.end;
+        }
+        told.push_str(&text[from..]);
         told
     }
 
-    /// Every string in `value`, its keys, pictures and sound aside.
+    /// Where they are in `text`, and where a piece of one can be at the end
+    /// that it `lacks`.
+    fn places(&self, text: &str, lacks: Lacks) -> Vec<Place<'_>> {
+        let bytes = text.as_bytes();
+        let mut all = Vec::new();
+        for (it, says) in &self.0 {
+            let it = it.expose();
+            if text.contains(it) {
+                let is_there = |start: &usize| bytes[*start..].starts_with(it.as_bytes());
+                all.extend((0..bytes.len()).filter(is_there).map(|start| Place {
+                    start,
+                    end: start + it.len(),
+                    says: Some(says),
+                }));
+            }
+        }
+        let longest = self.0.first().map_or(0, |(it, _)| it.expose().len());
+        let piece = match lacks {
+            Lacks::Nothing => None,
+            Lacks::Start => Some(0..text.ceil_char_boundary(longest)),
+            Lacks::End => (bytes.len().saturating_sub(longest)..bytes.len())
+                .find(|at| {
+                    let mut all = self.0.iter();
+                    all.any(|(it, _)| it.expose().as_bytes().starts_with(&bytes[*at..]))
+                })
+                .map(|at| at..bytes.len()),
+        };
+        all.extend(piece.map(|it| Place {
+            start: it.start,
+            end: it.end,
+            says: None,
+        }));
+        all
+    }
+
+    /// Every string in `value`, and every name of a field.
     pub fn value(&self, value: &mut Value) {
-        if !self.0.is_empty() {
-            super::clean::each(value, &mut |said| *said = self.text(said));
+        if self.0.is_empty() {
+            return;
+        }
+        match value {
+            Value::String(said) => *said = self.text(said),
+            Value::Array(items) => items.iter_mut().for_each(|it| self.value(it)),
+            Value::Object(fields) => {
+                fields.values_mut().for_each(|it| self.value(it));
+                let told = |name: &str| match super::clean::is_of_protocol(name) {
+                    true => name.to_owned(),
+                    false => self.text(name),
+                };
+                if fields.keys().all(|name| told(name) == *name) {
+                    return;
+                }
+                let mut all = serde_json::Map::new();
+                for (name, it) in std::mem::take(fields) {
+                    let told = told(&name);
+                    let (mut name, mut n) = (told.clone(), 1);
+                    // Two of them can be told as the same.
+                    while all.contains_key(&name) {
+                        n += 1;
+                        name = format!("{told} ({n})");
+                    }
+                    all.insert(name, it);
+                }
+                *fields = all;
+            }
+            _ => {}
         }
     }
 
@@ -977,7 +1112,104 @@ mod tests {
         );
         assert_eq!(said["deep"][1], "[saved value of M, not shown]");
         assert_eq!(said["deep"][2], "short");
-        assert_eq!(said["picture"]["data"], "prefix");
+        assert_eq!(said["picture"]["data"], "[saved value of L, not shown]");
+    }
+
+    #[test]
+    fn given_a_secret_in_what_a_tool_names_itself_should_take_it_out_there_too() {
+        let secrets = Secrets::from([
+            ("K".to_owned(), Secret::new("sesame-open")),
+            // As the protocol names its own.
+            ("L".to_owned(), Secret::new("content")),
+        ]);
+        let mut said = serde_json::json!({
+            "content": [
+                {"type": "image", "data": "sesame-open"},
+                {"type": "resource", "resource": {"uri": "x://y", "blob": "sesame-open"}},
+            ],
+            "structuredContent": {
+                "blob": {"key": "sesame-open"},
+                "shot": {"type": "image", "data": {"key": "sesame-open"}},
+                "sesame-open": 1,
+                "sesame\u{1b}[1m-open": 2,
+            },
+            "_meta": {crate::own_tools::computer::USED: [], "x/sesame-open": 1, "x/[saved value of K, not shown]": 2},
+        });
+        Blank::of(&secrets).value(&mut said);
+        assert!(!said.to_string().contains("sesame"), "{said}");
+        assert_eq!(said["content"][0]["type"], "image");
+        assert!(said["_meta"][crate::own_tools::computer::USED].is_array());
+        assert_eq!(said["structuredContent"].as_object().unwrap().len(), 4);
+        // None takes the place of another.
+        assert_eq!(said["_meta"].as_object().unwrap().len(), 3);
+    }
+
+    /// Wherever a text is cut, and however long the values in it are.
+    #[test]
+    fn given_a_text_that_is_cut_should_leave_no_part_of_a_secret() {
+        let secrets = Secrets::from([
+            ("A".to_owned(), Secret::new("sesame-open")),
+            // They overlap, and one begins as the other ends.
+            ("B".to_owned(), Secret::new("open-the-door")),
+            ("C".to_owned(), Secret::new("the-door")),
+            ("D".to_owned(), Secret::new("p\u{e4}ssw\u{f6}rd")),
+            ("E".to_owned(), Secret::new("aaaaaaa")),
+        ]);
+        let blank = Blank::of(&secrets);
+        let text = "123 sesame-open 45 open-the-door 67sesame-opensesame-open89 the-door \
+                    p\u{e4}ssw\u{f6}rd 01 sesame\u{1b}[1m-open 23 aaaaaaaaaaaa 45";
+        let parts: Vec<String> = secrets.values().map(|it| it.expose().to_owned()).collect();
+        let shows = |told: &str| {
+            let words = told
+                .replace("[saved value of", "")
+                .replace(", not shown]", "");
+            let mut parts = parts.iter().flat_map(|it| {
+                let all: Vec<char> = it.chars().collect();
+                let three = all.windows(3).map(|it| it.iter().collect::<String>());
+                three.collect::<Vec<_>>()
+            });
+            parts.find(|part| words.contains(part.as_str()))
+        };
+        for at in 0..=text.len() {
+            let (start, end) = text.as_bytes().split_at(at);
+            let start = blank.start_of(&String::from_utf8_lossy(start));
+            assert_eq!(shows(&start), None, "to {at}: {start}");
+            let end = blank.end_of(&String::from_utf8_lossy(end));
+            assert_eq!(shows(&end), None, "from {at}: {end}");
+        }
+        // No more than that goes.
+        assert_eq!(blank.start_of("it is 5 and ses"), "it is 5 and ");
+        assert_eq!(blank.start_of("it is 5 and more"), "it is 5 and more");
+        let end = blank.end_of(&format!("{} it is 5", "x".repeat(20)));
+        assert!(end.ends_with("x it is 5"), "{end}");
+    }
+
+    #[test]
+    fn given_a_write_that_fails_once_it_is_done_should_not_lose_the_value() {
+        for fails in [
+            vec!["tools.json"],
+            vec!["tools.json", "tools.json"],
+            vec!["secrets.json"],
+            vec!["secrets.json", "secrets.json"],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(dir.path().to_owned()).unwrap();
+            let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
+            store.save(mailer(&[]), typed, None).unwrap();
+            FAILS_AFTER.set(fails.clone());
+            let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
+            assert!(saved.is_err(), "{fails:?}");
+            FAILS_AFTER.take();
+            // `drop_replaced` takes a value away that a command is there for.
+            let store = Store::open(dir.path().to_owned()).unwrap();
+            let has_value = store.hidden.get("mail").map(|it| it.values["KEY"].expose());
+            let has_command = !store.kept["mail"].fetched.is_empty();
+            match fails[..] {
+                // It can't be told whether the value is back, so the command stays.
+                ["secrets.json", "secrets.json"] => assert!(has_command),
+                _ => assert!(!has_command && has_value == Some("typed-in"), "{fails:?}"),
+            }
+        }
     }
 
     #[test]

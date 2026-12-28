@@ -20,21 +20,81 @@ const SHELLS: [&str; 10] = [
     "powershell",
     "pwsh",
 ];
-/// So do these, unless the entry says what. Without the version in the name.
-const RUNNERS: [&str; 12] = [
-    "python",
-    "uvx",
-    "bunx",
-    "node",
-    "deno",
-    "bun",
-    "ruby",
-    "perl",
-    "php",
-    "osascript",
-    "env",
-    "npx",
+/// So do these, unless the entry says what. Without the version in the name,
+/// and with those of their options that the next word belongs to.
+const RUNNERS: [(&str, &[&str]); 12] = [
+    ("python", &["-W", "-X", "--check-hash-based-pycs"]),
+    ("uvx", &["--from", "--with", "-p", "--python"]),
+    ("bunx", &["-p", "--package"]),
+    (
+        "node",
+        &[
+            "-r",
+            "--require",
+            "--import",
+            "--loader",
+            "-C",
+            "--conditions",
+            "--env-file",
+        ],
+    ),
+    ("deno", &["-c", "--config", "--import-map"]),
+    ("bun", &["-r", "--preload", "-c", "--config", "--cwd"]),
+    ("ruby", &["-r", "-I", "-C", "-E"]),
+    ("perl", &["-I"]),
+    ("php", &["-d", "-c"]),
+    ("osascript", &["-l", "-s"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"]),
+    ("npx", &["-p", "--package"]),
 ];
+/// Of these, the first other word is a package or a program, not a file.
+const NOT_FILES: [&str; 4] = ["uvx", "bunx", "npx", "env"];
+/// These say what to run themselves, or are followed by it.
+const CODE: [&str; 6] = ["-c", "-e", "-E", "--eval", "-p", "--print"];
+
+/// Whether a caller chooses what the runner `file` runs with `args`, or can
+/// change it: it begins in the folder they work in.
+fn runs_theirs(file: &str, args: &[String]) -> bool {
+    let runner = file.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let Some((_, with_value)) = RUNNERS.iter().find(|(name, _)| *name == runner) else {
+        return false;
+    };
+    // With `-i` they read on from what they are given.
+    if args.iter().any(|word| word == "-i") {
+        return true;
+    }
+    let mut words = args.iter().enumerate();
+    while let Some((at, word)) = words.next() {
+        if with_value.contains(&word.as_str()) {
+            words.next();
+        } else if runner == "python" && word == "-m" {
+            // It looks for a module there first.
+            return true;
+        } else if CODE.contains(&word.as_str()) {
+            return at + 1 == args.len();
+        } else if word.starts_with('-')
+            || runner == "env" && word.contains('=')
+            || matches!(runner, "deno" | "bun") && word == "run"
+        {
+            continue;
+        } else if runner == "env" {
+            let file = name_of(word);
+            return SHELLS.contains(&&*file) || runs_theirs(&file, &args[at + 1..]);
+        } else {
+            let is_address = word.split_once(':').is_some_and(|(kind, _)| kind.len() > 1);
+            let is_whole = word.starts_with('~') || Path::new(word).has_root() || is_address;
+            return !NOT_FILES.contains(&runner) && !is_whole;
+        }
+    }
+    true
+}
+
+/// What the program `command` is called, wherever it is.
+fn name_of(command: &str) -> String {
+    let file = command.rsplit(['/', '\\']).next().unwrap_or_default();
+    let file = file.to_ascii_lowercase();
+    file.strip_suffix(".exe").unwrap_or(&file).to_owned()
+}
 
 /// Whether `runs` is a shell that takes an agent's arguments, or something
 /// in one of `theirs`, the folders that agents work in.
@@ -61,13 +121,7 @@ pub(super) fn is_changeable(runs: &Runs, home: &Path, theirs: &[PathBuf]) -> boo
         }
         // It runs in the agent's folder, with the agent's arguments.
         Runs::Program { command, args, .. } => {
-            let file = command.rsplit(['/', '\\']).next().unwrap_or_default();
-            let file = file.to_ascii_lowercase();
-            let file = file.strip_suffix(".exe").unwrap_or(&file);
-            let runner = file.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-            // With `-i` they read on from what they are given.
-            let nothing_named = args.iter().all(|word| word.starts_with('-'))
-                || args.iter().any(|word| word == "-i");
+            let file = name_of(command);
             // `--config=./x` names one too.
             let values = args.iter().filter_map(|word| Some(word.split_once('=')?.1));
             let words = || args.iter().map(String::as_str).chain(values.clone());
@@ -76,8 +130,8 @@ pub(super) fn is_changeable(runs: &Runs, home: &Path, theirs: &[PathBuf]) -> boo
                 word.starts_with("./") || word.starts_with("../")
             };
             let is_path = command.contains('/') || cfg!(windows) && command.contains('\\');
-            SHELLS.contains(&file)
-                || nothing_named && RUNNERS.contains(&runner)
+            SHELLS.contains(&&*file)
+                || runs_theirs(&file, args)
                 || is_path && !named(command).has_root()
                 || words().any(of_folder)
                 || std::iter::once(command.as_str())
@@ -92,12 +146,16 @@ fn is_in(path: &Path, folder: &Path) -> bool {
     use std::path::Component;
     let parts = |path: &Path| {
         let mut parts = Vec::new();
+        let of_root = |part: &Component| matches!(part, Component::Prefix(_) | Component::RootDir);
+        let root = path.components().take_while(of_root).count();
         for part in path.components() {
             match part {
                 Component::CurDir => {}
-                Component::ParentDir => {
+                // Above the root is the root.
+                Component::ParentDir if parts.len() > root => {
                     parts.pop();
                 }
+                Component::ParentDir => {}
                 part => {
                     let part = part.as_os_str().to_string_lossy();
                     parts.push(match cfg!(any(windows, target_os = "macos")) {
@@ -131,6 +189,23 @@ mod tests {
             ("python3 ./send.py", true),
             ("python3.12", true),
             ("python3 -i /opt/send.py", true),
+            ("python3 send.py", true),
+            ("python3 -u /opt/send.py --to x", false),
+            ("python3 -W ignore", true),
+            ("python3 -W ignore /opt/send.py", false),
+            ("python3 -m mailer", true),
+            ("python3 -c print(1)", false),
+            ("python3 -c", true),
+            ("node -r /opt/x.js", true),
+            ("node --no-warnings /opt/x.js", false),
+            ("deno run", true),
+            ("deno run https://example.com/x.ts", false),
+            ("env A=1", true),
+            ("env A=1 python3 /opt/send.py", false),
+            ("env -u A sh", true),
+            ("env mail", false),
+            ("npx -y send-mail", false),
+            ("npx -p send-mail", true),
             ("uvx", true),
             ("uvx send-mail", false),
             ("mail --config=./mail.toml", true),
@@ -140,6 +215,8 @@ mod tests {
             ("scripts/send", true),
             ("~/work/site/send", true),
             ("/home/me/work/site/../site/send", true),
+            ("/../home/me/work/site/send", true),
+            ("/home/../../home/me/work/site/send", true),
             ("/home/me/work/site-2/send", false),
             ("mail --to owner/name", false),
             ("~/bin/mail", false),

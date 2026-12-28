@@ -1780,4 +1780,6 @@ fn spawn(
 }
 
 #[cfg(test)]
+mod leaks;
+#[cfg(test)]
 mod tests;

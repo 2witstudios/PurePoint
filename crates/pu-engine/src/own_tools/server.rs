@@ -178,10 +178,10 @@ impl ClientHandler for Handler {
 
 /// The end of what a process printed as errors.
 #[derive(Clone, Default)]
-struct LastWords(Arc<Mutex<VecDeque<u8>>>);
+pub(super) struct LastWords(Arc<Mutex<VecDeque<u8>>>);
 
 impl LastWords {
-    async fn listen(self, mut from: impl AsyncRead + Unpin) {
+    pub(super) async fn listen(self, mut from: impl AsyncRead + Unpin) {
         let mut some = [0; 4096];
         while let Ok(read @ 1..) = from.read(&mut some).await {
             let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -191,17 +191,25 @@ impl LastWords {
         }
     }
 
-    fn text(&self, blank: &Blank) -> String {
+    pub(super) fn text(&self, blank: &Blank) -> String {
         let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut bytes: Vec<u8> = last.iter().copied().collect();
         drop(last);
+        let mut is_whole = bytes.len() < LAST_WORDS;
         // Its first line may lack its beginning, and with it part of a secret.
-        if bytes.len() == LAST_WORDS {
-            let line = bytes.iter().position(|it| *it == b'\n');
-            let end = line.unwrap_or(blank.longest()).min(bytes.len());
+        // It goes, unless there is no other.
+        if !is_whole
+            && let Some(end) = bytes.iter().position(|it| *it == b'\n')
+            && !bytes[end..].trim_ascii().is_empty()
+        {
             bytes.drain(..end);
+            is_whole = true;
         }
-        let said = blank.text(&String::from_utf8_lossy(&bytes));
+        let said = String::from_utf8_lossy(&bytes);
+        let said = match is_whole {
+            true => blank.text(&said),
+            false => blank.end_of(&said),
+        };
         let said = clean::text(&said, LAST_WORDS);
         // What went wrong comes last.
         let lines: Vec<_> = said
@@ -869,4 +877,36 @@ fn root_cause(error: &ClientInitializeError) -> String {
         last = inner;
     }
     last.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use pu_core::protocol::Secret;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn given_one_long_line_of_errors_should_show_its_end_and_no_part_of_a_secret() {
+        let secrets = [("K".to_owned(), Secret::new("sesame-open"))].into();
+        let blank = Blank::of(&secrets);
+        for before in 0..14 {
+            let begins = format!("{}sesame-open", "1".repeat(before));
+            let ends = " it broke at line 5";
+            let room = " ".repeat(LAST_WORDS - begins.len() - ends.len());
+            for (more, last) in [("", ""), ("sesa", ""), ("", "\n")] {
+                let printed = format!("{more}{begins}{room}{ends}{last}");
+                let words = LastWords::default();
+                words.clone().listen(printed.as_bytes()).await;
+                let told = words.text(&blank);
+                assert!(told.ends_with("it broke at line 5"), "{told}");
+                let told = told.replace("[saved value of K, not shown]", "");
+                assert!(!told.contains(['s', 'm', 'p']), "{told}");
+            }
+        }
+        // Where it has lines, the first goes whole.
+        let words = LastWords::default();
+        let printed = format!("{}\nit broke", "x".repeat(LAST_WORDS));
+        words.clone().listen(printed.as_bytes()).await;
+        assert_eq!(words.text(&blank), "it broke");
+    }
 }

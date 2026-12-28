@@ -185,7 +185,7 @@ pub(super) async fn run(
 }
 
 #[derive(Debug, Clone, Copy)]
-enum End {
+pub(super) enum End {
     Code(i32),
     Signal,
     TooLong(Duration),
@@ -193,9 +193,9 @@ enum End {
 
 /// What came out of a stream, and how much more there was.
 #[derive(Debug, Default)]
-struct Printed {
-    bytes: Vec<u8>,
-    more: usize,
+pub(super) struct Printed {
+    pub bytes: Vec<u8>,
+    pub more: usize,
 }
 
 /// Reads `from` to its end into `printed`, which has what came so far when
@@ -210,8 +210,9 @@ async fn all(mut from: impl AsyncRead + Unpin, printed: &Mutex<Printed>) {
     }
 }
 
-fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
+pub(super) fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
     let mut content = Vec::new();
+    let is_whole = matches!(end, End::Code(_));
     match picture(&output.bytes) {
         // Half of one is no picture.
         Some(_) if matches!(end, End::TooLong(_)) => {}
@@ -225,9 +226,9 @@ fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
             "mimeType": kind,
             "data": base64::engine::general_purpose::STANDARD.encode(&output.bytes),
         })),
-        None => content.extend(readable(output, "", blank)),
+        None => content.extend(readable(output, "", blank, is_whole)),
     }
-    content.extend(readable(errors, "It printed as errors:\n", blank));
+    content.extend(readable(errors, "It printed as errors:\n", blank, is_whole));
     match end {
         End::Code(0) if content.is_empty() => content.push(text("It printed nothing.".into())),
         End::Code(0) => {}
@@ -248,7 +249,8 @@ fn text(said: String) -> Value {
     json!({"type": "text", "text": said})
 }
 
-fn readable(printed: &Printed, before: &str, blank: &Blank) -> Option<Value> {
+/// `is_whole`: nothing stopped the program while it printed.
+fn readable(printed: &Printed, before: &str, blank: &Blank, is_whole: bool) -> Option<Value> {
     if printed.bytes.is_empty() {
         return None;
     }
@@ -256,15 +258,13 @@ fn readable(printed: &Printed, before: &str, blank: &Blank) -> Option<Value> {
         let size = printed.bytes.len() + printed.more;
         return Some(text(format!("{before}[{size} bytes that are not text]")));
     }
+    let more = printed.more;
+    let said = String::from_utf8_lossy(&printed.bytes);
     // Before it is cut, or part of one could stay.
-    let (mut bytes, mut more) = (&printed.bytes[..], printed.more);
-    if more > 0 {
-        // One may have begun where this ends.
-        let end = bytes.len().saturating_sub(blank.longest());
-        more += bytes.len() - end;
-        bytes = &bytes[..end];
-    }
-    let said = blank.text(&String::from_utf8_lossy(bytes));
+    let said = match is_whole && more == 0 {
+        true => blank.text(&said),
+        false => blank.start_of(&said),
+    };
     let mut said = clean::text(&said, clean::LONGEST_TEXT);
     if more > 0 {
         said.push_str(&format!("\n[and {more} bytes after that]"));
@@ -369,13 +369,32 @@ mod tests {
         let secrets = [("K".to_owned(), Secret::new("sesame-open"))].into();
         let bytes = format!("{}sesame-open", "x".repeat(clean::LONGEST_TEXT - 6)).into_bytes();
         let printed = Printed { bytes, more: 0 };
-        let shown = readable(&printed, "", &Blank::of(&secrets)).unwrap();
+        let shown = readable(&printed, "", &Blank::of(&secrets), true).unwrap();
         assert!(!shown.to_string().contains("sesame"));
         // Where it stopped reading.
         let bytes = b"so far: sesame".to_vec();
         let printed = Printed { bytes, more: 5 };
-        let shown = readable(&printed, "", &Blank::of(&secrets)).unwrap();
+        let shown = readable(&printed, "", &Blank::of(&secrets), true).unwrap();
         assert!(!shown.to_string().contains("sesam"), "{shown}");
+        // Where it was stopped.
+        let bytes = b"so far: sesame".to_vec();
+        let printed = Printed { bytes, more: 0 };
+        let shown = readable(&printed, "", &Blank::of(&secrets), false).unwrap();
+        assert_eq!(shown["text"], "so far: ");
+        // One that is whole there, once those before it are told in less.
+        let long = format!("sesame{}", "k".repeat(1018));
+        let secrets = [("K".to_owned(), Secret::new(&*long))].into();
+        let bytes = format!(
+            "{}{}{}",
+            "x".repeat(512),
+            long.repeat(4095),
+            "y".repeat(512)
+        );
+        let bytes = bytes.into_bytes();
+        assert_eq!(bytes.len(), MOST);
+        let printed = Printed { bytes, more: 1 };
+        let shown = readable(&printed, "", &Blank::of(&secrets), true).unwrap();
+        assert!(!shown.to_string().contains("kkkk"));
     }
 
     #[test]
