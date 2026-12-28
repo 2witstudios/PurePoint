@@ -30,7 +30,8 @@ nonisolated struct PushDeviceRegistration: Codable, Equatable, Sendable {
 }
 
 /// The person's push choices, kept in UserDefaults beside the other `PP_` settings.
-/// Questions and permission requests are on by default; finished turns and errors are opt-in.
+/// Questions and permission requests are on by default. Finished turns and errors are opt-in, and so
+/// are previews: a command that waits for permission can hold a secret.
 nonisolated struct PushSettings: Equatable, Sendable {
     static let enabledKey = "PP_push_enabled"
     static let questionKey = "PP_push_question"
@@ -52,8 +53,12 @@ nonisolated struct PushSettings: Equatable, Sendable {
             kinds: PushKinds(
                 question: flag(questionKey, true), permission: flag(permissionKey, true),
                 finished: flag(finishedKey, false), error: flag(errorKey, false)),
-            previews: flag(previewsKey, true))
+            previews: flag(previewsKey, false))
     }
+
+    /// Under the switches. It names all that the relay and Apple can read (`push/events.rs`).
+    static let explanation =
+        "Each computer sends these through the PurePoint relay. Previews show the agent, its project and the question or command. They're encrypted for this device, and off at first. The relay and Apple always see the kind of event, the IDs of the agent and the computer, and the time. The relay also sees the computer's network address."
 
     /// Whether any daemon should keep this device: on, with at least one kind chosen.
     var wantsPush: Bool { enabled && (kinds.question || kinds.permission || kinds.finished || kinds.error) }
@@ -133,5 +138,66 @@ nonisolated enum PushRelay {
     static func register(_ config: PushConfig, token: Data, session: URLSession = .shared) async throws -> String {
         let (data, response) = try await session.data(for: registerRequest(config, token: token))
         return try ticket(from: data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+}
+
+/// The relay's ticket for this device. Each launch asks for a new one, since the relay may have
+/// changed its secret, and the saved one then opens nothing.
+@MainActor final class PushTickets {
+    typealias Register = @Sendable (PushConfig, Data) async throws -> String
+
+    private static let ticketKey = "PP_push_ticket"
+    private static let tokenKey = "PP_push_ticket_token"
+    private static let relayKey = "PP_push_ticket_relay"
+
+    /// What a ticket is good for: one token, at one relay.
+    private struct Purpose: Equatable {
+        let token: String
+        let relay: String
+    }
+
+    private let defaults: UserDefaults
+    /// Seconds to wait before the relay is asked again.
+    private let retryAfter: TimeInterval
+    private let register: Register
+    private var renewed: Purpose?
+    private var tried: (purpose: Purpose, at: Date)?
+    private var asking: (purpose: Purpose, answer: Task<String?, Never>)?
+
+    init(
+        defaults: UserDefaults, retryAfter: TimeInterval = 0,
+        register: @escaping Register = { try await PushRelay.register($0, token: $1) }
+    ) {
+        self.defaults = defaults
+        self.retryAfter = retryAfter
+        self.register = register
+    }
+
+    /// The saved ticket stands in while the relay can't be reached, if it is for this token and relay.
+    func ticket(for token: Data, config: PushConfig) async -> String? {
+        let purpose = Purpose(token: PushRelay.hex(token), relay: config.relayString)
+        if renewed == purpose { return saved(purpose) }
+        if let asking, asking.purpose == purpose { return await asking.answer.value ?? saved(purpose) }
+        if let tried, tried.purpose == purpose, tried.at.timeIntervalSinceNow > -retryAfter { return saved(purpose) }
+        tried = (purpose, Date())
+        let answer = Task { [register] in try? await register(config, token) }
+        asking = (purpose, answer)
+        let ticket = await answer.value
+        // A newer token may have been asked for meanwhile.
+        guard asking?.purpose == purpose else { return ticket }
+        asking = nil
+        guard let ticket else { return saved(purpose) }
+        defaults.set(ticket, forKey: Self.ticketKey)
+        defaults.set(purpose.token, forKey: Self.tokenKey)
+        defaults.set(purpose.relay, forKey: Self.relayKey)
+        renewed = purpose
+        return ticket
+    }
+
+    private func saved(_ purpose: Purpose) -> String? {
+        guard defaults.string(forKey: Self.tokenKey) == purpose.token,
+            defaults.string(forKey: Self.relayKey) == purpose.relay
+        else { return nil }
+        return defaults.string(forKey: Self.ticketKey)
     }
 }

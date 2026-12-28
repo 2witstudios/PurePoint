@@ -21,6 +21,7 @@ import UserNotifications
     private var pendingRoute: PushRoute?
     private let defaults: UserDefaults
     private let config: PushConfig?
+    private let tickets: PushTickets
     private var token: Data?
     /// Machines (by id) this device is registered with, kept across launches so switching
     /// push off can reach a machine that was offline at the time.
@@ -35,18 +36,18 @@ import UserNotifications
     /// The key previews are sealed to; tests replace it, having no keychain to rely on.
     private let previewKey: (String?) -> String?
 
-    private static let ticketKey = "PP_push_ticket"
-    private static let ticketTokenKey = "PP_push_ticket_token"
     private static let registeredKey = "PP_push_registered_machines"
 
     init(
         defaults: UserDefaults = .standard, config: PushConfig? = .main, replyLimit: Double = 10,
-        previewKey: @escaping (String?) -> String? = { PushKeys.previewKey(accessGroup: $0).map(PushKeys.publicKeyBase64) }
+        previewKey: @escaping (String?) -> String? = { PushKeys.previewKey(accessGroup: $0).map(PushKeys.publicKeyBase64) },
+        tickets: PushTickets? = nil
     ) {
         self.defaults = defaults
         self.previewKey = previewKey
         self.replyLimit = replyLimit
         self.config = config
+        self.tickets = tickets ?? PushTickets(defaults: defaults)
         registeredMachines = Set((defaults.stringArray(forKey: Self.registeredKey) ?? []).compactMap(UUID.init))
     }
 
@@ -163,7 +164,7 @@ import UserNotifications
             told.insert(id)
             return
         }
-        guard let token, let ticket = await ticket(for: token, config: config),
+        guard let token, let ticket = await tickets.ticket(for: token, config: config),
             let key = previewKey(config.keychainGroup),
             case .healthReport(_, _, let version, _)? = try? await ReplyDeadline.within(replyLimit, { try await client.send(.health) }),
             DaemonProtocol.supportsPush(version)
@@ -175,18 +176,6 @@ import UserNotifications
         guard await ask(.pushRegister(device: device)) else { return }
         told.insert(id)
         setRegistered(id, true)
-    }
-
-    /// The relay ticket for this token: the saved one while the token is unchanged.
-    private func ticket(for token: Data, config: PushConfig) async -> String? {
-        let hex = PushRelay.hex(token)
-        if defaults.string(forKey: Self.ticketTokenKey) == hex, let saved = defaults.string(forKey: Self.ticketKey) {
-            return saved
-        }
-        guard let ticket = try? await PushRelay.register(config, token: token) else { return nil }
-        defaults.set(ticket, forKey: Self.ticketKey)
-        defaults.set(hex, forKey: Self.ticketTokenKey)
-        return ticket
     }
 
     private func setRegistered(_ id: UUID, _ registered: Bool) {

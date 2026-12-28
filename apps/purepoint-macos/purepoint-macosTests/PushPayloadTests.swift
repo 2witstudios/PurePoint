@@ -77,7 +77,7 @@ struct PushPayloadTests {
     @Test func givenNoChoicesYetShouldPushQuestionsAndPermissionsOnly() throws {
         let defaults = try #require(UserDefaults(suiteName: "PushPayloadTests-\(UUID().uuidString)"))
         let settings = PushSettings.load(defaults)
-        #expect(settings.enabled && settings.previews && settings.wantsPush)
+        #expect(settings.enabled && !settings.previews && settings.wantsPush)
         #expect(settings.kinds == PushKinds(question: true, permission: true, finished: false, error: false))
         defaults.set(false, forKey: PushSettings.questionKey)
         defaults.set(false, forKey: PushSettings.permissionKey)

@@ -388,12 +388,10 @@ final class TabletMeshAppTests: TabletMeshTestCase {
 
     private let config = PushConfig(relay: URL(string: "https://relay.test")!, topic: "t", environment: "development", keychainGroup: nil)
 
-    /// A registrar holding a ticket for its token already, so it asks no relay.
+    /// A registrar with a relay of its own.
     private func registrar(_ app: AppState, _ defaults: UserDefaults) -> PushRegistrar {
         let token = Data([1, 2, 3])
-        defaults.set("ticket", forKey: "PP_push_ticket")
-        defaults.set(PushRelay.hex(token), forKey: "PP_push_ticket_token")
-        let push = PushRegistrar(defaults: defaults, config: config, replyLimit: 2, previewKey: { _ in "key" })
+        let push = PushRegistrar(defaults: defaults, config: config, replyLimit: 2, previewKey: { _ in "key" }, tickets: PushTickets(defaults: defaults) { _, _ in "ticket" })
         push.appState = app
         push.didRegister(token: token)
         return push
