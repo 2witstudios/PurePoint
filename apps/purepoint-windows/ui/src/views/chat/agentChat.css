@@ -1259,6 +1259,12 @@ button.agent-chat-tool-line:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.agent-chat-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .agent-chat-confirm p {
   margin: 0;
   user-select: text;

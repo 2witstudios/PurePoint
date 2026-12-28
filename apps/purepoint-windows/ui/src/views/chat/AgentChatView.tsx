@@ -121,7 +121,7 @@ import {
 } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { offersToConfirm } from '../../model/machinesPage.ts';
-import { refusalMessage } from '../../model/meshMachines.ts';
+import { type DaemonRefusal, refusalMessage } from '../../model/meshMachines.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -226,16 +226,15 @@ export function AgentChatPane({
     () => new Map(meshRoster?.members.map((member) => [member.id, member.name])),
     [meshRoster],
   );
-  const confirming = useMemo(
-    (): Confirming => ({
+  const confirming = useMemo((): Confirming => {
+    const why = (refusal: DaemonRefusal | null) =>
+      refusal && refusalMessage(refusal, null, app.mesh.roster);
+    return {
       offers: offersToConfirm(meshRoster),
-      confirm: async (id) => {
-        const refusal = await app.mesh.confirmMembers([id]);
-        return refusal && refusalMessage(refusal, null, app.mesh.roster);
-      },
-    }),
-    [app, meshRoster],
-  );
+      confirm: async (id) => why(await app.mesh.confirmMembers([id])),
+      notMine: async (id) => why(await app.mesh.notMine(id)),
+    };
+  }, [app, meshRoster]);
   /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
   const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
   const host = useMemo((): AgentChatHost => {

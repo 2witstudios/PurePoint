@@ -50,6 +50,8 @@ export interface MeshRoster {
   readonly known: ReadonlySet<string> | null;
   /** Those of the others that the person may have wanted to answer from. */
   readonly tried: ReadonlySet<string>;
+  /** The person is to be asked once, by itself, which of the others are theirs (HAND-5.15). */
+  readonly askWhose: boolean;
   /**
    * The policy names an added admin, or one whose role ended: a machine too old to read that misses
    * every change. Only the daemon can tell, not the list of admins.
@@ -115,6 +117,7 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
     letIn: response.let_in ?? [],
     known: response.known === undefined ? null : new Set(response.known),
     tried: new Set(response.tried),
+    askWhose: response.ask_whose ?? false,
     addedAdmins: response.mesh.added_admins,
     founding: response.mesh.founding,
     rootKey: response.mesh.root_key,

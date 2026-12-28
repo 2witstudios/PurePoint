@@ -47,7 +47,7 @@ import type { MachineUpdates } from '../../services/machineUpdates.ts';
 import type { MachineState } from '../../state/appState.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
-import { type ConfirmMembers, ConfirmMembersCard } from './ConfirmMembers.tsx';
+import { ConfirmMembersCard, type SaysWhose } from './ConfirmMembers.tsx';
 import { Card, CopyButton, Disclosure, Fact } from './settingsParts.tsx';
 
 // MARK: - Header and menu
@@ -281,7 +281,7 @@ function item(
 
 export function MachineDetail({
   row,
-  confirm,
+  whose,
   machine,
   roster,
   version,
@@ -292,7 +292,7 @@ export function MachineDetail({
 }: {
   row: MeshComputerRow;
   /** The person says who may answer for them here. */
-  confirm: ConfirmMembers;
+  whose: SaysWhose;
   /** The app's connection to it, once the machines list has it. */
   machine: MachineState | undefined;
   roster: MeshRoster;
@@ -386,7 +386,7 @@ export function MachineDetail({
       />
       <div className="machines-cards">
         <LetInNotices roster={roster} member={row.id} />
-        <ConfirmMembersCard roster={roster} only={row.id} confirm={confirm} />
+        <ConfirmMembersCard roster={roster} only={row.id} whose={whose} />
         {update !== null && (
           <div
             className="machines-notice"
@@ -517,7 +517,7 @@ export function MachineDetail({
 
 export function DeviceDetail({
   row,
-  confirm,
+  whose,
   access,
   roster,
   sessions,
@@ -532,7 +532,7 @@ export function DeviceDetail({
 }: {
   row: MeshDeviceRow;
   /** The person says who may answer for them here. */
-  confirm: ConfirmMembers;
+  whose: SaysWhose;
   access: DeviceAccess;
   roster: MeshRoster;
   /** This PC's device sessions. */
@@ -574,7 +574,7 @@ export function DeviceDetail({
       />
       <div className="machines-cards">
         <LetInNotices roster={roster} member={row.id} />
-        <ConfirmMembersCard roster={roster} only={row.id} confirm={confirm} />
+        <ConfirmMembersCard roster={roster} only={row.id} whose={whose} />
         <Card
           title={PAGE_WORDS.deviceAccessTitle}
           testId="machines-access"
@@ -668,7 +668,7 @@ export function DeviceDetail({
 
 export function ThisPcDetail({
   row,
-  confirm,
+  whose,
   roster,
   version,
   nowSeconds,
@@ -681,7 +681,7 @@ export function ThisPcDetail({
 }: {
   row: MeshComputerRow;
   /** The person says who may answer for them here. */
-  confirm: ConfirmMembers;
+  whose: SaysWhose;
   roster: MeshRoster;
   version: string;
   nowSeconds: number;
@@ -723,7 +723,7 @@ export function ThisPcDetail({
       />
       <div className="machines-cards">
         <LetInNotices roster={roster} member={row.id} />
-        <ConfirmMembersCard roster={roster} confirm={confirm} />
+        <ConfirmMembersCard roster={roster} whose={whose} />
         <Card title="Reachable at" testId="machines-reachable">
           {addresses.length === 0 && (
             <p className="machines-text">

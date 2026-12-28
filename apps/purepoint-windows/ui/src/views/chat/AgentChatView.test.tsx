@@ -138,20 +138,32 @@ async function typeInto(box: HTMLElement, value: string) {
 }
 
 describe('AgentChatView: a phone that could not answer', () => {
-  it('should be confirmed by its ID beside a question that only the person answers', async () => {
+  it('should be confirmed or not by its ID, beside a question only the person answers', async () => {
     const [plain] = snapshot.requests;
     const question = { ...plain, id: 'person:rq-1', title: 'Send it?' };
     const confirm = vi.fn(() => Promise.resolve<string | null>('The disk is full.'));
-    const phone = { id: 'd-phone', name: 'Pocket', kind: 'Phone or tablet', notes: [] };
+    const notMine = vi.fn(() => Promise.resolve<string | null>(null));
+    const phone = {
+      id: 'd-phone',
+      name: 'Pocket',
+      kind: 'Phone or tablet',
+      notes: [],
+      means: 'It can answer every later question.',
+    };
     const { client } = daemon(() => ({ ...snapshot, requests: [plain, question] }) as Snapshot);
-    renderChat(client, { confirming: { offers: [phone], confirm } });
+    renderChat(client, { confirming: { offers: [phone], confirm, notMine } });
     const offer = await screen.findByTestId('agent-chat-confirm');
     expect(offer).toHaveTextContent(
-      '“Pocket” can’t answer this for you until you confirm it here.Phone or tablet · d-phone',
+      '“Pocket” can’t answer this for you until you confirm it here.Phone or tablet · d-phoneIt can answer every later question.',
     );
     fireEvent.click(within(offer).getByRole('button', { name: 'It’s mine: Pocket' }));
     expect(confirm).toHaveBeenCalledWith('d-phone');
     expect(await within(offer).findByText('The disk is full.')).toBeVisible();
+    fireEvent.click(within(offer).getByRole('button', { name: 'Not mine: Pocket' }));
+    expect(notMine).toHaveBeenCalledWith('d-phone');
+    await waitFor(() => {
+      expect(within(offer).queryByText('The disk is full.')).toBeNull();
+    });
   });
 });
 

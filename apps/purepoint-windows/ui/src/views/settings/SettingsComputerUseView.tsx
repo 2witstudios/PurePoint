@@ -21,7 +21,7 @@ import {
   localDaemonClient,
 } from '../../services/daemonConnection.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
-import { ConfirmMembersCard } from './ConfirmMembers.tsx';
+import { ConfirmMembersCard, saysWhose } from './ConfirmMembers.tsx';
 import { AddComputerRule } from './SettingsComputerRule.tsx';
 import { ComputerRoles, ConfirmFull } from './SettingsComputerRoles.tsx';
 import { Card, Dialog, DialogButtons } from './settingsParts.tsx';
@@ -254,7 +254,7 @@ export function SettingsComputerUseView({
             </Card>
             <SettingsCaption>{NEVER_ASK.details(COMPUTER)}</SettingsCaption>
           </div>
-          <ConfirmMembersCard roster={roster} confirm={(members) => mesh.confirmMembers(members)} />
+          <ConfirmMembersCard roster={roster} whose={saysWhose(mesh)} />
           <div className="computer-use-part">
             <Card
               title="Your rules"
