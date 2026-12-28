@@ -3051,7 +3051,12 @@ mod tests {
         let (_tmp, repo, worktree) = repo_with_hooks_path(|_| ".git/hooks".into()).await;
         install_hooks(&worktree, &repo).await.unwrap();
         let hook = repo.join(".git/hooks/pre-commit");
-        std::fs::write(&hook, "#!/bin/sh\ntouch ran\n").unwrap();
+        // By another process, as a file of its own: Linux runs none that is open
+        // for writing, and what another test starts can have ours open so.
+        let write = r#"printf '#!/bin/sh\ntouch ran\n' > "$0.new" && chmod +x "$0.new" && mv "$0.new" "$0""#;
+        let mut sh = std::process::Command::new("/bin/sh");
+        let wrote = sh.args(["-c", write]).arg(&hook).status().unwrap();
+        assert!(wrote.success());
         pu_core::git_env::git()
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(["commit", "-q", "--allow-empty", "-m", "x"])
