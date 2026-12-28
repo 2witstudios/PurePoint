@@ -223,8 +223,13 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The answer to a call that ended because the person allows less by now.
 pub(crate) fn ended_by_the_person() -> Response {
+    ended(computer::LOWERED)
+}
+
+/// The result of a call that ended here, for the agent.
+pub(crate) fn ended(why: &str) -> Response {
     Response::OwnToolResult {
-        result: clean::failed(computer::LOWERED),
+        result: clean::failed(why),
     }
 }
 

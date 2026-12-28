@@ -836,6 +836,46 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         .await;
     assert_eq!(code(&late), "NOT_FOUND", "{late:?}");
 
+    // A longer one is asked here too, whole: a little over what is read at
+    // once, one that a phone signs, and as long as a tool may send, of
+    // letters that take the most room.
+    for (count, text) in [
+        (3, "a".repeat(2800)),
+        (6, "a".repeat(3641)),
+        (25, "😀".repeat(4000)),
+    ] {
+        let Request::OwnToolCall { mut call } = asks() else {
+            unreachable!()
+        };
+        let texts = 1..=count;
+        let texts: Vec<Value> = texts
+            .map(|line| json!({"line": line, "text": text}))
+            .collect();
+        let plan = vec!["One"; count];
+        let mark = json!({"dev.purepoint/person-only": {"plan": plan, "texts": texts}});
+        call.arguments.insert("mark".into(), mark);
+        call.arguments.insert("offers".into(), json!(["once"]));
+        let mut calling = Client::dial(&path).await;
+        calling.say(&with_credential(credential.clone())).await;
+        calling.say(&Request::OwnToolCall { call }).await;
+        let asked = question(engine, &mine).await;
+        let fetch = Request::ConversationPlan {
+            agent_id: mine.clone(),
+            request_id: asked.id.clone(),
+        };
+        let shown = engine.handle_request_as(&Principal::Local, fetch).await;
+        let Response::ConversationPlan { texts, .. } = shown else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(texts.len(), count);
+        assert!(texts.iter().all(|it| it.text == text));
+        let said = engine
+            .handle_conversation_respond(&phone, &mine, &asked.id, &once)
+            .await;
+        assert!(matches!(said, Response::Ok), "{said:?}");
+        assert_eq!(got(&mut calling).await, yes());
+    }
+
     // One that asks on its own screen there: the chat here says so.
     there
         .engine
@@ -967,6 +1007,40 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     let said = Client::dial(&path).await.ask(&answer).await;
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(waits.await.unwrap(), PersonAnswer::Once);
+}
+
+/// None is that long from a daemon as it should be.
+#[tokio::test]
+async fn given_a_question_too_long_to_read_should_say_so_and_give_the_agent_nothing_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Arc::new(Engine::new());
+    let mine = chat(&engine, dir.path(), "").await;
+    let asks = relay::Questions {
+        engine: &engine,
+        agent: &mine,
+        machine: "studio",
+        entry: "hand",
+        account: None,
+    };
+    let begins = r#"{"type":"own_tool_asks","question":{"says":""#;
+    let secret = "s3cret ".repeat(200_000);
+    for (sent, is_told) in [
+        (format!("{begins}{secret}\"}}}}\n"), true),
+        // One that breaks off.
+        (format!("{begins}{}", &secret[..20_000]), false),
+    ] {
+        let (mut told, mut answers) = (Vec::new(), Vec::new());
+        asks.pass(sent.as_bytes(), &mut told, &mut answers)
+            .await
+            .unwrap();
+        let told = String::from_utf8(told).unwrap();
+        assert_eq!(told.contains("too long to be sent from studio"), is_told);
+        assert!(!told.contains("s3cret"), "{told}");
+        assert!(answers.is_empty());
+    }
+    let after = engine.chat(&mine).await.unwrap().snapshot().await;
+    assert!(open(&after).is_none());
+    assert!(says(&after, "too long to be shown here"), "{after:?}");
 }
 
 /// A daemon that asks its person, and doesn't say that it can show a plan,

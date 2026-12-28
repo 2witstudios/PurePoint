@@ -303,6 +303,7 @@ pub(super) async fn relay(
                 agent,
                 machine: &machine,
                 entry,
+                account: Some(&held_for),
             };
             let _ = asks.pass(from, to, &mut remote_write).await;
             std::future::pending::<()>().await;
@@ -362,12 +363,14 @@ pub(super) async fn relay(
 
 /// Asks the person here what a tool on another machine wants to know from
 /// them, for the agent that called it.
-struct Questions<'a> {
-    engine: &'a Arc<Engine>,
-    agent: &'a str,
-    machine: &'a str,
+pub(super) struct Questions<'a> {
+    pub(super) engine: &'a Arc<Engine>,
+    pub(super) agent: &'a str,
+    pub(super) machine: &'a str,
     /// The tool that is called.
-    entry: &'a str,
+    pub(super) entry: &'a str,
+    /// What a long question is charged to while it is read.
+    pub(super) account: Option<&'a ChannelAccount>,
 }
 
 impl Questions<'_> {
@@ -375,7 +378,7 @@ impl Questions<'_> {
     /// for the chat here, and the questions, whose answers go to `answers`.
     /// One that is open when `from` ends is withdrawn, and so is one that
     /// another follows or that nobody waits for any more.
-    async fn pass(
+    pub(super) async fn pass(
         &self,
         from: impl tokio::io::AsyncRead + Unpin,
         mut to: impl tokio::io::AsyncWrite + Unpin,
@@ -384,6 +387,8 @@ impl Questions<'_> {
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         let mut whole = true;
+        let mut long = false;
+        let mut _room: Option<Charge> = None;
         let mut open = std::pin::pin!(None);
         let mut asked = String::new();
         // Until the call ends.
@@ -391,8 +396,31 @@ impl Questions<'_> {
         let mut windows = 0;
         loop {
             tokio::select! {
-                read = read_part(&mut from, &mut line, super::SHORT_LINE) => {
+                read = read_part(&mut from, &mut line, match long {
+                    true => LONGEST_QUESTION,
+                    false => super::SHORT_LINE,
+                }) => {
                     read?;
+                    // One with a list or long texts in it is as much a question.
+                    if !long
+                        && whole
+                        && line.len() == super::SHORT_LINE
+                        && !line.ends_with(b"\n")
+                        && line.starts_with(ASKS)
+                    {
+                        long = true;
+                        if let Some(account) = self.account {
+                            _room = Some(account.reserve(LONGEST_QUESTION).await);
+                        }
+                        continue;
+                    }
+                    if long && !line.ends_with(b"\n") {
+                        return match line.len() {
+                            LONGEST_QUESTION => self.too_long(to).await,
+                            // It broke off.
+                            _ => Ok(()),
+                        };
+                    }
                     if line.is_empty() {
                         return Ok(());
                     }
@@ -426,6 +454,10 @@ impl Questions<'_> {
                         }
                     }
                     line.clear();
+                    if std::mem::take(&mut long) {
+                        line.shrink_to(super::SHORT_LINE);
+                        _room = None;
+                    }
                 }
                 said = async { open.as_mut().as_pin_mut().expect("checked").await }, if open.is_some() => {
                     open.set(None);
@@ -436,6 +468,23 @@ impl Questions<'_> {
                 }
             }
         }
+    }
+
+    /// Ends the call over a question that no daemon reads: nothing of it is the
+    /// agent's to see, and the chat says that there was one.
+    async fn too_long(&self, mut to: impl tokio::io::AsyncWrite + Unpin) -> std::io::Result<()> {
+        let (entry, machine) = (self.entry, self.machine);
+        let why = format!(
+            "`{entry}` on {machine} had a question for you that is too long to be shown here, so nobody was asked and it did nothing more. It can only ask it in the chat of an agent on {machine}."
+        );
+        self.engine.say_stopped(self.agent, &why).await;
+        let result = crate::own_tools::ended(&format!(
+            "`{entry}` had to ask the person something that is too long to be sent from {machine}. They weren't asked, which means no, and the call ended there: a part of it may have been done. Say so, and don't look for another way to do it."
+        ));
+        let mut said = serde_json::to_vec(&result)?;
+        said.push(b'\n');
+        to.write_all(&said).await?;
+        to.flush().await
     }
 
     async fn ask(&self, question: PersonQuestion) -> PersonAnswered {
@@ -455,6 +504,11 @@ impl Questions<'_> {
         }
     }
 }
+
+/// How a [`Response::OwnToolAsks`] begins.
+const ASKS: &[u8] = br#"{"type":"own_tool_asks""#;
+/// The longest line with one in it: as long as any that a daemon reads.
+const LONGEST_QUESTION: usize = super::MAX_MESSAGE_SIZE as usize;
 
 /// What the daemon at the other end says to this one, and not to the agent.
 enum ForThisDaemon {

@@ -150,6 +150,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **A long question from a tool on another machine comes in the chat.** One with a list or long texts in it was never shown where the agent is, so nobody could answer it and it ended as a no.
 - **`pu mesh approve --to` takes a machine's name.** With a name instead of an ID the phone or tablet got in, but could do nothing on that machine. A name that no machine has is now refused, and nobody is let in. If a device you approved that way can't do anything, give it access again in Settings › Machines & devices.
 - **You can make saved prompts, agents, swarms and trigger presets for every project before you have one.** On Windows, **New** in Agents & skills was refused until the first project had loaded, and always for somebody without a project. On a Mac and iPad the menu was greyed out. The page now lists what you saved for every project then, too. Starting one still needs a project: the button waits and says **Open a project first**.
 - **On Windows, an agent you start from Agents & skills starts in the role you saved it with.** In v0.21.0 and v0.21.1 it started as Full there, whatever its role. If you can't update yet, start such agents from the command palette, which keeps the role. If one you started from that page is still there, end it and start a new one. If PurePoint can't hold an agent to its role, it doesn't start, and the page says why.
