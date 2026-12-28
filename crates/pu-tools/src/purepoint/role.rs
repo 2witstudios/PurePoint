@@ -37,13 +37,16 @@ pub async fn approve(session: Session, args: Approve) -> Outcome {
     if role.approved {
         return Ok(approved(&role));
     }
-    if args.confirm.as_deref() != Some(&*role.digest) {
+    // Also for where it counts: another file with these words may count for
+    // more than the one that was shown.
+    let confirm = format!("{}:{}", kind(role.place), role.digest);
+    if args.confirm.as_ref() != Some(&confirm) {
         let mut value = json!({
             "role": role.name,
             "from": from(&role),
             "state": if args.confirm.is_some() { "changed_since" } else { "not_approved_yet" },
             "file": shown(&role.content),
-            "confirm": role.digest,
+            "confirm": confirm,
             "next": "Nothing is approved yet. If agents may do all of this, call again with `confirm`.",
         });
         if let Some(before) = &role.approved_before {
@@ -62,8 +65,12 @@ pub async fn approve(session: Session, args: Approve) -> Outcome {
         other => return Err(unexpected("approving a role", &other).into()),
     }
     // It is approved, whether or not this can be read.
-    let now = find(&daemon, &place.project, &role.name).await;
-    Ok(approved(now.as_ref().unwrap_or(&role)))
+    let Ok(now) = find(&daemon, &place.project, &role.name).await else {
+        let mut value = approved(&role);
+        value["next"] = json!("definition_list says who approved it, which couldn't be read now.");
+        return Ok(value);
+    };
+    Ok(approved(&now))
 }
 
 async fn find(daemon: &Daemon, project: &str, name: &str) -> Result<RoleInfo, Failure> {
@@ -85,6 +92,14 @@ async fn find(daemon: &Daemon, project: &str, name: &str) -> Result<RoleInfo, Fa
 fn shown(content: &str) -> String {
     let lines = content.split('\n').map(plain);
     lines.collect::<Vec<_>>().join("\n")
+}
+
+fn kind(place: RolePlace) -> &'static str {
+    match place {
+        RolePlace::BuiltIn => "built_in",
+        RolePlace::Machine => "machine",
+        RolePlace::Project => "project",
+    }
 }
 
 /// Where it is, which says for what an approval counts.

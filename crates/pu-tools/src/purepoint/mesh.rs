@@ -362,7 +362,10 @@ async fn waits(
 /// What is true of the member that `named` means, now that it was let in or
 /// made an admin. That it was stands, whether or not this can be read.
 async fn now_in(daemon: &Daemon, named: &str) -> Value {
-    let mut row = json!({"named": named});
+    let mut row = json!({
+        "named": named,
+        "problem": "It couldn't be read now how it is in the mesh, nor whether the person still has to confirm it on this machine: mesh_show says.",
+    });
     if let Ok(Response::MeshResult {
         policy: Some(policy),
         mesh: Some(mesh),
@@ -481,6 +484,16 @@ pub async fn change(session: Session, args: Change) -> Outcome {
         }
         Action::AddAdmin => {
             let member = need(member, "member")?;
+            // By ID, so that the answer is about the same one whatever it is
+            // called by then. The daemon says what is wrong with a name.
+            let member = match daemon.ask(&Request::MeshStatus).await.map_err(failed)? {
+                Response::MeshResult {
+                    policy: Some(policy),
+                    ..
+                } => (policy.resolve_member(&member, "name"))
+                    .map_or(member.clone(), |found| found.id.clone()),
+                _ => member,
+            };
             let add = Request::MeshAddAdmin {
                 member: member.clone(),
                 anyway: args.anyway,

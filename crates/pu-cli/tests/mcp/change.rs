@@ -265,6 +265,12 @@ async fn given_a_mesh_should_show_it_and_change_it() {
     assert_eq!(show().await["mesh"], json!(null));
 }
 
+/// Of the role's file that `shown` shows.
+pub fn digest(shown: &serde_json::Value) -> String {
+    let (_, digest) = shown["confirm"].as_str().unwrap().split_once(':').unwrap();
+    digest.into()
+}
+
 /// The person's own harness reads the file, and leaves the rest to them.
 #[tokio::test]
 async fn given_a_role_should_show_its_file_and_leave_it_to_the_person() {
@@ -294,7 +300,7 @@ async fn given_a_role_should_show_its_file_and_leave_it_to_the_person() {
     let approve = pu_core::protocol::Request::RoleApprove {
         project_root: project.root.to_string_lossy().into_owned(),
         name: "fixer".into(),
-        digest: changed["confirm"].as_str().unwrap().into(),
+        digest: digest(&changed),
     };
     let daemon = pu_tools::Route::here(&project.socket).daemon();
     daemon.ask(&approve).await.unwrap();

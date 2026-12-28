@@ -1492,7 +1492,7 @@ mod batch_kill_tests {
         // polite signal, and is killed after the whole grace period.
         let up = tempfile::tempdir().unwrap();
         let command = format!(
-            "/bin/sh -c ': > {}/$$; exec /bin/sleep 60'",
+            "/bin/sh -c ': > \"$1/$$\"; exec /bin/sleep 60' up '{}'",
             up.path().display()
         );
         let (engine, first, tmp) =

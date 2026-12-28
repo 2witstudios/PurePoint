@@ -1637,7 +1637,7 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
             ("m-former", None, None, false)
         ]
     );
-    let adds = |one: &Request| matches!(one, Request::MeshAddAdmin { member, anyway: true } if member == "box");
+    let adds = |one: &Request| matches!(one, Request::MeshAddAdmin { member, anyway: true } if member == "m-abcdefgh");
     assert!(asked.iter().any(adds), "{asked:?}");
 
     let mesh = fake.call("mesh_show", json!({})).await;
@@ -1683,6 +1683,24 @@ async fn given_a_former_admin_that_came_back_as_none_should_say_so() {
     assert!(done["next"].as_str().unwrap().contains("add_admin"));
 }
 
+/// It is in, and that nobody could read the rest doesn't go unsaid.
+#[tokio::test]
+async fn given_a_mesh_that_cannot_be_read_afterwards_should_say_where_to_look() {
+    let fake = fake(|request| match request {
+        Request::MeshStatus => no("TIMEOUT"),
+        Request::MeshPending => Some(json!({"type": "mesh_pending_result", "pending": []})),
+        Request::MeshApprove { .. } => Some(json!({"type": "mesh_policy_result", "version": 2,
+            "envelope": {"format": 1, "alg": "", "policy": {}, "signer": "m-here", "sig": "",
+                "admins": {"set": {}, "sig": ""}}})),
+        _ => None,
+    });
+    let phone = json!({"action": "approve", "member": "d-ph", "level": "view", "to": "here"});
+    let done = fake.call("mesh_change", phone).await;
+    assert_eq!(done["state"], "done", "{done:#}");
+    let problem = done["member"]["problem"].as_str().unwrap();
+    assert!(problem.contains("mesh_show"), "{done:#}");
+}
+
 /// The person turned the setting off between the two steps.
 #[tokio::test]
 async fn given_a_machine_that_got_in_but_may_be_no_admin_should_leave_that_to_the_person() {
@@ -1718,7 +1736,10 @@ async fn given_somebody_behind_it_who_is_not_confirmed_should_say_to_tell_the_pe
             "mesh_change",
             json!({"action": "approve", "member": "d-ph"}),
         ),
-        ("role_approve", json!({"role": "fixer", "confirm": "d1"})),
+        (
+            "role_approve",
+            json!({"role": "fixer", "confirm": "project:d1"}),
+        ),
         // What every agent gets, which is another tool's.
         (
             "definition_change",
@@ -1758,7 +1779,10 @@ async fn given_a_person_who_wants_to_be_asked_should_leave_it_to_them() {
             "mesh_change",
             json!({"action": "add_admin", "member": "box"}),
         ),
-        ("role_approve", json!({"role": "fixer", "confirm": "d1"})),
+        (
+            "role_approve",
+            json!({"role": "fixer", "confirm": "project:d1"}),
+        ),
     ] {
         let answer = fake.call(tool, arguments).await;
         let next = answer["error"]["next"].as_str().unwrap();
@@ -1802,7 +1826,9 @@ async fn given_a_role_should_show_what_it_allows_before_it_approves_that() {
 
     for (confirm, state) in [
         (json!(null), "not_approved_yet"),
-        (json!("d1"), "changed_since"),
+        (json!("project:d1"), "changed_since"),
+        // The same words, in a file that counts for every project.
+        (json!("machine:d2"), "changed_since"),
     ] {
         let mut arguments = json!({"role": "fixer"});
         if !confirm.is_null() {
@@ -1820,7 +1846,7 @@ async fn given_a_role_should_show_what_it_allows_before_it_approves_that() {
         assert!(lock(&approved).is_none());
     }
 
-    let done = approve(json!({"role": "fixer", "confirm": "d2"})).await;
+    let done = approve(json!({"role": "fixer", "confirm": "project:d2"})).await;
     assert_eq!(done["state"], "approved", "{done:#}");
     assert_eq!(done["approved_by_agent"]["name"], "Build", "{done:#}");
     assert_eq!(done["computer_level_the_person_had_set"], "ask");
