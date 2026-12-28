@@ -1359,11 +1359,6 @@ struct AgentScreen: View {
               layoutAnchor == scope || layout.location(ofAgent: scope.agent) != nil else { return nil }
         return layout
     }
-    private var compact: Bool {
-        guard let target, !target.isMachineHome,
-              let agent = model.agent else { return false }
-        return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
-    }
 
     private struct ComputerFollow: Equatable {
         let scope: AgentScope?
@@ -1377,22 +1372,18 @@ struct AgentScreen: View {
     }
 
     private var layoutLoad: LayoutLoad? {
-        guard compact, scenePhase != .background, model.connected,
-              model.selectedPermission != .off, let scope = model.selected, let target
+        // Home has no saved workspaces: its tabs are its agents.
+        guard scenePhase != .background, model.connected,
+              model.selectedPermission != .off, let scope = model.selected, let target, !target.isMachineHome
         else { return nil }
         return LayoutLoad(scope: scope, project: target.project, targetId: target.id)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if compact, let target {
-                compactHeader(target)
-                if isDisplayingAgent { AgentChatInUseLine(computer: computer) }
-            } else if (model.agent?.isChat == false || target?.isMachineHome == true),
-                      siblings.count > 1 || target != nil {
-                tabStrip
-            }
-            let inactiveSurface = compact ? selectedTab.flatMap { layoutInScope?.tab(at: $0) } : nil
+            header
+            if isDisplayingAgent { AgentChatInUseLine(computer: computer) }
+            let inactiveSurface = selectedTab.flatMap { layoutInScope?.tab(at: $0) }
             let coversChat = inactiveSurface.map { $0.agentId != model.selected?.agent } == true
             ZStack {
                 Group {
@@ -1435,17 +1426,11 @@ struct AgentScreen: View {
             }
         }
         .background(Theme.ground)
-        .toolbar(compact ? .hidden : .visible, for: .navigationBar)
-        .toolbarBackground(Theme.chrome, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) { principal }
-            ToolbarItem(placement: .topBarTrailing) { options }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: open,
                          newWorktree: target.placement == nil && !target.isMachineHome ? { creatingWorktree = $0 } : nil,
-                         workspaceHeader: compact)
+                         workspaceHeader: true)
         }
         .sheet(isPresented: $usagePresented) {
             if let conversation = model.conversation, let snapshot = conversation.snapshot {
@@ -1536,7 +1521,7 @@ struct AgentScreen: View {
             agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
             projectRoot: root, agentNames: agentNames(for: conversation),
             onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
-            openAgent: openSpawnedAgent, showsHeader: !compact, onClose: {})
+            openAgent: openSpawnedAgent, onClose: {})
             .environment(\.agentChatRole, model.agent?.role)
             .environment(\.agentChatComputer, computer)
             .id(conversation.scope)
@@ -1581,6 +1566,11 @@ struct AgentScreen: View {
         }
     }
 
+    private func selectTab(_ tab: WorkspaceTab) {
+        guard let agent = tab.agent else { return selectTab(tab.id) }
+        if agent.id != model.selected?.agent, let machine { open(machine, agent) }
+    }
+
     private func selectTab(_ selection: AgentWorkspaceLayout.Selection) {
         guard !selecting, let layout = layoutInScope, let target, let anchor = model.selected,
               let tab = layout.tab(at: selection) else { return }
@@ -1616,6 +1606,8 @@ struct AgentScreen: View {
         let id: AgentWorkspaceLayout.Selection
         let label: String
         let fullLabel: String
+        /// The agent it opens, in Home; nil for a saved workspace's tab.
+        var agent: ControlledAgent? = nil
     }
 
     private func tabLabel(_ tab: AgentWorkspaceLayout.Tab, full: Bool = false) -> String {
@@ -1646,13 +1638,22 @@ struct AgentScreen: View {
                 }
             }
         }
+        if target?.isMachineHome == true {
+            return siblings.enumerated().map { index, agent in
+                WorkspaceTab(
+                    id: .init(leafId: 0, surfaceId: index), label: agent.displayName, fullLabel: agent.displayName, agent: agent)
+            }
+        }
         guard let name = model.agent?.displayName else { return [] }
         // Until the layout is read, only the open chat is known.
         return [WorkspaceTab(id: .init(leafId: 0, surfaceId: 0), label: name, fullLabel: name)]
     }
 
     private var displayedSelection: AgentWorkspaceLayout.Selection? {
-        guard let layout = layoutInScope else { return explicitTabs.first?.id }
+        guard let layout = layoutInScope else {
+            let tabs = explicitTabs
+            return (tabs.first { $0.agent != nil && $0.agent?.id == model.selected?.agent } ?? tabs.first)?.id
+        }
         if let selectedTab { return selectedTab }
         return layout.selection
     }
@@ -1666,34 +1667,40 @@ struct AgentScreen: View {
         return tab.agentId == model.selected?.agent
     }
 
-    private func compactHeader(_ target: WorkspaceTarget) -> some View {
+    /// The one header, for chats and terminals, in a project or in Home: the place and its context
+    /// line, then the tabs.
+    private var header: some View {
         // The role first: it is what the line must not cut off.
         let role = isDisplayingAgent ? model.agent?.role.map { "Role: \($0)" } : nil
-        let names = [target.projectName, target.branch ?? "", target.machineName]
+        // Without a target (its project can't be read) the machine is still known.
+        let machineName = target?.machineName ?? model.destinationContext?.machineName ?? ""
+        let names = [target?.projectName ?? "", target?.branch ?? "", machineName]
         let context = ([role].compactMap(\.self) + names).filter { !$0.isEmpty }.joined(separator: " · ")
         let snapshot = displayedSnapshot
-        let usage = snapshot?.session.usage
-        let meter = usage?.reportedContextUsed != nil ? AgentChatContextUsage(usage: usage) : nil
         let selection = displayedSelection
         let tabs = explicitTabs
+        let placeText = Text(context)
+            .font(.caption).foregroundStyle(Theme.muted)
+            .lineLimit(1).truncationMode(.tail)
+            .frame(maxWidth: .infinity, minHeight: contextRowHeight).padding(.horizontal, 4)
+            .contentShape(Rectangle())
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Button { dismiss() } label: { headerGlyph("chevron.left") }
                     .buttonStyle(.plain).accessibilityLabel("Back")
                     .accessibilityIdentifier("managed-chat-back")
-                // The context line opens Usage (CP05).
-                Button { usagePresented = true } label: {
-                    Text(context)
-                        .font(.caption).foregroundStyle(Theme.muted)
-                        .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, minHeight: contextRowHeight).padding(.horizontal, 4)
-                        .contentShape(Rectangle())
+                // In a chat the place opens Usage (CP05).
+                Group {
+                    if model.conversation?.snapshot != nil {
+                        Button { usagePresented = true } label: { placeText }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Shows usage")
+                    } else {
+                        placeText
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(model.conversation?.snapshot == nil)
                 .accessibilityLabel(([role].compactMap(\.self) + [AgentChatHeaderText.placeLabel(
-                    project: target.projectName, branch: target.branch, machine: target.machineName)]).joined(separator: ", "))
-                .accessibilityHint("Shows usage")
+                    project: target?.projectName ?? "", branch: target?.branch, machine: machineName)]).joined(separator: ", "))
                 .accessibilityIdentifier("managed-chat-context")
                 if isDisplayingAgent, model.conversation != nil, let headline = computer.headline {
                     Button { levelPresented = true } label: {
@@ -1719,7 +1726,9 @@ struct AgentScreen: View {
                 compactOptions(target: target, context: context, tabs: tabs, snapshot: snapshot)
             }
             .frame(height: contextRowHeight)
-            .overlay(alignment: .bottom) { contextDivider(meter) }
+            .overlay(alignment: .bottom) { contextDivider(snapshot) }
+            // The compaction mark hangs below the line, over the tabs.
+            .zIndex(1)
 
             HStack(spacing: 0) {
                 ScrollViewReader { proxy in
@@ -1727,7 +1736,7 @@ struct AgentScreen: View {
                         HStack(spacing: 2) {
                             ForEach(tabs) { tab in
                                 let active = tab.id == selection
-                                Button { selectTab(tab.id) } label: {
+                                Button { selectTab(tab) } label: {
                                     Text(tab.label)
                                         .font(.caption.weight(active ? .semibold : .regular))
                                         .foregroundStyle(active ? Theme.ink : Theme.muted)
@@ -1760,10 +1769,15 @@ struct AgentScreen: View {
                         if let selection { proxy.scrollTo(selection, anchor: .center) }
                     }
                 }
-                Button { place(.tab, target: target) } label: { headerGlyph("plus", height: tabRowHeight) }
-                    .buttonStyle(.plain)
-                    .disabled(!canManage || layoutInScope == nil || selectedTab == nil || selecting)
-                    .accessibilityLabel("New Tab").accessibilityIdentifier("managed-chat-new-tab")
+                if let target {
+                    Button {
+                        if target.isMachineHome { launchTarget = target } else { place(.tab, target: target) }
+                    } label: { headerGlyph("plus", height: tabRowHeight) }
+                        .buttonStyle(.plain)
+                        .disabled(!canManage || (!target.isMachineHome && (layoutInScope == nil || selectedTab == nil || selecting)))
+                        .accessibilityLabel(target.isMachineHome ? "New Agent" : "New Tab")
+                        .accessibilityIdentifier("managed-chat-new-tab")
+                }
             }
             .frame(height: tabRowHeight)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1).allowsHitTesting(false) }
@@ -1778,26 +1792,24 @@ struct AgentScreen: View {
             .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func contextDivider(_ usage: AgentChatContextUsage?) -> some View {
-        if let usage, let percent = usage.percent {
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Theme.line)
-                    Rectangle().fill(Color(hex: 0xA8754B)).frame(width: geometry.size.width * usage.fraction)
-                }
-            }
-            .frame(height: 1)
-            .accessibilityElement()
-            .accessibilityLabel("Context usage").accessibilityValue("\(percent)%")
-            .accessibilityIdentifier("managed-chat-context-meter")
-            .allowsHitTesting(false)
+    @ViewBuilder private func contextDivider(_ snapshot: ConversationSnapshot?) -> some View {
+        if let usage = snapshot?.session.usage, usage.reportedContextUsed != nil,
+           let line = AgentChatContextLine(
+               usage: usage, compacting: AgentChatCompactionText.compactingSince(snapshot?.session.activity) != nil) {
+            AgentChatContextLineView(line: line)
+                .accessibilityElement(children: .ignore)
+                .accessibilityHidden(false)
+                .accessibilityLabel("Context usage")
+                .accessibilityValue(AgentChatContextUsage(usage: usage)?.percent.map { "\($0)%" } ?? "")
+                .accessibilityIdentifier("managed-chat-context-meter")
+                .allowsHitTesting(false)
         } else {
             Rectangle().fill(Theme.line).frame(height: 1).accessibilityHidden(true).allowsHitTesting(false)
         }
     }
 
     private func compactOptions(
-        target: WorkspaceTarget, context: String, tabs: [WorkspaceTab], snapshot: ConversationSnapshot?
+        target: WorkspaceTarget?, context: String, tabs: [WorkspaceTab], snapshot: ConversationSnapshot?
     ) -> some View {
         Menu {
             Section {
@@ -1819,6 +1831,9 @@ struct AgentScreen: View {
                     }
                 } else if isDisplayingAgent, let status = model.destinationContext?.status {
                     Text(status)
+                    if model.conversation == nil {
+                        Text(model.hasSize ? "Terminal \(model.cols) × \(model.rows)" : "Agent size unavailable")
+                    }
                 }
             } header: { Text("Workspace") }
             if let snapshot, let conversation = model.conversation {
@@ -1831,10 +1846,12 @@ struct AgentScreen: View {
             } else {
                 Section { workspaceTabActions(tabs) } header: { Text("Workspace tabs") }
             }
-            if canManage {
+            if canManage, let target {
                 Section {
-                    Button("Split Below", systemImage: "rectangle.split.1x2") { place(.splitBelow, target: target) }
-                        .disabled(layoutInScope?.canSplit != true || selectedTab == nil || selecting)
+                    if !target.isMachineHome {
+                        Button("Split Below", systemImage: "rectangle.split.1x2") { place(.splitBelow, target: target) }
+                            .disabled(layoutInScope?.canSplit != true || selectedTab == nil || selecting)
+                    }
                     Button("New Agent", systemImage: "plus") { launchTarget = target }
                 } header: { Text("Workspace actions") }
             }
@@ -1925,78 +1942,10 @@ struct AgentScreen: View {
 
     private func workspaceTabActions(_ tabs: [WorkspaceTab]) -> some View {
         ForEach(tabs) { tab in
-            Button { selectTab(tab.id) } label: {
+            Button { selectTab(tab) } label: {
                 if tab.id == displayedSelection { Label(tab.fullLabel, systemImage: "checkmark") }
                 else { Text(tab.fullLabel) }
             }
         }
-    }
-
-    @ViewBuilder private var principal: some View {
-        if let context = model.destinationContext {
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    if let agent = model.agent { WorkspaceAgentStatus(agent: agent, available: model.connected) }
-                    Text(context.agentName).font(.headline).lineLimit(1)
-                }
-                Text([context.machineName, context.projectLabel, context.worktreeLabel == "Project root" ? "root" : context.worktreeLabel].joined(separator: " · "))
-                    .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
-            }.frame(maxWidth: 250).accessibilityElement(children: .combine)
-        }
-    }
-
-    private var options: some View {
-        let token = model.screenToken
-        return Menu {
-            if let context = model.destinationContext {
-                Section("\(context.projectLabel) · \(context.worktreeLabel)") {
-                    Text(context.status)
-                    if model.conversation == nil {
-                        Text(model.hasSize ? "Terminal \(model.cols) × \(model.rows)" : "Agent size unavailable")
-                    }
-                }
-            }
-            if model.selectedPermission == .control && model.conversation == nil {
-                Toggle(isOn: Binding(get: { model.rawTyping }, set: { model.setRawTyping($0, screen: token) })) {
-                    Label("Raw typing", systemImage: "keyboard")
-                }.disabled(!model.controlEnabled)
-            }
-            Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!canManage || entry?.agent.projectRoot == nil)
-            Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
-            Section {
-                Button("Remove agent…", systemImage: "trash", role: .destructive) { stopping = entry }.disabled(!canManage || entry?.agent.projectRoot == nil)
-            }
-        } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
-        .accessibilityLabel("Agent options")
-    }
-
-    private var tabStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-                ForEach(siblings) { agent in
-                    let selected = agent.id == model.selected?.agent
-                    Button {
-                        if !selected, let machine { open(machine, agent) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: agent.agentType == "terminal" ? "terminal" : "sparkle").font(.caption2)
-                                .foregroundStyle(agent.tone(available: model.connected))
-                            Text(agent.displayName).font(.caption.weight(selected ? .semibold : .regular)).lineLimit(1)
-                        }
-                        .foregroundStyle(WorkspaceSidebarPalette.text)
-                        .padding(.horizontal, 12).frame(height: 34)
-                        .contentShape(Rectangle())
-                    }.buttonStyle(WorkspaceSidebarButtonStyle(selected: selected))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-                if let target {
-                    Button { launchTarget = target } label: {
-                        Image(systemName: "plus").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted).frame(width: 40, height: 34)
-                    }.buttonStyle(.plain).disabled(!canManage).accessibilityLabel("New in this worktree")
-                }
-            }
-        }
-        .frame(height: 34).background(Theme.chrome)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
 }

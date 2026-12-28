@@ -14,7 +14,6 @@ struct AgentChatHeaderBar: View {
     var plan: AgentChatPlanProgress? = nil
     var canAct = true
     var onCompact: (() -> Void)? = nil
-    var phoneLayout = false
     /// The CLI-parity controls (⋯ menu, shells, MCP, context breakdown); nil hides them.
     var actions: AgentChatActions? = nil
     var agentName: String = ""
@@ -37,7 +36,7 @@ struct AgentChatHeaderBar: View {
     @State private var tier: AgentChatHeaderTier = .full
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    private var isCompact: Bool { phoneLayout || sizeClass == .compact }
+    private var isCompact: Bool { sizeClass == .compact }
     #else
     private let isCompact = false
     #endif
@@ -89,7 +88,7 @@ struct AgentChatHeaderBar: View {
                     tier: tier)
                 if tier.showsSecondaryChips || isCompact, let triggersChip { triggersButton(triggersChip) }
                 if !isCompact, tier.showsSecondaryChips, let plan { planButton(plan) }
-                if !phoneLayout, let snapshot {
+                if let snapshot {
                     if tier.showsSecondaryChips {
                         AgentChatShellsChip(
                             snapshot: snapshot, canAct: canAct, perform: actions?.perform, isSheet: isCompact,
@@ -102,7 +101,7 @@ struct AgentChatHeaderBar: View {
                     Text(cost).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
                         .monospacedDigit().lineLimit(1).padding(.horizontal, 4)
                 }
-                if !phoneLayout, let snapshot, let actions {
+                if let snapshot, let actions {
                     AgentChatMoreMenu(
                         snapshot: snapshot, title: title, agentName: agentName, project: project, canAct: canAct,
                         actions: actions, isSheet: isCompact, overflow: overflow(snapshot).items,
@@ -201,7 +200,7 @@ struct AgentChatHeaderBar: View {
                 AgentChatUsagePopover(
                     usage: usage, onCompact: compact.map { compact in { showsUsage = false; compact() } },
                     perform: actions?.perform, canAct: canAct, focusLimits: focusLimits,
-                    shells: phoneLayout || !tier.showsSecondaryChips ? snapshot : nil)
+                    shells: !tier.showsSecondaryChips ? snapshot : nil)
                 .presentationDetents([.medium, .large])
                 .onDisappear { focusLimits = false }
             }

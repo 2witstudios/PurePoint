@@ -357,7 +357,6 @@ struct AgentChatScreenContent<Transcript: View>: View {
                     plan: beside ? nil : plan,
                     canAct: canAct,
                     onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                    phoneLayout: phoneLayout,
                     actions: actions,
                     agentName: agentName,
                     project: project)
