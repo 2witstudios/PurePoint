@@ -232,7 +232,8 @@ final class DefinitionsState {
             return start(Launch(agent: def.agentType, prompt: typed ?? def.inlinePrompt ?? "", command: def.command, role: def.role))
         }
         Task {
-            guard let saved = await self.template(root: def.root ?? root, name: template) else {
+            let listed = def.root.flatMap { $0 == Self.noProject ? nil : $0 }
+            guard let saved = await self.template(root: listed ?? root, name: template) else {
                 return failed("Could not start \(def.name): its saved prompt \(template) was not found.")
             }
             start(Launch(agent: def.agentType, prompt: typed ?? saved.body, command: def.command ?? saved.command,
