@@ -326,6 +326,12 @@ fn may_die(after: &str) {
         unsafe {
             libc::kill(libc::getpid(), libc::SIGKILL);
         }
+        // On a Mac it can go on for a moment, and nothing more may happen.
+        #[cfg(unix)]
+        loop {
+            std::thread::park();
+        }
+        #[cfg(not(unix))]
         std::process::abort();
     }
 }
