@@ -47,7 +47,7 @@ export const NEVER_ASK = {
   confirm: 'Never Ask Me',
   /** `computer`: "this PC". */
   details: (computer: string): string =>
-    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. What agents let in stays when you turn this off: Settings › Machines & devices there shows it. An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which today’s thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers.`,
+    `It counts at once on ${computer}, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. What agents let in stays when you turn this off: Settings › Machines & devices there shows it. An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which an older thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers.`,
 } as const;
 
 /** "On since Dec 27, 2026, 6:04 PM, turned on from “Phone”." `computer`: "this PC". */
@@ -90,7 +90,7 @@ export const unheldNotice = ({ held }: ComputerTool): { title: string; text: str
   held === false
     ? {
         title: 'This thirdhand can’t be held to a level yet',
-        text: 'Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools.',
+        text: 'Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools. That ends what agents are doing with it.',
       }
     : {
         title: 'PurePoint couldn’t ask thirdhand whether it can be held to a level',
@@ -115,7 +115,8 @@ export function levelChoices(computer: string, held: boolean): readonly LevelCho
   const asItIs = {
     trust: 'ask' as const,
     title: 'On, as it is now',
-    sentence: 'Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint.',
+    sentence:
+      'Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint. Once it can be held to a level, this is Ask me first.',
   };
   return [...levels.filter(({ trust }) => trust === 'off'), asItIs];
 }

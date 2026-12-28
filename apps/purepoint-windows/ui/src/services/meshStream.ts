@@ -447,6 +447,11 @@ export class MeshFollower {
     return this.adminRequests([{ type: 'mesh_confirm', members: [...members] }]);
   }
 
+  /** The person says that `member` isn't theirs, or not any more: it stays in the mesh (HAND-5.15). */
+  notMine(member: string): Promise<DaemonRefusal | null> {
+    return this.adminRequests([{ type: 'mesh_not_mine', member }]);
+  }
+
   /** `adminRequests`, and whether the roster could be read afterwards. */
   private async sendAll(
     requests: readonly MeshAdminRequest[],

@@ -155,7 +155,7 @@ impl Elsewhere {
     fn lines(&self, what: What) -> Vec<String> {
         let mut lines = Vec::new();
         for left in &self.left {
-            let name = &left.machine.name;
+            let name = &left.machine.shown();
             lines.push(format!(
                 "Left on {name}: {} {} ({}). To include them: pu --machine {} --project {} {}",
                 left.ids.len(),

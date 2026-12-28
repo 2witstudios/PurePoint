@@ -197,7 +197,7 @@ fn note(panel: &Panel) -> Option<String> {
     match (&panel.failed, &panel.checkouts) {
         (None, Some(_)) => None,
         (None, None) if panel.machine.local => None,
-        (None, None) => Some(format!("asking {}…", panel.machine.name)),
+        (None, None) => Some(format!("asking {}…", panel.machine.shown())),
         (Some(error), rows) => {
             let why = Unanswered::new(panel.machine.clone(), error).line();
             Some(match rows {
@@ -392,7 +392,10 @@ fn render_machine_dashboard(
         ));
         for part in &group.parts {
             if let Some(machine) = part.machine {
-                buf.push_str(&format!(" {}\n", format!("on {machine}").dimmed()));
+                buf.push_str(&format!(
+                    " {}\n",
+                    format!("on {}", pu_core::mesh::store::printable(machine)).dimmed()
+                ));
             }
             if let Some(error) = &part.unavailable {
                 buf.push_str(&format!("   {} {error}\n", "unavailable:".red().bold()));

@@ -383,8 +383,9 @@ impl Callers {
     }
 
     /// The terminal `id` is removed, and with it what was noted of it:
-    /// `members` had a say there. What was left running there may go on.
-    pub(crate) fn had_a_say(&self, id: &str, members: &[String]) {
+    /// `members` had a say there. What was left running there may go on, and
+    /// takes that along, as nothing is noted under its name any more.
+    pub(crate) fn removed_terminal(&self, id: &str, members: &[String]) {
         let mut runs = self.runs();
         let Runs {
             live,
@@ -399,6 +400,7 @@ impl Callers {
         });
         for terminal in running.chain(over_terminals.values_mut()) {
             if terminal.agent_id.as_deref() == Some(id) {
+                terminal.agent_id = None;
                 terminal.started_by.extend_from_slice(members);
             }
         }

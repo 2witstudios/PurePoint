@@ -67,7 +67,7 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 - **Ask me first**: agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything.
 - **Full**: agents use your apps for anything, without asking you, except where your rules say otherwise.
 
-An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it.
+An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
 On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 
@@ -95,11 +95,12 @@ PurePoint doesn't know who added the tools from before that. After updating from
 
 If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. The first time, [confirm the phone](cli-reference.md) on that computer: the list is beside the switch, and under Settings › Machines & devices. Beside the switch you see since when it is on, and from which phone or tablet it was turned on. On Windows and Linux there is `pu computer never-ask on`.
 
-- What a role may not do still doesn't happen. **Ask first** means yes while it is on. What you said **Never** to doesn't happen either where the tool says what its question is about. Where it doesn't, as with today's thirdhand, PurePoint can't tell that one of your rules is about it.
+- What a role may not do still doesn't happen. **Ask first** means yes while it is on. What you said **Never** to doesn't happen either where the tool says what its question is about. Where it doesn't, as with an older thirdhand, PurePoint can't tell that one of your rules is about it.
 - A question that needs you, such as a form to fill in or a page to sign in on, comes back to the agent at once as not answered, with the reason, so it can go on with something else. A question that was open before you turned it on can still wait for you in a chat.
 - It answers what tools ask. What an agent itself asks in its chat, such as whether it may run a command, goes by that chat's permissions.
 - An agent without a role may then also have this computer join a mesh, let in machines and phones, make a machine an admin, and approve roles. **What it let in stays when you turn this off.** Settings › Machines & devices says **By an agent** in its list on that computer, and says which agent it was and when, so that you can take it out again. Making a mesh, and whatever takes its recovery key, stays with you.
-- Only you choose how much agents may do with your apps, take back a rule, turn this on or off, and say which phones and machines are yours.
+- If PurePoint has no note of who started an agent or told it something, or lost it, that agent can't act for you. Settings › Computer use then asks **Which of these are yours?** Nothing comes up by itself, and your agents go on meanwhile.
+- Only you choose how much agents may do with your apps, take back a rule, turn this on or off, and say which phones, machines and agents are yours.
 - Turning it off counts at once. The header of each chat says **Never asks** while it is on, and `pu audit` has the questions that it answered.
 
 ### Rules of your own

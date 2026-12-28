@@ -82,6 +82,7 @@ import type { TemplateInfo } from './TemplateInfo';
 import type { TriggerPreset } from './TriggerPreset';
 import type { UnboundMachineSocket } from './UnboundMachineSocket';
 import type { UpdateState } from './UpdateState';
+import type { WhoseAgent } from './WhoseAgent';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeChanges } from './WorktreeChanges';
@@ -770,6 +771,24 @@ export type Response =
        * aren't confirmed (`MeshStatus` only).
        */
       tried?: Array<string>;
+    }
+  | {
+      type: 'agents_whose';
+      agents: Array<WhoseAgent>;
+      /**
+       * Those of which the person said that they aren't theirs. Nobody asks
+       * about them, and the person can still say that one is.
+       */
+      not_mine?: Array<WhoseAgent>;
+      /**
+       * PurePoint had a note of who is behind them, and lost it.
+       */
+      lost: boolean;
+      /**
+       * What the person has to do before this phone or tablet can say
+       * whose they are.
+       */
+      confirm_first?: string;
     }
   | { type: 'mesh_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_pending_result'; pending: Array<PendingMember> }

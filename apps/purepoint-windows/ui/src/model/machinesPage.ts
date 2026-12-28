@@ -4,7 +4,7 @@
 // tablets have an access level.
 
 import type { Grant, Request } from '../protocol';
-import type { MeshComputerRow } from './meshDeviceCatalog.ts';
+import type { MeshComputerRow, MeshRosterMember } from './meshDeviceCatalog.ts';
 import {
   meshAgo,
   meshDay,
@@ -386,12 +386,39 @@ export const PAGE_WORDS = {
     "<agent> made <name> an admin on <time>, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh.",
   letInHere:
     "<agent> had <here> join this mesh on <time>, while “Never ask me” was on. If you don't want that, leave the mesh.",
-  confirmTitle: 'Phones and machines that may answer for you on <name>',
+  confirmTitle: "Phones and machines that can't answer for you on <name> yet",
   confirmText:
-    "They're in your mesh. Until you confirm one here, it can't answer the questions that only you can, or turn “Never ask me” on. An agent on another machine may have let one in, so leave out what you don't know.",
+    "They're in your mesh. Until you confirm one here, it can't answer the questions that only you can, turn “Never ask me” on, or add or change your tools and skills. Confirming a machine covers the agents on it too, and whatever others tell them there. An agent on another machine may have let one in, so leave out what you don't know.",
   confirmAll: 'These Are All Mine',
   confirmChosen: 'The Chosen Ones Are Mine',
   confirmOne: "It's Mine",
+  confirmMeans:
+    'If you confirm it, it can answer every later question here, turn “Never ask me” on, and add or change your tools and skills, until you take that back in Settings.',
+  confirmCovers: 'That goes for the agents on it too, and for whatever others tell them there.',
+  confirmCareful:
+    'An agent on another machine may have let it in, so confirm it only if you know it.',
+  notMine: 'Not Mine',
+  mineTitle: 'May answer for you on <name>',
+  mineText:
+    'You confirmed it on <name>. It can answer the questions that only you can, turn “Never ask me” on, and add or change your tools and skills.',
+  mineEnd: 'Not Mine Any More',
+  mineEndText: 'It stays in your mesh. You can confirm it again.',
+  whoseTitle: 'Which of these are yours?',
+  whoseUnknown:
+    'PurePoint can’t tell whether only you started these agents and told them something.',
+  whoseLost: 'PurePoint lost its note of who started these agents or told them something.',
+  whoseMeans:
+    "Until you answer, they can't act for you under “Never ask me”, or add or change your tools and skills. Everything else goes on as before.",
+  whoseCareful:
+    "Choose the ones that only you started and told something. The others stay as they are, and you aren't asked about them again. You can change that here.",
+  whoseNone: 'None of These Are Mine',
+  whoseFrom: 'started from <name>',
+  whoseSaidOn: 'you said it was yours on <name>, which can’t answer for you now',
+  whoseNot: 'You said that these aren’t yours',
+  whoseBack: 'This One Is Mine',
+  whoseHome: 'Home',
+  kindAgent: 'Agent',
+  kindTerminal: 'Terminal',
   kindDevice: 'Phone or tablet',
   kindMachine: 'Machine',
   adminListAdded: '<name> (added by <admin>)',
@@ -607,6 +634,14 @@ export function letInByAgents(
     );
 }
 
+/** What confirming `member` lets it do, and when not to. */
+export const confirmMeans = (member: MeshRosterMember): string =>
+  [
+    PAGE_WORDS.confirmMeans,
+    ...(member.kind === 'device' ? [] : [PAGE_WORDS.confirmCovers]),
+    PAGE_WORDS.confirmCareful,
+  ].join(' ');
+
 /** Whom the person can confirm beside a question here: they couldn't answer it from there. */
 export const offersToConfirm = (roster: MeshRoster | null) =>
   unconfirmedMembers(roster)
@@ -616,6 +651,7 @@ export const offersToConfirm = (roster: MeshRoster | null) =>
       name: member.name,
       kind: memberKind(member),
       notes: roster === null ? [] : letInByAgents(roster, member.id),
+      means: confirmMeans(member),
     }));
 
 /** What leaving does here: more when it is the hub, or the only admin; alone, the mesh ends. */

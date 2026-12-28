@@ -62,6 +62,13 @@ impl AppHost for System {
     }
 }
 
+/// Whether `program` goes for PurePoint's app, as long as that has no
+/// signature to go by.
+#[cfg(windows)]
+pub(crate) fn is_the_app(program: &Path) -> bool {
+    System.check(program).is_ok()
+}
+
 #[cfg(windows)]
 impl AppHost for System {
     fn check(&self, path: &Path) -> Result<(), String> {

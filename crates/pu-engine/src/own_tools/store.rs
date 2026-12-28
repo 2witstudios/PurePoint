@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
 use pu_core::protocol::{AddedBy, FetchedFrom, NeverAskSince, OwnTool, Runs, Secret};
@@ -238,6 +239,11 @@ impl Store {
         // The person's limits are gone with a file that was here.
         let was_there = dir.join(COMPUTER_KEPT).exists();
         let mut computer = computer.unwrap_or_default();
+        if !is_there && was_there {
+            // How often a role was lowered went with it, and agents that run
+            // since then know their number: the next has to be a later one.
+            computer.lowerings = Utc::now().timestamp().unsigned_abs();
+        }
         // The last time of these was lent when the daemon ended.
         computer.rules.retain(|kept| kept.rule.times != Some(0));
         let same_id = computer.name_apart();
@@ -314,11 +320,14 @@ impl Store {
 
     /// Nothing under way ends with it: what was allowed until then was allowed
     /// once, and the next question is asked again.
-    /// `device`: what the phone or tablet is called that asks for it.
-    pub fn set_never_ask(&mut self, on: bool, device: Option<String>) -> io::Result<()> {
+    /// `device`: the member ID of the phone or tablet that asks for it, and
+    /// what it is called.
+    pub fn set_never_ask(&mut self, on: bool, device: Option<(String, String)>) -> io::Result<()> {
+        let (device_id, device) = device.unzip();
         let now = || NeverAskSince {
-            at: chrono::Utc::now().timestamp(),
+            at: Utc::now().timestamp(),
             device,
+            device_id,
         };
         // Turned on once more, it stays as it was.
         let since = self
@@ -368,7 +377,7 @@ impl Store {
     pub fn add_rule(&mut self, rule: Rule, said_of: Option<SaidOf>) -> io::Result<()> {
         rule.check().map_err(io::Error::other)?;
         let mut computer = self.computer.clone();
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         computer
             .rules
             .retain(|kept| !kept.rule.has_ended(now) || self.lent.contains_key(&kept.id));
@@ -392,6 +401,23 @@ impl Store {
         let id = computer.free_id();
         computer.rules.push(KeptRule { id, rule, said_of });
         self.change_computer(computer, tightens)
+    }
+
+    /// Take out the rules whose time is over by `now`, so that none counts
+    /// again when the clock is set back.
+    pub fn end_rules(&mut self, now: DateTime<Utc>) {
+        let is_over = |it: &KeptRule| {
+            it.rule.until.is_some_and(|until| until <= now) && !self.lent.contains_key(&it.id)
+        };
+        if !self.computer.rules.iter().any(is_over) {
+            return;
+        }
+        let mut computer = self.computer.clone();
+        computer.rules.retain(|kept| !is_over(kept));
+        if let Err(error) = self.write(COMPUTER, &computer) {
+            tracing::warn!(%error, "could not take out a rule whose time is over");
+        }
+        self.computer = computer;
     }
 
     /// Whether there was one called `id`.

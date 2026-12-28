@@ -342,6 +342,14 @@ impl TestMesh {
     }
 }
 
+/// The agent `id`, which the person starts at `engine`'s computer: it is
+/// noted, and nothing runs.
+pub(crate) fn begin_agent(engine: &Engine, id: &str) -> crate::principal::Principal {
+    let person = crate::principal::Launcher::default();
+    engine.note_a_start(id, &person, false).unwrap();
+    agent_caller(id, "/nowhere")
+}
+
 /// The person at `engine`'s computer confirms `members` there.
 pub(crate) async fn confirm(engine: &Engine, members: &[&str]) {
     let members = members.iter().map(|it| (*it).to_owned()).collect();

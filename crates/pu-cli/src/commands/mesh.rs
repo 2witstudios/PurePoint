@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use pu_core::mesh::policy::{Grant, RosterEntry};
-use pu_core::mesh::store::MeshSummary;
+use pu_core::mesh::store::{MeshSummary, printable};
 use pu_core::protocol::{LetIn, LetInAs, Request, Response, UpdatePhase, UpdateState};
 
 use crate::client;
@@ -162,6 +162,15 @@ pub enum MeshAction {
         /// are shown, and you are asked
         #[arg(long, conflicts_with = "members")]
         all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say that a phone or computer isn't yours, or not any more: it may not
+    /// answer for you on this machine. It stays in the mesh
+    Unconfirm {
+        /// Member IDs. For a name you are asked first
+        #[arg(required = true)]
+        members: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -698,7 +707,10 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             let reply = send(socket, request, json).await?;
             match &reply {
                 Response::MeshPolicyResult { version, .. } if !json => {
-                    println!("{member} is now {} (policy version {version})", name.trim());
+                    println!(
+                        "{member} is now {} (policy version {version})",
+                        printable(name.trim())
+                    );
                     Ok(())
                 }
                 _ => print_policy(&reply, json),
@@ -730,6 +742,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             print_policy(&send(socket, request, json).await?, json)
         }
         MeshAction::Confirm { members, all, json } => confirm(socket, members, all, json).await,
+        MeshAction::Unconfirm { members, json } => unconfirm(socket, members, json).await,
         MeshAction::Admin { action } => {
             let (member, json) = match &action {
                 AdminAction::Add { member, json, .. } | AdminAction::Remove { member, json } => {
@@ -751,7 +764,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             };
             let reply = send(socket, request, json).await?;
             if !json && matches!(reply, Response::MeshPolicyResult { .. }) {
-                println!("{name} ({id}) {now}");
+                println!("{} ({id}) {now}", printable(&name));
             }
             print_policy(&reply, json)
         }
@@ -1029,7 +1042,7 @@ fn admin_role(
         Some(Some(by)) => {
             // It may have left the mesh since.
             let name = policy.member(by).map_or(by, |member| member.name.as_str());
-            format!("  admin (added by {name})")
+            format!("  admin (added by {})", printable(name))
         }
     }
 }
@@ -1046,14 +1059,14 @@ fn by_an_agent(let_in: &[LetIn], member: &str) -> Vec<String> {
         };
         let agent = entry.agent_name.as_deref().unwrap_or(&entry.agent);
         // An agent can name itself, so nothing the terminal would obey.
-        let agent = pu_core::mesh::store::printable(agent);
+        let agent = printable(agent);
         format!("    {did} by the agent {agent}, while “Never ask me” was on")
     })
     .collect()
 }
 
 fn print_summary(mesh: &MeshSummary) {
-    println!("Mesh {} ({})", mesh.mesh_id, mesh.name);
+    println!("Mesh {} ({})", mesh.mesh_id, printable(&mesh.name));
     println!("  root fingerprint  {}", mesh.root_fingerprint);
     println!(
         "  this machine      {}{}",
@@ -1194,16 +1207,9 @@ async fn confirm(
         return Ok(());
     }
     for named in &members {
-        let entry = policy
-            .resolve_member(named, "name")
-            .map_err(|error| CliError::Other(error.to_string()))?;
-        // Anybody can have a name.
-        if entry.id != *named {
-            show(entry).iter().for_each(|line| eprintln!("{line}"));
-            if !asked("Is this yours?")? {
-                return Ok(());
-            }
-        }
+        let Some(entry) = meant(policy, named, show, "Is this yours?")? else {
+            return Ok(());
+        };
         wanted.push(entry.id.clone());
     }
     // One by one unless they were shown together: the daemon takes one that an
@@ -1231,6 +1237,58 @@ async fn confirm(
     }
 }
 
+/// The member that `named` means. By a name, which anybody can have, only if
+/// the person says yes to `question` with what they are shown.
+fn meant<'a>(
+    policy: &'a pu_core::mesh::policy::Policy,
+    named: &str,
+    show: impl Fn(&RosterEntry) -> Vec<String>,
+    question: &str,
+) -> Result<Option<&'a RosterEntry>, CliError> {
+    let entry = policy
+        .resolve_member(named, "name")
+        .map_err(|error| CliError::Other(error.to_string()))?;
+    if entry.id != *named {
+        show(entry).iter().for_each(|line| eprintln!("{line}"));
+        if !asked(question)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(entry))
+}
+
+/// `pu mesh unconfirm`: `members` may not answer for the person here.
+async fn unconfirm(socket: &Path, members: Vec<String>, json: bool) -> Result<(), CliError> {
+    let mut reply = send(socket, Request::MeshStatus, json).await?;
+    let Response::MeshResult {
+        policy: Some(policy),
+        ..
+    } = &reply
+    else {
+        return Err(CliError::Other("this machine is not in a mesh".into()));
+    };
+    let mut wanted = Vec::new();
+    for named in &members {
+        let show = |member: &RosterEntry| vec![shown(member)];
+        let question = "Should this one not answer for you here?";
+        let Some(entry) = meant(policy, named, show, question)? else {
+            return Ok(());
+        };
+        wanted.push((entry.id.clone(), shown(entry)));
+    }
+    for (member, name) in wanted {
+        reply = send(socket, Request::MeshNotMine { member }, json).await?;
+        if !json {
+            println!("May not answer for you on this machine:");
+            println!("{name}");
+        }
+    }
+    match json {
+        true => print_json(&reply),
+        false => Ok(()),
+    }
+}
+
 const MAY_ANSWER: &str = "These could then answer for you on this machine:";
 
 /// The person's yes to `question`, where they can say it.
@@ -1247,7 +1305,7 @@ fn shown(member: &RosterEntry) -> String {
         MemberKind::Computer => "machine",
         MemberKind::Device => "phone or tablet",
     };
-    let name = pu_core::mesh::store::printable(&member.name);
+    let name = printable(&member.name);
     format!("  {}  {kind}  {name}", member.id)
 }
 
@@ -1325,7 +1383,10 @@ fn pending_line(member: &pu_core::protocol::PendingMember) -> String {
     };
     format!(
         "{}  {}  {kind}{was}  invite used at {used}  via {}  ({})",
-        member.fingerprint, member.name, member.via, member.member_id
+        member.fingerprint,
+        printable(&member.name),
+        member.via,
+        member.member_id
     )
 }
 
@@ -1526,12 +1587,16 @@ fn settle_admins(
         match rival.and_then(|admin| admin.rival_name.as_deref()) {
             Some(name) => {
                 // Another machine's word, so nothing the terminal would obey.
-                let name = pu_core::mesh::store::printable(name);
+                let name = printable(name);
                 format!("  {id}  {name}  (only in the other admin's policy)")
             }
             None => {
                 let name = policy.member(id).map_or("", |member| member.name.as_str());
-                format!("  {id}  {name}{}", admin_role(Some(others), policy, id))
+                format!(
+                    "  {id}  {}{}",
+                    printable(name),
+                    admin_role(Some(others), policy, id)
+                )
             }
         }
     };

@@ -337,14 +337,8 @@ final class PhoneMeshTests: XCTestCase {
 
     // MARK: Never ask me
 
-    /// Devices as it is on the screen: the switch comes once the machine told it. This iPhone isn't
-    /// confirmed there, so it only turns off.
-    func testGivenTheMachineTellsItDevicesShouldShowNeverAskMeAndSayWhatToConfirmFirst() async throws {
-        let says = "Confirm iPhone on studio first: Settings › Machines & devices, or `pu mesh confirm d-1` in a terminal there."
-        fleet.always("computer_trust", [
-            "type": "computer_trust", "trust": "ask", "rules": [Any](), "tools": [Any](), "never_ask": false, "confirm_first": says,
-        ])
-        let mesh = try mesh()
+    /// Devices as it is on the screen, scrolled down to its first switch.
+    private func firstSwitch(_ mesh: DeviceMesh) async throws -> UISwitch {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         // Outside the app's own scene a view is told that it is in the background, and then it reads nothing.
@@ -354,17 +348,27 @@ final class PhoneMeshTests: XCTestCase {
         func found<V: UIView>(_ type: V.Type, in view: UIView) -> V? {
             view as? V ?? view.subviews.lazy.compactMap { found(type, in: $0) }.first
         }
-        func theSwitch() -> UISwitch? { found(UISwitch.self, in: window) }
-
         mesh.start()
         // It is below the machines, and a list makes only the rows that are near the screen.
         try await until("the switch") {
             if let list = found(UICollectionView.self, in: window) {
                 list.setContentOffset(CGPoint(x: 0, y: max(0, list.contentSize.height - list.bounds.height)), animated: false)
             }
-            return theSwitch() != nil
+            return found(UISwitch.self, in: window) != nil
         }
-        XCTAssertEqual(theSwitch()?.isEnabled, false, "it can't be turned on from here")
+        return try XCTUnwrap(found(UISwitch.self, in: window))
+    }
+
+    /// Devices as it is on the screen: the switch comes once the machine told it. This iPhone isn't
+    /// confirmed there, so it only turns off.
+    func testGivenTheMachineTellsItDevicesShouldShowNeverAskMeAndSayWhatToConfirmFirst() async throws {
+        let says = "Confirm iPhone on studio first: Settings › Machines & devices, or `pu mesh confirm d-1` in a terminal there."
+        fleet.always("computer_trust", [
+            "type": "computer_trust", "trust": "ask", "rules": [Any](), "tools": [Any](), "never_ask": false, "confirm_first": says,
+        ])
+        let mesh = try mesh()
+        let theSwitch = try await firstSwitch(mesh)
+        XCTAssertEqual(theSwitch.isEnabled, false, "it can't be turned on from here")
 
         let model = PhoneNeverAsk(), studio = try machine(Self.studio, mesh)
         let following = Task { await model.follow(studio) { mesh.agentControl.daemon(for: Self.studio) } }
@@ -376,5 +380,19 @@ final class PhoneMeshTests: XCTestCase {
         following.cancel()
         await model.follow(nil) { nil }
         XCTAssertNil(model.use, "another machine's isn't shown")
+    }
+
+    /// On a machine without the app, nowhere else can the person say which agents are theirs.
+    func testGivenAnAgentNobodyKnowsDevicesShouldAskWhoseItIs() async throws {
+        let agent = ["id": "ag-1", "name": "Fix the cart", "project": "shop"]
+        fleet.always("computer_trust", ["type": "error", "code": "UNKNOWN", "message": "not this one"])
+        for first in [nil, "Confirm iPhone on studio first"] {
+            var reply: [String: Any] = ["type": "agents_whose", "agents": [agent], "lost": false]
+            reply["confirm_first"] = first
+            fleet.always("agents_whose", reply)
+            let theirs = try await firstSwitch(try mesh())
+            XCTAssertFalse(theirs.isOn, "nothing is chosen for them")
+            XCTAssertEqual(theirs.isEnabled, first == nil, "only once it is confirmed there")
+        }
     }
 }

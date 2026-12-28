@@ -38,9 +38,13 @@ function renderView(
   const answers = held === undefined ? null : [...held];
   if (answers !== null) now = { ...now, tools: tool(answers.shift()) };
   const sent: Request[] = [];
-  const daemon = { refuses: false };
+  const daemon = { refuses: false, gone: false };
   const client = {
     send: (request: Request): Promise<Response> => {
+      // “Which of these are yours?” has tests of its own.
+      if (request.type === 'agents_whose') {
+        return Promise.resolve({ type: 'agents_whose', agents: [], lost: false });
+      }
       sent.push(request);
       if (daemon.refuses) {
         return Promise.resolve({ type: 'error', code: 'X', message: 'The disk is full.' });
@@ -55,6 +59,9 @@ function renderView(
         const { rule } = request;
         const added = { kept: { id: 'cr-9', rule }, about: 'the new one', whose: 'every agent' };
         now = { ...now, rules: [...now.rules, added] };
+      }
+      if (request.type === 'computer_rule_remove' && daemon.gone) {
+        return Promise.resolve({ type: 'error', code: 'RULE_GONE', message: 'It is gone.' });
       }
       if (request.type === 'computer_rule_remove') {
         now = { ...now, rules: now.rules.filter(({ kept }) => kept.id !== request.id) };
@@ -172,6 +179,19 @@ describe('Settings › Computer use', () => {
       expect(screen.queryByText('Delete anywhere')).toBeNull();
     });
     expect(sent.at(-1)).toEqual({ type: 'computer_rule_remove', id: 'cr-1' });
+  });
+
+  it('should read the rules again when the one to take back is gone already', async () => {
+    const { sent, daemon, elsewhere } = renderView('ask', [never, once]);
+    const remove = await screen.findByRole('button', { name: /^Remove the rule: Never, Delete/ });
+    daemon.gone = true;
+    elsewhere({ rules: [once] });
+    fireEvent.click(remove);
+    await waitFor(() => {
+      expect(screen.queryByText('Delete anywhere')).toBeNull();
+    });
+    expect(sent.at(-1)).toEqual({ type: 'computer_trust' });
+    expect(screen.queryByText('It is gone.')).toBeNull();
   });
 
   it('should show there who may not answer for the person yet', async () => {

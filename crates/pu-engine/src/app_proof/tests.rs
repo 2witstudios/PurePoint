@@ -59,7 +59,7 @@ async fn given_a_proof_should_take_that_request_once() {
     assert_ne!(again.once, prove.once);
     proofs.proven_by_the_app(&prove, &line);
     let late = ask(&proofs, &mut app, Trust::Full).await;
-    assert_eq!(late, Err(Err("its proof didn't arrive".into())));
+    assert_eq!(late, Err(Err(NOTHING_CAME.into())));
 }
 
 #[tokio::test(start_paused = true)]
@@ -87,7 +87,7 @@ async fn given_a_proof_for_something_else_should_refuse_it() {
     tokio::time::advance(GOOD_FOR).await;
     here.proven_by_the_app(&prove, &full);
     let late = ask(&here, &mut app, Trust::Full).await;
-    assert_eq!(late, Err(Err("its proof came too late".into())));
+    assert_eq!(late, Err(Err(TOO_SLOW.into())));
 }
 
 #[tokio::test(start_paused = true)]
@@ -98,11 +98,7 @@ async fn given_a_signature_that_takes_a_while_should_wait_and_say_why_it_doesnt_
     for (takes, whose, told) in [
         (15, Ok(()), Ok(())),
         (15, Err("changed"), Err(Err("changed".to_owned()))),
-        (
-            25,
-            Ok(()),
-            Err(Err("looking at its signature took too long".to_owned())),
-        ),
+        (25, Ok(()), Err(Err(TOO_SLOW.to_owned()))),
     ] {
         let proof = proof_of(&wanted(&proofs, &mut app, Trust::Full).await, &line);
         let later = Arc::clone(&proofs);

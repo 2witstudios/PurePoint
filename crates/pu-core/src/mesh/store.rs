@@ -232,12 +232,10 @@ pub fn stays_here(name: &str) -> String {
 }
 
 /// `text`, which may hold another machine's words, with nothing in it that a
-/// terminal would obey or that changes the direction it reads in.
+/// terminal would obey, that changes the direction it reads in, or that
+/// nobody would see.
 pub fn printable(text: &str) -> String {
-    let turns = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    text.chars()
-        .filter(|c| !c.is_control() && !turns(*c))
-        .collect()
+    text.chars().filter(|c| !crate::roles::hidden(*c)).collect()
 }
 
 /// Whether `revoked` is of this machine or its certificate.

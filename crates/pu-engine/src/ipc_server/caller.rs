@@ -16,6 +16,8 @@ pub(super) struct Caller {
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
+    #[cfg(windows)]
+    pid: Option<u32>,
     /// The request that it still has to prove to be the app's.
     #[cfg(any(target_os = "macos", test))]
     proving: Option<crate::app_proof::Proving>,
@@ -43,10 +45,26 @@ impl Caller {
         Self {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
+            #[cfg(windows)]
+            pid,
             #[cfg(any(target_os = "macos", test))]
             proving: None,
             proven: false,
         }
+    }
+
+    /// Whether its process runs PurePoint's app. Until the app is signed on
+    /// Windows, this is no proof: a program of an agent's can take its name.
+    #[cfg(windows)]
+    fn is_the_app(&self) -> bool {
+        let program = self.pid.and_then(crate::win_proc::program_of);
+        program.is_some_and(|program| crate::desktop_app::is_the_app(&program))
+    }
+
+    /// There is none for this system.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn is_the_app(&self) -> bool {
+        false
     }
 
     /// Whether what it said last was proved to be the app's.
@@ -102,6 +120,18 @@ impl Caller {
                 Ok(proven) => self.proven = proven,
                 Err(refusal) => return Said::Unreadable(refusal, None),
             }
+        }
+        // Nor can another system tell the person from a program that it started
+        // for an agent: on Linux a timer or a service, on Windows a task.
+        #[cfg(not(target_os = "macos"))]
+        if self.principal == Principal::Local
+            && let Ok(request) = &request
+            && crate::roles::says_mine(request)
+            && !self.is_the_app()
+        {
+            let refusal = crate::roles::not_theirs_to_say_whose();
+            engine.turned_away(Some(request), &refusal);
+            return Said::Unreadable(Box::new(refusal), None);
         }
         match request {
             Ok(Request::Identify { .. }) if first => Said::Identified,
