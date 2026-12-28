@@ -367,15 +367,15 @@ impl Engine {
             self.notify_status_change(project_root).await;
             // Loading the chat takes the project's lock too.
             drop(activity);
-            // Its triggers go on now; without any, its next message opens it.
-            if !agent_entry.triggers.is_empty()
-                && let Ok(chat) = Box::pin(self.chat(agent_id)).await
-            {
-                // They wait for the person's messages, so those go now too.
+            // What was held goes now, and its triggers go on behind that.
+            // With neither, its next message opens it.
+            if let Ok(chat) = Box::pin(self.chat(agent_id)).await {
                 if let Ok(_activity) = self.lock_chat(&chat).await {
                     Box::pin(chat.resume_queue()).await;
                 }
-                self.watch_chat_triggers(&chat);
+                if !agent_entry.triggers.is_empty() {
+                    self.watch_chat_triggers(&chat);
+                }
             }
             return Response::ResumeResult {
                 agent_id: agent_id.to_string(),

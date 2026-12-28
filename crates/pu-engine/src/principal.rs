@@ -112,6 +112,16 @@ impl Principal {
         }
     }
 
+    /// Whether its steer may cut off what Claude is doing. An agent's never
+    /// does, nor one from a terminal here, where an agent can type.
+    pub(crate) fn may_cut_off_to_steer(&self) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Terminal(_) | Self::Agent(_) => false,
+            Self::Peer(peer) => peer.within.agent.is_none(),
+        }
+    }
+
     /// Who a process stands for that the daemon starts for this one. A
     /// member's is the person's, there as here, unless an agent of theirs
     /// asked: then it keeps to what that may do.
@@ -262,6 +272,16 @@ pub struct TerminalCaller {
     pub agent_id: Option<String>,
     /// [`pu_core::types::AgentEntry::started_by`].
     pub started_by: Vec<String>,
+}
+
+impl TerminalCaller {
+    /// Itself, for another computer where that is told of agents only.
+    pub(crate) fn as_an_agent(&self) -> pu_core::protocol::AddedBy {
+        pu_core::protocol::AddedBy {
+            agent_id: self.agent_id.clone().unwrap_or(IN_A_TERMINAL.into()),
+            name: "a terminal".into(),
+        }
+    }
 }
 
 /// An agent that called, from its credential or its process.

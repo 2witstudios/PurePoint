@@ -18,10 +18,10 @@ pub struct Send {
     agent: String,
     message: String,
     /// When an agent that is working gets it. `now` (default): as soon as it
-    /// can take a message, and nothing it does is cut off. `steer`: at once,
-    /// to change what it is doing. Claude's turn is cut off for it, and a tool
-    /// call that is running may end first. Codex reads it in the same turn.
-    /// `queue`: after its current turn.
+    /// can take a message, and nothing it does is cut off. `steer`: on Claude
+    /// the same as `now`; for others, into its current turn, ahead of what
+    /// waits. For work that must stop at once, use agent_interrupt, then send
+    /// the message. `queue`: after its current turn.
     #[serde(default)]
     when: When,
 }
