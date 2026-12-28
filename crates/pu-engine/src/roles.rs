@@ -761,16 +761,15 @@ pub(crate) fn is_let_do(request: &Request) -> bool {
     )
 }
 
-/// Whether `agent` does it in the place of the person here: it is the agent
-/// and no tool that runs for it, neither it nor one above it has a role, nobody on another machine is behind it, and none of
-/// them was started from a terminal, where nobody can tell who typed. Whether
-/// a phone behind it is the person's, [`Engine::stands_in`] looks at.
+/// Whether `agent` can do it in the place of the person here, as far as roles
+/// go: it is the agent and no tool that runs for it, neither it nor one above
+/// it has a role, and nobody on another machine is behind it. Who started it
+/// and who had a say in it, [`Engine::stands_in`] looks at.
 pub(crate) fn could_stand_in(agent: &AgentCaller) -> bool {
     let here = |link: &pu_core::roles::Link| link.who == pu_core::roles::Who::NoRole;
     let access = &agent.access;
-    let typed = |by: &String| by == crate::principal::IN_A_TERMINAL;
     let full = access.is_full() && access.chain.iter().all(here);
-    full && !agent.by_a_tool && !agent.started_by.iter().any(typed)
+    full && !agent.by_a_tool
 }
 
 /// Why nobody but the person can ask for `request`, if that is so.

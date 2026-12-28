@@ -3,7 +3,7 @@ use pu_core::protocol::{Request, Response};
 use pu_core::roles::Access;
 use serde_json::{Value, json};
 
-use super::{DAMAGED, FILE, told};
+use super::{DAMAGED, FILE, WAS_THERE, both, told};
 use crate::engine::Engine;
 use crate::engine::confirmed::NOT_CONFIRMED;
 use crate::principal::{AgentCaller, IN_A_TERMINAL, Launcher, Principal, TerminalCaller};
@@ -45,6 +45,12 @@ fn started_by(id: &str, by: &Principal) -> AgentCaller {
         access: access.into(),
         ..agent(id)
     }
+}
+
+/// [`started_by`], as `engine` notes it.
+fn begin(engine: &Engine, id: &str, by: &Principal) -> AgentCaller {
+    engine.note_a_start(id, &by.launcher(), false).unwrap();
+    started_by(id, by)
 }
 
 /// `phone`, as `computer` passes on what it asks.
@@ -175,61 +181,71 @@ fn given_a_request_should_know_whom_it_puts_something_to() {
 async fn given_somebody_elsewhere_behind_an_agent_should_let_it_stand_in_only_if_confirmed() {
     let (mesh, engine, phone, laptop) = here();
     let passed_on = through(&phone, &laptop);
-    assert_eq!(refused(&engine, &agent("ag-desk")), Default::default());
+    let desk = begin(&engine, "ag-desk", &Principal::Local);
+    // Started from there, it itself or one above it.
+    let family = |name: &str, by: &Principal| {
+        let first = begin(&engine, &format!("ag-{name}"), by);
+        let by = Principal::Agent(first.clone());
+        [first, begin(&engine, &format!("ag-{name}-child"), &by)]
+    };
+    let phones = family("phone", &phone);
+    let passed = family("passed", &passed_on);
+    let laptops = family("laptop", &laptop);
 
-    // Started from there, it itself or one above it, before and after a
-    // restart.
-    for engine in [&engine, &again(&mesh)] {
-        for by in [&phone, &passed_on] {
-            let first = started_by("ag-1", by);
-            let child = started_by("ag-2", &Principal::Agent(first.clone()));
-            for agent in [first, child] {
-                let (code, says) = refused(engine, &agent);
-                assert_eq!(code, NOT_CONFIRMED, "{agent:?}");
-                assert!(says.contains("Tell them: Confirm phone"), "{says}");
-            }
+    // Before and after a restart.
+    let restarted = again(&mesh);
+    for engine in [&engine, &restarted] {
+        assert_eq!(refused(engine, &desk), Default::default());
+        for agent in phones.iter().chain(&passed) {
+            let (code, says) = refused(engine, agent);
+            assert_eq!(code, NOT_CONFIRMED, "{agent:?}");
+            assert!(says.contains("Tell them: Confirm phone"), "{says}");
         }
         // Confirming a computer lets nobody stand in that it started.
-        let first = started_by("ag-1", &laptop);
-        let child = started_by("ag-2", &Principal::Agent(first.clone()));
-        for agent in [first, child] {
-            let (code, says) = refused(engine, &agent);
+        for agent in &laptops {
+            let (code, says) = refused(engine, agent);
             assert_eq!(code, PERSON_ONLY, "{agent:?}");
             assert!(says.starts_with("you were started from laptop, "), "{says}");
             assert!(!says.contains("onfirm"), "{says}");
         }
     }
     confirm(&engine, &[id(&phone)]).await;
-    assert_eq!(
-        refused(&engine, &started_by("ag-1", &phone)),
-        Default::default()
-    );
-    let (_, says) = refused(&engine, &started_by("ag-1", &passed_on));
-    assert!(says.contains("Tell them: Confirm laptop on "), "{says}");
+    for agent in &phones {
+        assert_eq!(refused(&engine, agent), Default::default());
+    }
+    for agent in &passed {
+        let (_, says) = refused(&engine, agent);
+        assert!(says.contains("Tell them: Confirm laptop on "), "{says}");
+    }
     confirm(&engine, &[id(&laptop)]).await;
-    assert_eq!(
-        refused(&engine, &started_by("ag-1", &passed_on)),
-        Default::default()
-    );
-    assert_eq!(
-        refused(&engine, &started_by("ag-1", &laptop)).0,
-        PERSON_ONLY
-    );
+    for agent in &passed {
+        assert_eq!(refused(&engine, agent), Default::default());
+    }
+    for agent in &laptops {
+        assert_eq!(refused(&engine, agent).0, PERSON_ONLY);
+    }
 
     // One that left can't be confirmed.
-    let mut gone = agent("ag-1");
-    gone.started_by = vec!["d-gone".into()];
-    let (code, says) = refused(&engine, &gone);
+    let launch = |by: &str| Launcher {
+        agents: vec![by.to_owned()],
+        ..Launcher::default()
+    };
+    engine
+        .note_a_start("ag-gone", &launch("d-gone"), false)
+        .unwrap();
+    let (code, says) = refused(&engine, &agent("ag-gone"));
     assert_eq!(code, PERSON_ONLY);
     assert!(says.contains("no longer in this mesh"), "{says}");
     assert!(!says.contains("onfirm"), "{says}");
     // As before: nobody knows who typed there, and asked again it is nothing.
-    gone.started_by = vec![IN_A_TERMINAL.into()];
-    assert_eq!(refused(&engine, &gone).0, "no");
+    engine
+        .note_a_start("ag-typed", &launch(IN_A_TERMINAL), false)
+        .unwrap();
+    assert_eq!(refused(&engine, &agent("ag-typed")).0, "no");
     // A tool that runs for an agent may have been added by anybody.
     let tool = AgentCaller {
         by_a_tool: true,
-        ..agent("ag-desk")
+        ..desk
     };
     assert_eq!(refused(&engine, &tool).0, "no");
     engine.own_tools().set_never_ask(false, None);
@@ -293,11 +309,12 @@ async fn given_what_others_get_later_should_take_it_only_from_those_confirmed() 
             },
         }
     };
+    begin(&engine, "ag-term", &phone);
     let typed_in = Principal::Terminal(TerminalCaller {
         agent_id: Some("ag-term".into()),
         started_by: vec![id(&phone).to_owned()],
     });
-    let started = Principal::Agent(started_by("ag-1", &phone));
+    let started = Principal::Agent(begin(&engine, "ag-1", &phone));
     for (who, begins) in [
         (&phone, "Confirm phone on "),
         (&through(&phone, &laptop), "Confirm phone and laptop on "),
@@ -316,7 +333,7 @@ async fn given_what_others_get_later_should_take_it_only_from_those_confirmed() 
     }
     // Neither the person nor who is confirmed hears anything of it.
     let here = Principal::Terminal(Default::default());
-    let agent = Principal::Agent(agent("ag-desk"));
+    let agent = Principal::Agent(begin(&engine, "ag-desk", &Principal::Local));
     for who in [&Principal::Local, &here, &agent] {
         for request in theirs.iter().chain(&agents_alone) {
             assert_eq!(says(who, request).await, Default::default(), "{request}");
@@ -381,7 +398,7 @@ async fn given_a_tool_from_an_unconfirmed_phone_should_keep_nothing_of_it() {
 #[tokio::test]
 async fn given_somebody_unconfirmed_behind_it_should_refuse_every_way_to_let_in() {
     let (_mesh, engine, phone, _laptop) = here();
-    let by = Principal::Agent(started_by("ag-1", &phone));
+    let by = Principal::Agent(begin(&engine, "ag-1", &phone));
     let all = [
         json!({"type": "mesh_join", "code": "pu-x"}),
         json!({"type": "mesh_approve", "member": "d-abc123"}),
@@ -406,9 +423,27 @@ async fn given_somebody_unconfirmed_behind_it_should_refuse_every_way_to_let_in(
     assert!(codes.iter().all(other), "{codes:?}");
 }
 
+#[test]
+fn given_two_beginnings_should_put_what_a_computer_began_first() {
+    let of = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    for (one, other, expected) in [
+        (&[][..], &[][..], &[][..]),
+        (&["d-1"], &["d-1"], &["d-1"]),
+        // It passed the phone's word on, and began the other itself.
+        (&["d-1", "m-1"], &["m-1"], &["m-1", "d-1"]),
+        (&["m-1"], &["d-1", "m-2"], &["m-1", "d-1", "m-2"]),
+        (&["terminal"], &["m-1"], &["m-1", "terminal"]),
+        (&["d-1"], &["terminal"], &["d-1", "terminal"]),
+    ] {
+        assert_eq!(both(of(one), of(other)), of(expected), "{one:?} {other:?}");
+    }
+}
+
 #[tokio::test]
 async fn given_a_file_that_is_damaged_should_know_only_the_agents_since() {
-    let (mesh, _, phone, _) = here();
+    let (mesh, engine, phone, _) = here();
+    let old = begin(&engine, "ag-old", &Principal::Local);
+    assert_eq!(refused(&engine, &old), Default::default());
     std::fs::write(mesh.store.dir().join(FILE), "{").unwrap();
     // Nor does a restart make it forget that.
     for engine in [again(&mesh), again(&mesh)] {
@@ -425,10 +460,8 @@ async fn given_a_file_that_is_damaged_should_know_only_the_agents_since() {
     let by = Principal::Agent(agent("ag-old")).launcher();
     engine.note_a_start("ag-child", &by, false).unwrap();
     assert_eq!(refused(&engine, &agent("ag-child")).0, PERSON_ONLY);
-    let by = started_by("ag-phones", &phone);
-    engine
-        .note_a_start("ag-2", &Principal::Agent(by).launcher(), false)
-        .unwrap();
+    let by = begin(&engine, "ag-phones", &phone);
+    begin(&engine, "ag-2", &Principal::Agent(by));
     engine.forget_said(&["ag-new".into()]);
     assert_eq!(refused(&engine, &agent("ag-new")).0, PERSON_ONLY);
 }
@@ -573,6 +606,8 @@ mod ways_in {
                 assert_eq!(code, NOT_CONFIRMED, "{way} {names}");
                 assert!(says.contains(names), "{way}: {says}");
                 engine.forget_said(&[to.clone(), shell.clone()]);
+                begin(&engine, &to, &Principal::Local);
+                begin(&engine, &shell, &Principal::Local);
             }
         }
     }
@@ -591,20 +626,9 @@ mod ways_in {
         let child = start(&engine, &by, &root, json!({})).await;
         // The person goes on with it in new ones.
         let mut made = vec![second, child];
-        let from_there = start(&engine, &laptop, &root, json!({})).await;
-        for from in [&first, &from_there] {
-            for origin in [
-                SessionOrigin::Fork {
-                    session_id: "ses_fake".into(),
-                    native_at: None,
-                },
-                SessionOrigin::Open {
-                    session_id: "ses_fake".into(),
-                },
-            ] {
-                let sibling = engine.spawn_sibling(from, origin, person.launcher()).await;
-                made.push(sibling.unwrap());
-            }
+        for origin in ways_on() {
+            let sibling = engine.spawn_sibling(&first, origin, person.launcher());
+            made.push(sibling.await.unwrap());
         }
         // What the person says takes nobody off.
         no_error(&engine.handle_request(send(&first)).await);
@@ -631,6 +655,328 @@ mod ways_in {
             !left.contains(&made[0]) && left.contains(&made[1]),
             "{left}"
         );
+    }
+
+    /// A fork of a conversation, and one opened as a new agent.
+    fn ways_on() -> [SessionOrigin; 2] {
+        let session_id = || "ses_fake".into();
+        [
+            SessionOrigin::Fork {
+                session_id: session_id(),
+                native_at: None,
+            },
+            SessionOrigin::Open {
+                session_id: session_id(),
+            },
+        ]
+    }
+
+    /// Whoever asks for it, it goes on with what was begun there.
+    #[tokio::test]
+    async fn given_one_made_from_another_should_keep_who_started_that_and_who_asked() {
+        let (mesh, engine, phone, laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let person = Principal::Local;
+        let typed = Principal::Terminal(TerminalCaller::default());
+        let from_laptop = start(&engine, &laptop, &root, json!({})).await;
+        let in_terminal = start(&engine, &typed, &root, json!({})).await;
+        let of_mine = start(&engine, &person, &root, json!({})).await;
+        let helper = start(&engine, &person, &root, json!({})).await;
+        let agent_here = Principal::Agent(running(&engine, &helper).await);
+        let phones = start(&engine, &phone, &root, json!({})).await;
+        let phones = Principal::Agent(running(&engine, &phones).await);
+        let mut made = Vec::new();
+        for (from, by, expected) in [
+            (&from_laptop, &person, PERSON_ONLY),
+            (&from_laptop, &agent_here, PERSON_ONLY),
+            (&from_laptop, &phone, PERSON_ONLY),
+            (&in_terminal, &person, "no"),
+            (&in_terminal, &agent_here, "no"),
+            (&of_mine, &phones, NOT_CONFIRMED),
+            (&of_mine, &laptop, PERSON_ONLY),
+            (&of_mine, &typed, "no"),
+            (&of_mine, &person, ""),
+            (&of_mine, &agent_here, ""),
+        ] {
+            for origin in ways_on() {
+                let sibling = engine.spawn_sibling(from, origin, by.launcher()).await;
+                made.push((sibling.unwrap(), expected));
+            }
+        }
+        // Nor does one that such a one starts.
+        let of_a_fork = Principal::Agent(running(&engine, &made[0].0).await);
+        let child = start(&engine, &of_a_fork, &root, json!({})).await;
+        made.push((child, PERSON_ONLY));
+        let restarted = again(&mesh);
+        for engine in [&engine, &restarted] {
+            for (id, expected) in &made {
+                assert_eq!(refused(engine, &agent(id)).0, *expected, "{id}");
+            }
+        }
+        // Only that a phone began it goes away with confirming.
+        confirm(&engine, &[id(&phone), id(&laptop)]).await;
+        for (id, expected) in &made {
+            let expected = match *expected {
+                NOT_CONFIRMED => "",
+                other => other,
+            };
+            assert_eq!(refused(&engine, &agent(id)).0, expected, "{id}");
+        }
+    }
+
+    /// Change the entry of `id` in the manifest, as an agent can that writes
+    /// the file.
+    fn says_of(root: &str, id: &str, started_by: &[&str]) {
+        let write = |manifest: &mut pu_core::types::Manifest| {
+            let entry = manifest.agents.get_mut(id).unwrap();
+            entry.started_by = started_by.iter().map(|by| (*by).to_owned()).collect();
+            entry.launched_by = Default::default();
+        };
+        pu_core::manifest::update_manifest(std::path::Path::new(root), |mut manifest| {
+            write(&mut manifest);
+            manifest
+        })
+        .unwrap();
+    }
+
+    /// As the daemon knows its projects when it starts.
+    fn has_project(engine: &Engine, root: &str) {
+        let mut registry = engine.project_registry.lock().unwrap();
+        registry.registered.push(root.to_owned());
+    }
+
+    /// A daemon that starts on what is there, with the project `root`. It
+    /// takes over at once, as `main` does.
+    async fn with_project(mesh: &TestMesh, root: &str) -> Engine {
+        let engine = again(mesh);
+        has_project(&engine, root);
+        engine.take_over_starters();
+        engine
+    }
+
+    /// What this keeps is gone, as before the update that brought it.
+    fn before_the_update(mesh: &TestMesh) {
+        for file in [FILE, WAS_THERE] {
+            std::fs::remove_file(mesh.store.dir().join(file)).unwrap();
+        }
+    }
+
+    /// One agent each: of the person, a phone, a laptop, a terminal, and one
+    /// that the laptop's started.
+    async fn one_of_each(
+        engine: &Engine,
+        phone: &Principal,
+        laptop: &Principal,
+        root: &str,
+    ) -> [(String, &'static str); 5] {
+        let typed = Principal::Terminal(TerminalCaller::default());
+        let mine = start(engine, &Principal::Local, root, json!({})).await;
+        let phones = start(engine, phone, root, json!({})).await;
+        let laptops = start(engine, laptop, root, json!({})).await;
+        let in_terminal = start(engine, &typed, root, json!({})).await;
+        let by = Principal::Agent(running(engine, &laptops).await);
+        let child = start(engine, &by, root, json!({})).await;
+        [
+            (mine, ""),
+            (phones, NOT_CONFIRMED),
+            (laptops, PERSON_ONLY),
+            (in_terminal, "no"),
+            (child, PERSON_ONLY),
+        ]
+    }
+
+    #[tokio::test]
+    async fn given_agents_from_before_the_update_should_take_over_who_started_them_once() {
+        let (mesh, engine, phone, laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let all = one_of_each(&engine, &phone, &laptop, &root).await;
+        before_the_update(&mesh);
+        let updated = with_project(&mesh, &root).await;
+        let holds = |engine: &Engine| {
+            for (id, expected) in &all {
+                assert_eq!(refused(engine, &agent(id)).0, *expected, "{id}");
+            }
+        };
+        holds(&updated);
+        // Whatever the manifest says from now on.
+        for (id, _) in &all[1..] {
+            says_of(&root, id, &[]);
+        }
+        says_of(&root, &all[0].0, &[id(&laptop)]);
+        holds(&updated);
+        holds(&with_project(&mesh, &root).await);
+        // One that is only in the manifest is nobody's that is known.
+        let copied = agent("ag-copied");
+        pu_core::manifest::update_manifest(std::path::Path::new(&root), |mut manifest| {
+            let mut entry = manifest.agents[&all[0].0].clone();
+            entry.id = copied.agent_id.clone();
+            entry.started_by.clear();
+            manifest.agents.insert(entry.id.clone(), entry);
+            manifest
+        })
+        .unwrap();
+        let (code, says) = refused(&with_project(&mesh, &root).await, &copied);
+        assert_eq!(code, PERSON_ONLY);
+        assert!(says.contains("doesn't know who had a say"), "{says}");
+        assert!(says.contains("the person starts anew"), "{says}");
+    }
+
+    /// What one says that began before its starter was written there.
+    #[tokio::test]
+    async fn given_only_whom_an_agent_was_launched_for_should_take_that_over() {
+        let (mesh, engine, phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let phones = start(&engine, &phone, &root, json!({})).await;
+        pu_core::manifest::update_manifest(std::path::Path::new(&root), |mut manifest| {
+            let entry = manifest.agents.get_mut(&phones).unwrap();
+            entry.started_by.clear();
+            assert!(!entry.launched_by.is_local());
+            manifest
+        })
+        .unwrap();
+        before_the_update(&mesh);
+        let updated = with_project(&mesh, &root).await;
+        assert_eq!(refused(&updated, &agent(&phones)).0, NOT_CONFIRMED);
+    }
+
+    /// Deleting it must not make the manifest count again.
+    #[tokio::test]
+    async fn given_a_file_that_is_lost_later_should_know_nobody_from_before() {
+        let (mesh, engine, phone, laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let all = one_of_each(&engine, &phone, &laptop, &root).await;
+        for (id, _) in &all {
+            says_of(&root, id, &[]);
+        }
+        std::fs::remove_file(mesh.store.dir().join(FILE)).unwrap();
+        // Nor does the next start.
+        for _ in 0..2 {
+            let engine = with_project(&mesh, &root).await;
+            for (id, _) in &all {
+                assert_eq!(refused(&engine, &agent(id)).0, PERSON_ONLY, "{id}");
+            }
+            let new = start(&engine, &Principal::Local, &root, json!({})).await;
+            clean(&engine, &new);
+        }
+    }
+
+    /// The daemon can end at any point of it.
+    #[tokio::test]
+    async fn given_a_takeover_that_was_cut_off_should_end_with_all_of_it_or_do_it_again() {
+        let (mesh, engine, phone, laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let all = one_of_each(&engine, &phone, &laptop, &root).await;
+        let holds = |engine: &Engine| {
+            for (id, expected) in &all {
+                assert_eq!(refused(engine, &agent(id)).0, *expected, "{id}");
+            }
+        };
+        let dir = mesh.store.dir();
+        // Before the file is there: only what was being written beside it.
+        before_the_update(&mesh);
+        std::fs::write(dir.join(".had-a-say.json.tmp.1"), "{\"known\": [").unwrap();
+        holds(&with_project(&mesh, &root).await);
+        // After the file, and before the mark: the manifest isn't read again.
+        std::fs::remove_file(dir.join(WAS_THERE)).unwrap();
+        for (id, _) in &all {
+            says_of(&root, id, &[]);
+        }
+        holds(&with_project(&mesh, &root).await);
+        assert!(dir.join(WAS_THERE).exists());
+        holds(&with_project(&mesh, &root).await);
+    }
+
+    /// It can't be written: then it is kept in memory, and written with the
+    /// first thing that is noted.
+    #[tokio::test]
+    async fn given_no_way_to_write_the_takeover_should_write_it_with_the_next_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let may = |mode: u32| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(home.path(), mode).unwrap();
+        };
+        let begin = |root: Option<&str>| {
+            let engine = Engine::new();
+            engine.init_mesh(home.path());
+            engine.own_tools().set_never_ask(true, None);
+            if let Some(root) = root {
+                has_project(&engine, root);
+            }
+            engine
+        };
+        let engine = begin(None);
+        let (root, _tmp) = project(&engine).await;
+        let typed = Principal::Terminal(TerminalCaller::default());
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        let in_terminal = start(&engine, &typed, &root, json!({})).await;
+        let dir = pu_core::mesh::store::mesh_dir(home.path());
+        std::fs::remove_dir_all(&dir).unwrap();
+        may(0o500);
+        let updated = begin(Some(&root));
+        updated.take_over_starters();
+        may(0o700);
+        let new = start(&updated, &Principal::Local, &root, json!({})).await;
+        assert!(dir.join(FILE).exists() && dir.join(WAS_THERE).exists());
+        says_of(&root, &in_terminal, &[]);
+        for engine in [&updated, &begin(Some(&root))] {
+            clean(engine, &new);
+            clean(engine, &mine);
+            assert_eq!(refused(engine, &agent(&in_terminal)).0, "no");
+        }
+    }
+
+    /// Whoever comes first does it, and nobody gets in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn given_agents_that_begin_during_the_takeover_should_know_all_of_them() {
+        let (mesh, engine, phone, laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let all = one_of_each(&engine, &phone, &laptop, &root).await;
+        before_the_update(&mesh);
+        let updated = again(&mesh);
+        has_project(&updated, &root);
+        std::thread::scope(|scope| {
+            scope.spawn(|| updated.take_over_starters());
+            for n in 0..4 {
+                let (updated, phone) = (&updated, &phone);
+                scope.spawn(move || {
+                    begin(updated, &format!("ag-mine-{n}"), &Principal::Local);
+                    begin(updated, &format!("ag-phones-{n}"), phone);
+                });
+            }
+        });
+        for engine in [&updated, &with_project(&mesh, &root).await] {
+            for (id, expected) in &all {
+                assert_eq!(refused(engine, &agent(id)).0, *expected, "{id}");
+            }
+            for n in 0..4 {
+                clean(engine, &format!("ag-mine-{n}"));
+                let phones = agent(&format!("ag-phones-{n}"));
+                assert_eq!(refused(engine, &phones).0, NOT_CONFIRMED);
+            }
+        }
+    }
+
+    /// It is the same agent, whatever its entry says when it goes on.
+    #[tokio::test]
+    async fn given_an_agent_that_is_resumed_should_still_know_who_started_it() {
+        let (mesh, engine, phone, laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let all = one_of_each(&engine, &phone, &laptop, &root).await;
+        for (id, expected) in &all {
+            let of = |kind: &str| {
+                ask(json!({"type": kind, "project_root": root, "agent_id": id,
+                    "target": {"agent": id}}))
+            };
+            no_error(&engine.handle_request(of("suspend")).await);
+            says_of(&root, id, &[]);
+            no_error(&engine.handle_request(of("resume")).await);
+            let resumed = running(&engine, id).await;
+            assert_eq!(resumed.started_by, Vec::<String>::new());
+            for engine in [&engine, &again(&mesh)] {
+                assert_eq!(refused(engine, &resumed).0, *expected, "{id}");
+            }
+        }
     }
 
     /// `id` as the daemon knows a caller from it: a terminal that no agent
@@ -916,6 +1262,8 @@ mod ways_in {
             engine
         };
         let engine = begin();
+        let person = Launcher::default();
+        engine.note_a_start("ag-1", &person, false).unwrap();
         let mut by = Principal::Agent(agent("ag-1")).launcher();
         by.by_a_tool = true;
         engine.note_a_start("ag-2", &by, false).unwrap();
@@ -933,7 +1281,8 @@ mod ways_in {
         let engine = again(&mesh);
         let (root, _tmp) = project(&engine).await;
         let open = json!({"type": "spawn_shell", "cwd": root});
-        for by in [Principal::Local, Principal::Agent(agent("ag-owner"))] {
+        let owner = begin(&engine, "ag-owner", &Principal::Local);
+        for by in [Principal::Local, Principal::Agent(owner)] {
             let opened = engine.handle_request_as(&by, ask(open.clone())).await;
             let Response::SpawnResult { agent_id, .. } = opened else {
                 panic!("{opened:?}")

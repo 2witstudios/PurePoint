@@ -1342,6 +1342,8 @@ async fn given_keys_in_an_attached_terminal_should_note_who_had_a_say_in_its_age
         "type": "spawn", "project_root": root, "agent": "terminal",
         "prompt": "", "root": true, "command": crate::test_helpers::ECHO_COMMAND,
     }));
+    let person = crate::principal::Launcher::default();
+    engine.note_a_start("ag-owner", &person, false).unwrap();
     let owner = crate::test_helpers::agent_caller("ag-owner", &root);
     let started = engine.handle_request_as(&owner, start.unwrap()).await;
     let Response::SpawnResult { agent_id, .. } = started else {
