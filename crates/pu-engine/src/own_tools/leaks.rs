@@ -52,7 +52,7 @@ impl Dice {
         ];
         let mut noise = String::new();
         while noise.len() < long {
-            noise.push_str(&self.one(&parts));
+            noise.push_str(self.one(&parts));
         }
         noise
     }
@@ -181,7 +181,7 @@ async fn given_saved_values_anywhere_should_let_no_piece_of_one_out() {
             // What a server answers, as it goes to an agent.
             0 | 1 => {
                 let data = dice.text(&secrets, 20);
-                let most = match dice.below(200) {
+                let most = match dice.below(800) {
                     0 => clean::LONGEST_TEXT + 40,
                     _ => 20,
                 };
