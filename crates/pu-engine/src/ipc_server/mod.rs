@@ -730,6 +730,12 @@ impl IpcServer {
                 Box::pin(streams::handle_mesh_stream(reader, pending, writer, engine)).await,
             );
         }
+        // It is answered as a stream, so it never comes to `answer_in_parts`.
+        if matches!(request, Request::RegisterApp { .. })
+            && let Err(refusal) = engine.may_leave_for_others(principal, &request).await
+        {
+            return Answered::Done(write_response(writer, &refusal).await.is_ok());
+        }
         if let Request::RegisterApp {
             path,
             version,
