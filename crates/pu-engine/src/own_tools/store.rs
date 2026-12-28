@@ -845,7 +845,7 @@ impl Blank {
             Lacks::End => text.trim_end_matches('\u{fffd}'),
         };
         let mut all = self.places(text, lacks);
-        if text.chars().any(|c| super::clean::hidden(c)) {
+        if text.chars().any(super::clean::hidden) {
             // As a reader sees it, and where that is in `text`.
             let mut clean = String::with_capacity(text.len());
             let mut at = Vec::with_capacity(text.len() + 1);
@@ -892,13 +892,28 @@ impl Blank {
         let mut all = Vec::new();
         for (it, says) in &self.0 {
             let it = it.expose();
-            if text.contains(it) {
-                let is_there = |start: &usize| bytes[*start..].starts_with(it.as_bytes());
-                all.extend((0..bytes.len()).filter(is_there).map(|start| Place {
+            let mut from = 0;
+            while let Some(found) = text[from..].find(it) {
+                let start = from + found;
+                from = start + it.len();
+                all.push(Place {
                     start,
-                    end: start + it.len(),
+                    end: from,
                     says: Some(says),
-                }));
+                });
+                // Another can begin before that one ends.
+                let mut next = start + 1;
+                while next < from {
+                    if bytes[next..].starts_with(it.as_bytes()) {
+                        from = next + it.len();
+                        all.push(Place {
+                            start: next,
+                            end: from,
+                            says: Some(says),
+                        });
+                    }
+                    next += 1;
+                }
             }
         }
         let longest = self.0.first().map_or(0, |(it, _)| it.expose().len());
