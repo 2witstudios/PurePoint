@@ -64,6 +64,17 @@ def holds(condition, event, ref):
         words = match.groups()
         python.append({0: "and", 1: "or", 2: "==", 3: "!=", 4: "not"}.get(match.lastindex - 1, words[match.lastindex - 1]))
         at = match.end()
+    # GitHub reads `!a == b` as `(!a) == b`, and `a == b == c` as `(a == b) == c`. Python doesn't.
+    plain = re.compile(r"'.*'|github\..*")
+    for at, word in enumerate(python):
+        following = python[at + 1] if at + 1 < len(python) else ""
+        if word == "not" and following not in ("(", "startsWith"):
+            raise ValueError(f"`!` needs brackets here: {condition}")
+        if word in ("==", "!="):
+            beside = python[max(at - 1, 0)], following
+            chained = python[at + 2:at + 3] in (["=="], ["!="])
+            if chained or not all(plain.fullmatch(it) for it in beside):
+                raise ValueError(f"only two plain values are compared: {condition}")
     source = " ".join(python).replace("github.event_name", "event").replace("github.ref", "ref")
     # GitHub compares text without regard to case.
     source = re.sub(r"'[^']*'", lambda text: text.group().lower(), source)
@@ -169,7 +180,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                           "!startsWith(github.ref, 'refs/tags/v')", f"({TAG_ONLY}) || startsWith(github.ref, 'refs/tags/C')"):
             with self.subTest(condition=condition):
                 self.assertTrue(holds(condition, *CANDIDATE_RUN))
-        for condition in ("always()", "!cancelled()", "always() && " + TAG_ONLY, "vars.PUBLISH == 'yes'", "${{ true }}"):
+        for condition in ("always()", "!cancelled()", "always() && " + TAG_ONLY, "vars.PUBLISH == 'yes'", "${{ true }}",
+                          "!github.ref == 'x'", "!github.ref != 'x'", "github.ref == 'x' == 'y'", "(github.ref == 'x') == 'y'"):
             with self.subTest(condition=condition), self.assertRaises(ValueError):
                 holds(condition, *CANDIDATE_RUN)
         # One that needs a skipped job doesn't run, whatever its own condition says.
@@ -192,7 +204,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         *signs, upload, cleanup = steps(candidate)
         self.assertEqual([*signs, cleanup], [step for step in steps(release) if step["name"] not in feed])
         self.assertEqual(upload["with"], {
-            "name": "macos-candidate-dmg", "path": "${{ env.DMG_PATH }}", "if-no-files-found": "error", "retention-days": 14,
+            "name": "macos-candidate-dmg", "path": "${{ env.DMG_PATH }}", "if-no-files-found": "error", "retention-days": 3,
         })
         # What attest and publish download is something else.
         self.assertNotIn("macos-candidate-dmg", json.dumps([self.jobs["attest"], self.jobs["publish"]]))
@@ -204,7 +216,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_only_releases_wait_for_each_other(self):
         # A run that joins a group cancels the one that waits there.
         group = self.workflow["concurrency"]["group"]
-        self.assertEqual(group, "${{ " + TAG_ONLY + " && 'release' || format('release-dry-run-{0}', github.ref) }}")
+        self.assertEqual(group, "${{ " + TAG_ONLY + " && 'release' || format('unpublished-{0}', github.ref) }}")
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], False)
 
     def run_version_step(self, tag, event="push"):
@@ -221,6 +233,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for tag, event, raw, number in (
             ("v0.21.2", "push", "0.21.2", 2102),
             ("candidate-0.22.0-1", "push", "0.22.0", 2200),
+            ("candidate-0.0.1-1", "push", "0.0.1", 1),
             ("candidate-10.2.3-14", "push", "10.2.3", 100203),
             ("main", "workflow_dispatch", "0.0.0", 0),
             ("candidate-0.22.0-1", "workflow_dispatch", "0.0.0", 0),
@@ -266,7 +279,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("--clobber", create)
 
     def test_artifacts_outlive_an_environment_approval_wait(self):
-        for name in ("build-macos", "sign-macos", "sign-candidate"):
+        for name in ("build-macos", "sign-macos"):
             for step in steps(self.jobs[name]):
                 if step.get("uses", "").startswith("actions/upload-artifact@"):
                     with self.subTest(job=name):

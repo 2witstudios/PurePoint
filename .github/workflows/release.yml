@@ -11,10 +11,13 @@ name: Release
 # - A `vX.Y.Z` tag is a release: every job runs but sign-candidate, and publish
 #   puts it out at once.
 # - A `candidate-X.Y.Z-N` tag makes a signed and notarized Mac app to try before
-#   a release, and publishes nothing. Only version, build-macos and
-#   sign-candidate run. sign-candidate runs in the `release` environment, with
-#   the Apple credentials alone: no update key, so no installed app can be
-#   offered a candidate. Its DMG is an artifact of the run for 14 days.
+#   a release. Only version, build-macos and sign-candidate run. sign-candidate
+#   runs in the `release` environment, with the Apple credentials alone: no
+#   update key, so no installed app can be offered a candidate. No release is
+#   made, but it isn't secret either: its DMG is an artifact of the run for 3
+#   days, and as this repository is public, anyone signed in to GitHub can
+#   download it and open it without a warning. It counts as version X.Y.Z for
+#   good: read DIST-010 (docs/architecture/distribution.md) before you tag.
 # - A manual run (workflow_dispatch, on any branch) is a Windows dry run: it
 #   builds version 0.0.0 for both Windows architectures and runs sign-windows
 #   with no environment and no secrets (its unsigned path). It signs and
@@ -33,7 +36,7 @@ on:
 
 concurrency:
   # A new run cancels one that waits in its group, so only releases share one.
-  group: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'release' || format('release-dry-run-{0}', github.ref) }}
+  group: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'release' || format('unpublished-{0}', github.ref) }}
   cancel-in-progress: false
 
 permissions: {}
@@ -71,7 +74,7 @@ jobs:
               echo "::error::candidate tag must be candidate-X.Y.Z-N, got: $RELEASE_TAG"
               exit 1
             fi
-            echo "::notice::$RELEASE_TAG is a candidate; nothing is published"
+            echo "::notice::$RELEASE_TAG is a candidate; no release is made, but anyone signed in to GitHub can download its DMG from this run"
             RELEASE_TAG="${RELEASE_TAG#candidate-}"
             RELEASE_TAG="v${RELEASE_TAG%-*}"
           fi
@@ -492,13 +495,14 @@ jobs:
       - *create-dmg
       - *sign-dmg
       - *notarize-dmg
+      # Anyone signed in to GitHub can download it from here, so not for long.
       - name: Upload candidate DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-candidate-dmg
           path: ${{ env.DMG_PATH }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
       - *cleanup-signing
 
   # Static pu + pu-engine for Linux servers (installed by scripts/install.sh).
