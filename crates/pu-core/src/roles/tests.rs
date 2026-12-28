@@ -969,6 +969,12 @@ fn given_a_save_on_a_page_should_hold_to_what_is_said_of_unclear_unless_a_closer
         // Another place of the same page: only the rule that names it.
         (here, Some(keep_here), on_port, true),
         (here, Some(keep_port), on_port, false),
+        (
+            here,
+            Some(r#"{"what":"keep","site":"*.com:8443"}"#),
+            on_port,
+            false,
+        ),
         (here, Some(keep_port), asked, true),
         // For this very button it always holds, and one lifts nothing.
         (button, Some(keep_here), asked, true),
@@ -980,6 +986,9 @@ fn given_a_save_on_a_page_should_hold_to_what_is_said_of_unclear_unless_a_closer
             asked,
             true,
         ),
+        // Nor does one about another kind, or another website.
+        (here, Some(r#"{"what":"send","site":"x.com"}"#), asked, true),
+        (none, Some(r#"{"what":"keep","site":"y.com"}"#), asked, true),
         // What lifts it is only about this kind.
         (
             here,
@@ -1031,6 +1040,8 @@ fn given_a_rule_about_saving_on_websites_should_promise_no_more_than_it_does() {
         assert_eq!(rule.about.says(), says);
         assert_eq!(rule.sent("cr-1")["what"], "keep");
     }
+    let role = role("permissions: []\ncomputer: {rules: [{what: keep, answer: never}]}");
+    assert_eq!(role.computer.unwrap().rules[0].what, Some(Step::Keep));
 }
 
 /// The window that opens files, as the tool words the question about it.
