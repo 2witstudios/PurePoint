@@ -355,8 +355,77 @@ struct Process {
     must_ask: bool,
     /// Why it has no PurePoint tools, until the person has been told.
     tools_note: Option<String>,
+    /// The messages Claude said it queued, and whether that is all it ever
+    /// said of them ([`Self::note_queued`]).
+    only_queued: BTreeMap<String, bool>,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
+}
+
+impl Process {
+    /// Note what a line of Claude's says of the messages in its queue. Any
+    /// other mention of one than that it is queued may mean that it began.
+    fn note_queued(&mut self, frame: &serde_json::Value, line: &[u8]) {
+        if frame["type"] == "command_lifecycle" && frame["state"] == "queued" {
+            if let Some(id) = frame["command_uuid"].as_str() {
+                self.only_queued.entry(id.to_owned()).or_insert(true);
+            }
+            return;
+        }
+        self.note_named(line);
+    }
+
+    /// Whichever queued message this line names may have begun.
+    fn note_named(&mut self, line: &[u8]) {
+        let mut unbegun = (self.only_queued.iter_mut())
+            .filter(|(_, only)| **only)
+            .peekable();
+        if unbegun.peek().is_none() {
+            return;
+        }
+        let line = String::from_utf8_lossy(line);
+        for (id, only) in unbegun {
+            *only = !line.contains(id.as_str());
+        }
+    }
+
+    /// Whether Claude, which is being stopped, says here that it drops a
+    /// message it never began. Nobody took that back: it is the daemon's again.
+    fn drops_unbegun(&self, frame: &serde_json::Value) -> bool {
+        self.stopping
+            && frame["type"] == "command_lifecycle"
+            && matches!(frame["state"].as_str(), Some("discarded" | "cancelled"))
+            && (frame["command_uuid"].as_str()).is_some_and(|id| self.never_began(id))
+    }
+
+    /// Whether Claude queued this message and, for all it said, never began it.
+    fn never_began(&self, message_id: &str) -> bool {
+        self.only_queued.get(message_id) == Some(&true)
+    }
+}
+
+/// A turn that Claude says was cut off, by a steer or otherwise, didn't fail.
+/// Its driver tells that only from an interrupt of its own.
+fn cut_off_is_no_failure(frame: &serde_json::Value, effects: &mut [Effect]) {
+    let reason = frame["terminal_reason"].as_str().unwrap_or_default();
+    if frame["type"] != "result" || !reason.starts_with("aborted") {
+        return;
+    }
+    for effect in effects {
+        if let Effect::Event(event) = effect
+            && let Event::TurnEnded {
+                status,
+                error,
+                failure,
+                retry_at_ms,
+                ..
+            } = event.as_mut()
+            && *status == TurnStatus::Failed
+        {
+            *status = TurnStatus::Interrupted;
+            (*error, *failure, *retry_at_ms) = (None, None, None);
+        }
+    }
 }
 
 /// Why this chat has no PurePoint tools.
@@ -2363,31 +2432,44 @@ impl ChatSession {
             return false;
         };
         let message_id = delivery.message_id.clone();
-        let claude_follow_up = self.launch.kind == DriverKind::Claude
+        let claude = self.launch.kind == DriverKind::Claude;
+        let claude_follow_up = claude
             && inner
                 .queue
                 .iter()
                 .any(|entry| entry.ids.message_id == message_id && entry.follow_up_turn.is_some());
-        if claude_follow_up
-            && inner.process.as_ref().is_some_and(|process| {
-                process.driver.follow_up_queued(&message_id)
-                    && (inner.conversation.snapshot().is_running()
-                        || inner.last_activity.elapsed() < Duration::from_secs(10))
-            })
+        let queued = claude
+            && (inner.process.as_ref())
+                .is_some_and(|process| process.driver.follow_up_queued(&message_id));
+        // Claude has it, and takes it once the running tool call ends, however
+        // long that takes. Stopping the process would end that call.
+        if queued
+            && (inner.conversation.snapshot().is_running()
+                || inner.last_activity.elapsed() < Duration::from_secs(10))
         {
             return true;
         }
-        let effects = Self::steer_effects(&mut inner, &message_id, SteerOutcome::Uncertain, false);
-        self.run(&mut inner, effects);
+        // The end of the process settles a steer that Claude queued.
+        if !queued || claude_follow_up {
+            let effects =
+                Self::steer_effects(&mut inner, &message_id, SteerOutcome::Uncertain, false);
+            self.run(&mut inner, effects);
+        }
 
         if claude_follow_up {
             // The native queue may still own the input. Keep it in the driver
             // until a lifecycle frame or process exit settles that ownership.
             return false;
         }
-        if self.launch.kind == DriverKind::Claude {
+        if claude {
             // Claude could still be holding the prompt. Reopen its session
             // before giving it any other queued work.
+            tracing::warn!(
+                agent = %self.agent_id,
+                request = request_id,
+                queued,
+                "stopping the chat agent's process: it didn't begin a steered message"
+            );
             if let Some(process) = inner.process.as_mut() {
                 process.stopping = true;
             }
@@ -2538,6 +2620,8 @@ impl ChatSession {
             && let Some(process) = inner.process.as_mut()
         {
             let mut effects = process.driver.cancel_queued(queued_id)?;
+            // Not to be held again, however the process ends.
+            process.only_queued.insert(queued_id.to_owned(), false);
             let withdrawn = effects.iter().any(|effect| matches!(effect,
                 Effect::Event(event) if matches!(event.as_ref(), Event::Unqueued { id } if id == queued_id)
             ));
@@ -3987,6 +4071,7 @@ impl ChatSession {
             wanted_mode: mode,
             must_ask,
             tools_note,
+            only_queued: BTreeMap::new(),
             _containment: containment,
         });
         if start == Start::List {
@@ -4525,6 +4610,12 @@ impl ChatSession {
         can_dispatch: bool,
     ) -> bool {
         let Ok(frame) = serde_json::from_slice::<serde_json::Value>(line) else {
+            let mut inner = self.inner.lock().await;
+            if inner.generation == generation
+                && let Some(process) = inner.process.as_mut()
+            {
+                process.note_named(line);
+            }
             return true;
         };
         self.log_frame("in", &frame);
@@ -4536,7 +4627,14 @@ impl ChatSession {
         let Some(process) = inner.process.as_mut() else {
             return false;
         };
+        if process.drops_unbegun(&frame) {
+            return true;
+        }
         let mut effects = process.driver.handle(&frame);
+        if self.launch.kind == DriverKind::Claude {
+            process.note_queued(&frame, line);
+            cut_off_is_no_failure(&frame, &mut effects);
+        }
         self.keep_inline_images(&mut effects);
         if process.start == Start::List {
             let ready = !process.driver.starting();
@@ -4645,6 +4743,45 @@ impl ChatSession {
         Some(id)
     }
 
+    /// Read what the agent still writes. `true` once that is all of it, and
+    /// none of it was lost.
+    async fn read_rest(
+        self: &Arc<Self>,
+        generation: u64,
+        stdout: &mut BufReader<AgentStdout>,
+        line: &mut IncomingLine,
+        failed_open: &mut bool,
+    ) -> bool {
+        while read_line(stdout, line).await {
+            if !self
+                .handle_line(generation, &line.bytes, failed_open, false)
+                .await
+            {
+                return false;
+            }
+        }
+        !line.lost
+    }
+
+    /// Whether Claude, which is being stopped, has queued messages that it
+    /// hasn't begun. It gets no more, and a turn that ends from here on was
+    /// stopped.
+    async fn has_unbegun(&self, generation: u64) -> bool {
+        let mut inner = self.inner.lock().await;
+        if inner.generation != generation {
+            return false;
+        }
+        let Some(process) = inner.process.as_mut() else {
+            return false;
+        };
+        let unbegun = process.only_queued.values().any(|only| *only);
+        if unbegun {
+            process.stopping = true;
+            process.driver.interrupt();
+        }
+        unbegun
+    }
+
     async fn supervise(
         self: Arc<Self>,
         generation: u64,
@@ -4662,6 +4799,8 @@ impl ChatSession {
         let mut stopped = false;
         let mut failed_open = false;
         let mut exit: Option<Option<i32>> = None;
+        // Everything it wrote was read, up to the end of its output.
+        let mut read_all = false;
         let mut line = IncomingLine::default();
         let startup_deadline = tokio::time::sleep(STARTUP_TIMEOUT);
         tokio::pin!(startup_deadline);
@@ -4670,6 +4809,7 @@ impl ChatSession {
             tokio::select! {
                 read = read_line(&mut stdout, &mut line) => {
                     if !read {
+                        read_all = !line.lost;
                         break;
                     }
                     if !self.handle_line(generation, &line.bytes, &mut failed_open, true).await {
@@ -4682,14 +4822,9 @@ impl ChatSession {
                     exit = Some(status.ok().and_then(|s| s.code()));
                     // Take what the agent wrote before it exited, within one
                     // deadline: a command it left holding the pipe may never stop.
-                    let drained = tokio::time::Instant::now() + EXIT_DRAIN;
-                    while let Ok(true) =
-                        tokio::time::timeout_at(drained, read_line(&mut stdout, &mut line)).await
-                    {
-                        if !self.handle_line(generation, &line.bytes, &mut failed_open, false).await {
-                            break;
-                        }
-                    }
+                    let reading =
+                        self.read_rest(generation, &mut stdout, &mut line, &mut failed_open);
+                    read_all = tokio::time::timeout(EXIT_DRAIN, reading).await == Ok(true);
                     break;
                 }
                 _ = &mut stop => {
@@ -4795,7 +4930,23 @@ impl ChatSession {
         let code = match exit {
             Some(code) => code,
             None => {
-                if stopped || failed_open {
+                if stopped && self.has_unbegun(generation).await {
+                    // It may still begin one of them as it is stopped. So it
+                    // is read while it exits, which also keeps it from
+                    // waiting on a full pipe.
+                    let reading =
+                        self.read_rest(generation, &mut stdout, &mut line, &mut failed_open);
+                    tokio::pin!(reading);
+                    read_all = tokio::select! {
+                        read = &mut reading => {
+                            terminate(&mut child, pid).await;
+                            read
+                        }
+                        () = terminate(&mut child, pid) => {
+                            tokio::time::timeout(EXIT_DRAIN, reading).await == Ok(true)
+                        }
+                    };
+                } else if stopped || failed_open {
                     terminate(&mut child, pid).await;
                 }
                 match tokio::time::timeout(STOP_GRACE, child.wait()).await {
@@ -4884,8 +5035,16 @@ impl ChatSession {
                 .map(|delivery| delivery.message_id.clone())
                 .collect();
             for message_id in pending_steers {
-                let effects =
-                    Self::steer_effects(&mut inner, &message_id, SteerOutcome::Uncertain, false);
+                // Claude queued it and is gone without having begun it: it is
+                // the daemon's again, in its place. Of any other, nobody knows.
+                let unbegun = read_all && process.never_began(&message_id);
+                let outcome = if unbegun {
+                    tracing::info!(agent = %self.agent_id, message = %message_id, "the chat agent ended before it began a message it had queued: held again");
+                    SteerOutcome::QueuedForNextTurn
+                } else {
+                    SteerOutcome::Uncertain
+                };
+                let effects = Self::steer_effects(&mut inner, &message_id, outcome, unbegun);
                 self.run(&mut inner, effects);
             }
             let uncertain = inner
@@ -5022,6 +5181,9 @@ pub(crate) struct IncomingLine {
     pub(crate) bytes: Vec<u8>,
     oversized: bool,
     complete: bool,
+    /// Some of the output never came as a whole line: one was past the cap,
+    /// or the output ended or broke off in the middle of one.
+    lost: bool,
 }
 
 /// Read one line without its newline, dropping lines past the cap. Retain
@@ -5037,7 +5199,8 @@ pub(crate) async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
     loop {
         let chunk = match reader.fill_buf().await {
             Ok(chunk) if !chunk.is_empty() => chunk,
-            _ => {
+            ended => {
+                line.lost |= ended.is_err() || line.oversized || !line.bytes.is_empty();
                 line.complete = !line.bytes.is_empty() && !line.oversized;
                 return line.complete;
             }
@@ -5051,6 +5214,7 @@ pub(crate) async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
                 .extend_from_slice(&chunk[..take - usize::from(found)]);
             if line.bytes.len() > MAX_FRAME_BYTES {
                 line.oversized = true;
+                line.lost = true;
                 line.bytes.clear();
             }
         }
@@ -9044,30 +9208,29 @@ done
     }
 
     #[tokio::test]
-    async fn given_a_forced_stop_should_report_offered_sends_and_send_only_what_was_still_held() {
+    async fn given_a_forced_stop_should_send_again_what_claude_queued_and_never_began() {
         // given: a Claude that does not answer a stop, so its process is ended
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ignore-interrupt"), "").unwrap();
         let (chat, mut updates) = offered_to_a_turn(dir.path()).await;
 
-        // when
+        // when: its two sends go to the next process, ahead of the one behind
         chat.interrupt().await.unwrap();
-        completed(&mut updates, "q").await;
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == "p2" && delivery.state == DeliveryState::Accepted)
+        })
+        .await;
+        until_true(|| written(dir.path()).len() == 6).await;
 
-        // then: the agent may have taken them, so they are never sent again,
-        // and the chat says so
+        // then
         assert_eq!(
             written(dir.path()),
-            ["first", "p1", "+p2", "+p3", "q alone"]
+            ["first", "p1", "+p2", "+p3", "p2", "+p3"]
         );
         let snapshot = chat.snapshot().await;
-        for id in ["p2", "p3"] {
-            let receipt = &snapshot.deliveries[id];
-            assert_eq!(receipt.state, DeliveryState::Uncertain, "{id}");
-            let notice = format!("steer-uncertain:{}", receipt.message_id);
-            assert!(snapshot.items.iter().any(|item| item.id == notice), "{id}");
-        }
-        assert!(snapshot.queued.is_empty());
+        assert_eq!(user_texts(&snapshot), ["first", "p1", "p2"]);
+        assert_eq!(snapshot.deliveries["q"].state, DeliveryState::Queued);
         chat.stop().await;
     }
 
@@ -9181,6 +9344,303 @@ done
                 .all(|delivery| delivery.state == DeliveryState::Completed)
         );
         chat.stop().await;
+    }
+
+    /// Claude that queues a steer while a tool runs, and begins it when the
+    /// test makes `tool-ended`. How it takes being stopped is up to `on-stop`.
+    const BUSY_CLAUDE: &str = r#"
+[ ! -f on-stop ] || . ./on-stop
+result='{"type":"result","subtype":"success","stop_reason":"end_turn"}'
+while IFS= read -r frame; do
+  uuid=${frame#*\"uuid\":\"}; uuid=${uuid%%\"*}
+  id=${frame#*\"request_id\":\"}; id=${id%%\"*}
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    *'"priority":"now"'*)
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$uuid"
+      if [ -f idle ]; then printf '%s\n' "$result"; fi
+      while [ ! -f tool-ended ]; do [ ! -f leave ] || exit 9; sleep 0.02; done
+      printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools"}'
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"
+      printf '%s\n' '{"type":"system","subtype":"status","status":"requesting"}' "$result" ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"claude-session","claude_code_version":"2.1.358","capabilities":["msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"response","content":[{"type":"tool_use","id":"tool","name":"Bash","input":{"command":"echo fixture"}}]}}'
+      case "$frame" in *first*) ;; *) printf '%s\n' "$result" ;; esac ;;
+  esac
+done
+"#;
+
+    /// A chat whose Claude has queued the steer "s1" and is in a tool call.
+    async fn steered_in_a_tool(dir: &Path) -> (Arc<ChatSession>, broadcast::Receiver<Update>, u64) {
+        let mut launch = fake_launch(dir, BUSY_CLAUDE);
+        launch.kind = DriverKind::Claude;
+        let chat = ChatSession::new(
+            "ag-test",
+            &dir.display().to_string(),
+            launch,
+            None,
+            Some(dir.join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first").await.unwrap();
+        acknowledged(&mut updates).await;
+        let steer = submit_steer(&chat, "s1", "s1").await;
+        assert_eq!(steer.steer_outcome, Some(SteerOutcome::Pending));
+        let queued = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let inner = chat.inner.lock().await;
+                if (inner.process.as_ref()).is_some_and(|p| p.never_began(&steer.message_id)) {
+                    return inner.generation;
+                }
+                drop(inner);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let generation = queued.await.unwrap();
+        (chat, updates, generation)
+    }
+
+    #[tokio::test]
+    async fn given_a_steer_queued_behind_a_long_tool_should_wait_and_stop_nothing() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates, generation) = steered_in_a_tool(dir.path()).await;
+        let pid = chat.pid().await;
+
+        // when: its time is up, again and again, with nothing heard for long
+        for _ in 0..3 {
+            let mut inner = chat.inner.lock().await;
+            inner.last_activity = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+            drop(inner);
+            assert!(chat.resolve_expired_steer(generation, "s1").await);
+        }
+
+        // then
+        assert_eq!(chat.pid().await, pid);
+        let waiting = chat.snapshot().await;
+        assert!(waiting.is_running());
+        assert_eq!(waiting.deliveries["s1"].state, DeliveryState::Starting);
+        std::fs::write(dir.path().join("tool-ended"), "").unwrap();
+        completed(&mut updates, "s1").await;
+        assert!(!chat.resolve_expired_steer(generation, "s1").await);
+        assert_eq!(written(dir.path()), ["first", "!s1"]);
+        // The turn it cut off didn't fail.
+        let cut_off = &chat.snapshot().await.deliveries["first"];
+        assert_eq!(cut_off.state, DeliveryState::Interrupted);
+        assert_eq!(cut_off.error, None);
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_second_steer_while_the_first_is_queued_should_run_each_once_in_order() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates, generation) = steered_in_a_tool(dir.path()).await;
+
+        // when
+        let second = submit_steer(&chat, "s2", "s2").await;
+        assert_eq!(second.state, DeliveryState::Queued);
+        assert!(chat.resolve_expired_steer(generation, "s1").await);
+        std::fs::write(dir.path().join("tool-ended"), "").unwrap();
+        completed(&mut updates, "s2").await;
+
+        // then
+        assert_eq!(written(dir.path()), ["first", "!s1", "s2"]);
+        let snapshot = chat.snapshot().await;
+        assert_eq!(user_texts(&snapshot), ["first", "s1", "s2"]);
+        assert_eq!(snapshot.deliveries["s1"].state, DeliveryState::Completed);
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_stop_after_claude_queued_a_steer_should_hold_it_again_in_its_place() {
+        // given: one behind it
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = steered_in_a_tool(dir.path()).await;
+        submit(&chat, "behind", "behind").await.unwrap();
+
+        // when
+        chat.stop_for_shutdown().await;
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then: it is saved like what was never handed over
+        let snapshot = chat.snapshot().await;
+        let held: Vec<_> = snapshot
+            .queued
+            .iter()
+            .map(|entry| (entry.text.as_str(), entry.state))
+            .collect();
+        assert_eq!(
+            held,
+            [("s1", QueueState::Held), ("behind", QueueState::Held)]
+        );
+        assert_eq!(snapshot.deliveries["s1"].state, DeliveryState::Queued);
+        assert_eq!(
+            snapshot.deliveries["first"].state,
+            DeliveryState::Interrupted
+        );
+
+        // when
+        let saved = std::fs::read(dir.path().join("conversation.json")).unwrap();
+        let next = tempfile::tempdir().unwrap();
+        let restored = ChatSession::from_store(
+            "ag-test",
+            &dir.path().display().to_string(),
+            chat.launch.clone(),
+            Some(serde_json::from_slice(&saved).unwrap()),
+            Some(next.path().join("conversation.json")),
+            Arc::new(|| {}),
+            None,
+        );
+        let (_, mut updates) = restored.subscribe().await;
+        restored.resume_queue().await;
+        completed(&mut updates, "behind").await;
+
+        // then
+        assert_eq!(written(dir.path()), ["first", "!s1"]);
+        assert_eq!(written(next.path()), ["s1", "behind"]);
+        restored.stop().await;
+    }
+
+    /// What Claude writes of the message "s1", as printf's format, only once
+    /// it is asked to exit.
+    fn says_on_stop(dir: &Path, format: &str) {
+        let format = format.replace('"', r#"\""#);
+        let trap = format!(r#"trap 'printf "{format}" "$uuid"; exit 0' TERM"#);
+        std::fs::write(dir.join("on-stop"), trap).unwrap();
+    }
+
+    #[tokio::test]
+    async fn given_claude_may_have_begun_a_steer_as_it_is_stopped_should_never_send_it_again() {
+        // given: it begins it, and the end can cut off the line that says so
+        for said in [
+            r#"{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n"#,
+            r#"{"type":"command_lifecycle","command_uuid":"%s","state":"star"#,
+            r#"{"type":"command_life"#,
+            r#"warning: {"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            says_on_stop(dir.path(), said);
+            let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
+
+            // when
+            chat.stop().await;
+            std::fs::remove_file(dir.path().join("on-stop")).unwrap();
+            submit(&chat, "next", "next").await.unwrap();
+            completed(&mut updates, "next").await;
+
+            // then
+            assert_eq!(written(dir.path()), ["first", "!s1", "next"], "{said}");
+            let snapshot = chat.snapshot().await;
+            let steer = &snapshot.deliveries["s1"];
+            assert_eq!(steer.state, DeliveryState::Uncertain, "{said}");
+            let notice = format!("steer-uncertain:{}", steer.message_id);
+            assert!(snapshot.items.iter().any(|item| item.id == notice));
+            chat.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn given_claude_drops_a_queued_steer_as_it_is_stopped_should_hold_it_again() {
+        for state in ["discarded", "cancelled"] {
+            // given
+            let dir = tempfile::tempdir().unwrap();
+            let said = r#"{"type":"command_lifecycle","command_uuid":"%s","state":"STATE"}\n"#;
+            says_on_stop(dir.path(), &said.replace("STATE", state));
+            let (chat, _, _) = steered_in_a_tool(dir.path()).await;
+
+            // when
+            chat.stop_for_shutdown().await;
+
+            // then
+            let snapshot = chat.snapshot().await;
+            assert_eq!(snapshot.deliveries["s1"].state, DeliveryState::Queued);
+            let queued = &snapshot.queued;
+            assert_eq!(queued.len(), 1, "{state}");
+            assert_eq!(
+                (queued[0].text.as_str(), queued[0].state),
+                ("s1", QueueState::Held)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_queued_steer_that_was_taken_back_should_not_be_sent_again() {
+        // given: Claude hasn't answered yet that it dropped it
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
+        let id = chat.snapshot().await.queued[0].id.clone();
+        chat.unqueue(&id).await.unwrap();
+
+        // when
+        chat.stop().await;
+        submit(&chat, "next", "next").await.unwrap();
+        completed(&mut updates, "next").await;
+
+        // then
+        assert_eq!(written(dir.path()), ["first", "!s1", "next"]);
+        assert!(chat.snapshot().await.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_claude_exits_after_it_queued_a_steer_should_say_that_it_was_not_sent() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
+
+        // when: like all that waits when an agent exits by itself
+        std::fs::write(dir.path().join("leave"), "").unwrap();
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == "s1" && delivery.state == DeliveryState::Failed)
+        })
+        .await;
+
+        // then
+        let snapshot = chat.snapshot().await;
+        let error = snapshot.deliveries["s1"].error.as_deref();
+        assert_eq!(error, Some("The agent exited before it could be sent."));
+        std::fs::remove_file(dir.path().join("leave")).unwrap();
+        submit(&chat, "next", "next").await.unwrap();
+        completed(&mut updates, "next").await;
+        assert_eq!(written(dir.path()), ["first", "!s1", "next"]);
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_claude_leaves_a_queued_steer_lying_should_send_it_to_a_new_process() {
+        // given: its turn is over, and it doesn't begin the steer
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("idle"), "").unwrap();
+        let (chat, mut updates, generation) = steered_in_a_tool(dir.path()).await;
+        until_idle(&chat).await;
+        assert!(chat.resolve_expired_steer(generation, "s1").await);
+
+        // when
+        chat.inner.lock().await.last_activity =
+            Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        assert!(!chat.resolve_expired_steer(generation, "s1").await);
+        completed(&mut updates, "s1").await;
+
+        // then
+        assert_eq!(written(dir.path()), ["first", "!s1", "s1"]);
+        assert_eq!(user_texts(&chat.snapshot().await), ["first", "s1"]);
+        chat.stop().await;
+    }
+
+    /// Until no turn runs, whatever is still queued.
+    async fn until_idle(chat: &Arc<ChatSession>) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while chat.snapshot().await.is_running() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

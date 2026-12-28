@@ -142,6 +142,9 @@ async fn reply(session: &Session, found: &Found, message: &str) -> Outcome {
         return turn(session, found).await;
     }
     let mut value = json!({"state": done.state.as_str()});
+    if done.state == State::Uncertain {
+        value["next"] = json!(super::send::UNCERTAIN);
+    }
     if !done.requests.is_empty() {
         value["waiting_on"] = waiting_on(&done.requests);
     }
