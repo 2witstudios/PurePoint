@@ -803,6 +803,23 @@ async fn given_a_program_should_fetch_its_secret_for_each_call() {
     assert_eq!(said(&world.call("run", json!({})).await).trim(), "7");
 }
 
+/// It has ended well, but what it left running holds its output, which stops
+/// in the middle of a value by then.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_program_that_leaves_one_printing_should_leave_no_part_of_a_secret() {
+    let world = World::new();
+    let prints = "printf 'so far: sesame-'; sleep 30 & exit 0";
+    let runs = Runs::Program {
+        command: "/bin/sh".into(),
+        args: ["-c", prints].map(String::from).into(),
+        env: ["TOKEN", "KEY"].map(String::from).into(),
+    };
+    world.save(OwnTool::new("fake", runs));
+    let told = world.call("run", json!({})).await;
+    assert_eq!(said(&told), "so far: ");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn given_a_change_while_a_command_runs_should_forget_what_it_was_for() {

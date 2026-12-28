@@ -133,7 +133,7 @@ pub(super) async fn run(
         child.stdout.take().expect("piped"),
         child.stderr.take().expect("piped"),
     );
-    let (ask_to_end, end) = tokio::sync::oneshot::channel::<()>();
+    let (ask_to_end, mut end) = tokio::sync::oneshot::channel::<()>();
     let (ended, exit) = tokio::sync::oneshot::channel();
     let closing = tasks.closing.clone();
     // Its own task, so that it is ended and waited for however this stops.
@@ -141,8 +141,14 @@ pub(super) async fn run(
         tokio::select! {
             status = child.wait() => {
                 let _ = ended.send(status);
+                // What it left running holds its output open until that is
+                // read, or it would seem to end where this ends that.
+                tokio::select! {
+                    _ = &mut end => {}
+                    () = closing.cancelled() => {}
+                }
             }
-            _ = end => {}
+            _ = &mut end => {}
             () = closing.cancelled() => {}
         }
         end_with_descendants(&mut child, pid).await;
@@ -162,30 +168,31 @@ pub(super) async fn run(
         tokio::pin!(printed);
         let mut exit = std::pin::pin!(exit);
         tokio::select! {
-            _ = &mut printed => exit.await,
+            _ = &mut printed => (exit.await, true),
             status = &mut exit => {
                 // Something it left running may hold its output open.
-                let _ = tokio::time::timeout(Duration::from_millis(500), printed).await;
-                status
+                let rest = tokio::time::timeout(Duration::from_millis(500), printed).await;
+                (status, rest.is_ok())
             }
         }
     };
     let done = tokio::time::timeout(limit, work).await;
     drop(ask_to_end);
+    let is_whole = matches!(done, Ok((_, true)));
     let end = match done {
         Err(_) => End::TooLong(limit),
-        Ok(Ok(Ok(status))) => status.code().map_or(End::Signal, End::Code),
+        Ok((Ok(Ok(status)), _)) => status.code().map_or(End::Signal, End::Code),
         Ok(_) => End::Signal,
     };
     let (output, errors) = (
         std::mem::take(&mut *lock(&out)),
         std::mem::take(&mut *lock(&err)),
     );
-    said(&output, &errors, end, &run.blank)
+    said(&output, &errors, end, is_whole, &run.blank)
 }
 
 #[derive(Debug, Clone, Copy)]
-enum End {
+pub(super) enum End {
     Code(i32),
     Signal,
     TooLong(Duration),
@@ -193,9 +200,9 @@ enum End {
 
 /// What came out of a stream, and how much more there was.
 #[derive(Debug, Default)]
-struct Printed {
-    bytes: Vec<u8>,
-    more: usize,
+pub(super) struct Printed {
+    pub bytes: Vec<u8>,
+    pub more: usize,
 }
 
 /// Reads `from` to its end into `printed`, which has what came so far when
@@ -210,8 +217,16 @@ async fn all(mut from: impl AsyncRead + Unpin, printed: &Mutex<Printed>) {
     }
 }
 
-fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
+/// `is_whole`: all that it printed was read, to the end.
+pub(super) fn said(
+    output: &Printed,
+    errors: &Printed,
+    end: End,
+    is_whole: bool,
+    blank: &Blank,
+) -> Value {
     let mut content = Vec::new();
+    let is_whole = is_whole && matches!(end, End::Code(_));
     match picture(&output.bytes) {
         // Half of one is no picture.
         Some(_) if matches!(end, End::TooLong(_)) => {}
@@ -225,9 +240,9 @@ fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
             "mimeType": kind,
             "data": base64::engine::general_purpose::STANDARD.encode(&output.bytes),
         })),
-        None => content.extend(readable(output, "", blank)),
+        None => content.extend(readable(output, "", blank, is_whole)),
     }
-    content.extend(readable(errors, "It printed as errors:\n", blank));
+    content.extend(readable(errors, "It printed as errors:\n", blank, is_whole));
     match end {
         End::Code(0) if content.is_empty() => content.push(text("It printed nothing.".into())),
         End::Code(0) => {}
@@ -248,7 +263,7 @@ fn text(said: String) -> Value {
     json!({"type": "text", "text": said})
 }
 
-fn readable(printed: &Printed, before: &str, blank: &Blank) -> Option<Value> {
+fn readable(printed: &Printed, before: &str, blank: &Blank, is_whole: bool) -> Option<Value> {
     if printed.bytes.is_empty() {
         return None;
     }
@@ -256,15 +271,13 @@ fn readable(printed: &Printed, before: &str, blank: &Blank) -> Option<Value> {
         let size = printed.bytes.len() + printed.more;
         return Some(text(format!("{before}[{size} bytes that are not text]")));
     }
+    let more = printed.more;
+    let said = String::from_utf8_lossy(&printed.bytes);
     // Before it is cut, or part of one could stay.
-    let (mut bytes, mut more) = (&printed.bytes[..], printed.more);
-    if more > 0 {
-        // One may have begun where this ends.
-        let end = bytes.len().saturating_sub(blank.longest());
-        more += bytes.len() - end;
-        bytes = &bytes[..end];
-    }
-    let said = blank.text(&String::from_utf8_lossy(bytes));
+    let said = match is_whole && more == 0 {
+        true => blank.text(&said),
+        false => blank.start_of(&said),
+    };
     let mut said = clean::text(&said, clean::LONGEST_TEXT);
     if more > 0 {
         said.push_str(&format!("\n[and {more} bytes after that]"));
@@ -341,7 +354,7 @@ mod tests {
 
     #[test]
     fn given_what_was_printed_should_show_it_as_it_is() {
-        let said = |out: &Printed, err: &Printed, end| said(out, err, end, &Blank::default());
+        let said = |out: &Printed, err: &Printed, end| said(out, err, end, true, &Blank::default());
         let printed = |bytes: &[u8]| Printed {
             bytes: bytes.to_vec(),
             more: 0,
@@ -369,13 +382,32 @@ mod tests {
         let secrets = [("K".to_owned(), Secret::new("sesame-open"))].into();
         let bytes = format!("{}sesame-open", "x".repeat(clean::LONGEST_TEXT - 6)).into_bytes();
         let printed = Printed { bytes, more: 0 };
-        let shown = readable(&printed, "", &Blank::of(&secrets)).unwrap();
+        let shown = readable(&printed, "", &Blank::of(&secrets), true).unwrap();
         assert!(!shown.to_string().contains("sesame"));
         // Where it stopped reading.
         let bytes = b"so far: sesame".to_vec();
         let printed = Printed { bytes, more: 5 };
-        let shown = readable(&printed, "", &Blank::of(&secrets)).unwrap();
+        let shown = readable(&printed, "", &Blank::of(&secrets), true).unwrap();
         assert!(!shown.to_string().contains("sesam"), "{shown}");
+        // Where it was stopped.
+        let bytes = b"so far: sesame".to_vec();
+        let printed = Printed { bytes, more: 0 };
+        let shown = readable(&printed, "", &Blank::of(&secrets), false).unwrap();
+        assert_eq!(shown["text"], "so far: ");
+        // One that is whole there, once those before it are told in less.
+        let long = format!("sesame{}", "k".repeat(1018));
+        let secrets = [("K".to_owned(), Secret::new(&*long))].into();
+        let bytes = format!(
+            "{}{}{}",
+            "x".repeat(512),
+            long.repeat(4095),
+            "y".repeat(512)
+        );
+        let bytes = bytes.into_bytes();
+        assert_eq!(bytes.len(), MOST);
+        let printed = Printed { bytes, more: 1 };
+        let shown = readable(&printed, "", &Blank::of(&secrets), true).unwrap();
+        assert!(!shown.to_string().contains("kkkk"));
     }
 
     #[test]
@@ -390,7 +422,7 @@ mod tests {
         ] {
             let bytes = format!("found {printed}").into_bytes();
             let printed = Printed { bytes, more: 0 };
-            let told = said(&printed, &none, End::Code(0), &Blank::of(&secrets));
+            let told = said(&printed, &none, End::Code(0), true, &Blank::of(&secrets));
             let told = told["content"][0]["text"].as_str().unwrap();
             assert_eq!(told, "found [saved value of K, not shown]");
         }

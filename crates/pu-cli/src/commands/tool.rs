@@ -12,6 +12,7 @@ use pu_core::protocol::{
 };
 use pu_tools::machines::Machine;
 use pu_tools::ops::own::{self, Is, Setup};
+use pu_tools::ops::role::plain as written_out;
 use pu_tools::own::OwnTools;
 use pu_tools::tools::{Call, CallToolResponse, Caller, ContentBlock, Progress, Source as _};
 use serde_json::json;
@@ -270,10 +271,17 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
                 )));
             }
             // An agent may have changed it since the person looked.
-            let what = format!("{} runs: {}", info.tool.name, runs(&info.tool.runs));
+            let what = format!(
+                "{} runs: {}",
+                written_out(&info.tool.name),
+                runs(&info.tool.runs)
+            );
             if !stop && !yes {
                 eprintln!("{what}");
-                let question = format!("Give it what the command prints as {}?", plain(&secret));
+                let question = format!(
+                    "Give it what the command prints as {}?",
+                    written_out(&secret)
+                );
                 match crate::tty::confirm(&question)? {
                     Some(true) => {}
                     Some(false) => return Err(CliError::Other("nothing was changed".into())),
@@ -411,20 +419,21 @@ fn line(machine: &Machine, info: &OwnToolInfo) -> String {
     line.trim_end().to_owned()
 }
 
-/// What is run or called, in one line.
+/// What is run or called, in one line, for who says yes to it: nothing in it
+/// may be unseen, or look like something else.
 fn runs(runs: &Runs) -> String {
     match runs {
         Runs::Server { command, args, .. } | Runs::Program { command, args, .. } => {
-            let line = plain(&shell_words::join(std::iter::once(command).chain(args)));
+            let line = written_out(&shell_words::join(std::iter::once(command).chain(args)));
             match runs {
                 Runs::Server {
                     folder: Some(folder),
                     ..
-                } => format!("{line}, in {}", plain(folder)),
+                } => format!("{line}, in {}", written_out(folder)),
                 _ => line,
             }
         }
-        Runs::Web { url, .. } => plain(url),
+        Runs::Web { url, .. } => written_out(url),
     }
 }
 
@@ -451,7 +460,7 @@ fn show(machine: &Machine, info: &OwnToolInfo) {
         println!("  {said}");
     }
     for (name, FetchedFrom::Command { run }) in &info.fetched {
-        let run = plain(&shell_words::join(run));
+        let run = written_out(&shell_words::join(run));
         println!("  {} is fetched each time it starts: {run}", plain(name));
     }
     if let Some(limit) = tool.time_limit {
@@ -687,5 +696,26 @@ pub fn print(response: &Response) {
         Response::OwnToolsFound { found } => print_found(found),
         Response::OwnToolSignInAt { url } => println!("{url}"),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_text_that_is_reordered_should_write_that_out_for_who_says_yes() {
+        let mail = Runs::Server {
+            command: "mail".into(),
+            args: vec!["a\u{202e}b".into(), "--to\n\u{1b}[2J".into()],
+            env: Default::default(),
+            folder: Some("/x\u{200b}".into()),
+        };
+        let shown = runs(&mail);
+        assert!(shown.starts_with("mail "), "{shown}");
+        for written in [r"a\u{202e}b", r"\u{a}\u{1b}[2J", r", in /x\u{200b}"] {
+            assert!(shown.contains(written), "{shown}");
+        }
+        assert!(!shown.chars().any(pu_core::roles::hidden), "{shown}");
     }
 }
