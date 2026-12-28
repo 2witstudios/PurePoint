@@ -78,6 +78,8 @@ final class WhoseAgentsState {
         guard !isSaving else { return }
         isSaving = true
         let refused = await run(.agentsSayWhose(mine: mine, notMine: notMine))
+        // One that is asked about again later isn't chosen already.
+        if refused == nil { chosen.subtract(mine + notMine) }
         // One of them may be gone.
         if refused != nil { _ = await run(.agentsWhose) }
         failure = refused

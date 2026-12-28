@@ -1069,12 +1069,19 @@ mod ways_in {
             match engine.handle_request(Request::AgentsWhose).await {
                 Response::AgentsWhose { agents, .. } => {
                     let ids: Vec<_> = agents.iter().map(|it| it.id.as_str()).collect();
-                    assert_eq!(ids, ["ag-said", "ag-told"]);
+                    // Saying it again wouldn't help the one it wrote to.
+                    assert_eq!(ids, ["ag-said"]);
                     assert!(agents.iter().all(|it| it.said_on.is_some()));
                 }
                 other => panic!("{other:?}"),
             }
         }
+        let (_, says) = refused(&engine, &agent("ag-said"));
+        assert!(
+            says.contains("said that you are theirs on a phone"),
+            "{says}"
+        );
+        assert!(says.contains("Which of these"), "{says}");
         let again = json!({"type": "agents_say_whose", "mine": ["ag-said", "ag-told"]});
         assert_eq!(whose(&engine, again).await, (vec![], false));
         clean(&engine, "ag-said");

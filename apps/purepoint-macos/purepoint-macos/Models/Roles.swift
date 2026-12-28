@@ -329,7 +329,7 @@ nonisolated struct WhoseAgents: Decodable, Equatable, Sendable {
 /// Windows app (`machinesPage.ts`), by the fixture of `MachinesPage`.
 nonisolated enum WhoseWords {
     static let title = "Which of these are yours?"
-    static let unknown = "PurePoint has no note of who started these agents or told them something."
+    static let unknown = "PurePoint can’t tell whether only you started these agents and told them something."
     static let lost = "PurePoint lost its note of who started these agents or told them something."
     static let means =
         "Until you answer, they can't act for you under “Never ask me”, or add or change your tools and skills. Everything else goes on as before."

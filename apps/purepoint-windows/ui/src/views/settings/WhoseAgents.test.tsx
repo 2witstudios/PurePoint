@@ -33,7 +33,7 @@ describe('“Which of these are yours?”', () => {
     const { sent } = renderCard([cart]);
     const card = await theCard();
     expect(card).toHaveTextContent('Which of these are yours?');
-    expect(card).toHaveTextContent('PurePoint has no note of who started these agents');
+    expect(card).toHaveTextContent('PurePoint can’t tell whether only you started these agents');
     expect(card).toHaveTextContent("they can't act for you under “Never ask me”");
     expect(card).toHaveTextContent('Agent · shop · ag-1');
     // It isn't a window: nothing is covered, and nothing has to be answered.
@@ -61,7 +61,7 @@ describe('“Which of these are yours?”', () => {
     renderCard([cart, shell], true);
     const card = await theCard();
     expect(card).toHaveTextContent('PurePoint lost its note of who started these agents');
-    expect(card).not.toHaveTextContent('has no note');
+    expect(card).not.toHaveTextContent('can’t tell whether');
     expect(card).toHaveTextContent('Terminal · Home · started from laptop · ag-2');
   });
 
@@ -86,7 +86,7 @@ describe('“Which of these are yours?”', () => {
     const card = await theCard();
     expect(card).toHaveTextContent('You said that these aren’t yours (1)');
     // Nothing is asked.
-    expect(card).not.toHaveTextContent('has no note');
+    expect(card).not.toHaveTextContent('can’t tell whether');
     expect(within(card).queryByRole('checkbox')).toBeNull();
     fireEvent.click(within(card).getByText('This One Is Mine'));
     await waitFor(() => {
@@ -100,6 +100,24 @@ describe('“Which of these are yours?”', () => {
     expect(await theCard()).toHaveTextContent(
       'you said it was yours on old iPhone, which can’t answer for you now',
     );
+  });
+
+  it('should not have one chosen already when it asks about it again', async () => {
+    const asks: Response = { type: 'agents_whose', agents: [cart], lost: false };
+    const sent: Request[] = [];
+    const send = (request: Request): Promise<Response> => {
+      sent.push(request);
+      return Promise.resolve(asks);
+    };
+    render(<WhoseAgentsCard client={{ send }} />);
+    const card = await theCard();
+    fireEvent.click(within(card).getByRole('checkbox'));
+    fireEvent.click(within(card).getByRole('button', { name: 'These Are All Mine' }));
+    await waitFor(() => {
+      expect(within(card).getByRole('checkbox')).toBeEnabled();
+      expect(sent).toHaveLength(2);
+    });
+    expect(within(card).getByRole('checkbox')).not.toBeChecked();
   });
 
   it('should stay, and say why, when the answer was not taken', async () => {

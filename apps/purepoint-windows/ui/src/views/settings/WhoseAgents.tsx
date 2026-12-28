@@ -77,6 +77,11 @@ export function WhoseAgentsCard({ client = localDaemonClient }: { client?: Daemo
   const say = async (theirs: string[], not: string[]) => {
     setSaving(true);
     const refused = await send({ type: 'agents_say_whose', mine: theirs, not_mine: not });
+    // One that is asked about again later isn't chosen already.
+    if (refused === null) {
+      const answered = new Set([...theirs, ...not]);
+      setChosen((now) => new Set([...now].filter((id) => !answered.has(id))));
+    }
     // One of them may be gone.
     if (refused !== null) await send({ type: 'agents_whose' });
     setFailure(refused);

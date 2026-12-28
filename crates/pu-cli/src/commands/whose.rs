@@ -38,7 +38,7 @@ fn says(agents: &[WhoseAgent], lost: bool) -> Vec<String> {
     let why = if lost {
         "PurePoint lost its note of who started these agents and told them something:"
     } else {
-        "PurePoint has no note of who started these agents and told them something:"
+        "PurePoint can't tell whether only you started these agents and told them something:"
     };
     let mut lines = vec![why.to_owned()];
     lines.extend(agents.iter().map(line));

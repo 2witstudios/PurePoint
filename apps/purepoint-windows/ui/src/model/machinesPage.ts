@@ -404,7 +404,8 @@ export const PAGE_WORDS = {
   mineEnd: 'Not Mine Any More',
   mineEndText: 'It stays in your mesh. You can confirm it again.',
   whoseTitle: 'Which of these are yours?',
-  whoseUnknown: 'PurePoint has no note of who started these agents or told them something.',
+  whoseUnknown:
+    'PurePoint can’t tell whether only you started these agents and told them something.',
   whoseLost: 'PurePoint lost its note of who started these agents or told them something.',
   whoseMeans:
     "Until you answer, they can't act for you under “Never ask me”, or add or change your tools and skills. Everything else goes on as before.",

@@ -82,6 +82,14 @@ struct WhoseAgentsTests {
         #expect(agent.about.contains("yours on old iPhone, which can’t answer for you now"))
     }
 
+    @Test func oneThatIsAskedAboutAgainIsNotChosenAlready() async throws {
+        let state = WhoseAgentsState { _ in try Self.reply([Self.cart]) }
+        await read(state)
+        state.chosen = ["ag-1"]
+        await state.answer()
+        #expect(state.open != nil && state.chosen.isEmpty)
+    }
+
     @Test func nothingIsAskedWhileEveryAgentIsKnown() async throws {
         let state = WhoseAgentsState { _ in try Self.reply([]) }
         await read(state)

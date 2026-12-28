@@ -69,10 +69,21 @@ impl Kept {
     }
 
     /// The phone on which the person said that `agent` is theirs, if it isn't
-    /// among those `confirmed` any more: then they are asked again.
-    fn said_in_vain(&self, agent: &str, confirmed: &[String]) -> Option<&String> {
+    /// among those `confirmed` any more: then they are asked again, unless
+    /// saying it again wouldn't help, since that phone or one that `is_gone`
+    /// had a say in it too.
+    fn said_in_vain(
+        &self,
+        agent: &str,
+        confirmed: &[String],
+        is_gone: impl Fn(&str) -> bool,
+    ) -> Option<&String> {
         let mut on = self.said_on.get(agent)?.iter();
-        on.find(|id| !confirmed.contains(id))
+        let mut had = self.agents.get(agent).into_iter().flatten();
+        if had.any(|by| *by != A_TOOL && is_gone(by)) {
+            return None;
+        }
+        on.find(|id| !confirmed.contains(id) && self.only_spoke_for(agent, id))
     }
 
     /// Whether all that `by` had to do with `agent` is that the person said on
@@ -104,12 +115,13 @@ impl Engine {
     }
 
     fn still_asks(&self, principal: &Principal, listed: BTreeMap<String, Listed>) -> Response {
-        let confirmed = self.confirmed_here();
+        let (confirmed, policy) = (self.confirmed_here(), self.mesh_policy());
+        let is_gone = |id: &str| policy.as_ref().is_none_or(|it| it.member(id).is_none());
         let (mut open, mut not_mine) = (Vec::new(), Vec::new());
         let lost = self.with_said(|kept, _| {
             for mut it in listed.into_values() {
                 let id = &it.agent.id;
-                let vain = kept.said_in_vain(id, &confirmed).cloned();
+                let vain = kept.said_in_vain(id, &confirmed, is_gone).cloned();
                 let of = match () {
                     () if kept.not_mine.contains(id) => &mut not_mine,
                     () if vain.is_some() || kept.is_open(id) => &mut open,
@@ -258,9 +270,15 @@ impl Engine {
         });
         let can = only_said.then(|| self.can_say(principal)).flatten();
         match can {
-            Some(can) => format!(
-                "the person said whose {here} is on a phone that is no longer in this mesh. {can}. Without that, only {anew}"
-            ),
+            Some(can) => {
+                let it = match principal {
+                    Principal::Agent(_) => "you are",
+                    _ => "this terminal is",
+                };
+                format!(
+                    "the person said that {it} theirs on a phone that is no longer in this mesh. {can}. Without that, only {anew}"
+                )
+            }
             None => format!(
                 "a phone or machine that is no longer in this mesh had a say in {here}, so only {anew}"
             ),
