@@ -813,7 +813,7 @@ async fn given_a_program_that_leaves_one_printing_should_leave_no_part_of_a_secr
     let runs = Runs::Program {
         command: "/bin/sh".into(),
         args: ["-c", prints].map(String::from).into(),
-        env: ["TOKEN".to_owned()].into(),
+        env: ["TOKEN", "KEY"].map(String::from).into(),
     };
     world.save(OwnTool::new("fake", runs));
     let told = world.call("run", json!({})).await;
