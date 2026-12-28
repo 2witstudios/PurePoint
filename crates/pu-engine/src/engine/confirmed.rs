@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pu_core::mesh::policy::Policy;
 use pu_core::private_fs::write_private_file;
@@ -25,9 +25,6 @@ pub(crate) const NOT_CONFIRMED: &str = "NOT_CONFIRMED";
 const FILE: &str = "confirmed.json";
 /// Where one that can't be read goes when the next is written.
 const DAMAGED: &str = "confirmed.damaged.json";
-/// Beside it, once the person was asked which of the mesh are theirs: the
-/// meshes, one in a line.
-const ASKED: &str = "confirmed.asked";
 
 /// What the person said of a member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,52 +200,6 @@ impl Engine {
         self.said_whose(said.await).await
     }
 
-    /// `MeshAskedWhose`: the person isn't asked again here.
-    pub(super) async fn mesh_asked_whose(&self) -> Response {
-        let noted = async {
-            let _edit = self.mesh_edits.lock().await;
-            let policy = self.policy_with(std::iter::empty())?;
-            let Some(store) = self.mesh_store_if_any() else {
-                return Ok(());
-            };
-            let mut asked = self.asked_whose_in();
-            if !asked.contains(&policy.mesh_id) {
-                asked.push(policy.mesh_id);
-            }
-            let asked = asked.join("\n");
-            write_private_file(&store.dir().join(ASKED), asked.as_bytes()).map_err(|error| {
-                refusal(
-                    "IO_ERROR",
-                    format!("you may be asked again: PurePoint couldn't write it down: {error}"),
-                )
-            })
-        };
-        self.said_whose(noted.await).await
-    }
-
-    /// The meshes in which the person was asked which are theirs.
-    fn asked_whose_in(&self) -> Vec<String> {
-        let read = self
-            .mesh_store_if_any()
-            .and_then(|store| std::fs::read_to_string(store.dir().join(ASKED)).ok());
-        let read = read.unwrap_or_default();
-        read.lines().map(str::to_owned).collect()
-    }
-
-    /// Whether the person is to be asked by itself, once, which phones and
-    /// computers are theirs: they said nothing of any yet.
-    pub(super) fn asks_whose(&self, confirmed: &[String]) -> bool {
-        let Some(policy) = self.mesh_policy() else {
-            return false;
-        };
-        let me = self.own_member_id();
-        let not_mine = self.said_of(false);
-        let open = |id: &String| me.as_ref() != Some(id) && !not_mine.contains(id);
-        confirmed.is_empty()
-            && policy.members.iter().any(|it| open(&it.id))
-            && !self.asked_whose_in().contains(&policy.mesh_id)
-    }
-
     /// The mesh as `MeshStatus` says it, after the person said something of
     /// who is theirs; or why that wasn't taken.
     async fn said_whose(&self, said: Result<(), Refusal>) -> Response {
@@ -269,7 +220,7 @@ impl Engine {
     fn policy_with<'a>(
         &self,
         mut members: impl Iterator<Item = &'a String>,
-    ) -> Result<Policy, Refusal> {
+    ) -> Result<Arc<Policy>, Refusal> {
         let policy = self
             .mesh_policy()
             .ok_or_else(|| mesh_refusal("this machine is in no mesh"))?;

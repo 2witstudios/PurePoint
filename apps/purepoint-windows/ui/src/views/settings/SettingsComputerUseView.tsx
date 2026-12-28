@@ -22,6 +22,7 @@ import {
 } from '../../services/daemonConnection.ts';
 import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
 import { ConfirmMembersCard, saysWhose } from './ConfirmMembers.tsx';
+import { WhoseAgentsCard } from './WhoseAgents.tsx';
 import { AddComputerRule } from './SettingsComputerRule.tsx';
 import { ComputerRoles, ConfirmFull } from './SettingsComputerRoles.tsx';
 import { Card, Dialog, DialogButtons } from './settingsParts.tsx';
@@ -47,6 +48,10 @@ const READ_EVERY_MS = 15_000;
 async function ask(client: DaemonRequester, request: ComputerRequest): Promise<ComputerUse> {
   const response = await client.send(request);
   if (response.type === 'computer_trust') return response;
+  // Its last time was used, or somebody else took it back: what was wanted is so.
+  const isGone = response.type === 'error' && response.code === 'RULE_GONE';
+  if (request.type === 'computer_rule_remove' && isGone)
+    return ask(client, { type: 'computer_trust' });
   throw new Error(response.type === 'error' ? refusalText(response) : 'Unexpected reply');
 }
 
@@ -193,6 +198,7 @@ export function SettingsComputerUseView({
           </button>
         </div>
       )}
+      <WhoseAgentsCard client={client} />
       {current === null && failure === null && (
         <div className="settings-progress" role="progressbar" aria-label="Loading" />
       )}

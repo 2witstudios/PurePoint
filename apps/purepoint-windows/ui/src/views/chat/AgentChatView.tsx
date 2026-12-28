@@ -97,7 +97,7 @@ import { useChatTriggers } from '../../state/chatTriggers.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
-import { AgentChatRequestCard, type Confirming } from './AgentChatApprovals.tsx';
+import { AgentChatRequestCard, type Confirming, SettledRequests } from './AgentChatApprovals.tsx';
 import { AgentChatBanners, type BannerActions } from './AgentChatBanners.tsx';
 import {
   AgentChatComposer,
@@ -1100,21 +1100,23 @@ export function AgentChatView({
                     }}
                   />
                 )}
-                {requests.map((request) => (
-                  <AgentChatRequestCard
-                    key={request.id}
-                    request={request}
-                    items={items}
-                    root={root}
-                    isAnswering={conversation.answering.has(request.id)}
-                    onDecide={(decision) => {
-                      void answer(request, decision);
-                    }}
-                    openUrl={openUrl}
-                    loadPlan={loadPlan}
-                    confirming={host.confirming}
-                  />
-                ))}
+                <SettledRequests requests={requests} offers={host.confirming?.offers ?? []}>
+                  {requests.map((request) => (
+                    <AgentChatRequestCard
+                      key={request.id}
+                      request={request}
+                      items={items}
+                      root={root}
+                      isAnswering={conversation.answering.has(request.id)}
+                      onDecide={(decision) => {
+                        void answer(request, decision);
+                      }}
+                      openUrl={openUrl}
+                      loadPlan={loadPlan}
+                      confirming={host.confirming}
+                    />
+                  ))}
+                </SettledRequests>
                 {bannerViews}
               </main>
               {wide && plan !== null && (

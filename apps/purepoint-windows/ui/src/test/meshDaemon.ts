@@ -76,8 +76,6 @@ export interface RosterOptions {
   readonly known?: readonly string[];
   /** Who wanted to and isn't confirmed. */
   readonly tried?: readonly string[];
-  /** Whether the person is still to be asked which are theirs. */
-  readonly askWhose?: boolean;
   /** Whether this PC can approve joins. */
   readonly rootKey?: boolean;
 }
@@ -100,7 +98,6 @@ export function rosterReply({
   letIn = [],
   known = (members as { id: string }[]).map(({ id }) => id),
   tried = [],
-  askWhose = false,
   rootKey = admin,
 }: RosterOptions = {}): Response {
   return {
@@ -120,7 +117,6 @@ export function rosterReply({
     let_in: letIn,
     known,
     tried,
-    ask_whose: askWhose,
     admins: [
       ...(admin
         ? [

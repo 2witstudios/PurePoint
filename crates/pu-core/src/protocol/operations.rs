@@ -269,6 +269,7 @@ operations! {
         // The person's.
         Admin, Cli("only the person can say what a role may be"): [RoleApprove];
         Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
+        Admin, Cli("only the person can say which agents are theirs"): [AgentsWhose, AgentsSayWhose];
         Admin, Tool("project_change"): [
             ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,
         ];
@@ -292,8 +293,7 @@ operations! {
             MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave,
         ];
         Admin, Cli("who gets in, and who is an admin, is the person's to say"): [
-            MeshJoin, MeshApprove, MeshConfirm, MeshNotMine, MeshAskedWhose, MeshAddAdmin,
-            MeshAdminCheck,
+            MeshJoin, MeshApprove, MeshConfirm, MeshNotMine, MeshAddAdmin, MeshAdminCheck,
         ];
         Admin, Cli("takes or gives the recovery key, which has no place in a chat"): [
             MeshCreate, MeshRecover,

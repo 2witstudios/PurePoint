@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The error code for a rule of the person's that was gone already.
+pub const RULE_GONE: &str = "RULE_GONE";
 /// Between an entry's name and its tool's, in a name an agent sees.
 pub const SEPARATOR: &str = "__";
 /// The one tool of an entry that is a program.

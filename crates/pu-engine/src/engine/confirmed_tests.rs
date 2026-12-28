@@ -334,33 +334,3 @@ async fn given_a_phone_the_person_does_not_know_should_not_be_offered_again() {
     let refused = engine.handle_request(nobody).await;
     assert_eq!(code(&refused), "MESH_MEMBER_NOT_FOUND");
 }
-
-/// The person is asked once, and only while they said nothing of anybody.
-#[tokio::test]
-async fn given_a_mesh_nobody_was_asked_about_should_ask_once_whose_it_is() {
-    let asks = async |engine: &Engine| match engine.handle_request(Request::MeshStatus).await {
-        Response::MeshResult { ask_whose, .. } => ask_whose,
-        other => panic!("{other:?}"),
-    };
-    // Nobody else is in it.
-    let alone = here(&TestMesh::new());
-    assert!(!asks(&alone).await);
-
-    let mesh = TestMesh::new();
-    let phone = mesh.member(MemberKind::Device, "phone", &["status"]);
-    let engine = here(&mesh);
-    assert!(asks(&engine).await);
-    assert!(engine.subscribe_mesh().admins.ask_whose);
-    // "Later" is for good.
-    let later = engine.handle_request(Request::MeshAskedWhose).await;
-    assert!(matches!(later, Response::MeshResult { .. }), "{later:?}");
-    assert!(!asks(&engine).await);
-    assert!(!asks(&here(&mesh)).await);
-
-    // What they said of one says enough.
-    for said in [not_mine(&phone), confirms(&[id(&phone)])] {
-        std::fs::remove_file(mesh.store.dir().join(super::ASKED)).unwrap_or_default();
-        engine.handle_request(said).await;
-        assert!(!asks(&engine).await);
-    }
-}

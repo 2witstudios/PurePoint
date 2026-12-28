@@ -667,8 +667,14 @@ const SKILL_CHANGES: &[&str] = &[
 /// apps, websites and what was filled in, as the questions do that a device
 /// answers. And what that comes to for a chat's agent, with the apps it uses. It
 /// comes with answering them ([`PeerContext::may_look_at_the_rules`]), and so
-/// does saying yes to all of them at once.
-const RULES: [&str; 3] = ["ComputerTrust", "ConversationComputer", "NeverAskSet"];
+/// does saying yes to all of them at once, and which agents are the person's.
+const RULES: [&str; 5] = [
+    "ComputerTrust",
+    "ConversationComputer",
+    "NeverAskSet",
+    "AgentsWhose",
+    "AgentsSayWhose",
+];
 /// What the rules are about: the whole computer. Neither a grant for some
 /// projects covers it, nor a deny for some leaves it.
 const EVERY_PROJECT: ProjectScope<'static> = ProjectScope::Unknown;
@@ -762,7 +768,6 @@ request_classes! {
         MeshApprove,
         MeshConfirm,
         MeshNotMine,
-        MeshAskedWhose,
         MeshRefuse,
         // A grant check, answered only on a device's own connection (C45).
         CheckGrant,
@@ -862,8 +867,11 @@ request_classes! {
         // a device that may answer their questions.
         ComputerTrust,
         ConversationComputer,
-        // Such a device may also say yes to all of them.
+        // Such a device may also say yes to all of them, and which agents here
+        // are the person's (HAND-5.15).
         NeverAskSet,
+        AgentsWhose,
+        AgentsSayWhose,
         ConversationGet,
         ConversationPoll,
         ConversationSubscribe,

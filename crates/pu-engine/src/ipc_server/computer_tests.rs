@@ -802,6 +802,10 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
             json!({"type": "role_approve", "project_root": "/work", "name": "x", "digest": "y"}),
         )
         .unwrap(),
+        Request::AgentsSayWhose {
+            mine: vec!["ag-1".into()],
+            not_mine: vec![],
+        },
         answers("ag-1", "person:x", "once"),
         Request::MeshPeerCall {
             member: "mini".into(),
@@ -811,6 +815,16 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
         assert_eq!(code(&daemon.ask(&asked).await), "APP_ONLY", "{asked:?}");
     }
     assert_eq!(trust(engine).await, Trust::Off);
+
+    // That one isn't theirs only takes away, and reading shows nothing new.
+    let takes_away = Request::AgentsSayWhose {
+        mine: vec![],
+        not_mine: vec!["ag-gone".into()],
+    };
+    for asked in [Request::AgentsWhose, takes_away] {
+        let answer = daemon.ask(&asked).await;
+        assert!(matches!(answer, Response::AgentsWhose { .. }), "{answer:?}");
+    }
 
     // The app asks, proves it, and asks again.
     let mut app = daemon.dial().await;

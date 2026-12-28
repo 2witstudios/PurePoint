@@ -27,7 +27,6 @@ import { startHotkeyMonitor } from '../../services/hotkeys.ts';
 import { runWindowAction } from '../../services/windowChrome.ts';
 import { DetailView } from '../detail/DetailView.tsx';
 import { RecoveryKeySheet } from '../settings/MeshJoinSheets.tsx';
-import { WhoseQuestion } from '../settings/WhoseQuestion.tsx';
 import { sharedMeshFollower } from '../../services/meshStream.ts';
 import { LibraryPageView } from '../library/LibraryPageView.tsx';
 import { SettingsView } from '../settings/SettingsView.tsx';
@@ -535,7 +534,6 @@ export function ContentView() {
         <NewWorktreeLocationHost />
         {showSettings && <SettingsView app={app} inert={savingKey} />}
         {/* Install and Relaunch quits: it waits until the key is saved. */}
-        {!savingKey && <WhoseQuestion app={app} />}
         {!savingKey && <UpdateDialog />}
         <RecoveryKeyHost />
       </div>

@@ -271,7 +271,7 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
 fn at(machine: &Machine, info: &OwnToolInfo) -> String {
     match machine.local {
         true => info.tool.name.clone(),
-        false => format!("{} on {}", info.tool.name, machine.name),
+        false => format!("{} on {}", info.tool.name, machine.shown()),
     }
 }
 

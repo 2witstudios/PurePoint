@@ -464,6 +464,17 @@ enum Commands {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// The agents and terminals here of which PurePoint doesn't know who
+    /// started them or told them something. That one is yours, you say in the
+    /// app or on your iPhone or iPad: an agent could run this command too
+    Whose {
+        /// These aren't yours, and you aren't asked about them again
+        #[arg(long, value_name = "ID", num_args = 1..)]
+        not_mine: Vec<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Your own tools for every agent: MCP servers and programs
     Tool {
         #[command(subcommand)]
@@ -1335,10 +1346,6 @@ async fn async_main() {
         std::process::exit(1);
     }
 
-    // PurePoint has no app for Linux, which would ask it itself.
-    let says_whose = cfg!(target_os = "linux")
-        && std::io::IsTerminal::is_terminal(&std::io::stderr())
-        && !matches!(&cli.command, Commands::Mesh { action } if action.says_whose());
     // A command's own exit status (`pu wait`), applied at the end.
     let mut exit_code = 0;
     let result = match cli.command {
@@ -1616,6 +1623,7 @@ async fn async_main() {
         Commands::Health { json } => commands::health::run(&socket, json).await,
         Commands::Role { action } => commands::role::run(&socket, action).await,
         Commands::Computer { asked, json } => commands::computer::run(&socket, asked, json).await,
+        Commands::Whose { not_mine, json } => commands::whose::run(&socket, not_mine, json).await,
         Commands::Tool { action } => commands::tool::run(&socket, action).await,
         Commands::Audit(command) => commands::audit::run(&socket, command).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,
@@ -1799,13 +1807,6 @@ async fn async_main() {
             }
         }
         std::process::exit(1);
-    }
-    if says_whose {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            commands::mesh::ask_whose_once(&socket),
-        )
-        .await;
     }
     if exit_code != 0 {
         std::process::exit(exit_code);

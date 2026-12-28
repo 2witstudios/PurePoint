@@ -216,7 +216,7 @@ impl View {
                     "{} {} on {}",
                     first.name().bold(),
                     first.project.root.dimmed(),
-                    first.machine.name.bold()
+                    first.machine.shown().bold()
                 );
             } else {
                 println!("{}", first.name().bold());
@@ -225,7 +225,7 @@ impl View {
                 if !one {
                     println!(
                         "on {} {}",
-                        checkout.machine.name.bold(),
+                        checkout.machine.shown().bold(),
                         checkout.project.root.dimmed()
                     );
                 }
@@ -304,7 +304,7 @@ impl Project<'_> {
                 Some(if self.checkouts.len() == 1 {
                     error.to_string()
                 } else {
-                    format!("{}: {error}", checkout.machine.name)
+                    format!("{}: {error}", checkout.machine.shown())
                 })
             })
             .collect();

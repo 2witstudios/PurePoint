@@ -6,6 +6,7 @@ import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import * as conversationState from '../../state/agentConversation.ts';
 import { AgentChatBanners } from './AgentChatBanners.tsx';
 import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
+import { SettledRequests } from './AgentChatApprovals.tsx';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -164,6 +165,40 @@ describe('AgentChatView: a phone that could not answer', () => {
     await waitFor(() => {
       expect(within(offer).queryByText('The disk is full.')).toBeNull();
     });
+  });
+});
+
+describe('SettledRequests', () => {
+  it('should not count a click right after its question or offer moved the buttons', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(10_000);
+    const [plain] = snapshot.requests;
+    const question = (id: string) => ({ ...plain, id }) as NonNullable<typeof plain>;
+    const offer = { id: 'd-phone', name: 'Pocket', kind: '', notes: [], means: '' };
+    const onClick = vi.fn();
+    const shown = (id: string, offers: (typeof offer)[]) => (
+      <SettledRequests requests={[question(id)]} offers={offers}>
+        <button type="button" onClick={onClick}>
+          Yes
+        </button>
+      </SettledRequests>
+    );
+    const { rerender } = render(shown('person:rq-1', []));
+    const clicks = (at: number) => {
+      now.mockReturnValue(at);
+      fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+      return onClick.mock.calls.length;
+    };
+    expect(clicks(10_001)).toBe(1);
+    rerender(shown('person:rq-1', [offer]));
+    expect(clicks(10_400)).toBe(1);
+    expect(clicks(10_501)).toBe(2);
+    rerender(shown('person:rq-2', [offer]));
+    expect(clicks(10_502)).toBe(2);
+    // The same again moves nothing.
+    now.mockReturnValue(11_100);
+    rerender(shown('person:rq-2', [offer]));
+    expect(clicks(11_101)).toBe(3);
+    now.mockRestore();
   });
 });
 
@@ -1127,7 +1162,12 @@ describe('AgentChatView: approvals', () => {
       });
       const lines = within(list).getAllByRole('listitem');
       // In plain text: nothing is taken for formatting.
-      expect(lines.map((line) => line.textContent)).toEqual(asked.plan);
+      const [first, last] = asked.plan;
+      // A screen reader hears where the list ends.
+      expect(lines.map((line) => line.textContent)).toEqual([
+        first,
+        `${String(last)}End of the list`,
+      ]);
       const card = screen.getByTestId('agent-chat-request');
       expect(card).toHaveTextContent('Replace the page?');
       expect(card).not.toHaveTextContent('too old');

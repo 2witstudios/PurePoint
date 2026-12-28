@@ -2134,7 +2134,6 @@ impl Engine {
                     let_in: Vec::new(),
                     known: None,
                     tried: Vec::new(),
-                    ask_whose: false,
                 }
             }
             Request::MeshStatus => {
@@ -2151,7 +2150,6 @@ impl Engine {
                     recovery_key: None,
                     let_in: self.whom_agents_let_in(),
                     tried: self.tried_to_answer(&known),
-                    ask_whose: self.asks_whose(&known),
                     known: Some(known),
                     admins: policy.as_ref().map(pu_core::mesh::store::MeshAdmin::all),
                     policy: policy.map(Box::new),
@@ -2236,7 +2234,6 @@ impl Engine {
                     let_in: Vec::new(),
                     known: None,
                     tried: Vec::new(),
-                    ask_whose: false,
                 }
             }
             Request::MeshRename { member, name } => {
@@ -2360,7 +2357,6 @@ impl Engine {
                     let_in: Vec::new(),
                     known: None,
                     tried: Vec::new(),
-                    ask_whose: false,
                 }
             }
             // The CLI reads the mesh store only through these, so it never

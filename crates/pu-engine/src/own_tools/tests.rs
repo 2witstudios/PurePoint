@@ -1863,7 +1863,7 @@ async fn given_always_and_never_should_keep_a_rule_and_send_it_with_the_answer()
         );
         assert_eq!(
             code(&world.tools.remove_computer_rule("cr-gone")),
-            "NOT_FOUND"
+            pu_core::protocol::RULE_GONE
         );
     }
 }

@@ -131,6 +131,21 @@ struct ComputerUseTests {
         #expect(state.current?.rules.count == 1)
     }
 
+    /// Its last time was used meanwhile: nothing failed, and the list is read again.
+    @Test func aRuleThatIsGoneIsTakenOffTheList() async throws {
+        var rules = Self.never
+        let state = ComputerUseState { request in
+            if case .computerRuleRemove = request { return .error(code: "RULE_GONE", message: "It is gone.", detail: nil) }
+            return try Self.reply("full", rules: rules)
+        }
+        await state.load()
+        let id = try #require(state.current?.rules.first?.id)
+        rules = ""
+        await state.remove(ruleId: id)
+        #expect(state.failure == nil)
+        #expect(state.current?.rules.isEmpty == true)
+    }
+
     @Test func aRolesLevelIsSentAsItWasSeen() throws {
         let trust = { (level: ComputerTrust?) in
             try json(.roleTrustSet(projectRoot: "/code/shop", name: "mail", digest: "d1", trust: level))
@@ -215,6 +230,43 @@ struct ComputerUseTests {
         #expect(UnheldChoice.allCases.map(\.title) == ["Off", "On, as it is now"])
         #expect(UnheldChoice.allCases.map(\.trust) == [.off, .ask])
         #expect(UnheldChoice.asItIs.sentence(on: "this Mac").contains("up to thirdhand, not to PurePoint"))
+    }
+
+    /// What the page says, word for word as on Windows (`docs/reference/fixtures/computer-use.json`).
+    private struct Words: Decodable {
+        struct Level: Decodable { let trust, title, sentence: String }
+        struct Notice: Decodable { let title, text: String }
+        struct Never: Decodable { let title, chip, confirm, means, details: String }
+        let levels: [Level]
+        let asItIs: Level
+        let notHeld, notAsked: Notice
+        let neverAsk: Never
+    }
+
+    @Test func thePageSaysWhatWindowsSays() throws {
+        let repository = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: repository.appendingPathComponent("docs/reference/fixtures/computer-use.json"))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let words = try decoder.decode(Words.self, from: data)
+        let on = { (text: String) in text.replacingOccurrences(of: "<computer>", with: "this Mac") }
+        for (trust, level) in zip(ComputerTrust.allCases, words.levels) {
+            #expect([trust.rawValue, trust.title, trust.sentence(on: "this Mac")] == [level.trust, level.title, on(level.sentence)])
+        }
+        #expect(words.levels.count == ComputerTrust.allCases.count)
+        let asItIs = UnheldChoice.asItIs
+        #expect(asItIs.title == words.asItIs.title)
+        #expect(asItIs.sentence(on: "this Mac") == words.asItIs.sentence)
+        for (held, notice) in [(#","held":false"#, words.notHeld), ("", words.notAsked)] {
+            let reply = try Self.reply("ask", tools: #"{"name":"hand"\#(held)}"#)
+            guard case .computerTrust(let use) = reply else { throw CocoaError(.coderReadCorrupt) }
+            let says = ComputerUse.notice(of: try #require(use.unheld))
+            #expect([says.title, says.text] == [notice.title, notice.text])
+        }
+        let never = words.neverAsk
+        #expect([NeverAsk.title, NeverAsk.chip, NeverAsk.confirm, NeverAsk.means] == [never.title, never.chip, never.confirm, never.means])
+        #expect(NeverAsk.details(on: "this Mac") == on(never.details))
     }
 
     @Test func aReadThatAChangeOvertookDoesNotShow() async throws {

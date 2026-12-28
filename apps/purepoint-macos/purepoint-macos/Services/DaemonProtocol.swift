@@ -134,7 +134,6 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// Answers as `meshStatus`.
     case meshConfirm(members: [String])
     case meshNotMine(member: String)
-    case meshAskedWhose
     /// On an admin: refuse a pending member (C46).
     case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
@@ -343,6 +342,10 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case neverAskSet(Bool)
     case computerRuleAdd(NewComputerRule)
     case computerRuleRemove(id: String)
+    /// The agents of which nobody knows who is behind them, and which of them the person says are
+    /// theirs, by ID (HAND-5.15). Both answer `agentsWhose`.
+    case agentsWhose
+    case agentsSayWhose(mine: [String], notMine: [String])
     case getGlobalAgentSettings
     /// `commands` and `launchArgs` map agent type to its machine-level command and launch args
     /// string; a blank string removes it. A type that is not built in adds that agent.
@@ -463,8 +466,6 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .meshNotMine(let member):
             try container.encode("mesh_not_mine", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
-        case .meshAskedWhose:
-            try container.encode("mesh_asked_whose", forKey: .key("type"))
         case .meshRefuse(let member):
             try container.encode("mesh_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
@@ -945,6 +946,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .computerRuleRemove(let id):
             try container.encode("computer_rule_remove", forKey: .key("type"))
             try container.encode(id, forKey: .key("id"))
+        case .agentsWhose:
+            try container.encode("agents_whose", forKey: .key("type"))
+        case .agentsSayWhose(let mine, let notMine):
+            try container.encode("agents_say_whose", forKey: .key("type"))
+            try container.encode(mine, forKey: .key("mine"))
+            try container.encode(notMine, forKey: .key("not_mine"))
         case .getGlobalAgentSettings:
             try container.encode("get_global_agent_settings", forKey: .key("type"))
         case .updateGlobalAgentSettings(
@@ -1223,6 +1230,7 @@ nonisolated enum DaemonResponse: Decodable {
     case triggerPresets([TriggerPreset])
     case commitChecks(CommitChecks)
     case computerTrust(ComputerUse)
+    case agentsWhose(WhoseAgents)
     case configReport(defaultAgent: String, agents: [AgentConfigPayload], terminalAvailable: Bool = true)
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
@@ -1447,6 +1455,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .commitChecks(try CommitChecks(from: decoder))
         case "computer_trust":
             self = .computerTrust(try ComputerUse(from: decoder))
+        case "agents_whose":
+            self = .agentsWhose(try WhoseAgents(from: decoder))
         case "config_report":
             let p = try ConfigReportPayload(from: decoder)
             self = .configReport(

@@ -23,6 +23,7 @@ struct SettingsComputerUseView: View {
                 }
                 .accessibilityIdentifier("computer-use-failure")
             }
+            WhoseAgentsCard(state: appState.whoseAgentsState)
             if let current = state.current {
                 if let tool = current.unheld { unheld(tool, state) }
                 levels(current, state)
@@ -40,6 +41,7 @@ struct SettingsComputerUseView: View {
         }
         .task(id: ObjectIdentifier(state)) { await state.follow() }
         .task { await appState.refreshMeshRoster() }
+        .task { await appState.whoseAgentsState.follow() }
         .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
         .sheet(isPresented: $addsRule) { AddComputerRuleSheet { await state.add($0) } }
     }

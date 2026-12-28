@@ -1,0 +1,92 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import type { Request, Response, WhoseAgent } from '../../protocol';
+import { WhoseAgentsCard } from './WhoseAgents.tsx';
+
+const cart: WhoseAgent = { id: 'ag-1', name: 'Fix the cart', project: 'shop' };
+const shell: WhoseAgent = { id: 'ag-2', name: 'zsh', terminal: true, from: 'laptop' };
+
+function renderCard(agents: WhoseAgent[], lost = false) {
+  let now: Response = { type: 'agents_whose', agents, lost };
+  const sent: Request[] = [];
+  const daemon = { refuses: false };
+  const client = {
+    send: (request: Request): Promise<Response> => {
+      sent.push(request);
+      if (request.type === 'agents_say_whose') {
+        if (daemon.refuses) {
+          return Promise.resolve({ type: 'error', code: 'IO_ERROR', message: 'The disk is full.' });
+        }
+        now = { type: 'agents_whose', agents: [], lost: false };
+      }
+      return Promise.resolve(now);
+    },
+  };
+  render(<WhoseAgentsCard client={client} />);
+  return { sent, daemon };
+}
+
+const theCard = () => screen.findByTestId('whose-agents');
+
+describe('“Which of these are yours?”', () => {
+  it('should ask about one agent that nobody knows, and be gone with the answer', async () => {
+    const { sent } = renderCard([cart]);
+    const card = await theCard();
+    expect(card).toHaveTextContent('Which of these are yours?');
+    expect(card).toHaveTextContent('PurePoint has no note of who started these agents');
+    expect(card).toHaveTextContent("they can't act for you under “Never ask me”");
+    expect(card).toHaveTextContent('Agent · shop · ag-1');
+    // It isn't a window: nothing is covered, and nothing has to be answered.
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(within(card).getByRole('checkbox', { name: /Fix the cart/ }));
+    fireEvent.click(within(card).getByRole('button', { name: 'These Are All Mine' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('whose-agents')).toBeNull();
+    });
+    expect(sent).toEqual([
+      { type: 'agents_whose' },
+      { type: 'agents_say_whose', mine: ['ag-1'], not_mine: [] },
+    ]);
+  });
+
+  it('should not be there while every agent is known', async () => {
+    const { sent } = renderCard([]);
+    await waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(screen.queryByTestId('whose-agents')).toBeNull();
+  });
+
+  it('should say that the note was lost, and where a terminal came from', async () => {
+    renderCard([cart, shell], true);
+    const card = await theCard();
+    expect(card).toHaveTextContent('PurePoint lost its note of who started these agents');
+    expect(card).not.toHaveTextContent('has no note');
+    expect(card).toHaveTextContent('Terminal · Home · started from laptop · ag-2');
+  });
+
+  it('should say of those that are not chosen that they are not theirs', async () => {
+    const { sent } = renderCard([cart, shell]);
+    const card = await theCard();
+    // Nothing is chosen for them.
+    expect(within(card).getByRole('button')).toHaveTextContent('None of These Are Mine');
+    fireEvent.click(within(card).getByRole('checkbox', { name: /Fix the cart/ }));
+    fireEvent.click(within(card).getByRole('button', { name: 'The Chosen Ones Are Mine' }));
+    await waitFor(() => {
+      expect(sent.at(-1)).toEqual({
+        type: 'agents_say_whose',
+        mine: ['ag-1'],
+        not_mine: ['ag-2'],
+      });
+    });
+  });
+
+  it('should stay, and say why, when the answer was not taken', async () => {
+    const { daemon } = renderCard([cart]);
+    daemon.refuses = true;
+    const card = await theCard();
+    fireEvent.click(within(card).getByRole('button'));
+    expect(await within(card).findByRole('alert')).toHaveTextContent('The disk is full.');
+    expect(within(card).getByRole('checkbox')).toBeEnabled();
+  });
+});

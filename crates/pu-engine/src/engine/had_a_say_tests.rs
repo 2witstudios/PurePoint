@@ -860,6 +860,232 @@ mod ways_in {
         }
     }
 
+    /// The agents that the person is asked about, and whether a note was lost.
+    async fn asked_about(engine: &Engine) -> (Vec<String>, bool) {
+        whose(engine, json!({"type": "agents_whose"})).await
+    }
+
+    async fn whose(engine: &Engine, request: Value) -> (Vec<String>, bool) {
+        match engine.handle_request(ask(request)).await {
+            Response::AgentsWhose { agents, lost, .. } => {
+                (agents.into_iter().map(|agent| agent.id).collect(), lost)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `id`, in the project's list alone, made from `like`.
+    fn only_listed(root: &str, id: &str, like: &str) {
+        pu_core::manifest::update_manifest(std::path::Path::new(root), |mut manifest| {
+            let mut entry = manifest.agents[like].clone();
+            entry.id = id.to_owned();
+            manifest.agents.insert(entry.id.clone(), entry);
+            manifest
+        })
+        .unwrap();
+    }
+
+    /// The question is there with the first agent that nobody knows, and gone
+    /// with the answer, and so is the refusal.
+    #[tokio::test]
+    async fn given_an_agent_nobody_knows_should_ask_whose_it_is_until_the_person_says_it() {
+        let (mesh, engine, _phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        assert_eq!(asked_about(&engine).await, (vec![], false));
+
+        only_listed(&root, "ag-copied", &mine);
+        let copied = agent("ag-copied");
+        assert_eq!(
+            asked_about(&engine).await,
+            (vec!["ag-copied".into()], false)
+        );
+        let (code, says) = refused(&engine, &copied);
+        assert_eq!(code, PERSON_ONLY);
+        for part in [
+            "it has no note of it",
+            "The person can say that you are theirs (ag-copied): at “Which of these are yours?”",
+            "on their iPhone or iPad once it is confirmed here",
+        ] {
+            assert!(says.contains(part), "{says}");
+        }
+        // There is an app for a Mac and for Windows, and no terminal can.
+        let app = says.contains("in the PurePoint app on this ");
+        assert_eq!(app, cfg!(any(target_os = "macos", windows)), "{says}");
+        assert!(!says.contains("pu whose"), "{says}");
+        // It waits, and nothing waits for it: agents go on, also this one.
+        no_error(
+            &engine
+                .handle_request_as(&Principal::Agent(copied.clone()), send(&mine))
+                .await,
+        );
+        let mut both = vec!["ag-copied".to_owned(), mine.clone()];
+        both.sort();
+        assert_eq!(asked_about(&engine).await.0, both);
+
+        let all = json!({"type": "agents_say_whose", "mine": ["ag-copied", mine]});
+        assert_eq!(whose(&engine, all).await, (vec![], false));
+        for engine in [&engine, &with_project(&mesh, &root).await] {
+            clean(engine, "ag-copied");
+            clean(engine, &mine);
+            assert_eq!(asked_about(engine).await, (vec![], false));
+        }
+    }
+
+    /// Where there is no app, a phone of theirs says it, once they confirmed it
+    /// there: an agent can let in a phone of its own.
+    #[tokio::test]
+    async fn given_a_phone_should_say_that_an_agent_is_the_persons_only_once_it_is_confirmed() {
+        let (_mesh, engine, phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        only_listed(&root, "ag-copied", &mine);
+        let copied = agent("ag-copied");
+        let say = |said: Value| engine.handle_request_as(&phone, ask(said));
+        let first = async || match say(json!({"type": "agents_whose"})).await {
+            Response::AgentsWhose {
+                agents,
+                confirm_first,
+                ..
+            } => {
+                assert_eq!(agents.len(), 1);
+                confirm_first
+            }
+            other => panic!("{other:?}"),
+        };
+        let theirs = json!({"type": "agents_say_whose", "mine": ["ag-copied"]});
+        assert!(first().await.unwrap().starts_with("Confirm phone on "));
+        match say(theirs.clone()).await {
+            Response::Error { code, .. } => assert_eq!(code, NOT_CONFIRMED),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(refused(&engine, &copied).0, PERSON_ONLY);
+
+        confirm(&engine, &[id(&phone)]).await;
+        assert_eq!(first().await, None);
+        match say(theirs).await {
+            Response::AgentsWhose { agents, .. } => assert_eq!(agents, []),
+            other => panic!("{other:?}"),
+        }
+        clean(&engine, "ag-copied");
+    }
+
+    /// Then it says so, until the person has said whose those from before are.
+    #[tokio::test]
+    async fn given_a_lost_file_should_ask_about_all_from_before_and_say_that_it_was_lost() {
+        let (mesh, engine, phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        let phones = start(&engine, &phone, &root, json!({})).await;
+        std::fs::remove_file(mesh.store.dir().join(FILE)).unwrap();
+        with_project(&mesh, &root).await;
+        // The next start doesn't forget it.
+        let engine = with_project(&mesh, &root).await;
+        let new = start(&engine, &Principal::Local, &root, json!({})).await;
+        match engine.handle_request(Request::AgentsWhose).await {
+            Response::AgentsWhose { agents, lost, .. } => {
+                assert!(lost);
+                let mut asked: Vec<_> = agents.iter().map(|it| (&it.id, &it.from)).collect();
+                asked.sort();
+                let mut from = [(&mine, &None), (&phones, &Some("phone".to_owned()))];
+                from.sort();
+                assert_eq!(asked, from);
+            }
+            other => panic!("{other:?}"),
+        }
+        let (_, says) = refused(&engine, &agent(&mine));
+        assert!(says.contains("it lost its note of it"), "{says}");
+
+        let said = json!({"type": "agents_say_whose", "mine": [mine], "not_mine": [phones]});
+        assert_eq!(whose(&engine, said).await, (vec![], false));
+        for engine in [&engine, &with_project(&mesh, &root).await] {
+            clean(engine, &mine);
+            clean(engine, &new);
+            let (code, says) = refused(engine, &agent(&phones));
+            assert_eq!(code, PERSON_ONLY);
+            assert!(says.contains("said that you aren't theirs"), "{says}");
+            assert!(says.contains("the person starts anew"), "{says}");
+            assert_eq!(asked_about(engine).await, (vec![], false));
+        }
+        // One that nobody knows later wasn't lost with them. And the person
+        // can still say that one is theirs.
+        only_listed(&root, "ag-copied", &mine);
+        assert_eq!(
+            asked_about(&engine).await,
+            (vec!["ag-copied".into()], false)
+        );
+        let said = json!({"type": "agents_say_whose", "mine": [phones]});
+        whose(&engine, said).await;
+        clean(&engine, &phones);
+    }
+
+    #[tokio::test]
+    async fn given_an_answer_that_cannot_be_taken_should_change_nothing() {
+        let (mesh, engine, _phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        only_listed(&root, "ag-copied", &mine);
+        let code = async |mine: Value, not_mine: Value| {
+            let said = json!({"type": "agents_say_whose", "mine": mine, "not_mine": not_mine});
+            match engine.handle_request(ask(said)).await {
+                Response::Error { code, .. } => code,
+                other => panic!("{other:?}"),
+            }
+        };
+        for (mine, not_mine, expected) in [
+            (json!([]), json!([]), "INVALID_ARGUMENT"),
+            (
+                json!(["ag-copied"]),
+                json!(["ag-copied"]),
+                "INVALID_ARGUMENT",
+            ),
+            (
+                json!(["ag-copied", "ag-gone"]),
+                json!([]),
+                "AGENT_NOT_FOUND",
+            ),
+        ] {
+            assert_eq!(code(mine, not_mine).await, expected);
+        }
+        block(&mesh);
+        assert_eq!(code(json!(["ag-copied"]), json!([])).await, "IO_ERROR");
+        assert_eq!(asked_about(&engine).await.0, ["ag-copied"]);
+        assert_eq!(refused(&engine, &agent("ag-copied")).0, PERSON_ONLY);
+    }
+
+    /// In a terminal it is the person who reads it, whether they are in a mesh
+    /// or never chose not to be asked.
+    #[tokio::test]
+    async fn given_a_terminal_nobody_knows_should_say_there_what_helps() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Engine::new();
+        engine.init_mesh(home.path());
+        let (root, _tmp) = project(&engine).await;
+        let shell = json!({"agent": "terminal", "command": crate::test_helpers::ECHO_COMMAND});
+        let shell = start(&engine, &Principal::Local, &root, shell).await;
+        only_listed(&root, "ag-shell", &shell);
+        let there = Principal::Terminal(TerminalCaller {
+            agent_id: Some("ag-shell".into()),
+            started_by: vec![],
+        });
+        let tool = json!({"name": "x", "runs": {"kind": "server", "command": "true"}});
+        let save = ask(json!({"type": "own_tool_save", "tool": tool}));
+        let refused = engine.may_change_for_others(&there, &save).await;
+        match *refused.unwrap_err() {
+            Response::Error { message, .. } => {
+                assert!(
+                    message.contains("You can say that it is yours"),
+                    "{message}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let said = json!({"type": "agents_say_whose", "mine": ["ag-shell"]});
+        assert_eq!(whose(&engine, said).await, (vec![], false));
+        let taken = engine.may_change_for_others(&there, &save).await;
+        assert!(taken.is_ok(), "{taken:?}");
+    }
+
     /// The daemon can end at any point of it.
     #[tokio::test]
     async fn given_a_takeover_that_was_cut_off_should_end_with_all_of_it_or_do_it_again() {

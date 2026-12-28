@@ -48,6 +48,7 @@ import type { MachineState } from '../../state/appState.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { ConfirmMembersCard, type SaysWhose } from './ConfirmMembers.tsx';
+import { WhoseAgentsCard } from './WhoseAgents.tsx';
 import { Card, CopyButton, Disclosure, Fact } from './settingsParts.tsx';
 
 // MARK: - Header and menu
@@ -724,6 +725,7 @@ export function ThisPcDetail({
       <div className="machines-cards">
         <LetInNotices roster={roster} member={row.id} />
         <ConfirmMembersCard roster={roster} whose={whose} />
+        <WhoseAgentsCard />
         <Card title="Reachable at" testId="machines-reachable">
           {addresses.length === 0 && (
             <p className="machines-text">

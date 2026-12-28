@@ -26,8 +26,8 @@ pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
     AddedBy, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState,
-    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, Runs, Secret, Secrets,
-    SignIn, SignInState,
+    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, RULE_GONE, Runs, Secret,
+    Secrets, SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -1423,10 +1423,24 @@ pub enum Request {
     MeshNotMine {
         member: String,
     },
-    /// The person was asked which phones and computers are theirs
-    /// (`ask_whose`), and is not to be asked again on this computer. Guarded
-    /// and answered as `MeshConfirm` is.
-    MeshAskedWhose,
+    /// Of which agents and terminals on this computer nobody knows who is
+    /// behind them, and the person hasn't said it (HAND-5.15). Such a one does
+    /// nothing in the place of the person, and changes nothing that every
+    /// agent gets. The person's alone to ask, here or from a phone or tablet
+    /// of theirs. → `AgentsWhose`
+    AgentsWhose,
+    /// The person says which of them are theirs, by ID alone, and which
+    /// aren't. Those of `mine` count from then on as if they had started them
+    /// here; those of `not_mine` stay as they are, and nobody is asked about
+    /// them again. Never an agent's to say, whatever the person chose, and
+    /// `mine` not a terminal's: only PurePoint's app here can say that, or a
+    /// phone or tablet that is confirmed here. → `AgentsWhose`
+    AgentsSayWhose {
+        #[serde(default)]
+        mine: Vec<String>,
+        #[serde(default)]
+        not_mine: Vec<String>,
+    },
     /// On an admin: refuse a pending member. `MeshPendingResult`.
     MeshRefuse {
         member: String,
@@ -1883,9 +1897,27 @@ pub struct MeshAdmins {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub tried: Vec<String>,
+}
+
+/// An agent or a terminal of which this computer doesn't know who is behind it
+/// ([`Response::AgentsWhose`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WhoseAgent {
+    pub id: String,
+    pub name: String,
+    /// The folder of its project; none for one of this computer's Home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub project: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    pub ask_whose: bool,
+    pub terminal: bool,
+    /// The phone or the computer that started it, as the project's list says.
+    /// An agent can change that list, so nothing here is no proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub from: Option<String>,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).
@@ -2975,12 +3007,18 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         tried: Vec<String>,
-        /// The person is to be asked once which phones and computers are
-        /// theirs: there are some, they confirmed none here, and nobody asked
-        /// them yet (`MeshStatus` only, HAND-5.15).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        ask_whose: bool,
+    },
+    /// The question which agents are the person's: open while `agents` has one.
+    AgentsWhose {
+        agents: Vec<WhoseAgent>,
+        /// PurePoint had a note of who is behind them, and lost it.
+        #[serde(default)]
+        lost: bool,
+        /// What the person has to do before this phone or tablet can say that
+        /// one is theirs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        confirm_first: Option<String>,
     },
     /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
     /// compact JSON.

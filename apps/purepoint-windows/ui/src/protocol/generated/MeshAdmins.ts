@@ -27,5 +27,4 @@ export type MeshAdmins = {
    */
   known?: Array<string>;
   tried?: Array<string>;
-  ask_whose?: boolean;
 };

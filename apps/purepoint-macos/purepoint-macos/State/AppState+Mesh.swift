@@ -94,8 +94,6 @@ extension AppState {
         meshRoster = roster
         #if os(macOS)
         offerConfirming()
-        if roster.askWhose { asksWhose = true }
-        if roster.unconfirmed.isEmpty { asksWhose = false }
         #endif
         meshMemberNames = roster.memberNames
         reloadMachines()
@@ -404,14 +402,6 @@ extension AppState {
         let failure = await meshAdminRequest(.meshNotMine(member: member))
         await meshAdminDone()
         return failure
-    }
-
-    /// The person closed "Which of these are yours?", and isn't asked again on this Mac.
-    func meshAskedWhose() async {
-        asksWhose = false
-        guard meshRoster.askWhose else { return }
-        _ = await meshAdminRequest(.meshAskedWhose)
-        await meshAdminDone()
     }
 
     /// Who is offered beside a question here: they couldn't answer it from there.

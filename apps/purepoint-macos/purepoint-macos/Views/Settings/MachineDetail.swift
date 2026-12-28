@@ -258,11 +258,13 @@ struct ThisMachineDetail: View {
             }
             LetInNotices(member: item.id)
             ConfirmMembersCard()
+            WhoseAgentsCard(state: appState.whoseAgentsState)
             ForEach(roster.unboundSocketWarnings, id: \.self) { SettingsNotice(title: $0, tone: .warn) }
             reachableCard
             meshCard
             if let row = item.row { MemberCard(row: row, mine: appState.meshRoster.policyVersion) }
         }
+        .task { await appState.whoseAgentsState.follow() }
     }
 
     private var reachableCard: some View {
@@ -518,36 +520,6 @@ struct ConfirmMembersCard: View {
             failure = await told()
             isWorking = false
         }
-    }
-}
-
-/// "Which of these are yours?" (HAND-5.15): after an update, a Mac whose mesh has phones or machines,
-/// none of them confirmed, asks once by itself, in the words of Settings › Machines & devices.
-/// "Later" is for good; Settings keeps the list.
-struct WhoseQuestion: View {
-    @Environment(AppState.self) private var appState
-    @State private var height: CGFloat = 0
-
-    private typealias Words = MachinesPage.Words
-
-    var body: some View {
-        SettingsSheet(title: Words.whoseTitle, width: 520) {
-            ScrollView {
-                ConfirmMembersCard().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-            }
-            .frame(height: min(height, 420))
-            Text(Words.whoseLaterText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        } buttons: {
-            // Return confirms nobody.
-            Button(appState.meshRoster.askWhose ? Words.whoseLater : Words.whoseDone) {
-                Task { await appState.meshAskedWhose() }
-            }
-            .keyboardShortcut(.cancelAction)
-            .accessibilityIdentifier("whose-question-close")
-        }
-        .interactiveDismissDisabled()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("whose-question")
     }
 }
 

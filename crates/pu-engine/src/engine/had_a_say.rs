@@ -16,10 +16,10 @@
 //! projects' manifests once ([`Engine::take_over_starters`]). After that no
 //! manifest is asked: an agent can change it. One that isn't kept here is one
 //! of which nobody knows who is behind it, also when all that was kept is gone.
+//! The person can say of such a one that it is theirs ([`whose`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
@@ -63,6 +63,14 @@ struct Kept {
     /// that one's too ([`both`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     starts: BTreeMap<String, Vec<String>>,
+    /// Those that aren't known, and of which the person said that they aren't
+    /// theirs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    not_mine: BTreeSet<String>,
+    /// All that was kept was lost, and the person hasn't said yet which of the
+    /// agents from before are theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lost: bool,
     /// The file that couldn't be read is still in its place.
     #[serde(skip)]
     unread: bool,
@@ -89,6 +97,7 @@ impl Kept {
             self.known.remove(agent);
         } else if begins {
             self.known.insert(agent.to_owned());
+            self.not_mine.remove(agent);
         }
     }
 }
@@ -130,6 +139,9 @@ impl Say {
         ids.filter(|id| *id != A_TOOL)
     }
 }
+
+#[path = "whose.rs"]
+mod whose;
 
 #[cfg(test)]
 #[path = "had_a_say_tests.rs"]
@@ -284,6 +296,7 @@ impl Engine {
                 Kept {
                     // The manifests can say anything by now.
                     taken_over: true,
+                    lost: true,
                     unread: error.kind() != ErrorKind::NotFound,
                     ..Kept::default()
                 }
@@ -302,8 +315,7 @@ impl Engine {
     /// Add to `kept` who started the agents that the manifests have. Those of
     /// a manifest that can't be read stay unknown.
     fn take_over(&self, kept: &mut Kept) {
-        let projects = self.registered_projects().into_iter().map(PathBuf::from);
-        for root in projects.chain(self.home_scope_on_disk()) {
+        for root in self.roots_of_agents() {
             let manifest = match pu_core::manifest::read_manifest(&root) {
                 Ok(manifest) => manifest,
                 Err(pu_core::error::PuError::NotInitialized) => continue,
@@ -395,6 +407,7 @@ impl Engine {
             let mut next = kept.clone();
             for agent in agents {
                 next.starts.remove(agent);
+                next.not_mine.remove(agent);
                 let of = next.agents.remove(agent).unwrap_or_default();
                 // Of one that isn't known, nobody knows it later either.
                 if next.known.remove(agent) {
@@ -660,9 +673,7 @@ impl Engine {
         if !say.all {
             return Err(refusal(
                 PERSON_ONLY,
-                format!(
-                    "PurePoint doesn't know who had a say in {here}: it has no note of it, or lost it. So only {anew}"
-                ),
+                self.says_unknown(principal, here, anew),
             ));
         }
         let unconfirmed = self.not_confirmed(say.elsewhere());

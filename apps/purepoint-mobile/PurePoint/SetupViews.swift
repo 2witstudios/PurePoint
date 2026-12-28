@@ -12,6 +12,7 @@ struct ConnectionView: View {
     @ObservedObject var membership: MeshMembershipModel
     @ObservedObject private var agents: AgentControlModel
     @State private var neverAsk = PhoneNeverAsk()
+    @State private var whose: WhoseAgentsState?
     @State private var joining: MeshJoinTarget?
     /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
     @State private var afterScanner: MeshJoinTarget?
@@ -46,7 +47,7 @@ struct ConnectionView: View {
                         }
                     }.frame(maxWidth: .infinity).accessibilityElement(children: .contain)
                 }.listRowBackground(Color.clear)
-                PhoneMeshSections(mesh: mesh, neverAsk: neverAsk, showJoin: { joining = MeshJoinTarget(invite: nil) })
+                PhoneMeshSections(mesh: mesh, neverAsk: neverAsk, whose: whose, showJoin: { joining = MeshJoinTarget(invite: nil) })
                 if membership.membership != nil { PhonePushSection() }
                 if membership.membership == nil {
                     Section {
@@ -84,6 +85,16 @@ struct ConnectionView: View {
                 guard scenePhase == .active else { return }
                 let machine = connected
                 await neverAsk.follow(machine) { [agents] in machine.flatMap { agents.daemon(for: $0.id) } }
+            }
+            .task(id: NeverAskOn(machine: connected?.id, isActive: scenePhase == .active)) {
+                whose = nil
+                guard scenePhase == .active, let id = connected?.id else { return }
+                let reading = WhoseAgentsState { [agents] request in
+                    guard let client = agents.daemon(for: id) else { throw ComputerIsRelayed() }
+                    return try await ReplyDeadline.within(8) { try await client.send(request) }
+                }
+                whose = reading
+                await reading.follow()
             }
         }
     }

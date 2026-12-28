@@ -2,7 +2,7 @@
 // command, "Edit" with the diff preview, "{Tool}?", the agent's questions (and an MCP server's
 // form) one per page, and a plan with "Start building" / "Keep planning". The buttons are the agent's own
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   QUESTION_ADVANCE_DELAY_MS,
   advancesOnPick,
@@ -515,7 +515,12 @@ function PlanEnd({ onSeen }: { onSeen: () => void }) {
       observer.disconnect();
     };
   }, [onSeen]);
-  return <span ref={end} className="agent-chat-plan-end" aria-hidden="true" />;
+  // In the last line, and read out after it, so that a screen reader comes by.
+  return (
+    <span ref={end} className="agent-chat-plan-end">
+      <span className="agent-chat-sr-only">End of the list</span>
+    </span>
+  );
 }
 
 /**
@@ -620,12 +625,12 @@ function PlanQuestionCard({
                 return (
                   <li key={index}>
                     {line}
+                    {index === asked.plan.length - 1 && <PlanEnd onSeen={onSeen} />}
                     {whole && <WholeText line={whole.line} text={whole.text} />}
                   </li>
                 );
               })}
             </ol>
-            <PlanEnd onSeen={onSeen} />
           </div>
         </>
       )}
@@ -725,6 +730,45 @@ function ConfirmOffers({ offers, confirm, notMine }: Confirming) {
         </div>
       ))}
       <ReasonLine reason={failure} />
+    </div>
+  );
+}
+
+/** How long a click after the buttons moved was still meant for what was there before. */
+const SETTLE_MS = 500;
+
+/**
+ * The questions with their buttons. When another one of PurePoint's own takes the place of the last,
+ * or an offer to confirm somebody moves the buttons, a click that comes right after it doesn't count.
+ */
+export function SettledRequests({
+  requests,
+  offers,
+  children,
+}: {
+  requests: readonly RuntimeRequest[];
+  offers: readonly ConfirmOffer[];
+  children: React.ReactNode;
+}) {
+  const own = requests.filter(isPersonOnly).map(({ id }) => id);
+  const shown = own.length === 0 ? '' : JSON.stringify([own, offers.map(({ id }) => id)]);
+  const last = useRef(shown);
+  const changed = useRef(-SETTLE_MS);
+  useLayoutEffect(() => {
+    if (last.current === shown) return;
+    if (last.current !== '') changed.current = performance.now();
+    last.current = shown;
+  }, [shown]);
+  return (
+    <div
+      className="agent-chat-requests"
+      onClickCapture={(event) => {
+        if (performance.now() - changed.current >= SETTLE_MS) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {children}
     </div>
   );
 }

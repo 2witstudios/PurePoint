@@ -74,13 +74,15 @@ struct PhoneMeshSections: View {
     @ObservedObject var membership: MeshMembershipModel
     @ObservedObject var agents: AgentControlModel
     let neverAsk: PhoneNeverAsk
+    let whose: WhoseAgentsState?
     let showJoin: () -> Void
 
-    init(mesh: DeviceMesh, neverAsk: PhoneNeverAsk, showJoin: @escaping () -> Void) {
+    init(mesh: DeviceMesh, neverAsk: PhoneNeverAsk, whose: WhoseAgentsState?, showJoin: @escaping () -> Void) {
         self.mesh = mesh
         membership = mesh.membership
         agents = mesh.agentControl
         self.neverAsk = neverAsk
+        self.whose = whose
         self.showJoin = showJoin
     }
 
@@ -92,6 +94,7 @@ struct PhoneMeshSections: View {
             }
             .listRowBackground(Theme.surface)
             if neverAsk.use != nil { PhoneNeverAskSection(model: neverAsk) }
+            if let whose, let open = whose.open { PhoneWhoseSection(state: whose, open: open, machine: neverAsk.name) }
         } else if membership.isJoining || membership.phase != .idle {
             Section {
                 Button(action: showJoin) {
@@ -223,6 +226,48 @@ private struct PhoneNeverAskSection: View {
         } message: {
             Text("\(NeverAsk.means) \(NeverAsk.details(on: model.name))")
         }
+    }
+}
+
+/// "Which of these are yours?" (HAND-5.15), about the machine this iPhone is connected to. A machine
+/// without the app has no other place to say it.
+private struct PhoneWhoseSection: View {
+    let state: WhoseAgentsState
+    let open: WhoseAgents
+    let machine: String
+
+    var body: some View {
+        Section {
+            Text(verbatim: "\(machine): \(open.why) \(WhoseWords.means)").font(.footnote).foregroundStyle(Theme.muted)
+            if let first = open.confirmFirst {
+                Text(verbatim: first).font(.footnote).foregroundStyle(Theme.ink).textSelection(.enabled)
+                    .accessibilityIdentifier("devices-whose-confirm-first")
+            }
+            ForEach(open.agents) { agent in
+                Toggle(isOn: Binding(
+                    get: { state.chosen.contains(agent.id) },
+                    set: { if $0 { state.chosen.insert(agent.id) } else { state.chosen.remove(agent.id) } })
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: Roles.plainText(agent.name)).foregroundStyle(Theme.ink)
+                        Text(verbatim: agent.about).font(.footnote).foregroundStyle(Theme.muted)
+                    }
+                }
+                // That none of them is theirs, it can say all the same.
+                .tint(Theme.accent).disabled(state.isSaving || open.confirmFirst != nil)
+                .accessibilityIdentifier("devices-whose-\(agent.id)")
+            }
+            Button(open.answer(open.agents.count { state.chosen.contains($0.id) })) { Task { await state.answer() } }
+                .disabled(state.isSaving).accessibilityIdentifier("devices-whose-answer")
+            if let failure = state.failure {
+                Text(verbatim: failure).foregroundStyle(Theme.danger).textSelection(.enabled)
+            }
+        } header: {
+            Text(WhoseWords.title)
+        } footer: {
+            Text(WhoseWords.careful)
+        }
+        .listRowBackground(Theme.surface)
     }
 }
 

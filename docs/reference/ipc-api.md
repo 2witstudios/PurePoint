@@ -214,7 +214,7 @@ What agents may do with [the apps on this computer](computer-trust.md): the leve
 | `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
 | `{"type": "never_ask_set", "on": true}` | the same. [What it does](person-only-questions.md#a-person-who-doesnt-want-to-be-asked) |
 | `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
-| `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `NOT_FOUND` if there is none |
+| `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `RULE_GONE` if there is none: its last time was used, or somebody took it back already |
 
 Each of `rules` has the rule as it is `kept`, and in words for people: what it is `about` ("delete anywhere") and `whose` it is ("every agent"). `kept` has `id`, `rule` (`answer`, `about`, `until`, `times`) and, for an "Always" or a "Never", `said_of`: the role it was said for (`who`) and those above it (`above`).
 
@@ -230,9 +230,18 @@ Changing it is local. Reading it is too, but for a phone or tablet that may answ
 
 `{"type": "mesh_not_mine", "member": "d-1a2b3c"}`: this phone or machine may not answer for the person here, or not any more. It stays in the mesh, leaves `known` and `tried`, and isn't offered beside a question again; `mesh_confirm` still takes it. Guarded and answered as `mesh_confirm` is.
 
-### MeshAskedWhose
+### AgentsWhose
 
-`{"type": "mesh_asked_whose"}`: the person was asked once which phones and machines are theirs, and isn't asked again on this computer. `ask_whose` in `mesh_status`, and in the `admins` frame of `subscribe_mesh`, says that this is still to be done: there are some, and the person said nothing of any yet. Only the computer itself asks, never a phone. Guarded and answered as `mesh_confirm` is.
+`{"type": "agents_whose"}`: the agents and terminals here of which [nobody knows who is behind them](person-only-questions.md#a-person-who-doesnt-want-to-be-asked), and of which the person hasn't said whose they are. → `{"type": "agents_whose", "agents": [{"id": "ag-1", "name": "Fix the cart", "project": "shop"}], "lost": false}`. An agent has no `project` in this machine's Home, `terminal` if it is one, and `from`, the phone or machine that started it, where the project's own list names one. An agent can change that list, so a missing `from` proves nothing. `lost`: PurePoint had a note of it, and lost it. The question is open while `agents` has one. An app shows it in its settings and never brings it up by itself, and nothing waits for it.
+
+`{"type": "agents_say_whose", "mine": ["ag-1"], "not_mine": ["ag-2"]}`: the person's answer, by ID. Those of `mine` count as begun by the person here; a phone or machine that is noted for one stays noted. Those of `not_mine` stay as they are and aren't asked about again; `mine` still takes them later. Same answer. Errors: `AGENT_NOT_FOUND` for one of `mine` that no project has, `INVALID_ARGUMENT` for none or for one in both, and `IO_ERROR`; then nothing is changed.
+
+Both are the person's alone: `PERSON_ONLY` for an agent and in PurePoint's terminals, also while **Never ask me** is on. No terminal can say `mine`, on any system, since an agent can have the system start a program that looks like the person:
+
+- On a Mac, the app has to prove that it asks (`APP_ONLY`).
+- On Windows, the daemon takes it from a program that has the app's name and that no other user can change, and refuses any other (`PERSON_ONLY`). That is no proof: until the app is signed there, an agent can give a program that name.
+- On Linux there is no app, so it is refused (`PERSON_ONLY`).
+- On all of them, a phone or tablet can say it that is connected to this machine directly, may answer its agents' questions (`conversation_respond`, for every project) and is confirmed here (`NOT_CONFIRMED`). `confirm_first` in the answer says what the person has to do for that. Another machine can't, nor a phone through one.
 
 ### Within
 

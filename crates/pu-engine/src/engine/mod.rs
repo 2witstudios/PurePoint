@@ -1408,7 +1408,10 @@ impl Engine {
             Request::MeshJoin { code } => self.mesh_join(principal, code).await,
             Request::MeshConfirm { members } => self.mesh_confirm(members).await,
             Request::MeshNotMine { member } => self.mesh_not_mine(member).await,
-            Request::MeshAskedWhose => self.mesh_asked_whose().await,
+            Request::AgentsWhose => self.agents_whose(principal).await,
+            Request::AgentsSayWhose { mine, not_mine } => {
+                self.agents_say_whose(principal, mine, not_mine).await
+            }
             request @ (Request::MeshCreate { .. }
             | Request::MeshStatus
             | Request::MeshLeave { .. }

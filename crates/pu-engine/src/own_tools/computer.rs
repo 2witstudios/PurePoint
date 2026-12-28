@@ -421,8 +421,8 @@ impl OwnTools {
         });
         if !there && matches!(changed, Response::ComputerTrust { .. }) {
             return refused(
-                "NOT_FOUND",
-                format!("there is no rule `{id}` here: `pu computer` shows them"),
+                pu_core::protocol::RULE_GONE,
+                "That rule was gone already, so nothing changed.",
             );
         }
         changed

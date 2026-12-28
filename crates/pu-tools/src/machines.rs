@@ -48,6 +48,11 @@ impl Machine {
         json!({"member_id": self.member_id, "name": self.name, "local": self.local})
     }
 
+    /// Its name for a terminal: it is another machine's word.
+    pub fn shown(&self) -> String {
+        pu_core::mesh::store::printable(&self.name)
+    }
+
     /// This machine, with every answer due within `wait` if it is another one.
     pub fn within(&self, wait: Duration) -> Self {
         let mut machine = self.clone();
@@ -96,9 +101,10 @@ impl Unanswered {
 
     /// Why, for a person: `mini didn't answer in 1 s`.
     pub fn line(&self) -> String {
-        let name = &self.machine.name;
+        let name = &self.machine.shown();
+        let message = pu_core::mesh::store::printable(&self.message);
         match self.state {
-            State::Timeout => format!("{name} {}", self.message),
+            State::Timeout => format!("{name} {message}"),
             // Not a failure: the policy that added this machine is on its way.
             State::NotListed => format!(
                 "{name} doesn't know this machine yet. It will once it gets the mesh policy that added this machine."
@@ -106,7 +112,7 @@ impl Unanswered {
             State::Version if self.code == "PARSE_ERROR" => {
                 format!("{name} needs a newer PurePoint to work with this machine")
             }
-            _ => format!("{name}: {}: {}", self.code, self.message),
+            _ => format!("{name}: {}: {message}", self.code),
         }
     }
 }

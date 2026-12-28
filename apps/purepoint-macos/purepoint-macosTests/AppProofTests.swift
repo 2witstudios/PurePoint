@@ -29,7 +29,7 @@ struct AppProofTests {
         var detail = MeshErrors.Detail()
         #expect(refused(detail) == "in the app")
         detail.prove = .init(service: "s", once: "1")
-        #expect(refused(detail) == "its proof can’t reach the daemon")
+        #expect(refused(detail) == "it heard nothing from the app")
         detail.prove = nil
         detail.unproven = "it was changed on disk"
         #expect(refused(detail) == "it was changed on disk")

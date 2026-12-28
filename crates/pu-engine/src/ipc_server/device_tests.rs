@@ -530,13 +530,29 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
     assert_eq!(since.device.as_deref(), Some("phone"));
     assert!(since.device_id.is_some_and(|id| id.starts_with("d-")));
     assert!((chrono::Utc::now().timestamp() - since.at).abs() < 60);
+    // And which agents here are the person's.
+    let not_mine = Request::AgentsSayWhose {
+        mine: vec![],
+        not_mine: vec!["ag-gone".into()],
+    };
+    for asked in [&Request::AgentsWhose, &not_mine] {
+        let open = ask(&["conversation_respond"], None, device, asked).await;
+        assert!(matches!(open, Response::AgentsWhose { .. }), "{open:?}");
+    }
+    let mine = Request::AgentsSayWhose {
+        mine: vec!["ag-1".into()],
+        not_mine: vec![],
+    };
+    everything.extend(["agents_whose", "agents_say_whose"]);
     for (ops, projects, kind) in [
         (everything.as_slice(), None, device),
         (&["conversation_respond"], Some(vec!["p-a".into()]), device),
         (&["conversation_respond"], None, computer),
     ] {
-        let refused = ask(ops, projects, kind, &all).await;
-        assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+        for asked in [&all, &Request::AgentsWhose, &mine, &not_mine] {
+            let refused = ask(ops, projects.clone(), kind, asked).await;
+            assert_eq!(code(&refused), Some(NOT_GRANTED), "{asked:?}: {refused:?}");
+        }
     }
 
     let rule = serde_json::from_value(serde_json::json!({
@@ -565,8 +581,14 @@ async fn given_a_computer_that_relays_should_not_show_the_rules_for_the_apps_her
     let studio = mesh.peer("studio", &["conversation_respond"]);
     let id = member_id(&phone);
 
-    let response = as_device(&engine, studio.clone(), &id, Request::ComputerTrust).await;
-    assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+    let mine = Request::AgentsSayWhose {
+        mine: vec!["ag-1".into()],
+        not_mine: vec![],
+    };
+    for asked in [Request::ComputerTrust, Request::AgentsWhose, mine] {
+        let response = as_device(&engine, studio.clone(), &id, asked).await;
+        assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+    }
 
     let as_the_person = Request::Within {
         access: pu_core::roles::Access::full(),

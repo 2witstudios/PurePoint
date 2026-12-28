@@ -11,17 +11,12 @@ export function ModalSheet({
   children,
   testId,
   width = 620,
-  doneTitle = 'Done',
-  closesOutside = true,
 }: {
   title: string;
   onDone: () => void;
   children: ReactNode;
   testId?: string;
   width?: number;
-  doneTitle?: string;
-  /** Whether a click beside it closes it too. */
-  closesOutside?: boolean;
 }) {
   const sheet = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -31,7 +26,7 @@ export function ModalSheet({
     <div
       className="modal-sheet-backdrop"
       onPointerDown={(event) => {
-        if (closesOutside && event.target === event.currentTarget) onDone();
+        if (event.target === event.currentTarget) onDone();
       }}
     >
       <div
@@ -53,7 +48,7 @@ export function ModalSheet({
         <div className="modal-sheet-header">
           <h2>{title}</h2>
           <button type="button" className="modal-sheet-done" onClick={onDone}>
-            {doneTitle}
+            Done
           </button>
         </div>
         <div className="modal-sheet-body">

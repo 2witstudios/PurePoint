@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use pu_core::mesh::policy::{Grant, RosterEntry};
-use pu_core::mesh::store::MeshSummary;
+use pu_core::mesh::store::{MeshSummary, printable};
 use pu_core::protocol::{LetIn, LetInAs, Request, Response, UpdatePhase, UpdateState};
 
 use crate::client;
@@ -707,7 +707,10 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             let reply = send(socket, request, json).await?;
             match &reply {
                 Response::MeshPolicyResult { version, .. } if !json => {
-                    println!("{member} is now {} (policy version {version})", name.trim());
+                    println!(
+                        "{member} is now {} (policy version {version})",
+                        printable(name.trim())
+                    );
                     Ok(())
                 }
                 _ => print_policy(&reply, json),
@@ -761,7 +764,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             };
             let reply = send(socket, request, json).await?;
             if !json && matches!(reply, Response::MeshPolicyResult { .. }) {
-                println!("{name} ({id}) {now}");
+                println!("{} ({id}) {now}", printable(&name));
             }
             print_policy(&reply, json)
         }
@@ -1039,7 +1042,7 @@ fn admin_role(
         Some(Some(by)) => {
             // It may have left the mesh since.
             let name = policy.member(by).map_or(by, |member| member.name.as_str());
-            format!("  admin (added by {name})")
+            format!("  admin (added by {})", printable(name))
         }
     }
 }
@@ -1056,14 +1059,14 @@ fn by_an_agent(let_in: &[LetIn], member: &str) -> Vec<String> {
         };
         let agent = entry.agent_name.as_deref().unwrap_or(&entry.agent);
         // An agent can name itself, so nothing the terminal would obey.
-        let agent = pu_core::mesh::store::printable(agent);
+        let agent = printable(agent);
         format!("    {did} by the agent {agent}, while “Never ask me” was on")
     })
     .collect()
 }
 
 fn print_summary(mesh: &MeshSummary) {
-    println!("Mesh {} ({})", mesh.mesh_id, mesh.name);
+    println!("Mesh {} ({})", mesh.mesh_id, printable(&mesh.name));
     println!("  root fingerprint  {}", mesh.root_fingerprint);
     println!(
         "  this machine      {}{}",
@@ -1234,16 +1237,6 @@ async fn confirm(
     }
 }
 
-impl MeshAction {
-    /// Whether it is about which phones and machines are the person's itself.
-    pub fn says_whose(&self) -> bool {
-        matches!(
-            self,
-            Self::Confirm { .. } | Self::Unconfirm { .. } | Self::Join { .. }
-        )
-    }
-}
-
 /// The member that `named` means. By a name, which anybody can have, only if
 /// the person says yes to `question` with what they are shown.
 fn meant<'a>(
@@ -1296,28 +1289,6 @@ async fn unconfirm(socket: &Path, members: Vec<String>, json: bool) -> Result<()
     }
 }
 
-/// On a machine without PurePoint's app: tells the person once, in a terminal
-/// of their own, to say which of the mesh are theirs. The app asks it itself.
-pub async fn ask_whose_once(socket: &Path) {
-    let asks = client::send_local_request(socket, &Request::MeshStatus).await;
-    if !matches!(
-        asks,
-        Ok(Response::MeshResult {
-            ask_whose: true,
-            ..
-        })
-    ) {
-        return;
-    }
-    // The daemon takes it from the person alone, so an agent isn't told.
-    let told = client::send_local_request(socket, &Request::MeshAskedWhose).await;
-    if matches!(told, Ok(Response::MeshResult { .. })) {
-        eprintln!(
-            "Which phones and machines are yours? None can answer for you here until you say so: pu mesh confirm"
-        );
-    }
-}
-
 const MAY_ANSWER: &str = "These could then answer for you on this machine:";
 
 /// The person's yes to `question`, where they can say it.
@@ -1334,7 +1305,7 @@ fn shown(member: &RosterEntry) -> String {
         MemberKind::Computer => "machine",
         MemberKind::Device => "phone or tablet",
     };
-    let name = pu_core::mesh::store::printable(&member.name);
+    let name = printable(&member.name);
     format!("  {}  {kind}  {name}", member.id)
 }
 
@@ -1412,7 +1383,10 @@ fn pending_line(member: &pu_core::protocol::PendingMember) -> String {
     };
     format!(
         "{}  {}  {kind}{was}  invite used at {used}  via {}  ({})",
-        member.fingerprint, member.name, member.via, member.member_id
+        member.fingerprint,
+        printable(&member.name),
+        member.via,
+        member.member_id
     )
 }
 
@@ -1613,12 +1587,16 @@ fn settle_admins(
         match rival.and_then(|admin| admin.rival_name.as_deref()) {
             Some(name) => {
                 // Another machine's word, so nothing the terminal would obey.
-                let name = pu_core::mesh::store::printable(name);
+                let name = printable(name);
                 format!("  {id}  {name}  (only in the other admin's policy)")
             }
             None => {
                 let name = policy.member(id).map_or("", |member| member.name.as_str());
-                format!("  {id}  {name}{}", admin_role(Some(others), policy, id))
+                format!(
+                    "  {id}  {}{}",
+                    printable(name),
+                    admin_role(Some(others), policy, id)
+                )
             }
         }
     };

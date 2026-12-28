@@ -1362,6 +1362,11 @@ button.agent-chat-tool-line:focus-visible {
   background: var(--ac-surface);
 }
 
+/* Only listens for clicks: the cards are laid out as if it weren't there. */
+.agent-chat-requests {
+  display: contents;
+}
+
 .agent-chat-plan-end {
   display: block;
   height: 1px;

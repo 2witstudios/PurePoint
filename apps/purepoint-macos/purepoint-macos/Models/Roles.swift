@@ -291,6 +291,49 @@ nonisolated enum ComputerTrust: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// An agent or a terminal of which this computer doesn't know who is behind it (HAND-5.15).
+nonisolated struct WhoseAgent: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    /// The folder of its project; nil for one of this computer's Home.
+    let project: String?
+    let terminal: Bool?
+    /// The phone or machine that started it, as the project's list says.
+    let from: String?
+}
+
+nonisolated struct WhoseAgents: Decodable, Equatable, Sendable {
+    let agents: [WhoseAgent]
+    /// PurePoint had a note of who is behind them, and lost it.
+    let lost: Bool
+    /// What the person has to do before this device can say that one is theirs.
+    let confirmFirst: String?
+
+    enum CodingKeys: String, CodingKey {
+        case agents, lost
+        case confirmFirst = "confirm_first"
+    }
+}
+
+/// "Which of these are yours?" (HAND-5.15): the same words on a Mac, an iPad and an iPhone, and in the
+/// Windows app (`machinesPage.ts`), by the fixture of `MachinesPage`.
+nonisolated enum WhoseWords {
+    static let title = "Which of these are yours?"
+    static let unknown = "PurePoint has no note of who started these agents or told them something."
+    static let lost = "PurePoint lost its note of who started these agents or told them something."
+    static let means =
+        "Until you answer, they can't act for you under “Never ask me”, or add or change your tools and skills. Everything else goes on as before."
+    static let careful =
+        "Choose the ones that only you started and told something. You aren't asked about the others again, and they stay as they are."
+    static let none = "None of These Are Mine"
+    static let chosen = "The Chosen Ones Are Mine"
+    static let all = "These Are All Mine"
+    static let from = "started from <name>"
+    static let home = "Home"
+    static let agent = "Agent"
+    static let terminal = "Terminal"
+}
+
 /// The level of a computer and the person's rules there, oldest first: the daemon's `computer_trust`.
 nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     /// One rule, in the daemon's words: an app or a page chose the names in `about`.
@@ -395,7 +438,7 @@ nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
     /// What the page says of `tool`, which no level holds.
     static func notice(of tool: Tool) -> (title: String, text: String) {
         tool.held == false
-            ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools.")
+            ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools. That ends what agents are doing with it.")
             : ("PurePoint couldn’t ask thirdhand whether it can be held to a level", "Until it can, no level and no rule counts.")
     }
 }
@@ -427,7 +470,7 @@ nonisolated enum NeverAsk {
     static func details(on computer: String) -> String {
         "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
             + "What agents let in stays when you turn this off: Settings › Machines & devices there shows it. "
-            + "An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which today’s thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
+            + "An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which an older thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
     }
 }
 
@@ -501,7 +544,7 @@ nonisolated enum UnheldChoice: CaseIterable {
     func sentence(on computer: String) -> String {
         self == .off
             ? ComputerTrust.off.sentence(on: computer)
-            : "Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint."
+            : "Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint. Once it can be held to a level, this is Ask me first."
     }
 }
 

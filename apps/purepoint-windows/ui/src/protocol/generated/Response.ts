@@ -82,6 +82,7 @@ import type { TemplateInfo } from './TemplateInfo';
 import type { TriggerPreset } from './TriggerPreset';
 import type { UnboundMachineSocket } from './UnboundMachineSocket';
 import type { UpdateState } from './UpdateState';
+import type { WhoseAgent } from './WhoseAgent';
 import type { WorkspaceAnswer } from './WorkspaceAnswer';
 import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeChanges } from './WorktreeChanges';
@@ -770,12 +771,19 @@ export type Response =
        * aren't confirmed (`MeshStatus` only).
        */
       tried?: Array<string>;
+    }
+  | {
+      type: 'agents_whose';
+      agents: Array<WhoseAgent>;
       /**
-       * The person is to be asked once which phones and computers are
-       * theirs: there are some, they confirmed none here, and nobody asked
-       * them yet (`MeshStatus` only, HAND-5.15).
+       * PurePoint had a note of who is behind them, and lost it.
        */
-      ask_whose?: boolean;
+      lost: boolean;
+      /**
+       * What the person has to do before this phone or tablet can say that
+       * one is theirs.
+       */
+      confirm_first?: string;
     }
   | { type: 'mesh_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_pending_result'; pending: Array<PendingMember> }
