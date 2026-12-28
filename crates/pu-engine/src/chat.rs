@@ -21,8 +21,8 @@ use pu_core::conversation::{
 use pu_core::conversation::{
     CodexSandbox, Conversation, Decision, Delivery, DeliveryState, Driver, DriverError, DriverKind,
     Effect, Event, ItemBody, ItemStatus, NoticeLevel, OpenOptions, PermissionMode, QueueState,
-    QueuedMessage, RequestStatus, RuntimeRequest, SendIds, Snapshot, SteerOutcome, Thread,
-    TurnStatus, UserMessage, driver,
+    QueuedMessage, RequestStatus, RuntimeRequest, SendIds, SenderSource, Snapshot, SteerOutcome,
+    Thread, TurnStatus, UserMessage, driver,
 };
 #[cfg(all(test, unix))]
 use pu_core::{canon::CanonicalPath, conversation::PreparedAttachment};
@@ -296,6 +296,11 @@ impl QueuedEntry {
             joins: false,
             request_id: None,
         }
+    }
+
+    fn is_a_triggers(&self) -> bool {
+        matches!(&self.work, Work::Message(UserMessage { sender: Some(sender), .. })
+            if sender.source == SenderSource::Trigger)
     }
 
     fn text(&self) -> &str {
@@ -1754,6 +1759,12 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
         }
         Ok(delivery)
+    }
+
+    /// Whether a steer cuts off the agent's turn, where a follow-up would get
+    /// into it too.
+    pub(crate) fn steer_cuts_off(&self) -> bool {
+        self.launch.kind == DriverKind::Claude
     }
 
     pub(crate) async fn delivery(
@@ -3289,7 +3300,8 @@ impl ChatSession {
 
     /// An answer the agent cannot be known to have received. The request is
     /// shown cancelled, and the process is stopped: its turn ends, nothing it
-    /// was sent can arrive late, and the next message reopens the session.
+    /// was sent can arrive late, and the next message reopens the session, also
+    /// one that is held already.
     ///
     /// Only for the process the answer was written to: if it has already
     /// gone and another has started, the new one is left alone.
@@ -3344,15 +3356,15 @@ impl ChatSession {
             let mut effects = Vec::new();
             let text = if given {
                 effects.extend(events);
-                "The agent took too long to read your answer. It got it, but was stopped; \
-                 send a message to carry on."
+                "The agent took too long to read your answer. It got it, but was \
+                 stopped. It carries on with the messages that wait, or with your next one."
             } else {
                 if let Some(mut request) = pending {
                     request.status = pu_core::conversation::RequestStatus::Cancelled;
                     effects.push(Effect::event(Event::Request { request }));
                 }
                 "The agent stopped reading its input, so your answer could not reach it. \
-                 It was stopped; send a message to carry on."
+                 It was stopped. It carries on with the messages that wait, or with your next one."
             };
             effects.push(Effect::event(Event::Item {
                 item: pu_core::conversation::Item {
@@ -3440,7 +3452,10 @@ impl ChatSession {
     /// a program the project has changed since the person approved it. Only the
     /// person may start that one. The chat says so once per wait.
     pub(crate) async fn holds_for_changed_program(&self) -> bool {
-        let mut inner = self.inner.lock().await;
+        self.waits_for_the_person(&mut *self.inner.lock().await)
+    }
+
+    fn waits_for_the_person(&self, inner: &mut Inner) -> bool {
         if !self.launch.project_program || inner.process.is_some() {
             return false;
         }
@@ -3469,7 +3484,7 @@ impl ChatSession {
                     text: PROGRAM_CHANGED.into(),
                 },
             );
-            self.run(&mut inner, vec![Effect::event(Event::Item { item })]);
+            self.run(inner, vec![Effect::event(Event::Item { item })]);
         }
         changed
     }
@@ -5122,6 +5137,42 @@ impl ChatSession {
         }
         drop(inner);
         let _ = done.send(true);
+        if stopped {
+            self.send_what_came_during_a_stop().await;
+        }
+    }
+
+    /// A message sent while the process was being stopped is held, as that
+    /// can't take it. Whoever stopped it need not wait for its end, so it is
+    /// sent on from here, with what already waited. An ordinary stop alone
+    /// sends nothing: that waits for the next message. One because an answer
+    /// couldn't reach the agent ([`Self::undeliverable`]) does send it.
+    ///
+    /// Boxed, as it starts the next process, which ends here again.
+    fn send_what_came_during_a_stop(
+        self: &Arc<Self>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        let session = Arc::clone(self);
+        Box::pin(async move {
+            let mut inner = session.inner.lock().await;
+            if !inner.dispatch_queue
+                || inner.queue.is_empty()
+                || inner.shutting_down
+                || inner.process.is_some()
+                || inner.session_switch.is_some()
+            {
+                return;
+            }
+            // A trigger's starts no program that the project changed.
+            if inner.queue.iter().all(QueuedEntry::is_a_triggers)
+                && session.waits_for_the_person(&mut inner)
+            {
+                return;
+            }
+            if let Err(error) = session.pump(&mut inner).await {
+                session.fail_queue(&mut inner, &error.to_string());
+            }
+        })
     }
 }
 
@@ -9587,6 +9638,88 @@ done
     }
 
     #[tokio::test]
+    async fn given_a_message_during_a_stop_should_send_it_once_the_process_is_gone() {
+        // given: Claude takes a while to exit, and nobody waits for that
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("on-stop"),
+            "trap 'touch asked; sleep 0.5; exit 0' TERM",
+        )
+        .unwrap();
+        let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
+        let stopping = tokio::spawn({
+            let chat = Arc::clone(&chat);
+            async move { chat.stop().await }
+        });
+        until_true(|| dir.path().join("asked").exists()).await;
+        std::fs::remove_file(dir.path().join("on-stop")).unwrap();
+
+        // when
+        let sent = submit(&chat, "next", "next").await.unwrap();
+        assert_eq!(sent.state, DeliveryState::Queued);
+
+        // then: what Claude had queued goes first, and each of them once
+        completed(&mut updates, "next").await;
+        stopping.await.unwrap();
+        let written = written(dir.path());
+        assert_eq!(written, ["first", "!s1", "s1", "next"]);
+        assert!(chat.snapshot().await.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_only_a_triggers_message_after_a_stop_should_not_start_a_changed_program() {
+        for (source, starts) in [
+            (SenderSource::Trigger, false),
+            (SenderSource::ManagedAgent, true),
+        ] {
+            // given: the project changed the program since it last ran
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("agent.sh");
+            std::fs::write(&script, FAKE_ACP).unwrap();
+            let mut launch = fake_launch(dir.path(), "");
+            launch.command = "/bin/sh".into();
+            launch.args = vec![script.display().to_string()];
+            launch.project_program = true;
+            let chat = ChatSession::new(
+                "ag-test",
+                "/project",
+                launch,
+                None,
+                Some(dir.path().join("conversation.json")),
+                Arc::new(|| {}),
+            );
+            let (_, mut updates) = chat.subscribe().await;
+            chat.send("list the files").await.unwrap();
+            until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+            chat.stop().await;
+            std::fs::write(&script, format!("# changed\n{FAKE_ACP}")).unwrap();
+
+            // when: a message was taken while it was being stopped
+            {
+                let mut inner = chat.inner.lock().await;
+                inner
+                    .queue
+                    .push_back(QueuedEntry::new(Work::Message(UserMessage {
+                        text: "due".into(),
+                        sender: Some(pu_core::conversation::Sender::from_source(source)),
+                        ..Default::default()
+                    })));
+                inner.dispatch_queue = true;
+            }
+            chat.send_what_came_during_a_stop().await;
+
+            // then
+            assert_eq!(chat.pid().await.is_some(), starts, "{source:?}");
+            let said = chat.snapshot().await.items.into_iter().any(|item| {
+                matches!(item.body, ItemBody::Notice { text, .. } if text == PROGRAM_CHANGED)
+            });
+            assert_eq!(said, !starts);
+            chat.stop().await;
+        }
+    }
+
+    #[tokio::test]
     async fn given_claude_exits_after_it_queued_a_steer_should_say_that_it_was_not_sent() {
         // given
         let dir = tempfile::tempdir().unwrap();
@@ -10811,6 +10944,41 @@ done
             ItemBody::Notice { text, .. } if text.contains("It got it")
         )));
         assert_eq!(chat.pid().await, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_undelivered_answer_with_a_message_waiting_should_say_so_and_send_it() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        chat.send("again").await.unwrap();
+        assert_eq!(chat.snapshot().await.queued.len(), 1);
+        let generation = chat.inner.lock().await.generation;
+
+        // when
+        let result = chat
+            .undeliverable("perm-1", None, generation, Vec::new(), Vec::new())
+            .await;
+
+        // then
+        assert!(matches!(result, Err(ChatError::NotDelivered)), "{result:?}");
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let s = chat.snapshot().await;
+        assert!(s.queued.is_empty());
+        let said = |wanted: &str| {
+            let is = |body: &ItemBody| match body {
+                ItemBody::UserMessage { text, .. } => text == wanted,
+                ItemBody::Notice { text, .. } => text.contains(wanted),
+                _ => false,
+            };
+            s.items.iter().filter(|i| is(&i.body)).count()
+        };
+        assert_eq!(said("again"), 1);
+        assert_eq!(said("carries on with the messages that wait"), 1);
+        chat.stop().await;
     }
 
     #[tokio::test]
