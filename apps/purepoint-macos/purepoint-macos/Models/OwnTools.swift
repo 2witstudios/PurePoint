@@ -365,13 +365,14 @@ nonisolated extension ListedTool {
 }
 
 nonisolated extension OwnTool.Runs {
-    /// What it runs, and in which folder, in one line.
+    /// What it runs, and in which folder, in one line, for who says yes to it.
     var line: String {
         switch self {
-        case .web(let url, _): url
+        case .web(let url, _): OwnTool.writtenOut(url)
         case .server(let command, let args, _, let folder?):
-            "\(OwnTool.line([command] + args)), in \(folder)"
-        case .server(let command, let args, _, _), .program(let command, let args, _): OwnTool.line([command] + args)
+            OwnTool.writtenOut("\(OwnTool.line([command] + args)), in \(folder)")
+        case .server(let command, let args, _, _), .program(let command, let args, _):
+            OwnTool.writtenOut(OwnTool.line([command] + args))
         }
     }
 }
@@ -523,8 +524,10 @@ nonisolated struct ToolDraft: Equatable, Sendable {
     func canFetch(_ name: String, in info: OwnToolInfo) -> Bool {
         let saved = ToolDraft(info.tool, on: machineId)
         let isNamed = saved.named.contains { $0.name == name }
-        let isPart = saved.kind != .web && saved.referencedSecrets.contains(name)
-        return machineId == nil && runs == info.tool.runs && (isNamed || isPart)
+        var unnamed = saved
+        unnamed.named = []
+        let isPart = unnamed.referencedSecrets.contains(name)
+        return machineId == nil && runs == info.tool.runs && (saved.kind == .web ? isNamed && !isPart : isNamed || isPart)
     }
 
     mutating func addName() { named.append(.init(id: (named.map(\.id).max() ?? -1) + 1, name: "")) }
@@ -556,17 +559,18 @@ nonisolated extension OwnTool {
     static func split(_ line: String) -> [String] {
         var parts: [String] = []
         var part: String?
-        var quote: Character?
-        for character in line {
+        var quote: Unicode.Scalar?
+        // Not by character: a quote and an accent after it are one.
+        for scalar in line.unicodeScalars {
             if let open = quote {
-                if character == open { quote = nil } else { part = (part ?? "") + String(character) }
-            } else if character == "\"" || character == "'" {
-                (quote, part) = (character, part ?? "")
-            } else if character.isWhitespace {
+                if scalar == open { quote = nil } else { part = (part ?? "") + String(scalar) }
+            } else if scalar == "\"" || scalar == "'" {
+                (quote, part) = (scalar, part ?? "")
+            } else if scalar.properties.isWhitespace {
                 if let done = part { parts.append(done) }
                 part = nil
             } else {
-                part = (part ?? "") + String(character)
+                part = (part ?? "") + String(scalar)
             }
         }
         return part.map { parts + [$0] } ?? parts
@@ -575,9 +579,25 @@ nonisolated extension OwnTool {
     /// `parts` as a line that `split` reads as the same.
     static func line(_ parts: [String]) -> String {
         parts.map { part in
-            guard part.isEmpty || part.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "'" }) else { return part }
-            return part.components(separatedBy: "\"").map { "\"\($0)\"" }.joined(separator: "'\"'")
+            let isPlain = !part.unicodeScalars.contains { $0.properties.isWhitespace || $0 == "\"" || $0 == "'" }
+            guard part.isEmpty || !isPlain else { return part }
+            let pieces = part.unicodeScalars.split(separator: "\"", omittingEmptySubsequences: false)
+            return pieces.map { "\"\(String($0))\"" }.joined(separator: "'\"'")
         }.joined(separator: " ")
+    }
+
+    /// `text` with what nobody would see, or what reorders it, written out: `\u{202e}`. As
+    /// `pu_core::roles::hidden` and `pu_tools::ops::role::plain` have them.
+    static func writtenOut(_ text: String) -> String {
+        text.unicodeScalars.reduce(into: "") { written, scalar in
+            switch scalar.value {
+            case 0...0x1F, 0x7F...0x9F, 0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F,
+                0x200B...0x200F, 0x2028...0x202E, 0x2060...0x206F, 0x2800, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0,
+                0xFFF0...0xFFFB, 0x13430...0x1345F, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF:
+                written += "\\u{\(String(scalar.value, radix: 16))}"
+            default: written.unicodeScalars.append(scalar)
+            }
+        }
     }
 
     /// A name for what an address or a command line runs: `linear` for `https://mcp.linear.app/mcp`.

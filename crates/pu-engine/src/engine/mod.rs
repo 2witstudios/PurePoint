@@ -1741,7 +1741,10 @@ impl Engine {
             Request::ConversationSteer {
                 agent_id,
                 queued_id,
-            } => self.handle_conversation_steer(&agent_id, &queued_id).await,
+            } => {
+                self.handle_conversation_steer(&agent_id, &queued_id, principal)
+                    .await
+            }
             Request::ConversationSteerTracked {
                 agent_id,
                 queued_id,
@@ -1751,6 +1754,7 @@ impl Engine {
                     &agent_id,
                     &queued_id,
                     expected_turn_id.as_deref(),
+                    principal,
                 )
                 .await
             }

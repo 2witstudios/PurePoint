@@ -240,6 +240,14 @@ impl Roles {
             Request::OwnToolSave { .. }
             | Request::OwnToolsBringIn { .. }
             | Request::OwnToolCall { .. } => crate::engine::own_tools::added_by(caller).await,
+            // It cuts off Claude's turn only for the person. An agent can
+            // type in a terminal here, so one counts as an agent there too.
+            Request::ConversationSubmitSteered { .. }
+            | Request::ConversationSteer { .. }
+            | Request::ConversationSteerTracked { .. } => match caller {
+                Principal::Terminal(terminal) => Some(terminal.as_an_agent()),
+                _ => crate::engine::own_tools::added_by(caller).await,
+            },
             _ => None,
         };
         // Said only where it matters: a daemon too old to know it still
