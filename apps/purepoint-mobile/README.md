@@ -40,18 +40,12 @@ Agents never run local app build phases. Full app/XCTest and temporary ad-hoc ar
 
 With push on (the default), a machine's agents can reach this iPhone while PurePoint is closed or the phone is locked. A question or permission request pushes by default; finished turns and errors are opt-in. Choose them under **Devices › Notifications**. The phone registers with every machine in the mesh whose grants include push, over the device session, as the one device `device-<its member ID>`. Previews are encrypted on the machine for this phone; the Notification Service Extension decrypts them. See the [push notifications guide](../../docs/guide/push-notifications.md) and [spec](../../docs/product/push-notifications.md).
 
-Push is available only in builds that name a relay. Owner setup in Xcode:
+Push is available only in builds that name a relay. The projects have the rest: the `PushService` extension target, embedded in the iPhone and the iPad app, with its entitlements and Info.plist in `apps/shared/Notifications`. What is left for the owner:
 
-1. **`PurePoint` target:** add **Push Notifications** and **Keychain Sharing** with the group `dev.purepoint.ios.push`.
-2. **`PurePoint/Info.plist`:**
-   - `PPPushRelayURL`: the relay's https base, with no `/v1`.
-   - `PPPushKeychainGroup`: the group with your team prefix, e.g. `M96WTV3CKX.dev.purepoint.ios.push`.
-   - `PPPushEnvironment` (optional): `development` or `production`. It defaults to development for Debug builds and production for Release, and must match `aps-environment`.
-3. **Notification Service Extension target** (bundle id `dev.purepoint.ios.PushService`, iOS 17.0, embedded in `PurePoint`):
-   - Add `apps/shared/Notifications/NotificationService.swift`, `PushPayload.swift` and `PushKeys.swift`.
-   - Add `PUREPOINT_PUSH_EXTENSION` to *Active Compilation Conditions*.
-   - Add the same Keychain Sharing group, and set `PPPushKeychainGroup` in the extension's Info.plist.
-4. **Relay:** `APNS_TOPICS` must include `dev.purepoint.ios` ([`services/push-relay`](../../services/push-relay/README.md)).
+1. **Relay:** deploy [`services/push-relay`](../../services/push-relay/README.md) and set its address, the https base with no `/v1`, as `PUSH_RELAY_URL` in the build settings of both projects. While it is empty, the apps have no push.
+2. **Signing:** open both projects once in Xcode, so that it registers the `PushService` app IDs (`dev.purepoint.ios.PushService`, `com.2witstudios.PurePoint.ipad.PushService`), turns on Push Notifications and Keychain Sharing for them, and makes the profiles. Xcode Cloud can't build the app before that.
+
+The app and the extension share the preview key through the Keychain group `PUSH_KEYCHAIN_GROUP`. `aps-environment` is `development` in the project; Xcode makes it `production` when it exports for TestFlight or the App Store. The app tells the relay `development` in Debug builds and `production` in Release, so a Release build run straight from Xcode gets no push, unless `PPPushEnvironment` in its Info.plist says `development`.
 
 Check from the machine with `pu push devices` and `pu push test phone-…`.
 

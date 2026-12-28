@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Xcode makes it "production" when it exports for TestFlight or the App Store. -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- The app's own group stays first: iOS saves there what names no group, such as the mesh keys, and PushService has no access to it. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(CFBundleIdentifier)</string>
+		<string>$(AppIdentifierPrefix)$(PUSH_KEYCHAIN_GROUP)</string>
+	</array>
+</dict>
+</plist>

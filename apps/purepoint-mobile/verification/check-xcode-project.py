@@ -29,6 +29,17 @@ for target in (value for value in objects.values() if value.get("isa") == "PBXNa
         assert config["buildSettings"].get("ONLY_ACTIVE_ARCH", settings[config["name"]]["ONLY_ACTIVE_ARCH"]) == settings[config["name"]]["ONLY_ACTIVE_ARCH"]
 print("Xcode SwiftTerm product/framework graph and app/test architecture checks passed")
 
+# Apple refuses an app whose extension has another version, or an ID outside the app's.
+push = next(value for value in objects.values() if value.get("isa") == "PBXNativeTarget" and value.get("name") == "PushService")
+embedded = [objects[key] for key in app["buildPhases"] if objects[key]["isa"] == "PBXCopyFilesBuildPhase"]
+assert [objects[objects[key]["fileRef"]]["path"] for phase in embedded for key in phase["files"]] == ["PushService.appex"]
+def by_name(target):
+    return {objects[key]["name"]: objects[key]["buildSettings"] for key in objects[target["buildConfigurationList"]]["buildConfigurations"]}
+for name, own in by_name(app).items():
+    theirs = by_name(push)[name]
+    assert theirs["PRODUCT_BUNDLE_IDENTIFIER"] == own["PRODUCT_BUNDLE_IDENTIFIER"] + ".PushService"
+    assert all(theirs[key] == own[key] for key in ("MARKETING_VERSION", "CURRENT_PROJECT_VERSION", "DEVELOPMENT_TEAM"))
+
 # The iPhone chat host must link the same pinned parser and language grammars as iPad.
 linked = {objects[key].get("productName") for key in products}
 assert {"Neon", "TreeSitterSwift", "TreeSitterRust", "TreeSitterTypeScript"} <= linked

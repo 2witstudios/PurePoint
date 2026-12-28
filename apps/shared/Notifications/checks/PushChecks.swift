@@ -31,6 +31,7 @@ struct PushChecks {
             && json.contains(#""kinds":{"error":false,"finished":false,"permission":true,"question":true}"#),
             "encodes the registration the daemon reads")
         check(PushConfig.from(["PPPushRelayURL": "http://relay.example"], bundleID: "a") == nil, "refuses a plain-http relay")
+        check(PushConfig.from(["PPPushRelayURL": ""], bundleID: "a") == nil, "has no push in a build that names no relay")
         // The relay takes these two names and no other (services/push-relay/lib/apns.js, HOSTS).
         for (name, taken) in [("development", true), ("production", true), ("sandbox", false)] {
             let config = PushConfig.from(["PPPushRelayURL": "https://relay.example", "PPPushEnvironment": name], bundleID: "a")

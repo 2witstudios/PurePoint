@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C4D5E600000000000000E020 /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000A1 /* PushPayload.swift */; };
+		C4D5E600000000000000E021 /* PushKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000B1 /* PushKeys.swift */; };
+		C4D5E600000000000000E022 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000D1 /* NotificationService.swift */; };
+		C4D5E600000000000000E00A /* PushService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C4D5E600000000000000E001 /* PushService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C4D5E60000000000000000A2 /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000A1 /* PushPayload.swift */; };
 		C4D5E60000000000000000A3 /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000A1 /* PushPayload.swift */; };
 		C4D5E60000000000000000B2 /* PushKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D5E60000000000000000B1 /* PushKeys.swift */; };
@@ -176,6 +180,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		C4D5E600000000000000E00C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FBC7CFB22F53F1FD00F8E0A1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C4D5E600000000000000E002;
+			remoteInfo = PushService;
+		};
 		FBAD00112F80000000000000 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = FBC7CFB22F53F1FD00F8E0A1 /* Project object */;
@@ -199,7 +210,22 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		C4D5E600000000000000E009 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C4D5E600000000000000E00A /* PushService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		C4D5E600000000000000E001 /* PushService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PushService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C4D5E60000000000000000A1 /* PushPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PushPayload.swift"; path = "../shared/Notifications/PushPayload.swift"; sourceTree = SOURCE_ROOT; };
 		C4D5E60000000000000000B1 /* PushKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PushKeys.swift"; path = "../shared/Notifications/PushKeys.swift"; sourceTree = SOURCE_ROOT; };
 		C4D5E60000000000000000C1 /* PushDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PushDevice.swift"; path = "../shared/Notifications/PushDevice.swift"; sourceTree = SOURCE_ROOT; };
@@ -324,6 +350,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		C4D5E600000000000000E004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FBAD00062F80000000000000 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -519,6 +552,7 @@
 				FBC7CFC72F53F1FE00F8E0A1 /* purepoint-macosTests.xctest */,
 				FBC7CFD12F53F1FE00F8E0A1 /* purepoint-macosUITests.xctest */,
 				FBAD00032F80000000000000 /* purepoint-ipad.app */,
+				C4D5E600000000000000E001 /* PushService.appex */,
 				FBAD00042F80000000000000 /* purepoint-ipadTests.xctest */,
 			);
 			name = Products;
@@ -550,6 +584,23 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		C4D5E600000000000000E002 /* PushService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C4D5E600000000000000E006 /* Build configuration list for PBXNativeTarget "PushService" */;
+			buildPhases = (
+				C4D5E600000000000000E003 /* Sources */,
+				C4D5E600000000000000E004 /* Frameworks */,
+				C4D5E600000000000000E005 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PushService;
+			productName = PushService;
+			productReference = C4D5E600000000000000E001 /* PushService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		FBAD00012F80000000000000 /* purepoint-ipad */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = FBAD000B2F80000000000000 /* Build configuration list for PBXNativeTarget "purepoint-ipad" */;
@@ -557,10 +608,12 @@
 				FBAD00052F80000000000000 /* Sources */,
 				FBAD00062F80000000000000 /* Frameworks */,
 				FBAD00072F80000000000000 /* Resources */,
+				C4D5E600000000000000E009 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C4D5E600000000000000E00B /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				FBC7CFBC2F53F1FD00F8E0A1 /* purepoint-macos */,
@@ -721,6 +774,9 @@
 				LastSwiftUpdateCheck = 2610;
 				LastUpgradeCheck = 2630;
 				TargetAttributes = {
+					C4D5E600000000000000E002 = {
+						CreatedOnToolsVersion = 26.3;
+					};
 					FBAD00012F80000000000000 = {
 						CreatedOnToolsVersion = 26.3;
 					};
@@ -785,12 +841,20 @@
 				FBC7CFC62F53F1FE00F8E0A1 /* purepoint-macosTests */,
 				FBC7CFD02F53F1FE00F8E0A1 /* purepoint-macosUITests */,
 				FBAD00012F80000000000000 /* purepoint-ipad */,
+				C4D5E600000000000000E002 /* PushService */,
 				FBAD00022F80000000000000 /* purepoint-ipadTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		C4D5E600000000000000E005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FBAD00072F80000000000000 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -858,6 +922,16 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		C4D5E600000000000000E003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C4D5E600000000000000E020 /* PushPayload.swift in Sources */,
+				C4D5E600000000000000E021 /* PushKeys.swift in Sources */,
+				C4D5E600000000000000E022 /* NotificationService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		FBAD00052F80000000000000 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -1014,6 +1088,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		C4D5E600000000000000E00B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C4D5E600000000000000E002 /* PushService */;
+			targetProxy = C4D5E600000000000000E00C /* PBXContainerItemProxy */;
+		};
 		FBAD00122F80000000000000 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = FBAD00012F80000000000000 /* purepoint-ipad */;
@@ -1032,11 +1111,68 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		C4D5E600000000000000E007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = ../shared/Notifications/PushService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 27;
+				DEVELOPMENT_TEAM = M96WTV3CKX;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "../shared/Notifications/PushService-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad.PushService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PUREPOINT_PUSH_EXTENSION $(inherited)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Debug;
+		};
+		C4D5E600000000000000E008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = ../shared/Notifications/PushService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 27;
+				DEVELOPMENT_TEAM = M96WTV3CKX;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "../shared/Notifications/PushService-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad.PushService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PUREPOINT_PUSH_EXTENSION $(inherited)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 2;
+			};
+			name = Release;
+		};
 		FBAD000D2F80000000000000 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = ../shared/Notifications/PushApp.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 27;
@@ -1073,6 +1209,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = ../shared/Notifications/PushApp.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 27;
@@ -1211,6 +1348,8 @@
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				PUSH_KEYCHAIN_GROUP = com.2witstudios.PurePoint.ipad.push;
+				PUSH_RELAY_URL = "";
 				SDKROOT = macosx;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
@@ -1270,6 +1409,8 @@
 				MACOSX_DEPLOYMENT_TARGET = 26.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				PUSH_KEYCHAIN_GROUP = com.2witstudios.PurePoint.ipad.push;
+				PUSH_RELAY_URL = "";
 				SDKROOT = macosx;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
@@ -1435,6 +1576,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		C4D5E600000000000000E006 /* Build configuration list for PBXNativeTarget "PushService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C4D5E600000000000000E007 /* Debug */,
+				C4D5E600000000000000E008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		FBAD000B2F80000000000000 /* Build configuration list for PBXNativeTarget "purepoint-ipad" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
