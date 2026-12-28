@@ -862,7 +862,7 @@ async fn given_a_rule_for_every_file_should_name_file_and_line_and_let_the_rest_
     let engine = Engine::new();
     engine.init_engine_state(home.path()).await.unwrap();
     let root = project.path().to_str().unwrap();
-    let dir = project.path().join(".pu/roles");
+    let dir = project.path().join(".pu").join("roles");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("builder.yaml");
     let rules = "    - {what: delete, answer: never}\n    - {what: upload, answer: allow}\n";
