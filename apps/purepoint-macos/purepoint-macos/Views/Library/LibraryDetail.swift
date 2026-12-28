@@ -225,6 +225,7 @@ struct LibraryDetail: View {
                     get: { if case .agent(let now) = draft.item { now } else { def } },
                     set: { draft.item = .agent($0) }),
                 prompts: library.prompts(for: def),
+                rolesRoot: appState.libraryProject(at: def.root)?.projectRoot,
                 readRoles: {
                     guard let project = appState.libraryProject(at: def.root) else { return [] }
                     return await appState.roles(from: project, at: nil).list()?.map(\.name) ?? []

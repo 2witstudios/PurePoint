@@ -22,7 +22,7 @@ import { type ListedTool } from '../model/ownTools.ts';
 import { describeRequestError } from '../services/daemonConnection.ts';
 import { localFileHost, type FileHost } from '../services/fileHost.ts';
 import { DefinitionSession } from './definitionSession.ts';
-import { DefinitionsState } from './definitionsState.ts';
+import { DefinitionsState, NO_PROJECT } from './definitionsState.ts';
 import { SkillFiles } from './skillFiles.ts';
 import { SkillsState } from './skillsState.ts';
 import { ToolSession } from './toolSession.ts';
@@ -336,7 +336,8 @@ export class LibraryState {
     const { definitions } = this;
     // The daemon saves over an item of the same name, so look at what is there now. An item for every
     // project may share its name with none in any of them.
-    const roots = projectRoot === null ? this.roots : [projectRoot];
+    const everywhere = this.roots.length === 0 ? [NO_PROJECT] : this.roots;
+    const roots = projectRoot === null ? everywhere : [projectRoot];
     const there = await Promise.all(roots.map((root) => definitions.list(kind, root)));
     if (isNameTaken(there.flat(), name, projectRoot)) {
       throw new Error(`${name} already exists.`);
@@ -344,7 +345,7 @@ export class LibraryState {
     const copied = source !== null && 'kind' in source ? await definitions.read(source) : null;
     if (source !== null && copied === null) throw new Error(`${source.name} is no longer there.`);
     const scope = projectRoot === null ? 'global' : 'local';
-    const root = projectRoot ?? copied?.root ?? this.roots[0] ?? '';
+    const root = projectRoot ?? copied?.root ?? this.roots[0] ?? NO_PROJECT;
     const item: Definition =
       copied === null
         ? newDefinition(kind, name, scope, root)

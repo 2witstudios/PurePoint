@@ -41,6 +41,7 @@ pub mod tool;
 pub mod trigger;
 pub mod wait;
 pub mod watch;
+pub mod whose;
 pub mod workspace;
 pub mod worktrees;
 

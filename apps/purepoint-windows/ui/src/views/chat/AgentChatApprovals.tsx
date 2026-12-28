@@ -2,7 +2,7 @@
 // command, "Edit" with the diff preview, "{Tool}?", the agent's questions (and an MCP server's
 // form) one per page, and a plan with "Start building" / "Keep planning". The buttons are the agent's own
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   QUESTION_ADVANCE_DELAY_MS,
   advancesOnPick,
@@ -31,6 +31,7 @@ import {
 import { diffRowCounts, diffRows, relativeToRoot } from '../../model/agentChatTranscript.ts';
 import type { Decision, Item, RuntimeRequest } from '../../protocol';
 import type { PlanQuestion } from '../../services/conversationPlan.ts';
+import { PAGE_WORDS } from '../../model/machinesPage.ts';
 import { plainText } from '../../model/roles.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { DiffCounts, DiffLines } from './AgentChatCards.tsx';
@@ -514,7 +515,12 @@ function PlanEnd({ onSeen }: { onSeen: () => void }) {
       observer.disconnect();
     };
   }, [onSeen]);
-  return <span ref={end} className="agent-chat-plan-end" aria-hidden="true" />;
+  // In the last line, and read out after it, so that a screen reader comes by.
+  return (
+    <span ref={end} className="agent-chat-plan-end">
+      <span className="agent-chat-sr-only">End of the list</span>
+    </span>
+  );
 }
 
 /**
@@ -619,12 +625,12 @@ function PlanQuestionCard({
                 return (
                   <li key={index}>
                     {line}
+                    {index === asked.plan.length - 1 && <PlanEnd onSeen={onSeen} />}
                     {whole && <WholeText line={whole.line} text={whole.text} />}
                   </li>
                 );
               })}
             </ol>
-            <PlanEnd onSeen={onSeen} />
           </div>
         </>
       )}
@@ -663,46 +669,106 @@ export interface ConfirmOffer {
   readonly kind: string;
   /** What agents did so that it is in, a sentence for each. */
   readonly notes: readonly string[];
+  /** What confirming it lets it do, and when not to. */
+  readonly means: string;
 }
 
 export interface Confirming {
   readonly offers: readonly ConfirmOffer[];
   /** By ID; null when it is confirmed, else why not. */
   readonly confirm: (id: string) => Promise<string | null>;
+  /** The same for one that isn't theirs: it isn't offered again. */
+  readonly notMine: (id: string) => Promise<string | null>;
 }
 
 /** Whom the person can confirm right here, to answer from there. */
-function ConfirmOffers({ offers, confirm }: Confirming) {
+function ConfirmOffers({ offers, confirm, notMine }: Confirming) {
   const [working, setWorking] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   if (offers.length === 0) return null;
+  const say = (told: Promise<string | null>) => {
+    setWorking(true);
+    void told.then((refused) => {
+      setFailure(refused);
+      setWorking(false);
+    });
+  };
   return (
     <div className="agent-chat-approval agent-chat-confirm" data-testid="agent-chat-confirm">
-      {offers.map(({ id, name, kind, notes }) => (
+      {offers.map(({ id, name, kind, notes, means }) => (
         <div key={id}>
           <p>{`“${plainText(name)}” can’t answer this for you until you confirm it here.`}</p>
           <small>{`${kind} · ${id}`}</small>
           {notes.map((note) => (
             <ReasonLine key={note} reason={note} />
           ))}
-          <button
-            type="button"
-            className="agent-chat-approval-button"
-            aria-label={`It’s mine: ${plainText(name)}`}
-            disabled={working}
-            onClick={() => {
-              setWorking(true);
-              void confirm(id).then((refused) => {
-                setFailure(refused);
-                setWorking(false);
-              });
-            }}
-          >
-            It’s Mine
-          </button>
+          <p>{means}</p>
+          <div className="agent-chat-confirm-buttons">
+            <button
+              type="button"
+              className="agent-chat-approval-button"
+              aria-label={`It’s mine: ${plainText(name)}`}
+              disabled={working}
+              onClick={() => {
+                say(confirm(id));
+              }}
+            >
+              {PAGE_WORDS.confirmOne}
+            </button>
+            <button
+              type="button"
+              className="agent-chat-approval-button"
+              aria-label={`Not mine: ${plainText(name)}`}
+              disabled={working}
+              onClick={() => {
+                say(notMine(id));
+              }}
+            >
+              {PAGE_WORDS.notMine}
+            </button>
+          </div>
         </div>
       ))}
       <ReasonLine reason={failure} />
+    </div>
+  );
+}
+
+/** How long a click after the buttons moved was still meant for what was there before. */
+const SETTLE_MS = 500;
+
+/**
+ * The questions with their buttons. When another one of PurePoint's own takes the place of the last,
+ * or an offer to confirm somebody moves the buttons, a click that comes right after it doesn't count.
+ */
+export function SettledRequests({
+  requests,
+  offers,
+  children,
+}: {
+  requests: readonly RuntimeRequest[];
+  offers: readonly ConfirmOffer[];
+  children: React.ReactNode;
+}) {
+  const own = requests.filter(isPersonOnly).map(({ id }) => id);
+  const shown = own.length === 0 ? '' : JSON.stringify([own, offers.map(({ id }) => id)]);
+  const last = useRef(shown);
+  const changed = useRef(-SETTLE_MS);
+  useLayoutEffect(() => {
+    if (last.current === shown) return;
+    if (last.current !== '') changed.current = performance.now();
+    last.current = shown;
+  }, [shown]);
+  return (
+    <div
+      className="agent-chat-requests"
+      onClickCapture={(event) => {
+        if (performance.now() - changed.current >= SETTLE_MS) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {children}
     </div>
   );
 }

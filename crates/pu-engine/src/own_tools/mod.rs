@@ -244,11 +244,12 @@ impl OwnTools {
     /// and are read again each time, so mending them is enough.
     fn store<T>(&self, work: impl FnOnce(&mut Store) -> T) -> Result<T, Refusal> {
         let mut kept = lock(&self.store);
-        let store = match kept.take() {
+        let mut store = match kept.take() {
             Some(store) => store,
             None => open(self.dir.as_deref())
                 .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
+        store.end_rules(chrono::Utc::now());
         Ok(work(kept.insert(store)))
     }
 
@@ -1400,9 +1401,18 @@ impl OwnTools {
                     if let Some(sent) = &sent {
                         sent.noted(&json!(asked), &calling.used);
                     }
+                    let asks = asked.input_requests.unwrap_or_default();
+                    let is_public = |text: &String| running.server().public(text) == *text;
+                    // It gets the answers by them, so they can't be told otherwise.
+                    if !asks.keys().all(is_public) {
+                        return Ok(clean::failed(&format!(
+                            "`{}` used one of its saved values as the name of a question, so nothing was asked, which means no.",
+                            tool.name
+                        )));
+                    }
                     // Without questions, it only wants to be called again.
-                    let asks = asked.input_requests.unwrap_or_default().into_iter();
                     let asks: Vec<_> = asks
+                        .into_iter()
                         .map(|(name, asks)| (name, running.server().public_value(json!(asks))))
                         .collect();
                     let marked = |(name, asks): &(String, Value)| match person::marked(asks, &asker)
@@ -1513,7 +1523,8 @@ impl OwnTools {
                     {
                         Some(asks) if call.can_ask || asks.is_empty() => {
                             let state = asked.request_state;
-                            if sent.is_some() {
+                            // It gets that back as it was, and no agent reads it.
+                            if sent.is_some() || !state.iter().all(is_public) {
                                 let waiting = Waiting {
                                     asked: Asked::Again(Again {
                                         tool: call.tool.clone(),

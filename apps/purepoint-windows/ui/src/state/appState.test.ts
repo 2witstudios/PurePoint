@@ -912,6 +912,25 @@ describe('AppState machines', () => {
     expect(localApply).toHaveBeenCalledOnce();
     expect(app.projectState('machine:m1:/srv/app')).toBe(remote);
   });
+  it("given a chat in this PC's Home, should take the first project for the library, or none", async () => {
+    const home = 'C:\\Users\\me\\.pu\\home';
+    const app = new AppState({
+      storage: memoryStorage(),
+      client: {
+        send: () =>
+          Promise.resolve({ type: 'machine_home', scope: home, cwd: 'C:\\', available: true }),
+      },
+      startProject: () => undefined,
+    });
+    app.activeProjectRoot = (await app.discoverLocalHome()).projectId;
+    expect(app.activeLocalProjectRoot).toBeNull();
+    app.openProject('C:\\a');
+    app.openProject('C:\\b');
+    app.activeProjectRoot = home;
+    expect(app.activeLocalProjectRoot).toBe('C:\\a');
+    app.activeProjectRoot = 'C:\\b';
+    expect(app.activeLocalProjectRoot).toBe('C:\\b');
+  });
   it('routes Home events to the owning machine when local and remote scopes share a path', async () => {
     const { ProjectState: Project } = await import('./projectState');
     const scope = '/private/home-state';

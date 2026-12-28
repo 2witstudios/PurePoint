@@ -215,6 +215,7 @@ async fn daemon_run() {
         engine.init_agents_audit(state_dir);
         // This computer's mesh membership and the revocations in force.
         engine.init_mesh(state_dir);
+        engine.take_over_starters();
         // The person's agent skills belong to the daemon that owns this home.
         if global_dir.as_deref() == Some(state_dir) {
             match pu_core::skills::SkillHome::from_env() {

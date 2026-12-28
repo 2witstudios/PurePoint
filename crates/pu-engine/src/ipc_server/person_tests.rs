@@ -119,6 +119,20 @@ async fn question(engine: &Engine, id: &str) -> RuntimeRequest {
     open(&snapshot).unwrap().clone()
 }
 
+/// The details without the line that says when the question ends by itself,
+/// which each has in the same place.
+fn but_for_its_end(asked: &RuntimeRequest) -> String {
+    let (first, rest) = asked.detail.split_once("\nOpen until: ").unwrap();
+    let (ends, rest) = rest.split_at(rest.find('\n').unwrap_or(rest.len()));
+    assert!(chrono::NaiveTime::parse_from_str(&ends[..5], "%H:%M").is_ok());
+    assert_eq!(
+        &ends[5..],
+        ", for 10 minutes. No answer by then is a no",
+        "{asked:?}"
+    );
+    format!("{first}{rest}")
+}
+
 fn says(snapshot: &Snapshot, what: &str) -> bool {
     snapshot
         .items
@@ -162,7 +176,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
     assert_eq!(asked.title, "Send it?");
     let machine = engine.machine_name(None);
     let detail = format!("App: Mail\nMachine: {machine}\nAsked by: hand");
-    assert_eq!(asked.detail, detail);
+    assert_eq!(but_for_its_end(&asked), detail);
     let labels: Vec<_> = asked.options.iter().map(|it| it.label.as_str()).collect();
     assert_eq!(labels, ["Allow once", "Allow for this job", "Don't allow"]);
 
@@ -542,7 +556,7 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
                 ]
             );
             assert_eq!(
-                asked.detail,
+                but_for_its_end(&asked),
                 "App: Google Chrome\nMachine: here\nAsked by: hand\n\n“Always” and “Never” are about this:\npublish on github.com\n“Always” counts for an agent in the role “reviewer” that you or an agent without a role started.\n“Never” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
             );
             engine.handle_request(answers(&id, &asked.id, option)).await
@@ -611,7 +625,7 @@ async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() 
             ]
         );
         assert_eq!(
-            asked.detail,
+            but_for_its_end(&asked),
             "Machine: here\nAsked by: hand\n\n“Always, with these details” is about this, to the letter:\npublish on x.com with the button “Post”, exactly this: with “Text”: “Hi”⟨line break⟩“Never” counts for nobody.\n“Never this button” is about this, whatever is filled in and whatever it does:\nuse the button “Post” on x.com\n“Always, with these details” counts for an agent in the role “reviewer” that you or an agent without a role started.\n“Never this button” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
         );
         engine
@@ -623,6 +637,56 @@ async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() 
     session.note_for_good(&asks, got, true).await;
     let note = "You never allow this from now on: use the button “Post” on x.com";
     assert!(says(&session.snapshot().await, note));
+}
+
+/// A phone that isn't confirmed yet can only refuse, and only for now.
+#[tokio::test]
+async fn given_a_phone_that_isnt_confirmed_should_take_nothing_but_its_no() {
+    let mesh = crate::test_helpers::TestMesh::new();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let mut phone = mesh.peer("phone", &["spawn"]);
+    if let Principal::Peer(phone) = &mut phone {
+        phone.within.person = true;
+    }
+    assert!(phone.is_the_person());
+    let dir = tempfile::tempdir().unwrap();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let asks = PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Post it?".into(),
+        app: None,
+        plan: Vec::new(),
+        for_job: true,
+        lasting: Some(for_good()),
+        rule: None,
+        texts: Vec::new(),
+    };
+    let answered = async {
+        let asked = question(&engine, &id).await;
+        for option in ["once", "job", "always", "never", ""] {
+            let decision = Decision {
+                option_id: Some(option.into()),
+                ..Decision::default()
+            };
+            let refused = engine
+                .handle_conversation_respond(&phone, &id, &asked.id, &decision)
+                .await;
+            assert_eq!(code(&refused), "NOT_CONFIRMED", "{option}");
+        }
+        let no = Decision {
+            option_id: Some("no".into()),
+            ..Decision::default()
+        };
+        engine
+            .handle_conversation_respond(&phone, &id, &asked.id, &no)
+            .await
+    };
+    let (got, said) = tokio::join!(session.ask_person(&asks, "here"), answered);
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got, PersonAnswer::No);
 }
 
 /// Where nothing can be allowed for good, it can still be refused for good.
@@ -650,7 +714,7 @@ async fn given_a_question_without_an_always_should_offer_the_never_alone() {
         let asked = question(&engine, &id).await;
         assert_eq!(options(&asked), ["once", "job", "no", "never"]);
         assert_eq!(
-            asked.detail,
+            but_for_its_end(&asked),
             "Machine: here\nAsked by: hand\n\n“Never” is about this:\nuse x.com, without encryption\n“Never” counts for an agent in the role “reviewer”, whoever started it, and for each agent it starts."
         );
         let always = engine
@@ -899,6 +963,9 @@ async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
         json!({"type": "mesh_approve", "member": "d-abc123"}),
         json!({"type": "mesh_add_admin", "member": "m-abc123"}),
         json!({"type": "mesh_confirm", "members": ["d-abc123"]}),
+        json!({"type": "mesh_not_mine", "member": "d-abc123"}),
+        json!({"type": "agents_whose"}),
+        json!({"type": "agents_say_whose", "mine": ["ag-1"], "not_mine": []}),
         json!({"type": "mesh_recover", "recovery_key": "x"}),
         json!({"type": "mesh_revoke", "member": "m-abc123", "recovery_key": "x"}),
     ] {
@@ -911,6 +978,155 @@ async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
         assert_eq!(code(&shell.ask(&ask).await), PERSON_ONLY, "{lets_in}");
         let person = daemon.ask(&ask).await;
         let refused = matches!(&person, Response::Error { code, .. } if code == PERSON_ONLY);
-        assert!(!refused, "{lets_in}: {person:?}");
+        // Not even a terminal of theirs says that an agent is theirs.
+        let not_there = crate::roles::says_mine(&ask) && !cfg!(target_os = "macos");
+        assert_eq!(refused, not_there, "{lets_in}: {person:?}");
+    }
+}
+
+fn say_mine(id: &str) -> Request {
+    Request::AgentsSayWhose {
+        mine: vec![id.into()],
+        not_mine: vec![],
+    }
+}
+
+/// Nobody can be seen behind this test's own process, nor behind what a timer,
+/// a service, a scheduled task, `ssh` to this machine or a container starts for
+/// an agent. So none of them can say it, on a Mac without the app's proof
+/// (`given_a_daemon_that_wants_proof_should_take_no_terminals_word`).
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_program_nobody_is_seen_behind_should_not_say_that_an_agent_is_the_persons() {
+    let daemon = Daemon::start().await;
+    let echo = daemon.echo().await;
+    assert_eq!(me(daemon.ask(&Request::WhoAmI).await), None);
+    for asked in [
+        say_mine(&echo),
+        Request::MeshPeerCall {
+            member: "mini".into(),
+            request: Box::new(say_mine(&echo)),
+        },
+    ] {
+        match daemon.ask(&asked).await {
+            Response::Error { code, message, .. } => {
+                assert_eq!(code, PERSON_ONLY);
+                assert!(message.contains("on their iPhone or iPad"), "{message}");
+                assert_eq!(
+                    message.contains("PurePoint app"),
+                    cfg!(windows),
+                    "{message}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let refusal = format!("agents_say_whose error:{PERSON_ONLY}");
+    assert!(daemon.operations().await.contains(&refusal));
+
+    // Looking, and that one isn't theirs, only takes away.
+    let not_mine = Request::AgentsSayWhose {
+        mine: vec![],
+        not_mine: vec![echo],
+    };
+    for asked in [not_mine, Request::AgentsWhose] {
+        let answer = daemon.ask(&asked).await;
+        assert!(matches!(answer, Response::AgentsWhose { .. }), "{answer:?}");
+    }
+}
+
+/// The ways out of an agent's run, and of a terminal's own shell. What started
+/// each is gone when it asks, and it is known all the same: it may not even
+/// look, as the person's own terminal may.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_program_that_left_its_run_should_still_not_be_the_person() {
+    use std::process::{Command, Stdio};
+    const ASKS: &str = r#"
+        use IO::Socket::UNIX; use POSIX;
+        my ($way, $socket, $out, @asks) = @ARGV;
+        # Seen while its parent lives, as by a daemon that looks twice a second.
+        if ($way ne "child" && fork) { sleep 3; exit }
+        POSIX::setsid() if $way eq "session" || $way eq "twice";
+        if ($way eq "twice" && fork) { sleep 3; exit }
+        # By then whatever started it is gone.
+        sleep 5 if $way ne "child";
+        open(my $said, ">", "$out.part");
+        for (@asks) {
+            my $s = IO::Socket::UNIX->new(Peer => $socket);
+            print $s "$_\n"; print $said scalar <$s>;
+        }
+        close $said; rename "$out.part", $out;
+    "#;
+    let daemon = Daemon::start().await;
+    let callers = daemon.engine.callers();
+    let socket = daemon.dir.path().join("d.sock");
+    let line = |request: &Request| serde_json::to_string(request).unwrap();
+    let agent = crate::test_helpers::agent_caller("ag-1", "/work");
+    // What an agent starts stands for it only while its run lasts.
+    let _credential = run_of(&daemon.engine, &agent.agent().unwrap().run_id, "ag-1");
+    let ways = ["child", "background", "session", "twice"];
+    let mut started = Vec::new();
+    for whose in ["agent", "terminal"] {
+        for way in ways {
+            let out = daemon.dir.path().join(format!("{whose}-{way}"));
+            // It begins once its process is known.
+            let mut root = Command::new("sh");
+            root.args([
+                "-c",
+                "read -r go; \"$@\" & wait",
+                "sh",
+                "perl",
+                "-e",
+                ASKS,
+                way,
+            ])
+            .arg(&socket)
+            .arg(&out)
+            .args([line(&Request::AgentsWhose), line(&say_mine("ag-1"))])
+            .stdin(Stdio::piped());
+            // As every run, it leads its own session: what is in the daemon's
+            // is never taken for a run's.
+            // SAFETY: setsid(2) is async-signal-safe.
+            unsafe {
+                use std::os::unix::process::CommandExt as _;
+                root.pre_exec(|| {
+                    nix::unistd::setsid()
+                        .map(drop)
+                        .map_err(std::io::Error::from)
+                });
+            }
+            let mut root = root.spawn().unwrap();
+            let known = match whose {
+                "agent" => callers.register(root.id(), &agent),
+                _ => callers.register_shell(root.id(), "ag-shell", &Principal::Local),
+            };
+            use std::io::Write as _;
+            root.stdin.take().unwrap().write_all(b"go\n").unwrap();
+            started.push((out, root, known));
+        }
+    }
+    for (out, mut root, known) in started {
+        let said = async {
+            loop {
+                if let Ok(said) = std::fs::read_to_string(&out) {
+                    break said;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let said = tokio::time::timeout(Duration::from_secs(60), said).await;
+        let said = said.unwrap_or_else(|_| panic!("{} says nothing", out.display()));
+        let answers: Vec<Response> = said
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(answers.len(), 2, "{}: {said}", out.display());
+        for answer in &answers {
+            let refused = matches!(answer, Response::Error { code, .. } if code == PERSON_ONLY);
+            assert!(refused, "{}: {said}", out.display());
+        }
+        root.wait().unwrap();
+        drop(known);
     }
 }

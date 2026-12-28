@@ -134,6 +134,7 @@
 		CC1000000000000000001004 /* DaemonConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000004 /* DaemonConnection.swift */; };
 		CC1000000000000000001005 /* DaemonProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000005 /* DaemonProtocol.swift */; };
 		D01E00000000000000001001 /* Roles.swift in Sources */ = {isa = PBXBuildFile; fileRef = D01E00000000000000000001 /* Roles.swift */; };
+		D01E0000000000000000100F /* WhoseAgentsState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D01E0000000000000000000F /* WhoseAgentsState.swift */; };
 		D01E00000000000000001002 /* OwnTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = D01E00000000000000000002 /* OwnTools.swift */; };
 		CC10000000000000000010A7 /* ReplyDeadline.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC10000000000000000000A7 /* ReplyDeadline.swift */; };
 		CC1000000000000000001006 /* DaemonProtocol+Browser.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1000000000000000000006 /* DaemonProtocol+Browser.swift */; };
@@ -308,6 +309,7 @@
 		CC1000000000000000000004 /* DaemonConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DaemonConnection.swift"; path = "../purepoint-macos/purepoint-macos/Services/DaemonConnection.swift"; sourceTree = SOURCE_ROOT; };
 		CC1000000000000000000005 /* DaemonProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DaemonProtocol.swift"; path = "../purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift"; sourceTree = SOURCE_ROOT; };
 		D01E00000000000000000001 /* Roles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Roles.swift"; path = "../purepoint-macos/purepoint-macos/Models/Roles.swift"; sourceTree = SOURCE_ROOT; };
+		D01E0000000000000000000F /* WhoseAgentsState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WhoseAgentsState.swift"; path = "../purepoint-macos/purepoint-macos/State/WhoseAgentsState.swift"; sourceTree = SOURCE_ROOT; };
 		D01E00000000000000000002 /* OwnTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OwnTools.swift"; path = "../purepoint-macos/purepoint-macos/Models/OwnTools.swift"; sourceTree = SOURCE_ROOT; };
 		CC10000000000000000000A7 /* ReplyDeadline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReplyDeadline.swift"; path = "../purepoint-macos/purepoint-macos/Services/ReplyDeadline.swift"; sourceTree = SOURCE_ROOT; };
 		CC1000000000000000000006 /* DaemonProtocol+Browser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DaemonProtocol+Browser.swift"; path = "../purepoint-macos/purepoint-macos/Services/DaemonProtocol+Browser.swift"; sourceTree = SOURCE_ROOT; };
@@ -515,6 +517,7 @@
 				CC1000000000000000000006 /* DaemonProtocol+Browser.swift */,
 				CC1000000000000000000005 /* DaemonProtocol.swift */,
 				D01E00000000000000000001 /* Roles.swift */,
+				D01E0000000000000000000F /* WhoseAgentsState.swift */,
 				D01E00000000000000000002 /* OwnTools.swift */,
 				CC10000000000000000000A7 /* ReplyDeadline.swift */,
 				CC1000000000000000000004 /* DaemonConnection.swift */,
@@ -782,6 +785,7 @@
 				CC1000000000000000001006 /* DaemonProtocol+Browser.swift in Sources */,
 				CC1000000000000000001005 /* DaemonProtocol.swift in Sources */,
 				D01E00000000000000001001 /* Roles.swift in Sources */,
+				D01E0000000000000000100F /* WhoseAgentsState.swift in Sources */,
 				D01E00000000000000001002 /* OwnTools.swift in Sources */,
 				CC10000000000000000010A7 /* ReplyDeadline.swift in Sources */,
 				CC1000000000000000001004 /* DaemonConnection.swift in Sources */,

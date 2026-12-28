@@ -285,6 +285,7 @@ async fn given_an_agent_that_uses_a_tool_should_still_stand_in_for_the_person() 
     give_the_computer(engine);
     known(engine).await;
     daemon.ask(&set(Trust::Full)).await;
+    crate::test_helpers::begin_agent(engine, "ag-1");
     engine.own_tools().set_never_ask(true, None);
     let mut calling = daemon.dial().await;
     calling
@@ -961,6 +962,10 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
             json!({"type": "role_approve", "project_root": "/work", "name": "x", "digest": "y"}),
         )
         .unwrap(),
+        Request::AgentsSayWhose {
+            mine: vec!["ag-1".into()],
+            not_mine: vec![],
+        },
         answers("ag-1", "person:x", "once"),
         Request::MeshPeerCall {
             member: "mini".into(),
@@ -970,6 +975,16 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
         assert_eq!(code(&daemon.ask(&asked).await), "APP_ONLY", "{asked:?}");
     }
     assert_eq!(trust(engine).await, Trust::Off);
+
+    // That one isn't theirs only takes away, and reading shows nothing new.
+    let takes_away = Request::AgentsSayWhose {
+        mine: vec![],
+        not_mine: vec!["ag-gone".into()],
+    };
+    for asked in [Request::AgentsWhose, takes_away] {
+        let answer = daemon.ask(&asked).await;
+        assert!(matches!(answer, Response::AgentsWhose { .. }), "{answer:?}");
+    }
 
     // The app asks, proves it, and asks again.
     let mut app = daemon.dial().await;

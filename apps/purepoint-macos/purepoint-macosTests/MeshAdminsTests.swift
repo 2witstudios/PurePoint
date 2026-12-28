@@ -130,6 +130,10 @@ struct MeshAdminsTests {
         let sent = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
         #expect(sent["type"] as? String == "mesh_confirm")
         #expect(sent["members"] as? [String] == ["d-phone"])
+        let back = try JSONEncoder().encode(DaemonRequest.meshNotMine(member: "d-phone"))
+        #expect(
+            try JSONSerialization.jsonObject(with: back) as? [String: String]
+                == ["type": "mesh_not_mine", "member": "d-phone"])
     }
 
     @Test func givenEachMachineShouldSayItsRoleAndWhoMadeIt() throws {

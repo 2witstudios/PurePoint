@@ -174,8 +174,13 @@ export function SkillDetail({
 }
 
 /** Why Spawn or Run has to wait, null when it does not. */
-function launchBlock(draft: Definition, isUnsaved: boolean): string | null {
+function launchBlock(
+  draft: Definition,
+  isUnsaved: boolean,
+  activeRoot: string | null,
+): string | null {
   if (isUnsaved) return 'Save your changes first';
+  if ((draft.projectRoot ?? activeRoot) === null) return 'Open a project first';
   return draft.kind === 'swarm' && draft.roster.length === 0 ? 'Add an agent first' : null;
 }
 
@@ -189,6 +194,7 @@ export function DefinitionDetail({
   const session = library.session(item);
   const fields = useStore(session.store);
   const isTextUnsaved = useStore(session.editor.store, (s) => s.currentFile?.isDirty === true);
+  const activeRoot = useStore(app.store, () => app.activeLocalProjectRoot);
   const [launching, setLaunching] = useState(false);
   const draft = draftOf(fields);
   const isUnsaved = isTextUnsaved || hasEdits(fields);
@@ -208,7 +214,7 @@ export function DefinitionDetail({
     );
   }
 
-  const block = launchBlock(draft, isUnsaved);
+  const block = launchBlock(draft, isUnsaved, activeRoot);
   return (
     <>
       <Header name={draft.name} reach={definitionReach(draft)}>
@@ -220,7 +226,7 @@ export function DefinitionDetail({
             title={block ?? undefined}
             onClick={() => {
               setLaunching(true);
-              void library.launch(draft, app.activeLocalProjectRoot).finally(() => {
+              void library.launch(draft, activeRoot).finally(() => {
                 setLaunching(false);
               });
             }}

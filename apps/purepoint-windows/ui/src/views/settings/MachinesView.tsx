@@ -80,6 +80,7 @@ import { ConnectionLogDialog } from '../sidebar/ConnectionLogDialog.tsx';
 import { SidebarConfirmationDialog } from '../sidebar/SidebarOutlineViewController.tsx';
 import { MakeAdminDialog } from './AdminDialogs.tsx';
 import { DeviceDetail, MachineDetail, ThisPcDetail } from './MachineDetail.tsx';
+import { saysWhose } from './ConfirmMembers.tsx';
 import { CustomizeDialog, MachineTargetsDialog, RecoveryKeyDialog } from './MeshDialogs.tsx';
 import { MemberAdminSheet, type MemberSheet } from './MemberAdminSheet.tsx';
 import {
@@ -677,7 +678,7 @@ export function MachinesView({
     return (
       <MachineDetail
         row={row}
-        confirm={(members) => mesh.confirmMembers(members)}
+        whose={saysWhose(mesh)}
         machine={machineOf(row)}
         roster={roster}
         version={version}
@@ -751,7 +752,7 @@ export function MachinesView({
     return (
       <DeviceDetail
         row={row}
-        confirm={(members) => mesh.confirmMembers(members)}
+        whose={saysWhose(mesh)}
         access={access}
         roster={roster}
         sessions={state.sessions ?? []}
@@ -781,7 +782,7 @@ export function MachinesView({
   const thisPcDetail = (row: MeshComputerRow) => (
     <ThisPcDetail
       row={row}
-      confirm={(members) => mesh.confirmMembers(members)}
+      whose={saysWhose(mesh)}
       roster={roster}
       version={version}
       nowSeconds={nowSeconds}

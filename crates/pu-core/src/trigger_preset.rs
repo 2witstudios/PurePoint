@@ -253,7 +253,9 @@ fn scan(dir: &Path, scope: &str) -> Vec<TriggerPreset> {
 /// Every preset a project's chats can use, invalid files included with the
 /// reason. The project's own come first and hide a global one of that name.
 pub fn list(project_root: &Path) -> Vec<TriggerPreset> {
-    let mut presets = scan(&paths::triggers_dir(project_root), "local");
+    let mut presets = paths::of_project(project_root, paths::triggers_dir)
+        .map(|dir| scan(&dir, "local"))
+        .unwrap_or_default();
     let local: HashSet<String> = presets.iter().map(|preset| preset.name.clone()).collect();
     if let Ok(global) = paths::global_triggers_dir() {
         presets.extend(
@@ -273,7 +275,10 @@ pub fn find(project_root: &Path, name: &str) -> Option<TriggerPreset> {
 pub fn find_in(project_root: &Path, name: &str, scope: Option<&str>) -> Option<TriggerPreset> {
     let presets = match scope {
         Some("global") => scan(&paths::global_triggers_dir().ok()?, "global"),
-        Some(_) => scan(&paths::triggers_dir(project_root), "local"),
+        Some(_) => scan(
+            &paths::of_project(project_root, paths::triggers_dir)?,
+            "local",
+        ),
         None => list(project_root),
     };
     presets.into_iter().find(|preset| preset.name == name)

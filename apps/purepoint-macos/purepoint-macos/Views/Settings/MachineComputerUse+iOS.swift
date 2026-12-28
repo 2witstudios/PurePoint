@@ -71,14 +71,20 @@ struct MachineComputerUseReader: ViewModifier {
         current = nil
         guard scenePhase == .active, let machine, machine.state.isDaemonRunning else { return }
         let client = machine.endpoint.makeClient()
+        // One answer that is late or lost takes nothing off the screen.
+        var missed = false
         while !Task.isCancelled {
             // Another machine would relay it, and read it too.
             let isDirect = MeshMachineSessions.shared.isOpen(to: machine.machine.meshMemberId)
             let answer = isDirect ? try? await ReplyDeadline.within(8) { try await client.send(.computerTrust) } : nil
             guard !Task.isCancelled else { return }
             switch answer {
-            case .computerTrust(let use)?: if current != use { current = use }
-            case nil: current = nil
+            case .computerTrust(let use)?:
+                missed = false
+                if current != use { current = use }
+            case nil:
+                if missed || !isDirect { current = nil }
+                missed = true
             default: return current = nil
             }
             try? await Task.sleep(for: .seconds(15))

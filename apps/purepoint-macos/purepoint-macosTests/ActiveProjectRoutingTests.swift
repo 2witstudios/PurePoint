@@ -76,6 +76,20 @@ struct ActiveProjectRoutingTests {
         #expect(state.activeProjectRoot == "/b")
     }
 
+    #if os(macOS)
+    @Test func givenAnItemListedBeforeAProjectWasOpenShouldBelongToTheActiveOneSince() {
+        let state = AppState(service: StubWorkspaceService())
+        #expect(state.libraryProject(at: DefinitionsState.noProject) == nil)
+
+        state.projects = [makeProject(root: "/a"), makeProject(root: "/b")]
+        state.updateActiveProject(for: .project("/b"))
+
+        #expect(state.libraryProject(at: DefinitionsState.noProject)?.projectRoot == "/b")
+        #expect(state.libraryProject(at: nil)?.projectRoot == "/b")
+        #expect(state.libraryProject(at: "/a")?.projectRoot == "/a")
+    }
+    #endif
+
     @Test func worktreeSelectionSetsActiveProjectRoot() {
         let state = AppState(service: StubWorkspaceService())
         state.projects = [

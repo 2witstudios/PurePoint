@@ -1,0 +1,40 @@
+{
+  "about": "What Settings › Computer use says of the levels and of Never ask me, the same on Mac, iPad and iPhone (ComputerUseTests, `Models/Roles.swift`) and on Windows (computerUse.test.ts, `model/computerUse.ts`). `<computer>`: \"this PC\", \"this Mac\" or a machine's name.",
+  "levels": [
+    {
+      "trust": "off",
+      "title": "Off",
+      "sentence": "Agents can’t use the apps on <computer>."
+    },
+    {
+      "trust": "ask",
+      "title": "Ask me first",
+      "sentence": "Agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything."
+    },
+    {
+      "trust": "full",
+      "title": "Full",
+      "sentence": "Agents use your apps for anything, without asking you, except where your rules say otherwise."
+    }
+  ],
+  "as_it_is": {
+    "trust": "ask",
+    "title": "On, as it is now",
+    "sentence": "Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint. Once it can be held to a level, this is Ask me first."
+  },
+  "not_held": {
+    "title": "This thirdhand can’t be held to a level yet",
+    "text": "Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools. That ends what agents are doing with it."
+  },
+  "not_asked": {
+    "title": "PurePoint couldn’t ask thirdhand whether it can be held to a level",
+    "text": "Until it can, no level and no rule counts."
+  },
+  "never_ask": {
+    "title": "Never ask me",
+    "chip": "Never asks",
+    "confirm": "Never Ask Me",
+    "means": "Agents send, pay, publish and submit without asking you. They also let in machines, phones and admins, and approve roles.",
+    "details": "It counts at once on <computer>, for everything a tool asks, not only for apps. “Ask first” means yes while it is on. What agents let in stays when you turn this off: Settings › Machines & devices there shows it. An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which an older thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
+  }
+}

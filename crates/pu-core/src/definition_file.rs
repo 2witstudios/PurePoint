@@ -82,14 +82,15 @@ pub(crate) fn find<T: DefinitionFile>(dir: &Path, name: &str, scope: &str) -> Op
 /// The item of this name that a project uses: its own, else the person's for
 /// every project. With a `scope` only the one kept there.
 pub(crate) fn find_in<T: DefinitionFile>(
-    local: &Path,
+    local: Option<&Path>,
     global: Option<&Path>,
     name: &str,
     scope: Option<&str>,
 ) -> Option<T> {
     let wanted = |this: &str| scope.is_none_or(|scope| scope == this);
-    let own = wanted("local").then(|| find(local, name, "local"));
-    own.flatten().or_else(|| {
+    let own = local.filter(|_| wanted("local"));
+    let own = own.and_then(|local| find(local, name, "local"));
+    own.or_else(|| {
         let global = global.filter(|_| wanted("global"))?;
         find(global, name, "global")
     })

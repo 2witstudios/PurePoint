@@ -55,6 +55,12 @@ pub trait PtyHandle: Send + Sync {
         let _ = (run_id, control_epoch);
         self.barrier()
     }
+    /// Every write to the terminal and what became of it, for a test that
+    /// waits for one in vain. Only a ConPTY says.
+    #[cfg(all(test, windows))]
+    fn writes(&self) -> String {
+        String::new()
+    }
 }
 
 /// Shared handle to an agent's terminal, cheap to clone out of the session lock.

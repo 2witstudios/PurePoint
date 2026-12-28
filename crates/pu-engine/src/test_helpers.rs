@@ -95,7 +95,7 @@ pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]
             .await,
         Response::Ok
     ));
-    let buffer = engine.get_attach_handles(agent_id).await.unwrap().0;
+    let (buffer, _pty, _) = engine.get_attach_handles(agent_id).await.unwrap();
     let copies = |data: &[u8]| data.windows(marker.len()).filter(|w| *w == marker).count();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while copies(&buffer.read_from(0).0) < COPIES {
@@ -114,6 +114,9 @@ pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]
     })
     .await
     .unwrap_or_else(|_| {
+        // Whether the line was written, and read.
+        #[cfg(windows)]
+        eprintln!("written to the console:\n{}", _pty.writes());
         panic!(
             "echo session never echoed its marker {COPIES} time(s) and went quiet: {:?}",
             String::from_utf8_lossy(&buffer.read_from(0).0)
@@ -337,6 +340,14 @@ impl TestMesh {
         engine.set_machine_identity_for_test(self.key.clone());
         engine.init_mesh(&self.home);
     }
+}
+
+/// The agent `id`, which the person starts at `engine`'s computer: it is
+/// noted, and nothing runs.
+pub(crate) fn begin_agent(engine: &Engine, id: &str) -> crate::principal::Principal {
+    let person = crate::principal::Launcher::default();
+    engine.note_a_start(id, &person, false).unwrap();
+    agent_caller(id, "/nowhere")
 }
 
 /// The person at `engine`'s computer confirms `members` there.

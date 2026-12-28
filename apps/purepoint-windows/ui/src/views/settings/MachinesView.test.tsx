@@ -844,7 +844,7 @@ describe('a phone or tablet', () => {
     renderPage({ mesh: mesh.follower });
     const detail = await openDetail('d-phone');
     expect(within(detail).getByRole('radio', { name: 'Full access' })).toBeDisabled();
-    expect(within(detail).queryByRole('button', { name: /Customize…|Change…|More/ })).toBeNull();
+    expect(within(detail).queryByRole('button', { name: /Customize…|Change…|^More/ })).toBeNull();
     expect(detail).toHaveTextContent('Only an admin can change access');
   });
 
@@ -1588,7 +1588,7 @@ describe('who may answer for the person on this PC', () => {
     renderPage({ mesh: mesh.follower });
     fireEvent.click(await screen.findByTestId('machines-row-m-this'));
     const card = within(screen.getByTestId('machines-this-pc')).getByTestId('machines-confirm');
-    expect(card).toHaveTextContent('Phones and machines that may answer for you on laptop');
+    expect(card).toHaveTextContent("Phones and machines that can't answer for you on laptop yet");
     // By ID: anybody can have a name.
     expect(boxes(card).map((box) => box.closest('label')?.textContent)).toEqual([
       'studioMachine · m-studio',
@@ -1612,9 +1612,19 @@ describe('who may answer for the person on this PC', () => {
     expect(mesh.request).toHaveBeenLastCalledWith({ type: 'mesh_confirm', members: ['d-phone'] });
   });
 
-  it('should say nothing where all are confirmed', async () => {
-    renderPage({ mesh: meshFollower(rosterReply()).follower });
-    await openDetail('d-phone');
-    expect(screen.queryByTestId('machines-confirm')).toBeNull();
+  it('should say on the page of a confirmed one that it may, and take that back', async () => {
+    let now = known(['d-phone']);
+    const mesh = meshFollower(now, () => Promise.resolve(now));
+    renderPage({ mesh: mesh.follower });
+    const phone = await openDetail('d-phone');
+    expect(within(phone).queryByTestId('machines-confirm')).toBeNull();
+    const card = within(phone).getByTestId('machines-mine');
+    expect(card).toHaveTextContent('May answer for you on laptop');
+    now = known([]);
+    mesh.status.mockImplementation(() => Promise.resolve(now));
+    fireEvent.click(within(card).getByRole('button', { name: 'Not Mine Any More' }));
+    expect(await within(phone).findByTestId('machines-confirm')).toBeVisible();
+    expect(mesh.request).toHaveBeenLastCalledWith({ type: 'mesh_not_mine', member: 'd-phone' });
+    expect(within(phone).queryByTestId('machines-mine')).toBeNull();
   });
 });

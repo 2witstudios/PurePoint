@@ -44,9 +44,14 @@ pub async fn run(
     // the machine and mesh identity beside it; plain status answers for every
     // project, from any directory.
     if crate::commands::explicit_project().is_some() {
-        return single_project(socket, timeout, json).await;
+        single_project(socket, timeout, json).await?;
+    } else {
+        board(socket, timeout, json).await?;
     }
-    board(socket, timeout, json).await
+    if !json {
+        crate::commands::whose::hint(socket).await;
+    }
+    Ok(())
 }
 
 /// A project's agents and worktrees.
@@ -233,7 +238,7 @@ async fn board(socket: &Path, timeout: Option<u64>, json: bool) -> Result<(), Cl
         );
         if let Some(error) = board.standalone_error {
             standalone_errors.push(if several {
-                format!("{}: {error}", machine.name)
+                format!("{}: {error}", machine.shown())
             } else {
                 error
             });
@@ -387,7 +392,10 @@ fn print_inventory<'a>(agents: impl Iterator<Item = (&'a AgentInventoryEntry, Op
             agent.id.dimmed(),
             agent.name,
             inventory_state_colored(agent.state, agent.exit_code),
-            machine.map_or(String::new(), |name| format!(" on {name}")),
+            machine.map_or(String::new(), |name| format!(
+                " on {}",
+                pu_core::mesh::store::printable(name)
+            )),
         );
     }
 }
@@ -435,7 +443,7 @@ impl MeshFacts {
             let name = rows
                 .iter()
                 .find(|row| row.machine.member_id.as_ref() == Some(&socket.member_id))
-                .map_or(socket.member_id.as_str(), |row| row.machine.name.as_str());
+                .map_or_else(|| socket.member_id.clone(), |row| row.machine.shown());
             println!(
                 "{name}'s virtual socket could not be bound (retrying): {}\n",
                 socket.error

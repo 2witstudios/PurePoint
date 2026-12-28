@@ -374,9 +374,8 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
         let mut all = String::new();
         for refuses in [false, true] {
             let first = call("leak", json!({ "refuses": refuses }));
-            let mut asked = ask(first.clone()).await;
-            // What it gets back is its own, and stays as it was.
-            let state = asked.as_object_mut().unwrap().remove("requestState");
+            let asked = ask(first.clone()).await;
+            let state = asked.get("requestState").cloned();
             let asks = asked["inputRequests"].as_object().unwrap();
             let name = asks.keys().next().unwrap().clone();
             assert!(
@@ -400,6 +399,11 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
                 assert_eq!(key, "[saved value of TOKEN, not shown]");
             }
             all += &format!("{asked}{done}");
+        }
+        if speaks == "new" {
+            let named = ask(call("leak", json!({"names": true}))).await;
+            assert!(said(&named).contains("which means no"), "{named}");
+            all += &named.to_string();
         }
         let steps = steps.into_inner().unwrap();
         assert!(
@@ -2444,7 +2448,7 @@ async fn given_always_and_never_should_keep_a_rule_and_send_it_with_the_answer()
         );
         assert_eq!(
             code(&world.tools.remove_computer_rule("cr-gone")),
-            "NOT_FOUND"
+            pu_core::protocol::RULE_GONE
         );
     }
 }
@@ -2566,6 +2570,9 @@ async fn given_a_rule_that_ends_should_tell_and_show_it_no_more() {
     tokio::time::sleep(Duration::from_millis(1600)).await;
     assert_eq!(rules().await, json!([]));
     assert!(rules_of(&world.tools).is_empty());
+    // It is gone for good, whatever the clock says later.
+    let kept = std::fs::read_to_string(world.dir.path().join("kept/computer.json")).unwrap();
+    assert!(!kept.contains("x.com"), "{kept}");
 }
 
 #[tokio::test]
@@ -2847,6 +2854,14 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
     assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
     assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    // What they choose for a role still reaches an agent that runs since
+    // before, however often they had done that.
+    let tools = open(new.path(), &callers);
+    let mut access = (*held_to(&[None], "").access()).clone();
+    access.chain[0].as_of = 1_000;
+    let held = pu_core::roles::Who::role_here("held");
+    tools.lower_role(held, Trust::Off).unwrap();
+    assert_eq!(tools.held(&access).unwrap().computer(), Trust::Off);
 
     // One that can't be read counts for nothing, and is not written over.
     std::fs::write(
@@ -2862,6 +2877,9 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
         "{refused:?}"
     );
     assert_eq!(code(&tools.set_computer(Trust::Full)), "IO_ERROR");
+    // It keeps nobody without a role from another computer.
+    assert!(tools.held(&access).is_err());
+    assert!(tools.held(&Access::full()).is_ok());
     assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
 }
 

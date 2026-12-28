@@ -110,9 +110,10 @@ final class AppState {
     }
 
     /// The project the Agents & skills page starts an item in: the item's own, or for one of every
-    /// project the active one.
+    /// project the active one. So does one listed before a project was open.
     func libraryProject(at root: String?) -> ProjectState? {
-        guard let root = root ?? activeLocalProjectRoot else { return nil }
+        let own = root.flatMap { $0 == DefinitionsState.noProject ? nil : $0 }
+        guard let root = own ?? activeLocalProjectRoot else { return nil }
         #if os(macOS)
         return projects.first { $0.projectRoot == root }
         #else
@@ -199,6 +200,7 @@ final class AppState {
     var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
     let computerUseState = ComputerUseState()
+    let whoseAgentsState = WhoseAgentsState()
     var triggerSettingsState = TriggerSettingsState()
     /// What the Agents & skills page shows: its selected item and unsaved edits.
     @ObservationIgnored private(set) lazy var libraryState = LibraryState(
