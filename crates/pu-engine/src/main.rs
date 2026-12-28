@@ -167,11 +167,16 @@ async fn daemon_run() {
     let owned_home = global_dir
         .as_deref()
         .filter(|dir| socket.parent() == Some(*dir));
-    if owned_home.is_some()
-        && let Ok(log) = paths::daemon_log_path()
-        && let Err(error) = daemon_lifecycle::renew_log(&log)
-    {
-        tracing::warn!(%error, log = %log.display(), "the log of an older version couldn't be emptied. It can have a key in it that stood in a tool's address: replace such a key, and delete the file");
+    if let (Some(_), Ok(log)) = (owned_home, paths::daemon_log_path()) {
+        match daemon_lifecycle::renew_log(&log) {
+            Ok(true) => tracing::info!(
+                "emptied the daemon's log once: an older version could write a tool's key into it"
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, log = %log.display(), "the daemon's log isn't as it should be. One that an older version wrote can have a key in it that stood in a tool's address: replace such a key, and delete the file")
+            }
+        }
     }
 
     tracing::info!(pid = std::process::id(), socket = %socket.display(), managed, "starting pu-engine");

@@ -113,7 +113,7 @@ async fn given_a_log_that_cannot_be_emptied_should_say_so_and_start() {
     let mut said = BufReader::new(daemon.stderr.take().unwrap()).lines();
     let first = async {
         while let Some(line) = said.next_line().await.unwrap() {
-            if line.contains("couldn't be emptied") {
+            if line.contains("isn't as it should be") {
                 return true;
             }
         }
@@ -133,22 +133,38 @@ async fn given_an_older_log_should_empty_it_at_the_first_start_only() {
     let log = home.path().join(".pu/daemon.log");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     std::fs::write(&log, "older\n").unwrap();
-    let mut before = String::new();
-    for _ in 0..2 {
+    let start = || {
         let held = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
-        let mut command = engine(home.path(), &socket);
-        let mut daemon = command.stderr(held).spawn().unwrap();
+        engine(home.path(), &socket).stderr(held).spawn().unwrap()
+    };
+    let read = || std::fs::read_to_string(&log).unwrap();
+    // One that fails before it is the daemon of this home changes nothing.
+    let lock = home.path().join(".pu/daemon.sock.lock");
+    let fails = async || {
+        std::fs::create_dir(&lock).unwrap();
+        assert!(!start().wait().await.unwrap().success());
+        std::fs::remove_dir(&lock).unwrap();
+        let said = read();
+        assert!(said.contains("failed to take daemon lock"), "{said}");
+        said
+    };
+    let runs = async || {
+        let mut daemon = start();
         wait_healthy(&socket, &mut daemon).await;
         daemon.kill().await.unwrap();
-        let now = std::fs::read_to_string(&log).unwrap();
-        assert!(!now.contains("older\n"), "{now}");
-        assert_eq!(now.matches("was removed").count(), 1, "{now}");
-        assert!(
-            now.len() > before.len() && now.starts_with(&before),
-            "{now}"
-        );
-        before = now;
-    }
+        read()
+    };
+    assert!(fails().await.starts_with("older\n"));
+    let first = runs().await;
+    assert!(!first.contains("older\n"), "{first}");
+    assert_eq!(first.matches("emptied the daemon's log").count(), 1);
+    // Its beginning cut off, and begun by a start that fails.
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::write(&log, "").unwrap();
+    let begun = fails().await;
+    let then = runs().await;
+    assert!(then.starts_with(&begun), "{then}");
+    assert!(!then.contains("emptied the daemon's log"), "{then}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -76,7 +76,8 @@ Created automatically. Holds daemon runtime files and global-scope definitions.
 | `daemon.sock.lock` | Exclusive `flock` that makes one daemon the owner of the socket; released by the kernel when the daemon exits | Always (the lock, not the file, marks a live daemon) |
 | `daemon.sock.pid` | PID of the running daemon, so the app can stop one it cannot reach | While daemon is running (both modes) |
 | `daemon.sock` | Unix socket for CLI-to-daemon communication | While daemon is running |
-| `daemon.log` | Daemon stderr output for debugging. Only its owner can read it. If the first line doesn't say that it is PurePoint's, an older version wrote it, and the daemon empties it at its start | Until you delete it |
+| `daemon.log` | Daemon stderr output for debugging. Only its owner can read it. The first start of this version empties what older ones wrote | Until you delete it |
+| `daemon.log.renewed` | Says that `daemon.log` was emptied that once | Keep it: without it the log is emptied again |
 
 ### CLI binary
 
