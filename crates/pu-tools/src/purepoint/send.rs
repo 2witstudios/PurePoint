@@ -18,8 +18,10 @@ pub struct Send {
     agent: String,
     message: String,
     /// When an agent that is working gets it. `now` (default): as soon as it
-    /// can take a message. `steer`: into its current turn, to change what it
-    /// is doing. `queue`: after its current turn.
+    /// can take a message, and nothing it does is cut off. `steer`: at once,
+    /// to change what it is doing. Claude's turn is cut off for it, and a tool
+    /// call that is running may end first. Codex reads it in the same turn.
+    /// `queue`: after its current turn.
     #[serde(default)]
     when: When,
 }
@@ -104,11 +106,18 @@ async fn deliver(found: Found, mut message: Message, when: When) -> Outcome {
         sent = send::send(&found.route, project, &found.id, message).await;
     }
     match sent {
-        Ok(Sent::Receipt(delivery)) => Ok(json!({
-            "agent": address,
-            "message_id": message_id,
-            "state": state(&delivery),
-        })),
+        Ok(Sent::Receipt(delivery)) => {
+            let state = state(&delivery);
+            let mut value = json!({
+                "agent": address,
+                "message_id": message_id,
+                "state": state,
+            });
+            if state == "uncertain" {
+                value["next"] = json!(UNCERTAIN);
+            }
+            Ok(value)
+        }
         // A terminal: what it types back is read, not waited for.
         Ok(Sent::Untracked { .. } | Sent::Written) => Ok(json!({
             "agent": address,
@@ -130,6 +139,9 @@ async fn deliver(found: Found, mut message: Message, when: When) -> Outcome {
     }
 }
 
+/// What an uncertain message means for whoever sent it.
+pub(super) const UNCERTAIN: &str = "Nobody knows whether the agent got it, and it isn't sent again by itself. agent_read shows whether it is in its chat. Send it again only if it isn't.";
+
 /// Where the message is now, for the sender.
 fn state(delivery: &Delivery) -> &'static str {
     match (delivery.state, delivery.steer_outcome) {
@@ -142,6 +154,8 @@ fn state(delivery: &Delivery) -> &'static str {
         (_, Some(SteerOutcome::InterruptedAndSentNext)) => "interrupted_and_delivered",
         (_, Some(SteerOutcome::QueuedForNextTurn)) | (DeliveryState::Queued, _) => "queued",
         (DeliveryState::Uncertain, _) | (_, Some(SteerOutcome::Uncertain)) => "uncertain",
+        // Handed over, and not begun: a running tool call may have to end.
+        (DeliveryState::Starting, Some(SteerOutcome::Pending)) => "queued",
         (DeliveryState::Starting | DeliveryState::Accepted, _) => "delivered",
     }
 }
@@ -157,6 +171,8 @@ mod tests {
             ("failed", "joined_running_turn", "failed"),
             ("accepted", "joined_running_turn", "joined_current_turn"),
             ("queued", "queued_for_next_turn", "queued"),
+            ("starting", "pending", "queued"),
+            ("uncertain", "uncertain", "uncertain"),
         ] {
             let delivery = serde_json::from_value(json!({
                 "request_id": "r", "message_id": "m", "turn_id": "t",

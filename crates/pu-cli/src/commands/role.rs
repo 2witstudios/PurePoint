@@ -7,6 +7,7 @@ use clap::Subcommand;
 use owo_colors::OwoColorize as _;
 use pu_core::protocol::{Request, Response, RoleApprover, RoleInfo};
 use pu_core::roles::RolePlace;
+use pu_tools::ops::role::{changes, plain};
 
 use crate::error::CliError;
 use crate::{client, commands, daemon_ctrl, output};
@@ -160,68 +161,6 @@ fn show(role: &RoleInfo) {
     }
 }
 
-/// `text` with what a terminal would act on written out: a role's file must
-/// not look like another one to who approves it.
-fn plain(text: &str) -> String {
-    let acts = |c: &char| {
-        (c.is_control() && *c != '\t')
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
-    let mut plain = String::with_capacity(text.len());
-    for c in text.chars() {
-        match acts(&c) {
-            true => plain.extend(c.escape_unicode()),
-            false => plain.push(c),
-        }
-    }
-    plain
-}
-
-/// The lines that are only in `before` (`-`) and only in `now` (`+`).
-fn changes(before: &str, now: &str) -> Vec<String> {
-    let (before, now): (Vec<_>, Vec<_>) = (before.lines().collect(), now.lines().collect());
-    let same = |(a, b): &(&&str, &&str)| a == b;
-    let first = before.iter().zip(&now).take_while(same).count();
-    let (before, now) = (&before[first..], &now[first..]);
-    let last = before.iter().rev().zip(now.iter().rev());
-    let last = last.take_while(same).count();
-    let (before, now) = (&before[..before.len() - last], &now[..now.len() - last]);
-    // How many lines both still have in common from each place on. Two files
-    // too long for that count as having none.
-    let width = now.len() + 1;
-    let small = before.len().saturating_mul(width) <= 4_000_000;
-    let mut common = vec![0_u32; if small { (before.len() + 1) * width } else { 0 }];
-    if small {
-        for b in (0..before.len()).rev() {
-            for n in (0..now.len()).rev() {
-                common[b * width + n] = if before[b] == now[n] {
-                    common[(b + 1) * width + n + 1] + 1
-                } else {
-                    common[(b + 1) * width + n].max(common[b * width + n + 1])
-                };
-            }
-        }
-    }
-    let (mut b, mut n) = (0, 0);
-    let mut changes = Vec::new();
-    while b < before.len() || n < now.len() {
-        let both = small && b < before.len() && n < now.len();
-        if both && before[b] == now[n] {
-            (b, n) = (b + 1, n + 1);
-        } else if n == now.len()
-            || (b < before.len()
-                && (!both || common[(b + 1) * width + n] >= common[b * width + n + 1]))
-        {
-            changes.push(format!("- {}", before[b]));
-            b += 1;
-        } else {
-            changes.push(format!("+ {}", now[n]));
-            n += 1;
-        }
-    }
-    changes
-}
-
 pub fn print(roles: &[RoleInfo]) {
     println!(
         "{:<20} {:<14} {:<14} {}",
@@ -239,40 +178,6 @@ pub fn print(roles: &[RoleInfo]) {
             place(role),
             state(role),
             plain(says.lines().next().unwrap_or_default())
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn given_a_changed_role_should_show_what_changed() {
-        let before = "a: 1\nb: 2\nc: 3\n";
-        assert_eq!(
-            changes(before, "a: 1\nb: 9\nd: 4\nc: 3\n"),
-            ["- b: 2", "+ b: 9", "+ d: 4"]
-        );
-        assert_eq!(changes(before, "a: 1\nb: 2\nb: 2\nc: 3\n"), ["+ b: 2"]);
-        assert_eq!(changes("", "a: 1"), ["+ a: 1"]);
-        assert_eq!(
-            changes(
-                "p: 1\nc:\n- test\n- status\n",
-                "p: 2\nc:\n- test\n- push\n- status\n"
-            ),
-            ["- p: 1", "+ p: 2", "+ - push"]
-        );
-        let long = |word: &str| format!("{word}\n").repeat(3000);
-        let all = changes(&long("a"), &long("b"));
-        assert_eq!((all.len(), &*all[0], &*all[5999]), (6000, "- a", "+ b"));
-    }
-
-    #[test]
-    fn given_a_role_that_would_steer_the_terminal_should_show_it_written_out() {
-        assert_eq!(
-            plain("a\tb é\u{1b}[2K\r\u{202e}"),
-            "a\tb é\\u{1b}[2K\\u{d}\\u{202e}"
         );
     }
 }
