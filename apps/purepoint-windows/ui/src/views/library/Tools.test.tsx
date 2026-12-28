@@ -425,6 +425,38 @@ describe('a secret that a command fetches', () => {
     expect(detail().queryByRole('button', { name: 'Save' })).toBeNull();
   });
 
+  it('should keep what is typed while the command is sent', async () => {
+    const { here } = await open({ here: [listed()] });
+    fireEvent.click(row('mail'));
+    type('Value of KEY', 'before');
+    type('Value of WHO', 'before');
+    for (const secret of ['KEY', 'WHO']) {
+      let answer = () => {};
+      here.intercept = (request) =>
+        request.type === 'own_tool_fetch'
+          ? new Promise((resolve) => {
+              answer = () => {
+                here.intercept = null;
+                resolve(here.send(request));
+              };
+            })
+          : undefined;
+      fireEvent.click(detail().getByRole('button', { name: `Fetch ${secret} with a command` }));
+      const sheet = within(screen.getByRole('dialog'));
+      fireEvent.change(sheet.getByLabelText('Command'), { target: { value: 'pass show it' } });
+      fireEvent.click(sheet.getByRole('button', { name: 'Use this command' }));
+      fireEvent.click(sheet.getByRole('button', { name: 'Cancel' }));
+      type(`Value of ${secret}`, 'since');
+      answer();
+      await waitFor(() => {
+        expect(
+          detail().getByRole('button', { name: `Change the command for ${secret}` }),
+        ).toBeInTheDocument();
+      });
+      expect(detail().getByLabelText(`Value of ${secret}`)).toHaveValue('since');
+    }
+  });
+
   it('should say when agents can change what runs with it', async () => {
     const says = /^Agents can change what this runs/;
     const { here } = await open({ here: [listed()] });

@@ -335,7 +335,7 @@ function ToolFields({
         tool={tool}
         onEdit={edit}
         onFetched={(secret) => {
-          session.forgetTyped(secret);
+          session.forgetTyped(secret, draft);
         }}
       />
       <Checkbox
@@ -474,7 +474,8 @@ function SecretFields({
             onFetched(fetching);
           }}
           onDismiss={() => {
-            setFetching(null);
+            // One that was cancelled ends later, and another can be open by then.
+            setFetching((now) => (now === fetching ? null : now));
           }}
         />
       )}

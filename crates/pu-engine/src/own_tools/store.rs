@@ -898,11 +898,10 @@ impl Blank {
     /// Where they are in `text`, and where a piece of one can be at the end
     /// that it `lacks`.
     fn places(&self, text: &str, lacks: Lacks) -> Vec<Place<'_>> {
-        let bytes = text.as_bytes();
         let mut all = Vec::new();
         for (it, says) in &self.0 {
             let it = it.expose();
-            all.extend(runs_of(it, text).map(|(start, end)| Place {
+            all.extend(runs_of(it, text).into_iter().map(|(start, end)| Place {
                 start,
                 end,
                 says: Some(says),
@@ -910,13 +909,10 @@ impl Blank {
         }
         let longest = self.0.first().map_or(0, |(it, _)| it.expose().len());
         let first = lacks.start.then(|| 0..text.ceil_char_boundary(longest));
-        let begins = |at: &usize| {
-            let mut all = self.0.iter();
-            all.any(|(it, _)| it.expose().as_bytes().starts_with(&bytes[*at..]))
-        };
-        let last = (bytes.len().saturating_sub(longest)..bytes.len())
-            .find(|at| lacks.end && begins(at))
-            .map(|at| at..bytes.len());
+        let begun = self.0.iter().filter(|_| lacks.end);
+        let begun = begun.map(|(it, _)| begun_in(it.expose(), text)).max();
+        let last = begun.filter(|it| *it > 0);
+        let last = last.map(|it| text.len() - it..text.len());
         all.extend(first.into_iter().chain(last).map(|it| Place {
             start: it.start,
             end: it.end,
@@ -970,42 +966,52 @@ impl Blank {
     }
 }
 
+/// How much of `it` is there after each byte of `text`: that many bytes up to
+/// there are its beginning, and no more are. Each byte is looked at a few times
+/// at most, however `it` repeats itself (Knuth, Morris and Pratt).
+fn there_after<'a>(it: &'a [u8], text: &'a [u8]) -> impl Iterator<Item = usize> + use<'a> {
+    let follow = |again: &[usize], mut same: usize, byte: u8| {
+        while same > 0 && it.get(same) != Some(&byte) {
+            same = again[same - 1];
+        }
+        same + usize::from(it.get(same) == Some(&byte))
+    };
+    // For each beginning of `it`, how much of its end begins `it` again.
+    let mut again = vec![0; it.len()];
+    for at in 1..it.len() {
+        again[at] = follow(&again, again[at - 1], it[at]);
+    }
+    text.iter().scan(0, move |same, byte| {
+        *same = follow(&again, *same, *byte);
+        Some(*same)
+    })
+}
+
+/// How much of the beginning of `it` is at the end of `text`.
+fn begun_in(it: &str, text: &str) -> usize {
+    let (it, text) = (it.as_bytes(), text.as_bytes());
+    let end = &text[text.len().saturating_sub(it.len())..];
+    there_after(it, end).last().unwrap_or(0)
+}
+
 /// From where to where `it` is in `text`, also where one begins before another
-/// ends: those are one run. Each byte is looked at a few times at most, however
-/// `it` repeats itself (Knuth, Morris and Pratt).
-fn runs_of<'a>(it: &'a str, text: &'a str) -> impl Iterator<Item = (usize, usize)> + use<> {
+/// ends: those are one run.
+fn runs_of(it: &str, text: &str) -> Vec<(usize, usize)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     // Most texts have none, and this is the quickest way to know.
     let Some(first) = text.find(it) else {
-        return runs.into_iter();
+        return runs;
     };
-    let it = it.as_bytes();
-    // For each beginning of `it`, how much of its end begins `it` again.
-    let mut again = vec![0; it.len()];
-    let mut same = 0;
-    for at in 1..it.len() {
-        while same > 0 && it[at] != it[same] {
-            same = again[same - 1];
-        }
-        same += usize::from(it[at] == it[same]);
-        again[at] = same;
-    }
-    let mut same = 0;
-    for (at, byte) in text.bytes().enumerate().skip(first) {
-        while same > 0 && byte != it[same] {
-            same = again[same - 1];
-        }
-        same += usize::from(byte == it[same]);
-        if same == it.len() {
-            let (start, end) = (at + 1 - it.len(), at + 1);
-            match runs.last_mut() {
-                Some(last) if start < last.1 => last.1 = end,
-                _ => runs.push((start, end)),
-            }
-            same = again[same - 1];
+    let there = there_after(it.as_bytes(), &text.as_bytes()[first..]);
+    for (at, _) in there.enumerate().filter(|(_, same)| *same == it.len()) {
+        let end = first + at + 1;
+        let start = end - it.len();
+        match runs.last_mut() {
+            Some(last) if start < last.1 => last.1 = end,
+            _ => runs.push((start, end)),
         }
     }
-    runs.into_iter()
+    runs
 }
 
 #[cfg(test)]
@@ -1023,14 +1029,28 @@ mod tests {
             ("abcabd", "abcabdabcabcabd", vec![(0, 6), (9, 15)]),
             ("äöäöä", "ä äöäöäöä", vec![(3, 17)]),
         ] {
-            let found: Vec<_> = runs_of(it, text).collect();
-            assert_eq!(found, runs, "{it} in {text}");
+            assert_eq!(runs_of(it, text), runs, "{it} in {text}");
+        }
+        for (it, text, begun) in [
+            ("aaaaab", "aaaa", 4),
+            ("aaaaab", "c aaaaaaaaa", 5),
+            ("aaaaab", "aaaaac", 0),
+            ("abcabd", "x abcab", 5),
+            ("abcabd", "abcabc", 3),
+            ("abcabd", "abcabd", 6),
+            ("abcabd", "", 0),
+        ] {
+            assert_eq!(begun_in(it, text), begun, "{it} at the end of {text}");
         }
         // Compared at each place, this would take minutes.
         let secrets = Secrets::from([("K".to_owned(), Secret::new("a".repeat(100_000)))]);
         let begun = std::time::Instant::now();
         let told = Blank::of(&secrets).text(&"a".repeat(4_000_000));
         assert_eq!(told, "[saved value of K, not shown]");
+        let nearly = format!("{}c", "a".repeat(1_000_000));
+        let secret = Secret::new(format!("{}b", &nearly[1..nearly.len() - 1]));
+        let blank = Blank::of(&[("K".to_owned(), secret)].into());
+        assert_eq!(blank.start_of(&nearly), nearly);
         let took = begun.elapsed();
         assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     }

@@ -207,22 +207,18 @@ impl LastWords {
 
     pub(super) fn text(&self, blank: &Blank) -> String {
         let last = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut bytes = Vec::from(last.bytes);
-        let mut lacks = Lacks {
+        let lacks = Lacks {
             start: last.lacks_start,
             end: !last.has_ended,
         };
-        // Its first line may lack its beginning, and with it part of a secret.
-        // It goes, unless there is no other.
-        if lacks.start
-            && let Some(end) = bytes.iter().position(|it| *it == b'\n')
-            && !bytes[end..].trim_ascii().is_empty()
-        {
-            bytes.drain(..end);
-            lacks.start = false;
-        }
+        let bytes = Vec::from(last.bytes);
+        // Before anything else is cut: a secret can have more than one line.
         let said = blank.part(&String::from_utf8_lossy(&bytes), lacks);
-        let said = clean::text(&said, usize::MAX);
+        // Its first line may lack its beginning. It goes, unless there is no
+        // other.
+        let rest = said.split_once('\n').map(|(_, rest)| rest);
+        let rest = rest.filter(|rest| lacks.start && !rest.trim().is_empty());
+        let said = clean::text(rest.unwrap_or(&said), usize::MAX);
         // What went wrong comes last.
         let lines: Vec<_> = said
             .lines()
@@ -952,5 +948,24 @@ mod tests {
         let printed = format!("{}\nit broke", "x".repeat(LAST_WORDS));
         words.clone().listen(printed.as_bytes()).await;
         assert_eq!(words.text(&blank), "it broke");
+    }
+
+    #[tokio::test]
+    async fn given_a_secret_of_several_lines_should_show_no_part_wherever_the_errors_begin() {
+        let lines = ["sesame", "open-the-door", "now"];
+        let secret = lines.join("\n");
+        let blank = Blank::of(&[("K".to_owned(), Secret::new(secret.clone()))].into());
+        for at in 0..=secret.len() {
+            // Empty lines aren't shown, so all the others are.
+            let ends = "it broke";
+            let room = "\n".repeat(LAST_WORDS - (secret.len() - at) - ends.len());
+            let words = LastWords::default();
+            let printed = format!("{secret}{room}{ends}");
+            words.clone().listen(printed.as_bytes()).await;
+            let told = words.text(&blank);
+            assert!(told.ends_with("it broke"), "from {at}: {told}");
+            let part = lines.iter().find(|it| told.contains(&it[it.len() - 3..]));
+            assert_eq!(part, None, "from {at}: {told}");
+        }
     }
 }

@@ -224,7 +224,8 @@ struct LibraryToolFields: View {
     }
 
     private func sheet(_ secret: String) -> some View {
-        FetchSecretSheet(library: library, tool: tool, secret: secret) { draft.forgetTyped(secret) }
+        let then = draft
+        return FetchSecretSheet(library: library, tool: tool, secret: secret) { draft.forgetTyped(secret, in: then) }
     }
 
     @ViewBuilder

@@ -122,11 +122,19 @@ struct OwnToolsTests {
         draft.named[0].name = " Authorization "
         draft.named[0].value = "typed"
         draft.values = ["TEAM": "red", "ROOM": "1"]
-        draft.forgetTyped("Authorization")
-        draft.forgetTyped("TEAM")
+        var then = draft
+        draft.named[0].value = "since"
+        draft.values["TEAM"] = "blue"
+        let since = draft
+        draft.forgetTyped("Authorization", in: then)
+        draft.forgetTyped("TEAM", in: then)
+        #expect(draft == since, "what was typed after the command was sent stays")
+        then = draft
+        draft.forgetTyped("Authorization", in: then)
+        draft.forgetTyped("TEAM", in: then)
         #expect(draft.secrets == ["ROOM": "1"])
         draft.named = []
-        draft.forgetTyped("ROOM")
+        draft.forgetTyped("ROOM", in: then)
         #expect(draft == saved, "nothing is left to save")
     }
 
