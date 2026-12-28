@@ -62,8 +62,9 @@ impl World {
         saved.await
     }
 
-    async fn token(&self) -> Value {
-        echoed(&self.call("echo", json!({})).await)["token"].clone()
+    /// The value that the tool was given.
+    async fn token(&self) -> String {
+        spelled(&echoed(&self.call("echo", json!({})).await))
     }
 
     async fn signs_in(&self) {
@@ -296,7 +297,7 @@ async fn given_a_tool_or_a_key_that_the_person_removed_should_delete_it_alone() 
 /// not only at the next start, which may be weeks away.
 #[tokio::test]
 async fn given_a_key_of_a_move_that_did_not_end_should_delete_it_once_nothing_needs_it() {
-    for (what, left) in [("moved", 1), ("removed", 0), ("renamed", 1)] {
+    for (what, left) in [("moved", 2), ("removed", 0), ("renamed", 2)] {
         let mut world = World::new();
         drop(world.as_before());
         world

@@ -1077,7 +1077,7 @@ async fn given_secrets_in_a_file_should_move_them_into_the_store() {
     assert!(!world.file("secrets.json").exists());
     assert_eq!(world.values(), 2);
     let told = world.call("echo", json!({})).await;
-    assert_eq!(echoed(&told)["token"], "sesame-open");
+    assert_eq!(spelled(&echoed(&told)), "sesame-open");
     let kept = std::fs::read_to_string(world.file("tools.json")).unwrap();
     assert!(!kept.contains("sesame"), "{kept}");
     let next = open(world.dir.path(), &world.callers, &world.vault);
