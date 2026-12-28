@@ -3,7 +3,8 @@
 //! What it types into another agent, answers for it or sets in it, that one
 //! does with its own rights. So an agent asks these only of one that may do no
 //! more than it may itself. A message isn't among them: the other decides
-//! what it does with that.
+//! what it does with that. One that is a command is: the other's program
+//! carries that out before anyone decides.
 //!
 //! What it leaves for others is the same a step later: a saved agent runs with
 //! the rights of the role it names, and a tool, a prompt or a skill with those
@@ -17,7 +18,7 @@ use std::sync::Arc;
 
 use pu_core::agent_def::find_agent_def_in;
 use pu_core::conversation::ConversationAction as Action;
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{Request, Response, TriggerSwitch};
 use pu_core::roles::Access;
 use pu_core::swarm_def::{SwarmDef, find_swarm_def, find_swarm_def_in};
 use pu_core::types::AgentLocation;
@@ -36,6 +37,16 @@ mod tests;
 fn acts_through(request: &Request) -> Option<(&str, &'static str)> {
     Some(match request {
         Request::Input { agent_id, .. } => (agent_id, "type into it"),
+        Request::ConversationSend { agent_id, text, .. }
+        | Request::ConversationSubmit { agent_id, text, .. }
+        | Request::ConversationSubmitSteered { agent_id, text, .. }
+            if is_command(text) =>
+        {
+            (
+                agent_id,
+                "run a command in it, which is what a message that starts with `/` or `!` does. Begin with a word to send it as a message",
+            )
+        }
         Request::ConversationRespond { agent_id, .. } => (agent_id, "answer for it"),
         Request::ConversationAction {
             agent_id,
@@ -48,10 +59,22 @@ fn acts_through(request: &Request) -> Option<(&str, &'static str)> {
         Request::AgentTriggerAdd { agent_id, .. }
         | Request::AgentTriggerAddPreset { agent_id, .. }
         | Request::AgentTriggerUpdate { agent_id, .. }
-        | Request::AgentTriggerSet { agent_id, .. }
+        // Off, one only does less, as when it is removed.
+        | Request::AgentTriggerSet {
+            agent_id,
+            state: TriggerSwitch::On | TriggerSwitch::Resume,
+            ..
+        }
         | Request::AgentPrSubscribe { agent_id, .. } => (agent_id, "change its triggers"),
         _ => return None,
     })
+}
+
+/// Whether an agent's program can take `text` for a command. A path at the
+/// start counts too: a skill in a folder has a name like `/apps/web:deploy`.
+fn is_command(text: &str) -> bool {
+    let unseen = |c: char| c.is_whitespace() || pu_core::roles::hidden(c);
+    text.trim_start_matches(unseen).starts_with(['/', '!'])
 }
 
 /// What an agent with a role can't leave for others, and how the person does it.

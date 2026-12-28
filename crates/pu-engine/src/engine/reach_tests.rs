@@ -31,7 +31,25 @@ fn acts(agent: &str, root: &str) -> Vec<(&'static str, Request)> {
     let setting = json!({"setting_id": "sandbox", "value": "full"});
     let answer = json!({"request_id": "r", "decision": {}});
     let changed = json!({"trigger_id": "t", "trigger": trigger});
+    let run = "run a command in it";
     [
+        (run, "conversation_send", json!({"text": "/clear"})),
+        (run, "conversation_send", json!({"text": "!ls"})),
+        (
+            run,
+            "conversation_submit",
+            json!({"request_id": "r", "text": "\u{feff}\n /goal x"}),
+        ),
+        (
+            run,
+            "conversation_submit",
+            json!({"request_id": "r", "text": "/plan x", "follow_up": true}),
+        ),
+        (
+            run,
+            "conversation_submit_steered",
+            json!({"request_id": "r", "text": "/apps/web:deploy x"}),
+        ),
         (
             "type into it",
             "input",
@@ -65,6 +83,11 @@ fn acts(agent: &str, root: &str) -> Vec<(&'static str, Request)> {
             "change its triggers",
             "agent_trigger_set",
             json!({"trigger_id": "t", "state": "on"}),
+        ),
+        (
+            "change its triggers",
+            "agent_trigger_set",
+            json!({"trigger_id": "t", "state": "resume"}),
         ),
         ("change its triggers", "agent_pr_subscribe", json!({})),
     ]
@@ -205,11 +228,14 @@ async fn given_nobodys_role_should_notice_nothing() {
 }
 
 /// What stays with the permission alone: the other decides what it does with
-/// a message, and the rest gives it nothing new to do.
+/// a message that is no command, and the rest gives it nothing new to do.
 #[test]
 fn given_what_carries_no_rights_over_should_ask_only_for_the_permission() {
     for request in [
         json!({"type": "conversation_send", "agent_id": "a", "text": "x"}),
+        json!({"type": "conversation_send", "agent_id": "a", "text": "Run /clear, or see /a/b!"}),
+        json!({"type": "conversation_submit", "agent_id": "a", "request_id": "r", "text": "In /a/b"}),
+        json!({"type": "conversation_submit_steered", "agent_id": "a", "request_id": "r", "text": ""}),
         json!({"type": "conversation_interrupt", "agent_id": "a"}),
         json!({"type": "conversation_compact", "agent_id": "a"}),
         json!({"type": "conversation_retry", "agent_id": "a"}),
@@ -218,6 +244,7 @@ fn given_what_carries_no_rights_over_should_ask_only_for_the_permission() {
         json!({"type": "conversation_action", "agent_id": "a", "action": {"type": "open_session", "session_id": "s"}}),
         json!({"type": "conversation_action", "agent_id": "a", "action": {"type": "redo"}}),
         json!({"type": "resume", "project_root": "/p", "agent_id": "a"}),
+        json!({"type": "agent_trigger_set", "project_root": "/p", "agent_id": "a", "trigger_id": "t", "state": "off"}),
         json!({"type": "agent_trigger_remove", "project_root": "/p", "agent_id": "a", "trigger_id": "t"}),
     ] {
         let request: Request = serde_json::from_value(request).unwrap();

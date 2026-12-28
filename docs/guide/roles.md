@@ -71,7 +71,7 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 | Permission | Allows |
 |---|---|
 | `read` | See agents, chats, worktrees, files and machines |
-| `message` | Message an agent, also one that may do more: that one decides what it does with it |
+| `message` | Message an agent, also one that may do more: that one decides what it does with it. A message that starts with `/` or `!` runs as a command there¹ |
 | `start` | Start agents and create worktrees |
 | `control` | Stop, end and rename agents, and undo or compact their chats |
 | `configure` | [Comes with a shell, so it is no real limit](#configure-comes-with-a-shell). Change a chat's model, mode¹ and settings¹, saved agents and swarms², and the project's skills |
