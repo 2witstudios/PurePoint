@@ -1487,7 +1487,8 @@ impl OwnTools {
                     if let Some(sent) = sent {
                         sent.answered(&result, &calling.used);
                     }
-                    clean::result(result)
+                    // Once more, in what the agent gets.
+                    running.server().public_value(clean::result(result))
                 }
                 ServerResult::InputRequiredResult(asked) => {
                     if let Some(sent) = &sent {

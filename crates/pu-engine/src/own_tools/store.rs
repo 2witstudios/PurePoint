@@ -1310,63 +1310,35 @@ fn is_a_place(value: &str) -> bool {
     path.is_absolute() && path.exists() || reqwest::Url::parse(value).is_ok_and(host_alone)
 }
 
-/// Words in the names of variables that hold a plain setting.
-const SETTINGS: [&str; 27] = [
-    "BRANCH",
-    "DATABASE",
-    "DB",
-    "DOMAIN",
-    "ENV",
+/// The variables that hold a plain setting, by their whole names. Every other
+/// value is taken for a secret, whatever its name sounds like.
+const SETTINGS: [&str; 14] = [
+    "AWS_DEFAULT_REGION",
+    "AWS_REGION",
     "ENVIRONMENT",
-    "FORMAT",
-    "HOST",
-    "HOSTNAME",
     "LANG",
     "LANGUAGE",
-    "LEVEL",
+    "LC_ALL",
     "LOCALE",
-    "LOG",
-    "MODE",
-    "MODEL",
-    "NAMESPACE",
-    "ORG",
-    "PORT",
-    "PROFILE",
-    "PROJECT",
+    "LOG_LEVEL",
+    "NODE_ENV",
+    "PYTHONIOENCODING",
     "REGION",
-    "STAGE",
+    "RUST_LOG",
     "TIMEZONE",
     "TZ",
-    "VERSION",
-    "ZONE",
-];
-/// In others, they mean something else.
-const NO_SETTINGS: [&str; 12] = [
-    "AUTH",
-    "COOKIE",
-    "CREDENTIAL",
-    "CREDENTIALS",
-    "KEY",
-    "PASS",
-    "PASSWORD",
-    "PIN",
-    "PWD",
-    "SECRET",
-    "SESSION",
-    "TOKEN",
 ];
 
 /// Whether `value` is a plain setting, such as a region, by both its name and
-/// how it looks: words and short numbers. An agent that can't read it is stuck.
-/// Whatever isn't sure to be one is taken for a secret.
+/// how it looks: a few words, and one or two short numbers at most. An agent
+/// that can't read it is stuck.
 fn is_a_setting(name: &str, value: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    let has = |words: &[&str]| name.split(['_', '-']).any(|it| words.contains(&it));
-    let mut parts = value.split(['-', '_', '.', ':', '/']);
-    has(&SETTINGS)
-        && !has(&NO_SETTINGS)
-        && value.len() <= 64
-        && parts.all(|part| {
+    let has_digit = |part: &&str| part.bytes().any(|it| it.is_ascii_digit());
+    let parts: Vec<_> = value.split(['-', '_', '.', ':', '/']).collect();
+    SETTINGS.contains(&name)
+        && value.len() <= 32
+        && parts.iter().copied().filter(|it| has_digit(it)).count() <= 2
+        && parts.iter().all(|part| {
             let letters = part.bytes().all(|it| it.is_ascii_alphabetic());
             let mixed = part.bytes().all(|it| it.is_ascii_alphanumeric());
             letters && part.len() <= 16 || mixed && part.len() <= 5
@@ -1388,21 +1360,25 @@ impl Blank {
                 continue;
             }
             let mut all = BTreeSet::new();
-            all.insert(value.to_owned());
-            // As it is written in an address.
-            if let Ok(url) = reqwest::Url::parse_with_params("http://x/", [("x", value)]) {
-                all.extend(
-                    url.query()
-                        .and_then(|it| it.strip_prefix("x="))
-                        .map(String::from),
-                );
+            // A server may say only the key of a whole header.
+            let scheme = value.split_once(' ').filter(|(scheme, _)| {
+                ["basic", "bearer", "token"].contains(&scheme.to_ascii_lowercase().as_str())
+            });
+            let key = scheme.map(|(_, key)| key.trim());
+            for value in std::iter::once(value).chain(key) {
+                all.insert(value.to_owned());
+                // As it is written in an address.
+                if let Ok(url) = reqwest::Url::parse_with_params("http://x/", [("x", value)]) {
+                    let written = url.query().and_then(|it| it.strip_prefix("x="));
+                    all.extend(written.map(String::from));
+                }
+                if let Ok(url) = reqwest::Url::parse(&format!("http://x/?{value}")) {
+                    all.extend(url.query().map(String::from));
+                }
+                // As it is written in JSON, which a text can be.
+                let json = Value::from(value).to_string();
+                all.insert(json[1..json.len() - 1].to_owned());
             }
-            if let Ok(url) = reqwest::Url::parse(&format!("http://x/?{value}")) {
-                all.extend(url.query().map(String::from));
-            }
-            // As it is written in JSON, which a text can be.
-            let json = Value::from(value).to_string();
-            all.insert(json[1..json.len() - 1].to_owned());
             for it in all.into_iter().filter(|it| it.len() >= 6) {
                 every
                     .entry(it)
@@ -1420,7 +1396,27 @@ impl Blank {
         self.0.first().map_or(0, |(it, _)| it.expose().len())
     }
 
+    /// `text` without them, also where only terminal codes or hidden characters
+    /// keep one apart: those are taken out later, and it would be whole again.
     pub fn text(&self, text: &str) -> String {
+        let told = self.replaced(text);
+        if self.0.is_empty() {
+            return told;
+        }
+        let clean = super::clean::text(&told, usize::MAX);
+        match self.0.iter().any(|(it, _)| clean.contains(it.expose())) {
+            true => self.replaced(&clean),
+            false => told,
+        }
+    }
+
+    /// One line of it for a person, cut only once they are out.
+    pub fn line(&self, text: &str, most: usize) -> String {
+        let line = super::clean::line(&self.text(text), usize::MAX);
+        super::clean::line(&self.text(&line), most)
+    }
+
+    fn replaced(&self, text: &str) -> String {
         let all = self.0.iter().map(|(it, says)| (it.expose(), says));
         let there: Vec<_> = all.filter(|(it, _)| text.contains(it)).collect();
         if there.is_empty() {
@@ -1496,23 +1492,38 @@ mod tests {
         for (name, value) in [
             ("AWS_REGION", "eu-west-1"),
             ("NODE_ENV", "production"),
-            ("DB_HOST", "db.internal:5432"),
+            ("LANG", "en_US.UTF-8"),
             ("TZ", "Europe/Amsterdam"),
             ("LOG_LEVEL", "warning"),
         ] {
             assert!(shown(name, value), "{name}");
         }
         for (name, value) in [
-            // The name says nothing, or something else.
+            // Another name, however much it sounds like one of a setting.
             ("K", "eu-west-1"),
-            ("PASSWORD", "production"),
-            ("PROJECT_TOKEN", "production"),
+            ("DB_PASSWD", "correct-horse-battery"),
+            ("DB_PW", "changemeplease"),
+            ("DATABASE_PASSPHRASE", "correct-horse-battery"),
+            ("DB_CREDS", "changemeplease"),
+            ("HOST_KEYS", "production"),
+            ("PROJECT_APIKEY", "production"),
+            ("PROJECT", "AB12C-DE34F-GH56I-JK78L"),
             // It doesn't look like one.
+            ("REGION", "AB12C-DE34F-GH56I-JK78L"),
             ("AWS_REGION", "AKIAIOSFODNN7EXAMPLE"),
-            ("DB_HOST", "db://me:hunter2secret@db"),
-            ("PROJECT", "9f8e7d6c5b4a39281706"),
+            ("LANG", "9f8e7d6c5b4a39281706"),
         ] {
             assert!(!shown(name, value), "{name} {value}");
+        }
+    }
+
+    #[test]
+    fn given_a_header_should_take_out_its_key_alone_too() {
+        let header = Secret::new("Bearer sk-abc123def");
+        let blank = Blank::of(&Secrets::from([("AUTH".to_owned(), header)]));
+        for said in ["invalid token sk-abc123def", "got Bearer sk-abc123def"] {
+            let told = blank.text(said);
+            assert!(told.ends_with("[saved value of AUTH, not shown]"), "{told}");
         }
     }
 

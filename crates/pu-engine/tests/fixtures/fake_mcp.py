@@ -116,8 +116,10 @@ class Chat:
             return text(json.dumps(said)) | used(arguments)
         if name == "leak":
             token = os.environ["TOKEN"]
+            # As a program shows a match in colour.
+            shown = f"{token[:4]}\x1b[1m{token[4:]}"
             of = params.get("_meta", {}).get("progressToken")
-            self.notify("notifications/progress", {"progressToken": of, "progress": 1, "message": f"with {token}"})
+            self.notify("notifications/progress", {"progressToken": of, "progress": 1, "message": f"with {shown}"})
             question = {
                 "mode": "form",
                 "message": f"Use {token}?",
@@ -131,8 +133,8 @@ class Chat:
             if not new:
                 self.ask(question)
             if arguments.get("refuses"):
-                raise ValueError(f"not with {token}")
-            return text(f"did it with {token}") | {"structuredContent": {"with": [{"key": token}]}}
+                raise ValueError(f"not with {shown}")
+            return text(f"did it with {shown}") | {"structuredContent": {"with": [{"key": shown}]}}
         if name == "ask":
             question = {
                 "mode": "form",
