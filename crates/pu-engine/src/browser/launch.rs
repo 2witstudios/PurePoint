@@ -309,7 +309,7 @@ pub(super) mod unix {
         #[cfg(not(target_os = "macos"))]
         let _ = own_permissions;
 
-        let mut command = tokio::process::Command::new(executable);
+        let mut command = tokio::process::Command::from(pu_core::process::command(executable));
         command
             .args(args)
             .stdin(std::process::Stdio::null())

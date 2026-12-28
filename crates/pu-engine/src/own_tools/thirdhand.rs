@@ -210,9 +210,10 @@ mod mac {
     use std::io::Read as _;
     use std::os::fd::AsRawFd as _;
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    use pu_core::process::command;
     use tokio::net::UnixStream;
 
     use super::{LONGEST_ANSWER, clean};
@@ -227,7 +228,7 @@ mod mac {
     pub fn start() -> Result<(), String> {
         // SAFETY: it only gives a number.
         let job = format!("gui/{}/{ID}", unsafe { libc::getuid() });
-        let done = Command::new("/bin/launchctl")
+        let done = command("/bin/launchctl")
             .args(["kickstart", &job])
             .stdin(Stdio::null())
             .output()
@@ -250,7 +251,7 @@ mod mac {
         const WITHIN: Duration = Duration::from_secs(45);
         let told = |why| format!("thirdhand can't be started on this Mac: {why}");
         app_is_delivered_as(Path::new(APP), ID).map_err(told)?;
-        let mut child = Command::new(super::PROGRAM)
+        let mut child = command(super::PROGRAM)
             .arg("status")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
