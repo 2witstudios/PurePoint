@@ -14,7 +14,7 @@ final class LaunchAtLogin {
         var unregister: () throws -> Void = { try SMAppService.mainApp.unregister() }
     }
 
-    /// Before v0.22 the switch only wrote this down, and nothing read it.
+    /// In older versions the switch only wrote this down, and nothing read it.
     static let oldKey = "PP_launchAtLogin"
 
     private(set) var status: SMAppService.Status

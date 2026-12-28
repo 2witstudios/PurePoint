@@ -151,7 +151,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
 | `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; the daemon stops before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
 | `Services/AppUpdateRegistration.swift` | 180 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: offers the app to its daemon as what installs updates |
-| `Services/DaemonIntroduction.swift` | 123 | — | — | excluded | XPC to thirdhand on a Mac. |
+| `Services/DaemonIntroduction.swift` | 156 | — | — | excluded | XPC to thirdhand on a Mac. |
 | `Services/DaemonProcess.swift` | 129 | — | — | excluded | Audit tokens and a suspended start are macOS's; `src-tauri/src/daemon/lifecycle.rs` starts the daemon there. |
 | `Services/ReplyDeadline.swift` | 45 | — | — | excluded | Swift concurrency helper: a time limit on one reply, for Mac, iPad and iPhone |
 | `Services/RequestedUpdate.swift` | 356 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: installs the update another machine asked for and reports each phase |
