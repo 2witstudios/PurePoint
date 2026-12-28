@@ -104,7 +104,6 @@ impl Engine {
         principal: &Principal,
         request: Request,
     ) -> Result<Response, Refused> {
-        self.may_change_triggers(principal, &request).await?;
         match request {
             Request::AgentTriggersGet {
                 project_root,
@@ -305,60 +304,6 @@ impl Engine {
             return Ok(());
         }
         self.may_spawn(principal, project_root).await
-    }
-
-    /// A trigger acts for its chat, so an agent changes only those of a chat
-    /// that may do no more than it may.
-    async fn may_change_triggers(
-        &self,
-        principal: &Principal,
-        request: &Request,
-    ) -> Result<(), Refused> {
-        let (project_root, agent_id) = match request {
-            Request::AgentTriggerAdd {
-                project_root,
-                agent_id,
-                ..
-            }
-            | Request::AgentTriggerAddPreset {
-                project_root,
-                agent_id,
-                ..
-            }
-            | Request::AgentTriggerUpdate {
-                project_root,
-                agent_id,
-                ..
-            }
-            | Request::AgentTriggerSet {
-                project_root,
-                agent_id,
-                ..
-            }
-            | Request::AgentPrSubscribe {
-                project_root,
-                agent_id,
-            } => (project_root, agent_id),
-            _ => return Ok(()),
-        };
-        let mine = principal.access();
-        if mine.is_full() {
-            return Ok(());
-        }
-        let entry = self.chat_entry(project_root, agent_id).await?;
-        let theirs = self
-            .roles()
-            .of(agent_id, entry.role.as_deref(), &entry.started_by)?;
-        if theirs.is_within(&mine) {
-            return Ok(());
-        }
-        Err(refuse(
-            crate::roles::ROLE_REFUSED,
-            format!(
-                "the agent {agent_id} may do things that your role `{}` can't, so you can't change its triggers",
-                mine.role
-            ),
-        ))
     }
 
     /// A confined chat's checks keep to its lists too.

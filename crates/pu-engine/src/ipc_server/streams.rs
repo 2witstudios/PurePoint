@@ -196,7 +196,7 @@ async fn run_attachment(
                     continue;
                 }
                 match request {
-                    Some(input @ Request::Input { .. }) if !gate.is_noted(writer, &input).await => {}
+                    Some(input @ Request::Input { .. }) if !gate.may_type(writer, &input).await => {}
                     Some(Request::Input { data, .. }) => {
                         engine.write_user_input(agent_id, &pty, &data).await.ok();
                     }
@@ -305,16 +305,19 @@ impl<'a> FrameGate<'a> {
         false
     }
 
-    /// Whether it is noted that whoever types had a say in the agent, where
-    /// that has to be: a refusal is answered once, as above.
-    async fn is_noted(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
-        let noted = self.engine.note_a_say(&self.principal, request).await;
-        if let Err(refusal) = &noted
+    /// Whether they may type into the agent, and it is noted, where that has to
+    /// be, that they had a say in it: a refusal is answered once, as above.
+    async fn may_type(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
+        let may = match self.engine.may_act_through(&self.principal, request).await {
+            Ok(()) => self.engine.note_a_say(&self.principal, request).await,
+            refused => refused,
+        };
+        if let Err(refusal) = &may
             && !std::mem::replace(&mut self.answered, true)
         {
             let _ = write_response(writer, refusal).await;
         }
-        noted.is_ok()
+        may.is_ok()
     }
 }
 

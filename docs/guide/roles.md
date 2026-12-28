@@ -71,20 +71,22 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 | Permission | Allows |
 |---|---|
 | `read` | See agents, chats, worktrees, files and machines |
-| `message` | Message an agent |
+| `message` | Message an agent, also one that may do more: that one decides what it does with it |
 | `start` | Start agents and create worktrees |
 | `control` | Stop, end and rename agents, and undo or compact their chats |
-| `configure` | Change a chat's model and mode, saved agents, skills and commit checks |
-| `approve` | Answer another agent's questions and requests for approval |
-| `terminal_input` | Open terminals and type into them, which runs any command |
+| `configure` | Change a chat's model, mode¹ and settings¹, saved agents, skills and commit checks |
+| `approve` | Answer another agent's questions and requests for approval, and approve its plan¹ |
+| `terminal_input` | Open terminals and type into them¹, which runs any command |
 | `files` | Edit files. Without `commands`, only what it does through PurePoint is limited |
 | `delete` | Delete worktrees and their branches |
 | `workspace` | Arrange panes and tabs |
 | `browser` | Use the browser, with your sign-ins |
 | `browser_script` | Run code in its pages |
 | `simulator` | Use simulators |
-| `automate` | Set up triggers and loops |
+| `automate` | Set up triggers and loops¹ |
 | `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours |
+
+¹ Only on an agent that may do no more than the one with the role: it would act with that agent's rights. So also not in a terminal that you opened. The refusal tells the agent to leave it to you, or to ask an agent that may do as much.
 
 ## With `commands` and without
 
