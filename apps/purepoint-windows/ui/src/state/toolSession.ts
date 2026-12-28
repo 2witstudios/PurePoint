@@ -5,6 +5,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   draftSecrets,
   isToolComplete,
+  ownValue,
   toolDraft,
   toolVersion,
   withDraft,
@@ -72,6 +73,25 @@ export class ToolSession {
     const next = { ...this.draft, ...changes };
     const isSame = JSON.stringify(next) === JSON.stringify(toolDraft(this.saved.info.tool));
     this.store.setState({ changed: isSame ? null : next });
+  }
+
+  /**
+   * Drop the value for `secret` that `then` had, when its command was sent: a later save would put it
+   * in place of the command. What was typed since stays.
+   */
+  forgetTyped(secret: string, then: ToolDraft): void {
+    const { named, values } = this.draft;
+    const had = new Map(then.named.map(({ key, value }) => [key, value]));
+    this.edit({
+      named: named.map((row) =>
+        row.name.trim() === secret && had.get(row.key) === row.value ? { ...row, value: '' } : row,
+      ),
+      values: Object.fromEntries(
+        Object.entries(values).filter(
+          ([name, value]) => name !== secret || value !== ownValue(then.values, name),
+        ),
+      ),
+    });
   }
 
   async refresh(): Promise<void> {

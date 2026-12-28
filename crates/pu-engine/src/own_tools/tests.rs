@@ -374,9 +374,8 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
         let mut all = String::new();
         for refuses in [false, true] {
             let first = call("leak", json!({ "refuses": refuses }));
-            let mut asked = ask(first.clone()).await;
-            // What it gets back is its own, and stays as it was.
-            let state = asked.as_object_mut().unwrap().remove("requestState");
+            let asked = ask(first.clone()).await;
+            let state = asked.get("requestState").cloned();
             let asks = asked["inputRequests"].as_object().unwrap();
             let name = asks.keys().next().unwrap().clone();
             assert!(
@@ -400,6 +399,11 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
                 assert_eq!(key, "[saved value of TOKEN, not shown]");
             }
             all += &format!("{asked}{done}");
+        }
+        if speaks == "new" {
+            let named = ask(call("leak", json!({"names": true}))).await;
+            assert!(said(&named).contains("which means no"), "{named}");
+            all += &named.to_string();
         }
         let steps = steps.into_inner().unwrap();
         assert!(

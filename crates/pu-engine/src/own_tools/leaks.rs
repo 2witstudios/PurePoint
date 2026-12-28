@@ -4,10 +4,11 @@
 use pu_core::protocol::Secret;
 use pu_core::protocol::own_tools::Secrets;
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt as _;
 
 use super::clean;
 use super::program::{End, Printed, said};
-use super::server::LastWords;
+use super::server::{GoesOn, LastWords};
 use super::store::Blank;
 
 /// Numbers that look random, and are the same for the same seed.
@@ -229,7 +230,14 @@ async fn given_saved_values_anywhere_should_let_no_piece_of_one_out() {
                 printed.push_str(&after);
                 printed.push_str(dice.one(&["", "\n"]));
                 let last = LastWords::default();
-                last.clone().listen(printed.as_bytes()).await;
+                let printed = printed.as_bytes();
+                // All of it, or as far as it had come.
+                if dice.below(2) == 0 {
+                    last.clone().listen(printed).await;
+                } else {
+                    let so_far = &printed[..dice.below(printed.len() + 1)];
+                    last.clone().listen(so_far.chain(GoesOn)).await;
+                }
                 last.text(&blank).into()
             }
         };
