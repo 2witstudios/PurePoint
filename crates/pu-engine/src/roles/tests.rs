@@ -23,6 +23,7 @@ fn agent(access: &Arc<Access>) -> AgentCaller {
         started_by: Vec::new(),
         call: None,
         access: Arc::clone(access),
+        by_a_tool: false,
     }
 }
 
@@ -653,7 +654,7 @@ async fn given_a_level_the_person_chose_should_write_and_approve_only_that() {
         .await;
     for who in [
         Principal::Agent(agent(&Arc::default())),
-        Principal::Terminal,
+        Principal::Terminal(Default::default()),
     ] {
         let refused = choose(&who, &role.digest, Some(Trust::Off)).await;
         assert_eq!(code(&refused), PERSON_ONLY);

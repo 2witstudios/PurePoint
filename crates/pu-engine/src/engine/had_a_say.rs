@@ -1,17 +1,22 @@
-//! Which phones and computers had a say in an agent here (HAND-5.12): it was
-//! started from there, or got a message, keys, an answer or a trigger from
-//! there, or from an agent that had. An agent does something in the place of
-//! the person only when all of them may answer for the person here.
+//! Which phones and computers had a say in an agent or a terminal here
+//! (HAND-5.12): it was started from there, or got a message, keys, an answer
+//! or a trigger from there, or from an agent or a terminal that had. An agent
+//! does something in the place of the person only when all of them may answer
+//! for the person here. And only then does anything reach what every agent
+//! gets later, whoever starts it ([`for_others`]).
+//!
+//! One of the person's tools is among them ([`A_TOOL`]) where its process does
+//! that to an agent through PurePoint. An agent that only uses a tool and reads
+//! what it answers isn't told anything by it.
 //!
 //! It can't see what an agent reads: files, branches, web pages, what a tool
-//! answers. Nor what it
-//! was told before PurePoint kept this.
+//! answers. Nor what it was told before PurePoint kept this.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use pu_core::private_fs::write_private_file;
+use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::Response;
 use pu_core::protocol::{Request, TriggerSwitch};
 use pu_core::roles::Who;
@@ -22,7 +27,7 @@ use super::Engine;
 use super::confirmed::NOT_CONFIRMED;
 use super::mesh::Refusal;
 use super::mesh_devices::refusal;
-use crate::principal::{AgentCaller, Launcher, Principal};
+use crate::principal::{A_TOOL, AgentCaller, IN_A_TERMINAL, Launcher, Principal, TerminalCaller};
 use crate::roles::PERSON_ONLY;
 
 /// In the mesh's folder: who has a say from elsewhere is in a mesh. It isn't in
@@ -33,8 +38,15 @@ const DAMAGED: &str = "had-a-say.damaged.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Kept {
-    /// By agent, the members that had a say in it.
+    /// By agent or terminal, the members that had a say in it, and
+    /// [`A_TOOL`].
     agents: BTreeMap<String, BTreeSet<String>>,
+    /// By agent or terminal, who is at the beginning of it, unless that is the
+    /// person: members, nearest first, which `agents` has too, or
+    /// [`IN_A_TERMINAL`]. The project's manifest says so as well, but that is
+    /// a file that an agent can change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    starts: BTreeMap<String, Vec<String>>,
     /// Set once a file couldn't be read: only the agents that began since, of
     /// which `agents` tells everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +66,9 @@ impl Kept {
         if !say.members.is_empty() {
             let of = self.agents.entry(agent.to_owned()).or_default();
             of.extend(say.members.iter().cloned());
+        }
+        if begins && !say.starts.is_empty() {
+            self.starts.insert(agent.to_owned(), say.starts.clone());
         }
         if let Some(since) = &mut self.since {
             if !say.all {
@@ -80,8 +95,27 @@ pub(super) struct HadASay(Mutex<State>);
 #[derive(Debug)]
 struct Say {
     members: BTreeSet<String>,
+    /// [`Kept::starts`] of what begins now.
+    starts: Vec<String>,
     /// Nothing is missing, as far as this computer can know.
     all: bool,
+}
+
+impl Say {
+    /// The person at this computer alone.
+    fn nobody() -> Self {
+        Self {
+            members: BTreeSet::new(),
+            starts: Vec::new(),
+            all: true,
+        }
+    }
+
+    /// Those from elsewhere, who can be confirmed or not.
+    fn elsewhere(&self) -> impl Iterator<Item = &str> {
+        let ids = self.members.iter().map(String::as_str);
+        ids.filter(|id| *id != A_TOOL)
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +146,36 @@ fn told(request: &Request) -> Option<&str> {
     }
 }
 
+/// Whether `request` adds or changes what others get later: it runs as every
+/// agent that uses it, or is read by them, whoever starts them. So it can't be
+/// noted for one agent, and nobody has it who isn't confirmed. Where it is
+/// only about one project's files, that is no more than those files are.
+///
+/// Not among it is what takes something away, starts it again as it is, or
+/// says whose account it uses.
+async fn for_others(engine: &Engine, request: &Request) -> bool {
+    match request {
+        Request::OwnToolSave { .. }
+        | Request::OwnToolSwitch { on: true, .. }
+        | Request::OwnToolsBringIn { .. }
+        | Request::SaveTemplate { .. }
+        | Request::SaveAgentDef { .. }
+        | Request::SaveSwarmDef { .. }
+        | Request::SaveTriggerPreset { .. }
+        | Request::CommitCheckSet { enabled: true, .. }
+        | Request::UpdateAgentConfig { .. }
+        | Request::UpdateGlobalAgentSettings { .. } => true,
+        Request::SkillImport { project_root, .. } => {
+            project_root.as_deref().is_none_or(str::is_empty)
+        }
+        Request::SkillCreate { .. }
+        | Request::SkillDuplicate { .. }
+        | Request::SkillResolveConflict { .. } => engine.skills_project(request).await.is_none(),
+        Request::FsWrite { .. } => engine.in_persons_skills(request).await,
+        _ => false,
+    }
+}
+
 /// The agent whose triggers `request` adds to, changes or switches on.
 fn triggers(request: &Request) -> Option<&str> {
     match request {
@@ -129,7 +193,9 @@ fn triggers(request: &Request) -> Option<&str> {
 }
 
 fn members(ids: &[String]) -> impl Iterator<Item = String> + '_ {
-    let is_one = |id: &&String| pu_core::mesh::is_device(id) || pu_core::mesh::is_computer(id);
+    let is_one = |id: &&String| {
+        pu_core::mesh::is_device(id) || pu_core::mesh::is_computer(id) || *id == A_TOOL
+    };
     ids.iter().filter(is_one).cloned()
 }
 
@@ -177,6 +243,8 @@ impl Engine {
             return Ok(());
         };
         let file = store.dir().join(FILE);
+        // A tool has a say also where there is no mesh yet.
+        create_private_dir(store.dir())?;
         if kept.unread {
             // Copied, so that this one says so again until the new one is there.
             std::fs::copy(&file, store.dir().join(DAMAGED))?;
@@ -218,12 +286,17 @@ impl Engine {
         })
     }
 
-    /// `agents` are gone for good.
+    /// `agents` are gone for good. What was left running in a terminal among
+    /// them isn't, perhaps.
     pub(super) fn forget_said(&self, agents: &[String]) {
         self.with_said(|kept, unsaved| {
             let mut next = kept.clone();
             for agent in agents {
-                next.agents.remove(agent);
+                next.starts.remove(agent);
+                if let Some(of) = next.agents.remove(agent) {
+                    let of: Vec<_> = of.into_iter().collect();
+                    self.callers.had_a_say(agent, &of);
+                }
                 if let Some(since) = &mut next.since {
                     since.remove(agent);
                 }
@@ -242,16 +315,69 @@ impl Engine {
     fn said_to(&self, agent: &str) -> Say {
         self.with_said(|kept, _| Say {
             members: kept.agents.get(agent).cloned().unwrap_or_default(),
+            starts: Vec::new(),
             all: kept.knows(agent),
         })
     }
 
-    /// The phones and computers behind `agent`: the one place that knows it,
+    /// [`Kept::starts`] of `agent`.
+    fn starts_of(&self, agent: &str) -> Vec<String> {
+        self.with_said(|kept, _| kept.starts.get(agent).cloned().unwrap_or_default())
+    }
+
+    /// The phones, computers and tools behind `agent`: the one place that knows it,
     /// for whatever an agent does in the place of the person.
     fn behind(&self, agent: &AgentCaller) -> Say {
         let mut say = self.said_to(&agent.agent_id);
         say.members.extend(members(&agent.started_by));
+        // One of another machine has only that machine's name here.
+        say.members
+            .extend(members(std::slice::from_ref(&agent.agent_id)));
+        if agent.by_a_tool {
+            say.members.insert(A_TOOL.to_owned());
+        }
         say
+    }
+
+    /// Those behind what is asked in `terminal`, just as behind an agent.
+    fn behind_terminal(&self, terminal: &TerminalCaller) -> Say {
+        let mut say = match &terminal.agent_id {
+            Some(id) => self.said_to(id),
+            None => Say::nobody(),
+        };
+        say.members.extend(members(&terminal.started_by));
+        say
+    }
+
+    /// Those behind what `principal` asks for: nobody for the person here.
+    fn behind_it(&self, principal: &Principal) -> Say {
+        match principal {
+            Principal::Local => Say::nobody(),
+            Principal::Terminal(terminal) => self.behind_terminal(terminal),
+            Principal::Agent(agent) => self.behind(agent),
+            Principal::Peer(_) => Say {
+                members: members(&principal.launcher().agents).collect(),
+                starts: Vec::new(),
+                all: true,
+            },
+        }
+    }
+
+    /// Before `principal` adds or changes what others get later
+    /// ([`for_others`]): all behind that have to be confirmed here.
+    pub(super) async fn may_change_for_others(
+        &self,
+        principal: &Principal,
+        request: &Request,
+    ) -> Result<(), Refusal> {
+        let say = self.behind_it(principal);
+        if say.members.is_empty() && say.all {
+            return Ok(());
+        }
+        if !for_others(self, request).await {
+            return Ok(());
+        }
+        self.all_confirmed(principal, &say)
     }
 
     /// Before `principal` puts something to an agent with `request`: note who
@@ -265,14 +391,7 @@ impl Engine {
         let Some(agent) = told(request) else {
             return Ok(());
         };
-        let say = match principal {
-            Principal::Local | Principal::Terminal => return Ok(()),
-            Principal::Agent(agent) => self.behind(agent),
-            Principal::Peer(_) => Say {
-                members: members(&principal.launcher().agents).collect(),
-                all: true,
-            },
-        };
+        let say = self.behind_it(principal);
         // Once it is noted, a message or a key costs no more than this.
         let noted = self.with_said(|kept, unsaved| {
             let none = say.members.is_empty();
@@ -284,14 +403,24 @@ impl Engine {
             return Ok(());
         }
         let agents = self.who_is_told(agent).await?;
-        let ids = say.members.iter().map(String::as_str);
-        let must = triggers(request).is_some() || !self.not_confirmed(ids).is_empty();
+        let must = triggers(request).is_some() || self.must_note(&say);
         self.note_said(&agents, &say, must, false)
             .map_err(|error| self.not_noted(&say, &error))
     }
 
+    /// Whether nothing may be delivered for `say` that isn't written down: it
+    /// would be forgotten when the daemon starts again. A tool's counts only
+    /// where agents do anything for the person at all.
+    fn must_note(&self, say: &Say) -> bool {
+        !self.not_confirmed(say.elsewhere()).is_empty()
+            || (say.members.contains(A_TOOL) && self.own_tools().never_asks())
+    }
+
     fn not_noted(&self, say: &Say, error: &std::io::Error) -> Refusal {
-        let names = say.members.iter().map(|id| self.machine_name(Some(id)));
+        let names = say.members.iter().map(|id| match id.as_str() {
+            A_TOOL => "a tool".to_owned(),
+            id => self.machine_name(Some(id)),
+        });
         let names = names.collect::<Vec<_>>().join(" and ");
         refusal(
             "IO_ERROR",
@@ -307,6 +436,9 @@ impl Engine {
         let mut told = vec![agent.to_owned()];
         if self.live_chat(agent).is_some() {
             return Ok(told);
+        }
+        if let Some(behind) = self.callers.behind_shell(agent) {
+            return Ok(vec![behind]);
         }
         let Ok((root, _)) = self.resolve_agent(agent, None).await else {
             return Ok(Vec::new());
@@ -325,24 +457,43 @@ impl Engine {
         Ok(told)
     }
 
-    /// `agent` is about to start for `by`: whoever had a say in the agent that
-    /// starts it, or that it is made from, has one in it.
-    pub(super) fn note_a_start(&self, agent: &str, by: &Launcher) -> Result<(), Response> {
-        let mut say = Say {
-            members: BTreeSet::new(),
-            all: true,
-        };
+    /// `agent` is about to start for `by`: whoever had a say in the agent or
+    /// the terminal that starts it, or that it is made from, has one in it.
+    /// `speaks`: what runs in it speaks for the agent that starts it, as a
+    /// terminal does.
+    pub(super) fn note_a_start(
+        &self,
+        agent: &str,
+        by: &Launcher,
+        speaks: bool,
+    ) -> Result<(), Response> {
         let starter = by.agents.first().filter(|by| by.starts_with("ag-"));
-        if let Some(starter) = starter {
-            say = self.said_to(starter);
+        let mut say = match (starter, &by.terminal) {
+            (Some(starter), _) => self.said_to(starter),
+            (None, Some(terminal)) => self.behind_terminal(terminal),
+            (None, None) => Say::nobody(),
+        };
+        if by.by_a_tool {
+            say.members.insert(A_TOOL.to_owned());
+            if let Some(starter) = starter.filter(|_| speaks) {
+                let must = self.must_note(&say);
+                self.note_said(std::slice::from_ref(starter), &say, must, false)
+                    .map_err(|error| *self.not_noted(&say, &error))?;
+            }
         }
         if let Some(from) = &by.made_from {
             let from = self.behind(from);
             say.members.extend(from.members);
             say.all &= from.all;
         }
-        let ids = say.members.iter().map(String::as_str);
-        let must = !self.not_confirmed(ids).is_empty();
+        // What is kept of the starter goes before what the manifest said of it.
+        say.starts = starter.map_or_else(Vec::new, |starter| self.starts_of(starter));
+        if say.starts.is_empty() {
+            let elsewhere = by.agents.iter().filter(|by| !by.starts_with("ag-"));
+            say.starts = elsewhere.cloned().collect();
+        }
+        say.members.extend(members(&say.starts));
+        let must = self.must_note(&say);
         self.note_said(&[agent.to_owned()], &say, must, true)
             .map_err(|error| *self.not_noted(&say, &error))
     }
@@ -354,11 +505,18 @@ impl Engine {
         if !self.own_tools().never_asks() {
             return Ok(false);
         }
-        if !crate::roles::could_stand_in(agent) {
+        // Kept here, whatever the manifest says of it now.
+        let starts = self.starts_of(&agent.agent_id);
+        // Behind a phone comes the computer that passed it on.
+        let machine = starts.first().filter(|by| pu_core::mesh::is_computer(by));
+        let typed = starts.iter().any(|by| by == IN_A_TERMINAL);
+        if machine.is_some() || typed || !crate::roles::could_stand_in(agent) {
             let mut above = agent.access.chain.iter();
-            let machine = above.find_map(|link| match &link.who {
-                Who::NoRoleOn { machine } => Some(machine),
-                _ => None,
+            let machine = machine.or_else(|| {
+                above.find_map(|link| match &link.who {
+                    Who::NoRoleOn { machine } => Some(machine),
+                    _ => None,
+                })
             });
             return match machine.filter(|_| agent.access.is_full()) {
                 Some(machine) => Err(refusal(
@@ -371,33 +529,62 @@ impl Engine {
                 None => Ok(false),
             };
         }
-        let behind = self.behind(agent);
-        if !behind.all {
+        let principal = Principal::Agent(agent.clone());
+        let say = self.behind(agent);
+        // Before anybody is to be confirmed: that wouldn't help.
+        if say.members.contains(A_TOOL) {
             return Err(refusal(
                 PERSON_ONLY,
-                "PurePoint can't read any more who had a say in what you do, so only an agent that the person starts anew on this machine can do this for them",
+                "one of the person's tools started you or told you what to do, so you can't do this for them. Ask them to do it themselves in PurePoint's Settings, or to start a new agent on this machine for it",
             ));
         }
-        let unconfirmed = self.not_confirmed(behind.members.iter().map(String::as_str));
+        self.all_confirmed(&principal, &say)?;
+        Ok(true)
+    }
+
+    /// Everybody who is behind what `principal` asks for, `say`, may answer for
+    /// the person here. Else what helps, as whoever asks has to hear it.
+    fn all_confirmed(&self, principal: &Principal, say: &Say) -> Result<(), Refusal> {
+        let (here, anew) = match principal {
+            Principal::Agent(_) => (
+                "what you do",
+                "an agent that the person starts anew on this machine can do this for them",
+            ),
+            _ => (
+                "this terminal",
+                "a terminal that you open anew on this machine can do this",
+            ),
+        };
+        if !say.all {
+            return Err(refusal(
+                PERSON_ONLY,
+                format!("PurePoint can't read any more who had a say in {here}, so only {anew}"),
+            ));
+        }
+        let unconfirmed = self.not_confirmed(say.elsewhere());
         let policy = self.mesh_policy();
         let is_in = |id: &&String| policy.as_ref().is_some_and(|it| it.member(id).is_some());
         if !unconfirmed.iter().all(|id| is_in(&id)) {
             return Err(refusal(
                 PERSON_ONLY,
-                "a phone or machine that is no longer in this mesh had a say in what you do, so only an agent that the person starts anew on this machine can do this for them",
+                format!(
+                    "a phone or machine that is no longer in this mesh had a say in {here}, so only {anew}"
+                ),
             ));
         }
-        match self.says_confirm(&unconfirmed) {
-            None => Ok(true),
-            Some(says) => {
-                self.tried(unconfirmed);
-                Err(refusal(
-                    NOT_CONFIRMED,
-                    format!(
-                        "a phone or machine had a say in what you do that the person hasn't confirmed here, and only they can change that. Tell them: {says}"
-                    ),
-                ))
-            }
-        }
+        let Some(says) = self.says_confirm(&unconfirmed) else {
+            return Ok(());
+        };
+        self.tried(unconfirmed);
+        let says = match principal {
+            Principal::Agent(_) => format!(
+                "a phone or machine had a say in what you do that the person hasn't confirmed here, and only they can change that. Tell them: {says}"
+            ),
+            Principal::Peer(_) => says,
+            Principal::Local | Principal::Terminal(_) => format!(
+                "a phone or machine had a say in this terminal that isn't confirmed here. {says}"
+            ),
+        };
+        Err(refusal(NOT_CONFIRMED, says))
     }
 }

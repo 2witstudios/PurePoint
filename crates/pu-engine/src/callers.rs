@@ -24,7 +24,7 @@ use rand::RngExt as _;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 
-use crate::principal::{AgentCaller, Principal};
+use crate::principal::{AgentCaller, Principal, TerminalCaller};
 
 mod process;
 
@@ -58,12 +58,17 @@ struct Runs {
     ending: HashMap<String, Run>,
     /// Every agent's run that is over.
     over: HashSet<String>,
+    /// Every other one that is, and where it was: what somebody left running
+    /// there still names it.
+    over_terminals: HashMap<String, TerminalCaller>,
 }
 
 #[derive(Debug)]
 struct Run {
-    /// `None` when it acts for the person.
-    agent: Option<AgentCaller>,
+    /// An agent, or where the daemon started what no agent is behind.
+    who: Principal,
+    /// The ID of a terminal that no manifest has.
+    shell: Option<String>,
     /// It is the desktop app, which the daemon only opened.
     app: bool,
     /// It is no run of its own, but was started for this one, if that has an
@@ -80,6 +85,26 @@ struct Run {
 }
 
 impl Runs {
+    /// Who a process stands for that was seen to come from the runs `ids`, if
+    /// from any. It can come from two: its tool's own, and that of the agent
+    /// the tool runs for, which its environment names. The tool's counts.
+    fn that_left(&self, ids: &[String]) -> Result<Option<Principal>, Refusal> {
+        let alive = |id: &String| self.live.get(id).filter(|_| self.lives(id));
+        let who = |run: &Run| Ok(Some(run.who.clone()));
+        if let Some(tool) = ids.iter().filter_map(alive).find(|run| run.who.is_a_tool()) {
+            return who(tool);
+        }
+        for id in ids {
+            if let Some(run) = alive(id) {
+                return who(run);
+            }
+            if self.live.contains_key(id) || self.over.contains(id) {
+                return Err(refused(ENDED));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether `run_id` may still ask for anything.
     fn lives(&self, run_id: &str) -> bool {
         let run = self.live.get(run_id);
@@ -91,19 +116,21 @@ impl Runs {
 
     fn end(&mut self, run_id: &str) -> Option<Run> {
         let run = self.live.remove(run_id)?;
-        if run.agent.is_some() && run.of.is_none() {
-            self.over.insert(run_id.to_owned());
+        match &run.who {
+            Principal::Terminal(terminal) => {
+                self.over_terminals
+                    .insert(run_id.to_owned(), terminal.clone());
+            }
+            _ if run.of.is_none() => {
+                self.over.insert(run_id.to_owned());
+            }
+            _ => {}
         }
         Some(run)
     }
 }
 
 impl Run {
-    fn caller(&self) -> Principal {
-        let agent = self.agent.clone();
-        agent.map_or(Principal::Local, Principal::Agent)
-    }
-
     fn has(&self, process: &Process) -> bool {
         self.root.is_some_and(|root| process.belongs_to(&root))
             || self.left.contains(&(process.pid, process.started))
@@ -124,7 +151,7 @@ pub struct Subject {
 }
 
 impl Subject {
-    fn caller(self, run_id: &str) -> Option<AgentCaller> {
+    fn caller(self, run_id: &str) -> Principal {
         let mut started_by = self.started_by;
         let agent_id = match self.terminal {
             false => self.agent_id,
@@ -132,17 +159,23 @@ impl Subject {
                 started_by.remove(0)
             }
             // Another machine or a phone opened it: the person, there.
-            true if self.access.is_full() => return None,
+            true if self.access.is_full() => {
+                return Principal::Terminal(TerminalCaller {
+                    agent_id: Some(self.agent_id),
+                    started_by,
+                });
+            }
             // An agent, there. Here only the terminal has a name.
             true => self.agent_id,
         };
-        Some(AgentCaller {
+        Principal::Agent(AgentCaller {
             agent_id,
             run_id: run_id.to_owned(),
             project_root: self.project_root,
             started_by,
             call: None,
             access: self.access,
+            by_a_tool: false,
         })
     }
 }
@@ -201,8 +234,8 @@ impl Registered {
 }
 
 impl Drop for Registered {
-    /// What it leaves running still stands for the agent. For the person that
-    /// needs no telling.
+    /// What it leaves running still stands for the agent or the terminal. For
+    /// the person that needs no telling.
     fn drop(&mut self) {
         let (callers, id) = (Arc::clone(&self.callers), std::mem::take(&mut self.id));
         #[cfg(unix)]
@@ -250,9 +283,10 @@ impl Callers {
         self.runs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn add(&self, id: &str, agent: Option<AgentCaller>, of: Option<String>, root: Option<Process>) {
+    fn add(&self, id: &str, who: Principal, of: Option<String>, root: Option<Process>) {
         let run = Run {
-            agent,
+            who,
+            shell: None,
             app: false,
             of,
             root,
@@ -286,7 +320,7 @@ impl Callers {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut registered = self.enlist(pid, caller);
         #[cfg(unix)]
-        if caller.behind_a_process().agent().is_some()
+        if caller.behind_a_process() != Principal::Local
             && let Some(root) = Process::of(pid)
         {
             crate::guardian::tracker::track(&registered.id, (pid, root.started));
@@ -297,8 +331,61 @@ impl Callers {
 
     /// [`Self::register`], for whoever the live run `run_id` acts for.
     pub(crate) fn register_for(self: &Arc<Self>, run_id: &str, pid: u32) -> Option<Registered> {
-        let caller = self.runs().live.get(run_id).map(Run::caller)?;
+        let caller = self.runs().live.get(run_id).map(|run| run.who.clone())?;
         Some(self.register(pid, &caller))
+    }
+
+    /// [`Self::register`], for the terminal `id` that no manifest has, which
+    /// `opener` opened.
+    pub(crate) fn register_shell(
+        self: &Arc<Self>,
+        pid: u32,
+        id: &str,
+        opener: &Principal,
+    ) -> Registered {
+        let caller = match opener.behind_a_process() {
+            agent @ Principal::Agent(_) => agent,
+            _ => Principal::Terminal(TerminalCaller {
+                agent_id: Some(id.to_owned()),
+                started_by: opener.launcher().agents,
+            }),
+        };
+        let registered = self.register(pid, &caller);
+        if let Some(run) = self.runs().live.get_mut(&registered.id) {
+            run.shell = Some(id.to_owned());
+        }
+        registered
+    }
+
+    /// Whom something reaches that is typed into the terminal `id` that no
+    /// manifest has: the agent that opened it, or the terminal itself.
+    pub(crate) fn behind_shell(&self, id: &str) -> Option<String> {
+        let runs = self.runs();
+        let run = (runs.live.values()).find(|run| run.shell.as_deref() == Some(id))?;
+        let agent = run.who.agent().map(|agent| agent.agent_id.clone());
+        Some(agent.unwrap_or_else(|| id.to_owned()))
+    }
+
+    /// The terminal `id` is removed, and with it what was noted of it:
+    /// `members` had a say there. What was left running there may go on.
+    pub(crate) fn had_a_say(&self, id: &str, members: &[String]) {
+        let mut runs = self.runs();
+        let Runs {
+            live,
+            ending,
+            over_terminals,
+            ..
+        } = &mut *runs;
+        let running = live.values_mut().chain(ending.values_mut());
+        let running = running.filter_map(|run| match &mut run.who {
+            Principal::Terminal(terminal) => Some(terminal),
+            _ => None,
+        });
+        for terminal in running.chain(over_terminals.values_mut()) {
+            if terminal.agent_id.as_deref() == Some(id) {
+                terminal.started_by.extend_from_slice(members);
+            }
+        }
     }
 
     /// The desktop app, which the daemon opened as its child. Whoever asked
@@ -324,14 +411,16 @@ impl Callers {
 
     /// [`Self::register`], for one that leaves nothing behind.
     fn enlist(self: &Arc<Self>, pid: u32, caller: &Principal) -> Registered {
-        let caller = &caller.behind_a_process();
         let id = crate::engine_state::new_id("c");
-        let agent = caller.agent().map(|agent| AgentCaller {
-            run_id: id.clone(),
-            ..agent.clone()
-        });
-        let of = caller.agent().map(|agent| agent.run_id.clone());
-        self.add(&id, agent, of, Process::of(pid));
+        let mut who = caller.behind_a_process();
+        let of = match &mut who {
+            Principal::Agent(agent) => Some(std::mem::replace(&mut agent.run_id, id.clone())),
+            _ => None,
+        };
+        if who == Principal::Local {
+            who = Principal::Terminal(TerminalCaller::default());
+        }
+        self.add(&id, who, of, Process::of(pid));
         Registered {
             callers: Arc::clone(self),
             id,
@@ -386,7 +475,7 @@ impl Callers {
         let secret: String = secret.iter().map(|b| format!("{b:02x}")).collect();
         let mut runs = self.runs();
         let run = runs.live.get_mut(run_id)?;
-        run.agent.as_ref()?;
+        run.who.agent()?;
         run.secret = Some(Sha256::digest(&secret).into());
         run.has_tools = true;
         Some(Credential::new(format!("{run_id}.{secret}")))
@@ -411,7 +500,7 @@ impl Callers {
     /// Whether `agent_id` has a process that was given PurePoint's tools.
     pub(crate) fn has_tools(&self, agent_id: &str) -> bool {
         self.runs().live.values().any(|run| {
-            let agent = run.agent.as_ref();
+            let agent = run.who.agent();
             run.has_tools && agent.is_some_and(|agent| agent.agent_id == agent_id)
         })
     }
@@ -500,25 +589,20 @@ impl Callers {
                 }
                 return runs
                     .lives(id)
-                    .then(|| Behind::Registered(Box::new(run.caller())))
+                    .then(|| Behind::Registered(Box::new(run.who.clone())))
                     .ok_or_else(|| refused(ENDED));
             }
             if let Some(run) = runs.ending.values().find(|run| run.has(process)) {
-                return match run.agent {
+                return match run.who.agent() {
                     Some(_) => Err(refused(ENDED)),
-                    None => Ok(Behind::Registered(Box::new(Principal::Local))),
+                    None => Ok(Behind::Registered(Box::new(run.who.clone()))),
                 };
             }
         }
         // Detached, so the line to its run is broken.
         for process in line {
-            for run_id in process::runs_that_left(process) {
-                if let Some(run) = runs.live.get(&run_id).filter(|_| runs.lives(&run_id)) {
-                    return Ok(Behind::Registered(Box::new(run.caller())));
-                }
-                if runs.live.contains_key(&run_id) || runs.over.contains(&run_id) {
-                    return Err(refused(ENDED));
-                }
+            if let Some(who) = runs.that_left(&process::runs_that_left(process))? {
+                return Ok(Behind::Registered(Box::new(who)));
             }
         }
         if line.iter().any(process::is_the_daemons) && !hosted_by_a_test() {
@@ -538,8 +622,11 @@ impl Callers {
         };
         let runs = self.runs();
         match runs.live.get(run_id) {
-            Some(run) => Ok(run.caller()),
+            Some(run) => Ok(run.who.clone()),
             None if runs.over.contains(run_id) => Err(old_shell()),
+            None if runs.over_terminals.contains_key(run_id) => {
+                Ok(Principal::Terminal(runs.over_terminals[run_id].clone()))
+            }
             // An earlier daemon's ([`Self::never_had`]), or another's as when
             // PurePoint's own tests run inside an agent.
             None => Ok(known.caller),
@@ -549,7 +636,9 @@ impl Callers {
     /// Whether `run_id` is none that began since this daemon did.
     pub(crate) fn never_had(&self, run_id: &str) -> bool {
         let runs = self.runs();
-        !runs.live.contains_key(run_id) && !runs.over.contains(run_id)
+        !runs.live.contains_key(run_id)
+            && !runs.over.contains(run_id)
+            && !runs.over_terminals.contains_key(run_id)
     }
 
     /// The agent `credential` proves. A caller that presents one that proves
@@ -568,11 +657,14 @@ impl Callers {
             // Hashes, so how long this takes says nothing of the secret.
             .filter(|run| run.secret == Some(given))
             .ok_or_else(|| refused("this credential is not valid, or its run has ended"))?
-            .caller();
+            .who
+            .clone();
         match (known.caller.agent(), proven.agent()) {
             (Some(process), Some(agent)) if process.agent_id != agent.agent_id => Err(refused(
                 "this credential belongs to another agent than the process that presents it",
             )),
+            // A tool of the agent's that has it is no more the agent for that.
+            (Some(process), Some(_)) if process.by_a_tool => Ok(known.caller.clone()),
             _ => Ok(proven),
         }
     }
