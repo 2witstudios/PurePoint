@@ -8,10 +8,11 @@ use clap::{Args, Subcommand};
 use owo_colors::OwoColorize as _;
 use pu_core::protocol::own_tools::{RUN, SEPARATOR};
 use pu_core::protocol::{
-    FoundTool, OwnToolInfo, OwnToolState, Request, Response, Runs, Secret, Secrets,
+    FetchedFrom, FoundTool, OwnToolInfo, OwnToolState, Request, Response, Runs, Secret, Secrets,
 };
 use pu_tools::machines::Machine;
 use pu_tools::ops::own::{self, Is, Setup};
+use pu_tools::ops::role::plain as written_out;
 use pu_tools::own::OwnTools;
 use pu_tools::tools::{Call, CallToolResponse, Caller, ContentBlock, Progress, Source as _};
 use serde_json::json;
@@ -50,6 +51,10 @@ pub enum Action {
         setup: Options,
     },
     /// Change one: what you don't give stays as it is
+    ///
+    /// A saved secret was given for what the tool runs. In PurePoint's own
+    /// terminals, and in any terminal on a Mac, changing that takes every value
+    /// again: name each with `--env` or `--header`. The app keeps them.
     Change {
         name: String,
         /// A new name
@@ -57,6 +62,34 @@ pub enum Action {
         rename: Option<String>,
         #[command(flatten)]
         setup: Options,
+    },
+    /// Have a secret fetched by a command each time the tool starts, so that
+    /// PurePoint keeps no value of it
+    ///
+    /// From a password manager:           pu tool fetch mail API_KEY -- pass show mail/key
+    /// From a file only you can read:     pu tool fetch mail API_KEY -- cat ~/.mail-key
+    ///
+    /// It has to print the value as one line, within 30 seconds, and not ask
+    /// anything in the terminal. No shell reads it, but `~/` at the start of an
+    /// argument is your home folder. Only on the machine that runs the tool, and on
+    /// a Mac only in the app. It keeps the value out of PurePoint's files. An
+    /// agent that may run commands there can run this one too, and agents can read
+    /// the command: don't write a key in it. Shows what the tool runs and asks
+    /// first.
+    #[command(verbatim_doc_comment)]
+    Fetch {
+        name: String,
+        /// The variable or header it is for, such as API_KEY
+        secret: String,
+        /// No longer: it needs a value again
+        #[arg(long, conflicts_with = "command", required_unless_present = "command")]
+        stop: bool,
+        /// Don't ask first
+        #[arg(long)]
+        yes: bool,
+        /// The command, after `--`. No shell reads it
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// Turn one on again
     On { name: String },
@@ -223,6 +256,57 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
             println!("Changed {}.", at(&machine, &info));
             settled(&machine, info).await
         }
+        Action::Fetch {
+            name,
+            secret,
+            stop,
+            yes,
+            command,
+        } => {
+            let (machine, info) = find(&name).await?;
+            if !machine.local {
+                return Err(CliError::Other(format!(
+                    "`{}` runs on {}: say it there",
+                    info.tool.name, machine.name
+                )));
+            }
+            // An agent may have changed it since the person looked.
+            let what = format!(
+                "{} runs: {}",
+                written_out(&info.tool.name),
+                runs(&info.tool.runs)
+            );
+            if !stop && !yes {
+                eprintln!("{what}");
+                let question = format!(
+                    "Give it what the command prints as {}?",
+                    written_out(&secret)
+                );
+                match crate::tty::confirm(&question)? {
+                    Some(true) => {}
+                    Some(false) => return Err(CliError::Other("nothing was changed".into())),
+                    None => {
+                        return Err(CliError::Other(
+                            "nothing was changed: say yes in a terminal, or add --yes if that is what it should run"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            let request = Request::OwnToolFetch {
+                name: info.tool.name,
+                runs: info.tool.runs,
+                secret,
+                from: (!stop).then_some(FetchedFrom::Command { run: command }),
+            };
+            let info = own::info(machine.daemon.ask(&request).await?)?;
+            println!(
+                "Changed {}, which runs: {}",
+                at(&machine, &info),
+                runs(&info.tool.runs)
+            );
+            settled(&machine, info).await
+        }
         Action::On { name } => {
             let (machine, info) = find(&name).await?;
             switch(&machine, info.tool.name, true).await
@@ -335,22 +419,49 @@ fn line(machine: &Machine, info: &OwnToolInfo) -> String {
     line.trim_end().to_owned()
 }
 
+/// What is run or called, in one line, for who says yes to it: nothing in it
+/// may be unseen, or look like something else.
+fn runs(runs: &Runs) -> String {
+    match runs {
+        Runs::Server { command, args, .. } | Runs::Program { command, args, .. } => {
+            let line = written_out(&shell_words::join(std::iter::once(command).chain(args)));
+            match runs {
+                Runs::Server {
+                    folder: Some(folder),
+                    ..
+                } => format!("{line}, in {}", written_out(folder)),
+                _ => line,
+            }
+        }
+        Runs::Web { url, .. } => written_out(url),
+    }
+}
+
+/// What the person should know before they keep a key with it.
+fn changeable(info: &OwnToolInfo) -> Option<&'static str> {
+    (info.changeable && !info.tool.uses().is_empty())
+        .then_some("Agents can change what this runs, so they can get at this key.")
+}
+
 fn show(machine: &Machine, info: &OwnToolInfo) {
     let tool = &info.tool;
     println!("{} ({})", at(machine, info).bold(), state(info));
-    let words = |command: &String, args: &[String]| {
-        plain(&shell_words::join(std::iter::once(command).chain(args)))
+    let secrets = match &tool.runs {
+        Runs::Server { .. } | Runs::Program { .. } => "variables",
+        Runs::Web { .. } => "headers",
     };
-    let (runs, secrets) = match &tool.runs {
-        Runs::Server { command, args, .. } => (words(command, args), "variables"),
-        Runs::Program { command, args, .. } => (words(command, args), "variables"),
-        Runs::Web { url, .. } => (plain(url), "headers"),
-    };
-    println!("  {}: {runs}", Is::of(&tool.runs).name());
+    println!("  {}: {}", Is::of(&tool.runs).name(), runs(&tool.runs));
     let uses = tool.uses();
     if !uses.is_empty() {
         let uses: Vec<_> = uses.iter().map(|name| plain(name)).collect();
         println!("  {secrets}: {}", uses.join(", "));
+    }
+    if let Some(said) = changeable(info) {
+        println!("  {said}");
+    }
+    for (name, FetchedFrom::Command { run }) in &info.fetched {
+        let run = written_out(&shell_words::join(run));
+        println!("  {} is fetched each time it starts: {run}", plain(name));
     }
     if let Some(limit) = tool.time_limit {
         println!("  time limit: {limit} s");
@@ -418,6 +529,9 @@ async fn settled(machine: &Machine, info: OwnToolInfo) -> Result<(), CliError> {
     };
     let info = own::info(machine.daemon.ask(&request).await?)?;
     println!("{}", line(machine, &info));
+    if let Some(said) = changeable(&info) {
+        println!("{said}");
+    }
     let name = &info.tool.name;
     match info.state {
         _ if !info.missing.is_empty() => {
@@ -582,5 +696,26 @@ pub fn print(response: &Response) {
         Response::OwnToolsFound { found } => print_found(found),
         Response::OwnToolSignInAt { url } => println!("{url}"),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_text_that_is_reordered_should_write_that_out_for_who_says_yes() {
+        let mail = Runs::Server {
+            command: "mail".into(),
+            args: vec!["a\u{202e}b".into(), "--to\n\u{1b}[2J".into()],
+            env: Default::default(),
+            folder: Some("/x\u{200b}".into()),
+        };
+        let shown = runs(&mail);
+        assert!(shown.starts_with("mail "), "{shown}");
+        for written in [r"a\u{202e}b", r"\u{a}\u{1b}[2J", r", in /x\u{200b}"] {
+            assert!(shown.contains(written), "{shown}");
+        }
+        assert!(!shown.chars().any(pu_core::roles::hidden), "{shown}");
     }
 }

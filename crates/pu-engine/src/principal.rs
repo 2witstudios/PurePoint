@@ -804,6 +804,7 @@ request_classes! {
         RoleTrustSet,
         // What agents may do with the apps here, which only its person says.
         ComputerTrustSet,
+        OwnToolFetch,
         ComputerRuleAdd,
         ComputerRuleRemove,
         SaveAgentDef,

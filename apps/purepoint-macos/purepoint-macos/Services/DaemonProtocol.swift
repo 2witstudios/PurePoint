@@ -313,6 +313,8 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case ownToolList(after: String?)
     /// Keeps `tool`: a new one, or in the place of `change`. Of `secrets` only new values are sent.
     case ownToolSave(tool: OwnTool, secrets: [String: String], change: String?)
+    /// Has `secret` fetched each time the tool starts, for as long as it runs `runs`; nil: no longer.
+    case ownToolFetch(name: String, runs: OwnTool.Runs, secret: String, from: OwnToolInfo.FetchedFrom?)
     case ownToolSwitch(name: String, on: Bool)
     case ownToolRemove(name: String)
     case ownToolTry(name: String)
@@ -853,6 +855,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(tool, forKey: .key("tool"))
             try container.encode(secrets, forKey: .key("secrets"))
             try container.encodeIfPresent(change, forKey: .key("change"))
+        case .ownToolFetch(let name, let runs, let secret, let from):
+            try container.encode("own_tool_fetch", forKey: .key("type"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(runs, forKey: .key("runs"))
+            try container.encode(secret, forKey: .key("secret"))
+            try container.encodeIfPresent(from, forKey: .key("from"))
         case .ownToolSwitch(let name, let on):
             try container.encode("own_tool_switch", forKey: .key("type"))
             try container.encode(name, forKey: .key("name"))

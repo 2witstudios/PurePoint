@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::store::without;
+use super::store::{Blank, without};
 use super::{Tasks, Update, clean};
 use crate::callers::Registered;
 use crate::chat::{AgentStream, end_with_descendants};
@@ -96,6 +96,17 @@ struct Follower {
 struct Shared {
     calls: tokio::sync::Mutex<HashMap<ProgressToken, Follower>>,
     tools_changed: Notify,
+    /// Takes what it started with out of what it says.
+    blank: Blank,
+}
+
+impl Shared {
+    fn of(start: &Start<'_>) -> Arc<Self> {
+        Arc::new(Self {
+            blank: Blank::of(start.secrets),
+            ..Self::default()
+        })
+    }
 }
 
 struct Handler(Arc<Shared>);
@@ -125,7 +136,7 @@ impl ClientHandler for Handler {
             let _ = call.progress.try_send(Update {
                 progress: said.progress,
                 total: said.total,
-                message: said.message.map(|it| clean::line(&it, 300)),
+                message: said.message.map(|it| self.0.blank.line(&it, 300)),
             });
         }
     }
@@ -167,10 +178,10 @@ impl ClientHandler for Handler {
 
 /// The end of what a process printed as errors.
 #[derive(Clone, Default)]
-struct LastWords(Arc<Mutex<VecDeque<u8>>>);
+pub(super) struct LastWords(Arc<Mutex<VecDeque<u8>>>);
 
 impl LastWords {
-    async fn listen(self, mut from: impl AsyncRead + Unpin) {
+    pub(super) async fn listen(self, mut from: impl AsyncRead + Unpin) {
         let mut some = [0; 4096];
         while let Ok(read @ 1..) = from.read(&mut some).await {
             let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -180,16 +191,37 @@ impl LastWords {
         }
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self, blank: &Blank) -> String {
         let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes: Vec<u8> = last.iter().copied().collect();
-        let said = clean::text(&String::from_utf8_lossy(&bytes), LAST_WORDS);
+        let mut bytes: Vec<u8> = last.iter().copied().collect();
+        drop(last);
+        let mut is_whole = bytes.len() < LAST_WORDS;
+        // Its first line may lack its beginning, and with it part of a secret.
+        // It goes, unless there is no other.
+        if !is_whole
+            && let Some(end) = bytes.iter().position(|it| *it == b'\n')
+            && !bytes[end..].trim_ascii().is_empty()
+        {
+            bytes.drain(..end);
+            is_whole = true;
+        }
+        let said = String::from_utf8_lossy(&bytes);
+        let said = match is_whole {
+            true => blank.text(&said),
+            false => blank.end_of(&said),
+        };
+        let said = clean::text(&said, usize::MAX);
         // What went wrong comes last.
         let lines: Vec<_> = said
             .lines()
             .filter(|line| !line.trim().is_empty())
             .collect();
-        clean::line(&lines[lines.len().saturating_sub(6)..].join(" "), 600)
+        let last = lines[lines.len().saturating_sub(6)..].join(" ");
+        let last = blank.line(&last, usize::MAX);
+        match last.char_indices().rev().nth(599) {
+            Some((at, _)) if at > 0 => format!("…{}", &last[at..]),
+            _ => last,
+        }
     }
 }
 
@@ -222,10 +254,11 @@ impl Server {
                 START_WITHIN.as_secs()
             )))
         });
-        server.map_err(|failure| match failure {
-            Failure::Other(why) => Failure::Other(without(start.secrets, &why)),
-            failure => failure,
-        })
+        match server {
+            Ok(server) => Ok(server),
+            Err(Failure::Other(why)) => Err(Failure::Other(without(start.secrets, &why))),
+            Err(failure) => Err(failure),
+        }
     }
 
     async fn connect(start: &Start<'_>) -> Result<Self, Failure> {
@@ -319,6 +352,17 @@ impl Server {
         }
     }
 
+    /// `text` without the secrets it was given.
+    pub fn public(&self, text: &str) -> String {
+        self.shared.blank.text(text)
+    }
+
+    /// `said` without them.
+    pub fn public_value(&self, mut said: Value) -> Value {
+        self.shared.blank.value(&mut said);
+        said
+    }
+
     pub fn has_ended(&self) -> bool {
         self.peer.is_transport_closed()
     }
@@ -366,7 +410,13 @@ impl Server {
         }
         let list = self.peer.list_all_tools_with_max_pages(MOST_PAGES);
         match tokio::time::timeout(LIST_WITHIN, list).await {
-            Ok(Ok(listed)) => Ok(clean::tools(listed.items)),
+            Ok(Ok(listed)) => {
+                let all = listed.items.into_iter();
+                let all = all.filter_map(|tool| self.shared.blank.said(tool));
+                let (tools, left_out) = clean::tools(all.collect());
+                let tools = tools.into_iter().map(|tool| self.public_value(tool));
+                Ok((tools.collect(), left_out))
+            }
             Ok(Err(error)) if error.is_authorization_required() => {
                 Err(Failure::SignIn(error.auth_challenge().map(str::to_owned)))
             }
@@ -432,15 +482,15 @@ impl Server {
 
     /// `what` happened, and why as far as anyone knows.
     fn say(&self, what: &str, error: &ServiceError) -> String {
-        let last = self.last_words.text();
+        let last = self.last_words();
         match last.as_str() {
-            "" => clean::line(&format!("{what}: {error}"), 800),
+            "" => self.shared.blank.line(&format!("{what}: {error}"), 800),
             last => format!("{what}: {last}"),
         }
     }
 
     pub fn last_words(&self) -> String {
-        self.last_words.text()
+        self.last_words.text(&self.shared.blank)
     }
 }
 
@@ -572,7 +622,8 @@ impl Call {
                         Ok(Err(ServiceError::TransportClosed)) | Err(_) => Next::Lost,
                         Ok(Err(error)) if error.is_authorization_required() => Next::SignIn,
                         Ok(Err(error)) => Next::Refused(ErrorData::internal_error(
-                            clean::line(&error.to_string(), 500),
+                            // Cut once no secret is in it.
+                            clean::line(&error.to_string(), usize::MAX),
                             None,
                         )),
                     };
@@ -658,7 +709,7 @@ impl Process {
             child.stderr.take().expect("piped"),
         );
         let listening = tokio::spawn(last_words.clone().listen(errors));
-        let shared = Arc::<Shared>::default();
+        let shared = Shared::of(start);
         let transport =
             AsyncRwTransport::new_client(output, input).with_max_line_length(LONGEST_LINE);
         // Ends it wherever this stops, also when the wait for it is given up.
@@ -674,13 +725,14 @@ impl Process {
         {
             // What it had to say may come after it ended.
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let last = last_words.text();
+            let last = last_words.text(&shared.blank);
             end.now().await;
             return Err(died(match last.as_str() {
                 "" => format!("it was given no secrets: {why}"),
                 last => format!("it didn't start: {last}"),
             }));
         }
+        let seen = Arc::clone(&shared);
         let served =
             serve_client_with_lifecycle(Handler(Arc::clone(&shared)), transport, mode(old)).await;
         match served {
@@ -694,8 +746,8 @@ impl Process {
             Err(error) => {
                 // What it had to say may come after it closed its output.
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let why = match last_words.text().as_str() {
-                    "" => clean::line(&format!("it didn't start: {error}"), 800),
+                let why = match last_words.text(&seen.blank).as_str() {
+                    "" => seen.blank.line(&format!("it didn't start: {error}"), 800),
                     last => format!("it didn't start: {last}"),
                 };
                 let on_first = matches!(
@@ -784,8 +836,8 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
         .max_json_response_size(LONGEST_LINE)
         .max_sse_event_size(LONGEST_LINE);
     let client = http_client().map_err(other)?;
-    let shared = Arc::<Shared>::default();
-    let handler = Handler(Arc::clone(&shared));
+    let shared = Shared::of(start);
+    let (handler, seen) = (Handler(Arc::clone(&shared)), Arc::clone(&shared));
     let served = match start.auth.clone() {
         Some(client) => {
             let transport = StreamableHttpClientTransport::with_client(client, config);
@@ -807,10 +859,10 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
         Err(error) if error.is_authorization_required() => {
             Err(Failure::SignIn(error.auth_challenge().map(str::to_owned)))
         }
-        Err(error) => Err(other(clean::line(
-            &format!("it can't be reached: {}", root_cause(&error)),
-            600,
-        ))),
+        Err(error) => {
+            let why = format!("it can't be reached: {}", root_cause(&error));
+            Err(other(seen.blank.line(&why, 600)))
+        }
     }
 }
 
@@ -830,4 +882,36 @@ fn root_cause(error: &ClientInitializeError) -> String {
         last = inner;
     }
     last.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use pu_core::protocol::Secret;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn given_one_long_line_of_errors_should_show_its_end_and_no_part_of_a_secret() {
+        let secrets = [("K".to_owned(), Secret::new("sesame-open"))].into();
+        let blank = Blank::of(&secrets);
+        for before in 0..14 {
+            let begins = format!("{}sesame-open", "1".repeat(before));
+            let ends = " it broke at line 5";
+            let room = "0".repeat(LAST_WORDS - begins.len() - ends.len());
+            for (more, last) in [("", ""), ("sesa", ""), ("", "\n")] {
+                let printed = format!("{more}{begins}{room}{ends}{last}");
+                let words = LastWords::default();
+                words.clone().listen(printed.as_bytes()).await;
+                let told = words.text(&blank);
+                assert!(told.ends_with("it broke at line 5"), "{told}");
+                let told = told.replace("[saved value of K, not shown]", "");
+                assert!(!told.contains(['s', 'm', 'p']), "{told}");
+            }
+        }
+        // Where it has lines, the first goes whole.
+        let words = LastWords::default();
+        let printed = format!("{}\nit broke", "x".repeat(LAST_WORDS));
+        words.clone().listen(printed.as_bytes()).await;
+        assert_eq!(words.text(&blank), "it broke");
+    }
 }

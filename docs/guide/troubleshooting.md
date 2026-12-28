@@ -22,6 +22,8 @@ Check the daemon log:
 cat ~/.pu/daemon.log
 ```
 
+Don't post it anywhere if v0.21 wrote part of it and the web address of one of your tools had a key in it: the key can be in the log.
+
 Common causes:
 - **Already running**: `pu-engine already running for ~/.pu/daemon.sock; exiting` in the log is normal. Only one daemon may own the socket (it holds an exclusive lock on `~/.pu/daemon.sock.lock`), and extra launches exit. A stale socket or PID file from a crashed daemon needs no cleanup: the kernel releases the lock when a daemon dies, and the next daemon replaces both files.
 - **More than one daemon**: `pgrep -fl pu-engine` should list a single `pu-engine` (agent shells are its children). Older builds without the lock could leave several, each with agents the others cannot reach; quit the app, `pkill pu-engine`, and relaunch.

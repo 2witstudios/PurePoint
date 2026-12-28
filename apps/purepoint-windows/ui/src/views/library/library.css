@@ -488,7 +488,7 @@
 
 .library-secret {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 48px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 104px 48px;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -791,6 +791,7 @@ textarea.library-input {
 }
 
 .library-sheet p {
+  overflow-wrap: anywhere;
   color: var(--secondary-text);
   font-size: 12px;
 }

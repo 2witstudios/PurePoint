@@ -3,9 +3,13 @@
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import type { OwnToolInfo } from '../../protocol';
+import { FetchSecretSheet } from './ToolSheets.tsx';
 import {
+  canFetch,
+  fetchCommand,
   hasSecret,
   isToolComplete,
+  ownValue,
   referencedSecrets,
   signedInText,
   TIME_LIMIT,
@@ -91,7 +95,7 @@ export function ToolDetail({
       <Trouble library={library} tool={tool} />
       {part === 'tools' && <EditorNoticeBanners editor={session.editor} />}
       <div className="library-fields">
-        <ToolFields session={session} draft={draft} info={info} placeName={place.name} />
+        <ToolFields library={library} session={session} draft={draft} tool={tool} />
         <p className="library-origin">
           <SignedIn library={library} tool={tool} />
           {toolOrigin(info)}
@@ -248,15 +252,15 @@ function SignedIn({ library, tool }: { library: LibraryState; tool: ListedTool }
 }
 
 function ToolFields({
+  library,
   session,
   draft,
-  info,
-  placeName,
+  tool,
 }: {
+  library: LibraryState;
   session: ToolSession;
   draft: ToolDraft;
-  info: OwnToolInfo;
-  placeName: string;
+  tool: ListedTool;
 }) {
   const edit = (changes: Partial<ToolDraft>) => {
     session.edit(changes);
@@ -325,7 +329,7 @@ function ToolFields({
           />
         </div>
       )}
-      <SecretFields draft={draft} info={info} placeName={placeName} onEdit={edit} />
+      <SecretFields library={library} draft={draft} tool={tool} onEdit={edit} />
       <Checkbox
         label="Each chat gets its own copy"
         checked={draft.perChat}
@@ -334,7 +338,7 @@ function ToolFields({
         }}
       />
       <Checkbox
-        label={`It uses apps or files on ${placeName}`}
+        label={`It uses apps or files on ${tool.place.name}`}
         checked={draft.bound}
         onChange={(bound) => {
           edit({ bound });
@@ -346,19 +350,40 @@ function ToolFields({
 
 /** The names of a tool's secrets. A value goes to its computer, and never comes back. */
 function SecretFields({
+  library,
   draft,
-  info,
-  placeName,
+  tool,
   onEdit,
 }: {
+  library: LibraryState;
   draft: ToolDraft;
-  info: OwnToolInfo;
-  placeName: string;
+  tool: ListedTool;
   onEdit: (changes: Partial<ToolDraft>) => void;
 }) {
+  const { info, place } = tool;
+  const [fetching, setFetching] = useState<string | null>(null);
   const what = draft.kind === 'web' ? 'header' : 'variable';
-  const hint = (name: string) =>
-    hasSecret(info, name.trim()) ? 'Saved. Type to replace it' : 'Needs a value';
+  const hint = (name: string) => {
+    const command = fetchCommand(info, name.trim());
+    if (command !== null) return `Fetched with ${command}`;
+    return hasSecret(info, name.trim()) ? 'Saved. Type to replace it' : 'Needs a value';
+  };
+  const command = (name: string) => {
+    if (!canFetch(tool, draft, name)) return <span />;
+    const isFetched = fetchCommand(info, name) !== null;
+    return (
+      <button
+        type="button"
+        className="library-link"
+        aria-label={isFetched ? `Change the command for ${name}` : `Fetch ${name} with a command`}
+        onClick={() => {
+          setFetching(name);
+        }}
+      >
+        {isFetched ? 'Change…' : 'Use a command…'}
+      </button>
+    );
+  };
   const editRow = (key: number, changes: Partial<NamedRow>) => {
     onEdit({
       named: draft.named.map((row) => (row.key === key ? { ...row, ...changes } : row)),
@@ -368,7 +393,10 @@ function SecretFields({
   return (
     <div className="library-secrets" role="group" aria-label="Secrets">
       {(draft.named.length > 0 || parts.length > 0) && (
-        <p>{`Values stay on ${placeName} and are never shown again.`}</p>
+        <p>{`Values stay on ${place.name} and are never shown again.`}</p>
+      )}
+      {(draft.named.length > 0 || parts.length > 0) && info.changeable === true && (
+        <p>Agents can change what this runs, so they can get at this key.</p>
       )}
       {draft.named.map((row) => (
         <div key={row.key} className="library-secret">
@@ -391,6 +419,7 @@ function SecretFields({
               editRow(row.key, { value });
             }}
           />
+          {command(row.name.trim())}
           <button
             type="button"
             className="library-link"
@@ -409,11 +438,12 @@ function SecretFields({
           <SecretInput
             name={name}
             hint={hint(name)}
-            value={draft.values[name] ?? ''}
+            value={ownValue(draft.values, name) ?? ''}
             onChange={(value) => {
               onEdit({ values: { ...draft.values, [name]: value } });
             }}
           />
+          {command(name)}
         </div>
       ))}
       <button
@@ -425,6 +455,16 @@ function SecretFields({
       >
         {`Add a ${what}`}
       </button>
+      {fetching !== null && (
+        <FetchSecretSheet
+          library={library}
+          tool={tool}
+          secret={fetching}
+          onDismiss={() => {
+            setFetching(null);
+          }}
+        />
+      )}
     </div>
   );
 }
