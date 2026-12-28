@@ -1131,6 +1131,9 @@ impl Engine {
         if let Some(refusal) = self.refuse_unregistered_root(principal, &request) {
             return refusal;
         }
+        if let Err(refusal) = self.may_change_for_others(principal, &request).await {
+            return *refusal;
+        }
         if let Err(refusal) = self.note_a_say(principal, &request).await {
             return *refusal;
         }

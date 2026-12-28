@@ -12,6 +12,7 @@
 import argparse
 import base64
 import hashlib
+import itertools
 import json
 import os
 import queue
@@ -79,6 +80,7 @@ class Chat:
     def __init__(self, send):
         self.send = send
         self.answers = {}
+        self.asked = itertools.count(1)
         self.cancelled = set()
 
     def notify(self, method, params):
@@ -86,8 +88,10 @@ class Chat:
 
     def ask(self, params):
         """As servers did before 2026-07-28."""
-        answer = self.answers["ask-1"] = queue.Queue()
-        self.send({"jsonrpc": "2.0", "id": "ask-1", "method": "elicitation/create", "params": params})
+        # An ID of its own: the answer to one that was given up can still come.
+        id = f"ask-{next(self.asked)}"
+        answer = self.answers[id] = queue.Queue()
+        self.send({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
         return answer.get()
 
     def call(self, id, params, new):

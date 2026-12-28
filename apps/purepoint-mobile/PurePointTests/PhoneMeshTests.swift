@@ -347,7 +347,8 @@ final class PhoneMeshTests: XCTestCase {
         let mesh = try mesh()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: ConnectionView(mesh: mesh))
+        // Outside the app's own scene a view is told that it is in the background, and then it reads nothing.
+        window.rootViewController = UIHostingController(rootView: ConnectionView(mesh: mesh).environment(\.scenePhase, .active))
         window.isHidden = false
         addTeardownBlock { @MainActor in window.isHidden = true }
         func found<V: UIView>(_ type: V.Type, in view: UIView) -> V? {

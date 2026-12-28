@@ -207,7 +207,7 @@ impl Engine {
         let Some(handle) = clones.get(request_id) else {
             return Response::Ok;
         };
-        if !matches!(principal, Principal::Local | Principal::Terminal)
+        if !matches!(principal, Principal::Local | Principal::Terminal(_))
             && handle.starter != principal.key()
         {
             return Response::Error {

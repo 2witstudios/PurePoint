@@ -468,7 +468,7 @@ pub(super) async fn handle_browser_stream(
         caller: match principal {
             Principal::Peer(_) => Caller::RemoteViewer,
             Principal::Agent(_) => Caller::Agent,
-            Principal::Local | Principal::Terminal => Caller::Viewer,
+            Principal::Local | Principal::Terminal(_) => Caller::Viewer,
         },
     };
     pane.tab.add_viewer();

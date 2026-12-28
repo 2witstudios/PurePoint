@@ -255,7 +255,7 @@ impl<'a> FrameGate<'a> {
 
     pub(super) async fn allows(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
         match &self.principal {
-            crate::principal::Principal::Local | crate::principal::Principal::Terminal => {
+            crate::principal::Principal::Local | crate::principal::Principal::Terminal(_) => {
                 return true;
             }
             crate::principal::Principal::Agent(_) => {

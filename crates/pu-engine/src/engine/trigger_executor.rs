@@ -500,6 +500,7 @@ impl Engine {
             started_by: agent.started_by.clone(),
             call: None,
             access: chat.access(),
+            by_a_tool: false,
         });
         // Looked at again now: the folder it runs in may have changed.
         let allowed = chat.access().runs(&command, &cwd, &cwd);
