@@ -658,11 +658,41 @@ async fn given_an_agent_with_a_role_should_do_what_it_allows_and_record_what_it_
     assert_eq!(daemon.audit().await[0].fields["role"], "tester");
 }
 
+/// It is answered as a stream, apart from the requests that the engine checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_role_should_not_say_which_app_updates_purepoint() {
+    let daemon = Daemon::start().await;
+    let app = Request::RegisterApp {
+        path: daemon.project_root.clone(),
+        version: "1.0.0".into(),
+        can_update: true,
+    };
+    daemon.run_here_with("read, admin");
+    assert_eq!(code(&daemon.ask(&app).await), ROLE_REFUSED);
+    // Without one it is looked at: that folder is no app.
+    daemon.run_here();
+    assert_eq!(code(&daemon.ask(&app).await), "INVALID_ARGUMENT");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_agent_that_watches_a_terminal_should_type_only_if_its_role_allows() {
-    for (permissions, types) in [("read", false), ("read, terminal_input", true)] {
+    // Its own terminal; the person's runs what they may.
+    for (permissions, is_own, types) in [
+        ("read", true, false),
+        ("read, terminal_input", true, true),
+        ("read, terminal_input", false, false),
+    ] {
         let daemon = Daemon::start().await;
         let terminal = daemon.echo().await;
+        if is_own {
+            let access = role(permissions);
+            daemon
+                .engine
+                .roles()
+                .give(&terminal, &access)
+                .await
+                .unwrap();
+        }
         daemon.run_here_with(permissions);
         let mut client = daemon.dial().await;
         let attach = Request::Attach {
@@ -695,6 +725,10 @@ async fn given_an_agent_that_watches_a_terminal_should_type_only_if_its_role_all
         let (buffer, _pty, _) = daemon.engine.get_attach_handles(&terminal).await.unwrap();
         let seen = String::from_utf8_lossy(&buffer.read_all()).into_owned();
         assert_eq!(seen.contains("from-the-agent"), types, "{seen}");
+        let audit = daemon.audit().await;
+        let input = audit.iter().find(|it| it.fields["op"] == "input");
+        let outcome = &input.expect("not in the audit").fields["outcome"];
+        assert_eq!(outcome == "ok", types, "{outcome}");
         // What `wait_for_echo` tells of when a line never shows.
         #[cfg(windows)]
         {

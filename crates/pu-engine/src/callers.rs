@@ -384,6 +384,14 @@ impl Callers {
         Some(agent.unwrap_or_else(|| id.to_owned()))
     }
 
+    /// What is typed into the terminal `id` that no manifest has may do: as
+    /// much as the agent that opened it, or all if none did.
+    pub(crate) fn shell_access(&self, id: &str) -> Option<Arc<pu_core::roles::Access>> {
+        let runs = self.runs();
+        let run = (runs.live.values()).find(|run| run.shell.as_deref() == Some(id))?;
+        Some(run.who.access())
+    }
+
     /// The terminal `id` is removed, and with it what was noted of it:
     /// `members` had a say there. What was left running there may go on, and
     /// takes that along, as nothing is noted under its name any more.
