@@ -68,9 +68,25 @@ struct OwnToolsTests {
         #expect(trouble(info(.needsSignIn))?.fix == .signIn)
         #expect(trouble(info(.failed, missing: ["A", "B"]))?.text.contains("A and B") == true)
         #expect(trouble(info(.failed, problem: "It ended.")) == .init(text: "It ended.", fix: .retry))
+        var again = info(.failed, problem: "KEY has to be typed again.")
+        again.typeAgain = ["KEY"]
+        #expect(trouble(again) == .init(text: "KEY has to be typed again.", fix: .value))
+        #expect(trouble(info(.failed, missing: ["KEY"], problem: "It can’t."))?.text == "It can’t.")
         var ended = info(.needsSignIn)
         ended.signIn = .init(state: .expired)
         #expect(trouble(ended)?.text.contains("has ended") == true)
+    }
+
+    @Test func aFieldShouldNotCallAValueSavedThatHasToBeTypedAgain() {
+        let tool = OwnTool(name: "t", runs: .program(command: "mail", args: [], env: ["KEY"]))
+        var info = OwnToolInfo(tool, state: .ready)
+        let hint = { (info: OwnToolInfo) in ToolDraft(tool, on: nil).hint("KEY", in: info) }
+        #expect(hint(info).text == "Saved")
+        #expect(hint(info).help == "Saved. Type to replace it")
+        info.missing = ["KEY"]
+        #expect(hint(info).text == "Needs a value")
+        (info.missing, info.typeAgain) = ([], ["KEY"])
+        #expect(hint(info).text == "Type it again")
     }
 
     @Test func aToolOnTheWebShouldGoToTheHubAndAnyOtherHere() {

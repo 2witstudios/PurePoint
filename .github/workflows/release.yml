@@ -684,6 +684,7 @@ jobs:
           if [ "$ARCH" = x64 ]; then OUT=release; else OUT="$TARGET/release"; fi
           NAME="purepoint-${VERSION}-${TARGET}"
           SETUP="PurePoint_${VERSION}_${ARCH}-setup.exe"
+          .github/scripts/no-test-switches.sh "target/${OUT}/pu-engine.exe"
           mkdir -p "dist/${NAME}"
           cp "target/${OUT}/pu.exe" "target/${OUT}/pu-engine.exe" "dist/${NAME}/"
           cp LICENSE* README.md "dist/${NAME}/" 2>/dev/null || true

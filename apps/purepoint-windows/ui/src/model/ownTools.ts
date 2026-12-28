@@ -51,7 +51,7 @@ export const TOOL_KINDS: readonly { readonly value: Runs['kind']; readonly title
 ];
 
 /** What a list row says at its right, and whether it waits for the person. */
-export function toolNote({ state, missing = [] }: OwnToolInfo): {
+export function toolNote({ state, missing = [], type_again = [] }: OwnToolInfo): {
   readonly text: string;
   readonly needsPerson: boolean;
 } | null {
@@ -61,7 +61,10 @@ export function toolNote({ state, missing = [] }: OwnToolInfo): {
     case 'needs_sign_in':
       return { text: 'Sign in', needsPerson: true };
     case 'failed':
-      return { text: missing.length > 0 ? 'Needs a value' : 'Not working', needsPerson: true };
+      return {
+        text: missing.length + type_again.length > 0 ? 'Needs a value' : 'Not working',
+        needsPerson: true,
+      };
     case 'starting':
       return { text: 'Starting…', needsPerson: false };
     case 'ready':
@@ -83,7 +86,7 @@ export function toolTrouble({
   tool: string;
   info: OwnToolInfo;
 }): ToolTrouble | null {
-  const { state, missing = [], problem, sign_in } = info;
+  const { state, missing = [], type_again = [], problem, sign_in } = info;
   if (state === 'needs_sign_in') {
     const ended = sign_in?.state === 'expired';
     return {
@@ -96,10 +99,13 @@ export function toolTrouble({
   if (state !== 'failed') return null;
   if (missing.length > 0) {
     return {
-      text: `Agents can’t use it until ${missing.join(' and ')} has a value.`,
+      text:
+        problem ??
+        `Agents can’t use it until ${missing.join(' and ')} ${missing.length > 1 ? 'have values' : 'has a value'}.`,
       fix: 'value',
     };
   }
+  if (type_again.length > 0) return { text: problem ?? 'Type it again.', fix: 'value' };
   return { text: problem ?? 'It could not be started.', fix: 'try' };
 }
 
@@ -253,6 +259,14 @@ export function hasSecret({ tool, missing = [] }: OwnToolInfo, name: string): bo
   const isUsed =
     saved.named.some((row) => row.name === name) || referencedSecrets(saved).includes(name);
   return isUsed && !missing.includes(name);
+}
+
+/** What the empty field of the secret `name` says, and the longer text for its tip and screen readers. */
+export function secretHint(info: OwnToolInfo, name: string): { text: string; help?: string } {
+  if (info.type_again?.includes(name) === true) return { text: 'Type it again' };
+  return hasSecret(info, name)
+    ? { text: 'Saved', help: 'Saved. Type to replace it' }
+    : { text: 'Needs a value' };
 }
 
 /** `parts` as a line that `splitCommand` reads as the same. */

@@ -17,6 +17,7 @@ cleanup() {
 trap cleanup EXIT
 
 run PU_ARCHIVE="$archive" sh "$root/scripts/install.sh"
+"$root/.github/scripts/no-test-switches.sh" "$bin/pu-engine"
 run "$bin/pu" --help >/dev/null
 run "$bin/pu" daemon start
 health="$(run "$bin/pu" health --json)"

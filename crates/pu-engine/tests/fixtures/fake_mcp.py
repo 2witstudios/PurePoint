@@ -28,6 +28,7 @@ parser.add_argument("--log")
 parser.add_argument("--speaks", default="new")
 parser.add_argument("--http")
 parser.add_argument("--auth", action="store_true")
+parser.add_argument("--renews-slowly", action="store_true")
 parser.add_argument("--header")
 parser.add_argument("--key")
 parser.add_argument("--leaks", action="store_true")
@@ -370,6 +371,8 @@ class Http(BaseHTTPRequestHandler):
                 if asked["refresh_token"] not in renewals:
                     return self.reply(400, {"error": "invalid_grant"})
                 renewals.remove(asked["refresh_token"])
+                if options.renews_slowly:
+                    time.sleep(1)
             else:
                 proof = hashlib.sha256(asked["code_verifier"].encode()).digest()
                 proof = base64.urlsafe_b64encode(proof).decode().rstrip("=")

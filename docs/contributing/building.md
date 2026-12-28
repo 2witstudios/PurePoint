@@ -55,6 +55,7 @@ The Xcode project includes a "Build Rust Binaries" Run Script phase that runs **
 2. **Debug**: `cargo build -p pu-engine -p pu-cli` (host architecture only)
 3. **Release**: Builds both `aarch64-apple-darwin` and `x86_64-apple-darwin`, merges with `lipo`
 4. Code signs Rust binaries with the app identity
+5. **Debug**: copies the signed ones to `~/.pu/bin` and the daemon to `~/.cargo/bin`
 
 Binary locations in app bundle:
 - `Contents/MacOS/pu-engine` -- daemon binary
@@ -117,3 +118,9 @@ A failed job can be re-run from the Actions page. The release is created only on
 
 - App Sandbox: **disabled** (needed for PTY access and worktree management)
 - Hardened Runtime: **enabled**
+
+## Keys in a build of your own
+
+The values that [your tools](../guide/your-tools.md#keys-and-sign-ins) need are in the system's store, under another name for a build that isn't a release. Such a build doesn't see the released app's keys, and doesn't change them. Type a key once in your build; later builds have it too. A tool that the released app keeps a key or a sign-in for can't get another name in your build, or run something else: the released app's keys are for exactly that. Change it in the released app.
+
+On a Mac this takes a build signed with a development certificate, since the keychain knows a program by its signature. Choose your team in Xcode under Signing & Capabilities. An unsigned or ad hoc signed build, such as one of `just build-app`, keeps no keys, and says so on each tool's page: have a command fetch them.

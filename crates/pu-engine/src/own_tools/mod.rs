@@ -14,10 +14,12 @@ mod clean;
 mod computer;
 mod fetch;
 mod import;
+mod keys;
 pub(crate) mod person;
 mod program;
 mod server;
 mod sign_in;
+mod signed;
 mod store;
 mod using;
 
@@ -34,7 +36,7 @@ use pu_core::protocol::{
 use pu_core::roles::{Access, SaidOf, Trust};
 use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, ServerResult};
 use serde_json::{Value, json};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -46,6 +48,11 @@ use crate::principal::Principal;
 pub use computer::Calling;
 use fetch::Without;
 pub(crate) use import::Harness;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use keys::Memory;
+use keys::{Held, Keys};
+pub use keys::{READ_BACK, read_back};
+pub(crate) use keys::{Vault, store_of_this_computer};
 use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
 pub(crate) use store::RoleApproval;
@@ -93,6 +100,16 @@ pub struct OwnTools {
     dir: Option<PathBuf>,
     /// `None` while its files can't be read.
     store: Mutex<Option<Store>>,
+    keys: Keys,
+    /// Held by whoever changes what is kept, for as long as the system's store
+    /// takes.
+    changing: tokio::sync::Mutex<()>,
+    /// Why what an earlier version kept isn't in that store yet.
+    stuck: Mutex<keys::Stuck>,
+    /// Sign-ins that were renewed and aren't there yet, by their ID.
+    unsaved: Mutex<HashMap<String, sign_in::Unsaved>>,
+    /// Something of that may have to be tried again.
+    unsettled: Arc<Notify>,
     /// Running, or about to.
     copies: Mutex<HashMap<Whose, Arc<Copy>>>,
     /// What last went wrong with an entry, by [`key`].
@@ -102,7 +119,7 @@ pub struct OwnTools {
     /// The apps that agents use now.
     using: Mutex<using::Using>,
     signing_in: sign_in::Begun,
-    /// Held while the sign-in of an entry is renewed, by [`key`].
+    /// Held while a sign-in is renewed, by its ID.
     refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Something in the catalog may be another.
     changed: watch::Sender<u64>,
@@ -208,22 +225,35 @@ fn failed(error: std::io::Error) -> Response {
     refused("IO_ERROR", error.to_string())
 }
 
-fn open(dir: Option<&Path>) -> std::io::Result<Store> {
-    dir.map_or_else(|| Ok(Store::in_memory()), |dir| Store::open(dir.to_owned()))
+fn open(dir: Option<&Path>, keys: &Keys) -> std::io::Result<Store> {
+    let (name, takes_over) = (keys.vault().name(), keys.vault().takes_over());
+    let mut store = match dir {
+        None => Store::in_memory(name),
+        Some(dir) => Store::open(dir.to_owned(), name, takes_over)?,
+    };
+    keys.follow(&mut store);
+    Ok(store)
 }
 
 impl OwnTools {
     pub(crate) fn new(
         dir: Option<PathBuf>,
+        vault: Arc<dyn Vault>,
         callers: Arc<Callers>,
         login_env: Arc<LoginEnvironment>,
         home: PathBuf,
     ) -> Arc<Self> {
-        let store = open(dir.as_deref())
+        let keys = Keys::new(vault, dir.as_deref());
+        let store = open(dir.as_deref(), &keys)
             .inspect_err(|error| tracing::error!(%error, "the person's tools can't be read"));
         Arc::new_cyclic(|me| Self {
             dir,
             store: Mutex::new(store.ok()),
+            keys,
+            changing: tokio::sync::Mutex::default(),
+            stuck: Mutex::default(),
+            unsaved: Mutex::default(),
+            unsettled: Arc::default(),
             copies: Mutex::default(),
             trouble: Mutex::default(),
             waiting: Mutex::default(),
@@ -246,10 +276,16 @@ impl OwnTools {
         let mut kept = lock(&self.store);
         let store = match kept.take() {
             Some(store) => store,
-            None => open(self.dir.as_deref())
+            None => open(self.dir.as_deref(), &self.keys)
                 .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
-        Ok(work(kept.insert(store)))
+        let store = kept.insert(store);
+        let done = work(store);
+        if store.may_differ() {
+            // Whatever failed, the list is written again without anybody's doing.
+            self.unsettled.notify_one();
+        }
+        Ok(done)
     }
 
     fn get(&self, name: &str) -> Result<Kept, Refusal> {
@@ -307,14 +343,14 @@ impl OwnTools {
         let tool = &kept.tool;
         let computer = self.trust(&Access::full(), tool).ok().flatten();
         let of = key(&tool.name);
-        let (missing, offers, signed_in) = self
+        let (missing, offers, signed_in, waits, fetched) = self
             .store(|store| {
                 (
                     store.missing(tool),
                     store.offer(tool).map(|offer| clean::offered(&offer.tools)),
-                    store
-                        .sign_in(&tool.name)
-                        .map(|it| sign_in::state(&it.credentials)),
+                    store.sign_in(&tool.name),
+                    store.waits(&tool.name),
+                    store.fetched(&tool.name),
                 )
             })
             .unwrap_or_default();
@@ -323,6 +359,7 @@ impl OwnTools {
             _ => offers,
         };
         let trouble = lock(&self.trouble).get(&of).map(|it| it.failure.clone());
+        let can_keep = self.keys.vault().never_keeps();
         let (mut runs, mut starts) = (false, false);
         for ((entry, _), copy) in lock(&self.copies).iter() {
             if *entry == of {
@@ -355,18 +392,44 @@ impl OwnTools {
             }),
             (sign_in, false) => sign_in,
         };
+        let uses = tool.uses();
+        let keeps = match uses.is_empty() {
+            true => keys::What::SignIn,
+            false => keys::What::of(tool, uses),
+        };
+        let mut type_again = Vec::new();
+        let problem = match trouble {
+            // The apps say themselves that these need a value.
+            _ if !missing.is_empty() => {
+                can_keep.map(|why| why.says(&keys::What::of(tool, missing.iter().cloned())))
+            }
+            Some(Failure::Other(why)) => Some(keys::sentence(why)),
+            Some(Failure::TypeAgain(names)) => {
+                type_again = names;
+                Some(again(tool, &type_again))
+            }
+            Some(Failure::SignIn(_)) | None => None,
+        };
+        let about_keys = match waits.what(tool) {
+            Some(what) => Some(self.why_waits(&tool.name).says(&what)),
+            // Once is enough.
+            None if state == OwnToolState::Failed && !missing.is_empty() && problem.is_some() => {
+                None
+            }
+            None => self.keys.vault().about(&keeps).map(str::to_owned),
+        };
+        let about_keys = about_keys.filter(|about| problem.as_ref() != Some(about));
         OwnToolInfo {
             tool: tool.clone(),
             added_by: kept.added_by.clone(),
             added_at: kept.added_at,
             state,
-            problem: match trouble {
-                Some(Failure::Other(why)) => Some(why),
-                _ => None,
-            },
+            problem,
             missing,
-            fetched: kept.fetched.clone(),
+            type_again,
+            fetched,
             changeable: false,
+            about_keys,
             offers,
             sign_in,
             computer,
@@ -407,7 +470,7 @@ impl OwnTools {
 
     /// Keep `tool`, added `by` an agent or the person. Only for the person
     /// themselves (`person`) may what runs with a kept secret change.
-    pub fn save(
+    pub async fn save(
         &self,
         tool: OwnTool,
         secrets: Secrets,
@@ -425,9 +488,18 @@ impl OwnTools {
                 format!("`{}` doesn't use a secret called `{other}`", tool.name),
             );
         }
+        if let Some(Err(why)) = secrets
+            .iter()
+            .map(|(name, value)| store::check(name, value))
+            .find(Result::is_err)
+        {
+            return refused(INVALID, why);
+        }
         let name = tool.name.clone();
+        let _turn = self.changing.lock().await;
+        self.move_in().await;
         let agents = by.is_some();
-        let saved = self.store(|store| {
+        let before = self.store(|store| {
             let before = match change {
                 None => None,
                 Some(change) => match store.get(change) {
@@ -441,6 +513,11 @@ impl OwnTools {
                     "TOOL_EXISTS",
                     format!("there is a tool called `{name}` already"),
                 )));
+            }
+            if before.is_none()
+                && let Err(why) = store.has_room()
+            {
+                return Err(Box::new(refused("IO_ERROR", why)));
             }
             if !person
                 && let Some(change) = change
@@ -459,13 +536,20 @@ impl OwnTools {
                     ),
                 )));
             }
-            let kept = match before {
-                Some(before) => Kept { tool, ..before },
-                None => Kept::new(tool, by, chrono::Utc::now().timestamp()),
-            };
-            store.save(kept, secrets, change).map_err(|error| Box::new(failed(error)))
+            Ok(before)
         });
-        if let Err(refusal) | Ok(Err(refusal)) = saved {
+        let before = match before {
+            Err(refusal) | Ok(Err(refusal)) => return *refusal,
+            Ok(Ok(before)) => before,
+        };
+        let kept = match &before {
+            Some(before) => Kept {
+                tool,
+                ..before.clone()
+            },
+            None => Kept::new(tool, by, chrono::Utc::now().timestamp()),
+        };
+        if let Err(refusal) = self.put_with(kept, secrets, before, None).await {
             return *refusal;
         }
         self.end(change.unwrap_or(&name));
@@ -474,7 +558,8 @@ impl OwnTools {
         self.answer(&name)
     }
 
-    pub fn switch(&self, name: &str, on: bool) -> Response {
+    pub async fn switch(&self, name: &str, on: bool) -> Response {
+        let _turn = self.changing.lock().await;
         let changed = self.store(|store| {
             let Some(mut kept) = store.get(name).cloned() else {
                 return Err(Box::new(no_such(name)));
@@ -483,7 +568,7 @@ impl OwnTools {
                 return Ok(false);
             }
             kept.tool.off = !on;
-            let saved = store.save(kept, Secrets::new(), Some(name));
+            let saved = store.put(Some(kept), Some(name));
             saved
                 .map(|()| true)
                 .map_err(|error| Box::new(failed(error)))
@@ -502,15 +587,17 @@ impl OwnTools {
         self.answer(name)
     }
 
-    pub fn remove(&self, name: &str) -> Response {
+    pub async fn remove(&self, name: &str) -> Response {
+        let _turn = self.changing.lock().await;
         if let Err(refusal) = self.get(name) {
             return *refusal;
         }
-        match self.store(|store| store.remove(name)) {
+        match self.store(|store| store.put(None, Some(name))) {
             Err(refusal) => return *refusal,
             Ok(Err(error)) => return failed(error),
             Ok(Ok(())) => {}
         }
+        self.sweep().await;
         self.end(name);
         self.tell();
         Response::Ok
@@ -579,16 +666,22 @@ impl OwnTools {
                     format!("there is a tool called `{name}` already"),
                 );
             }
-            wanted.push((one.tool, one.secrets));
-        }
-        for (tool, secrets) in wanted {
             // It may hold values for what it doesn't use, such as a default.
-            let uses = tool.uses();
-            let secrets = secrets.into_iter().filter(|(name, _)| uses.contains(name));
-            let saved = self.save(tool, secrets.collect(), None, by.clone(), true);
+            let (uses, mut secrets) = (one.tool.uses(), one.secrets);
+            secrets.retain(|name, _| uses.contains(name));
+            wanted.push((one.tool, secrets));
+        }
+        let mut brought: Vec<String> = Vec::new();
+        for (tool, secrets) in wanted {
+            let name = tool.name.clone();
+            let saved = self.save(tool, secrets, None, by.clone(), true).await;
             if let Response::Error { .. } = saved {
+                for name in brought {
+                    self.remove(&name).await;
+                }
                 return saved;
             }
+            brought.push(name);
         }
         self.list()
     }
@@ -631,6 +724,14 @@ impl OwnTools {
             }
         }
         self.end_waiting(|waiting| key(&waiting.entry) == of);
+    }
+
+    /// What went wrong with the entry `of` may have been for want of what it
+    /// has now.
+    fn is_mended(&self, of: &str) {
+        if lock(&self.trouble).remove(of).is_some() {
+            self.look_in_background(of);
+        }
     }
 
     /// End the calls with an open question that are `over`.
@@ -777,14 +878,13 @@ impl OwnTools {
     }
 
     async fn start(&self, tool: &OwnTool, of: Option<&Principal>) -> Result<Arc<Server>, Failure> {
-        let secrets = self.given(tool).await.map_err(|without| {
-            Failure::Other(match without {
-                Without::Changed => CHANGED.into(),
-                Without::Missing(missing) => {
-                    format!("`{}` has no value yet", missing.join("`, `"))
-                }
-                Without::Failed(why) => why,
-            })
+        let secrets = self.given(tool).await.map_err(|without| match without {
+            Without::Changed => Failure::Other(CHANGED.into()),
+            Without::Missing(missing) => {
+                Failure::Other(format!("`{}` has no value yet", missing.join("`, `")))
+            }
+            Without::TypeAgain(names) => Failure::TypeAgain(names),
+            Without::Failed(why) => Failure::Other(why),
         })?;
         let old = self.store(|store| store.offer(tool).is_some_and(|offer| offer.old));
         let old = old.unwrap_or_default();
@@ -1081,7 +1181,7 @@ impl OwnTools {
         if let Some(Failure::Other(why)) = rests {
             return Ok(clean::failed(&format!("`{}` can't run: {why}", tool.name)));
         }
-        let from = self.store(|store| store.secrets_for(tool)).ok().flatten();
+        let from = self.store(|store| store.kept_for(tool)).ok().flatten();
         let secrets = match self.given(tool).await {
             Ok(secrets) => {
                 self.note_fetch(tool, &from, None);
@@ -1094,6 +1194,9 @@ impl OwnTools {
                 return Ok(clean::failed(&match without {
                     Without::Changed => format!("`{}`: {CHANGED}.", tool.name),
                     Without::Missing(missing) => needs_values(tool, &missing),
+                    Without::TypeAgain(names) => {
+                        format!("`{}` can't run: {}", tool.name, again(tool, &names))
+                    }
                     Without::Failed(why) => format!("`{}` can't run: {why}", tool.name),
                 }));
             }
@@ -1123,14 +1226,14 @@ impl OwnTools {
 
     /// Whether the secrets of the program `tool`, which came `from` there,
     /// could be fetched now, or why not.
-    fn note_fetch(&self, tool: &OwnTool, from: &Option<(Secrets, Fetched)>, why: Option<&str>) {
+    fn note_fetch(&self, tool: &OwnTool, from: &Option<(Held, Fetched)>, why: Option<&str>) {
         let of = key(&tool.name);
         let mut trouble = lock(&self.trouble);
         let changed = match why {
             None => trouble.remove(&of).is_some(),
             Some(why) => {
                 // Changed meanwhile, this is about nothing.
-                let now = self.store(|store| store.secrets_for(tool)).ok().flatten();
+                let now = self.store(|store| store.kept_for(tool)).ok().flatten();
                 let still = now == *from;
                 if still {
                     let failure = Failure::Other(why.to_owned());
@@ -1683,6 +1786,11 @@ fn needs_values(tool: &OwnTool, missing: &[String]) -> String {
     )
 }
 
+/// That what was saved of `names` is no use any more.
+fn again(tool: &OwnTool, names: &[String]) -> String {
+    keys::Shut::TypeAgain.says(&keys::What::of(tool, names.iter().cloned()))
+}
+
 /// What an agent is told of a server that can't be used, and what helps.
 fn why(tool: &OwnTool, failure: &Failure) -> String {
     match failure {
@@ -1690,6 +1798,9 @@ fn why(tool: &OwnTool, failure: &Failure) -> String {
             "The person has to sign in to `{0}` first. Ask them to, in PurePoint under Agents & skills › Tools.",
             tool.name
         ),
+        Failure::TypeAgain(names) => {
+            format!("`{}` can't be used now: {}", tool.name, again(tool, names))
+        }
         Failure::Other(why) => format!("`{}` can't be used now: {why}", tool.name),
     }
 }

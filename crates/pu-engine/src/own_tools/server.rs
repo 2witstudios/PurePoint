@@ -23,7 +23,6 @@ use rmcp::service::{
     serve_client_with_lifecycle,
 };
 use rmcp::transport::async_rw::AsyncRwTransport;
-use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransport, StreamableHttpClientTransportConfig, StreamableHttpError,
 };
@@ -33,6 +32,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::signed::SignedClient;
 use super::store::{Blank, without};
 use super::{Tasks, Update, clean};
 use crate::callers::Registered;
@@ -61,6 +61,8 @@ pub(super) enum Failure {
     /// The person has to sign in. With the server's word on where, if it
     /// gave one.
     SignIn(Option<String>),
+    /// The person has to type the values of these again.
+    TypeAgain(Vec<String>),
     Other(String),
 }
 
@@ -73,7 +75,7 @@ pub(super) struct Start<'a> {
     /// It is known to speak only older versions.
     pub old: bool,
     /// Holds the person's sign-in, if they have one.
-    pub auth: Option<AuthClient<reqwest::Client>>,
+    pub auth: Option<SignedClient>,
     /// Told the process ID at once: who it stands for is settled there.
     pub register: &'a (dyn Fn(u32) -> Option<Registered> + Sync),
     pub tasks: &'a Tasks,

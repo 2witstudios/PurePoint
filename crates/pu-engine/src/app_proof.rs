@@ -34,7 +34,7 @@ use crate::roles::IN_THE_APP_ON_A_MAC;
 #[cfg(target_os = "macos")]
 mod mach;
 #[cfg(target_os = "macos")]
-mod signature;
+pub(crate) mod signature;
 #[cfg(target_os = "macos")]
 pub(crate) use mach::{Token, token_of};
 #[cfg(target_os = "macos")]

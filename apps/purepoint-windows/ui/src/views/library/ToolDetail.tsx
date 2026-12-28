@@ -7,7 +7,7 @@ import { FetchSecretSheet } from './ToolSheets.tsx';
 import {
   canFetch,
   fetchCommand,
-  hasSecret,
+  secretHint,
   isToolComplete,
   ownValue,
   referencedSecrets,
@@ -365,8 +365,8 @@ function SecretFields({
   const what = draft.kind === 'web' ? 'header' : 'variable';
   const hint = (name: string) => {
     const command = fetchCommand(info, name.trim());
-    if (command !== null) return `Fetched with ${command}`;
-    return hasSecret(info, name.trim()) ? 'Saved. Type to replace it' : 'Needs a value';
+    if (command !== null) return { text: `Fetched with ${command}`, help: command };
+    return secretHint(info, name.trim());
   };
   const command = (name: string) => {
     if (!canFetch(tool, draft, name)) return <span />;
@@ -395,6 +395,9 @@ function SecretFields({
       {(draft.named.length > 0 || parts.length > 0) && (
         <p>{`Values stay on ${place.name} and are never shown again.`}</p>
       )}
+      {/* Also before the person signs in: where that is kept. */}
+      {(draft.named.length > 0 || parts.length > 0 || info.sign_in !== undefined) &&
+        info.about_keys !== undefined && <p>{info.about_keys}</p>}
       {(draft.named.length > 0 || parts.length > 0) && info.changeable === true && (
         <p>Agents can change what this runs, so they can get at this key.</p>
       )}
@@ -476,7 +479,7 @@ function SecretInput({
   onChange,
 }: {
   name: string;
-  hint: string;
+  hint: { readonly text: string; readonly help?: string };
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -486,7 +489,9 @@ function SecretInput({
       className="library-input"
       autoComplete="off"
       aria-label={`Value of ${name}`}
-      placeholder={hint}
+      placeholder={hint.text}
+      title={hint.help}
+      aria-description={hint.help}
       disabled={name.trim() === ''}
       value={value}
       onChange={(event) => {

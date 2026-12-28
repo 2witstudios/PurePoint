@@ -43,6 +43,7 @@ pub mod opencode_sidecar;
 pub mod os;
 pub mod output_buffer;
 mod own_tools;
+pub use own_tools::{READ_BACK, read_back};
 mod parts;
 pub mod perf;
 pub(crate) mod picture;

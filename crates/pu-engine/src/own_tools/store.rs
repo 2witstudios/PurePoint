@@ -1,8 +1,13 @@
-//! What is kept of the person's tools: four files in a private folder of
-//! this daemon's, changed only here.
+//! What is kept of the person's tools: files in a private folder of this
+//! daemon's, changed only here.
 //!
-//! - `tools.json`: the entries, without a secret.
-//! - `secrets.json`: their secrets and sign-ins.
+//! - `tools.json`: the entries, without a secret. Those are in the system's
+//!   store ([`super::keys`]).
+//! - `left.json`: the IDs of what may still be in that store, for nothing.
+//! - `keys.json`: that store itself, on a Linux computer that never had one.
+//! - `had-store.json`: this computer has one, so no file stands in for it.
+//! - `secrets.json`: where versions up to 0.21 kept secrets and sign-ins. It
+//!   is gone once all of them are in the store.
 //! - `offers.json`: what each server had when it was last asked, so a chat
 //!   opens without starting any. It can always be asked again.
 //! - `computer.json`: how much agents may do with the apps here, and what the
@@ -14,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, FetchedFrom, NeverAskSince, OwnTool, Runs, Secret};
+use pu_core::protocol::{AddedBy, FetchedFrom, NeverAskSince, OwnTool, Runs, Secret, SignIn};
 use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -22,6 +27,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::computer;
+use super::keys::{Held, HeldSignIn, What};
+
+const HAD_STORE: &str = "had-store.json";
+/// What `tools.json` has that 0.21 doesn't know, and drops from every entry as
+/// soon as it changes one.
+const KNOWN: &str = "known.json";
 
 /// The most entries kept.
 const MOST: usize = 200;
@@ -40,28 +51,114 @@ pub(super) struct Kept {
     /// says from where.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fetched: Fetched,
+    /// What each build of PurePoint keeps for it, by the name of its store.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, Held>,
+    /// It was added while another build kept `secrets.json`. What that has
+    /// under its name was given to another tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
 }
 
 /// Where each secret that isn't kept is fetched from.
 pub(super) type Fetched = BTreeMap<String, FetchedFrom>;
 
-/// The secrets of one entry.
+/// The secrets of one entry in `secrets.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Hidden {
+pub(super) struct Hidden {
     #[serde(default, skip_serializing_if = "Secrets::is_empty")]
-    values: Secrets,
+    pub values: Secrets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sign_in: Option<SignedIn>,
+    pub sign_in: Option<SignedIn>,
 }
 
-/// A sign-in, and what it is good for: nothing else is ever given it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SignedIn {
-    /// Tells it from the entry's earlier and later ones.
     pub id: String,
     /// [`place`] of the server the person signed in to.
     pub place: String,
     pub credentials: StoredCredentials,
+}
+
+/// What can be said of a [`Hidden`] without its values.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Old {
+    names: BTreeSet<String>,
+    /// With the sign-in's own ID.
+    sign_in: Option<(String, SignIn)>,
+}
+
+impl Old {
+    fn of(hidden: &Hidden) -> Self {
+        let sign_in = hidden.sign_in.as_ref();
+        Self {
+            names: hidden.values.keys().cloned().collect(),
+            sign_in: sign_in.map(|it| (it.id.clone(), super::sign_in::state(&it.credentials))),
+        }
+    }
+}
+
+/// What is in `secrets.json` for one tool, and not in the store yet.
+pub(super) struct Waiting {
+    pub kept: Kept,
+    pub values: Secrets,
+    pub sign_in: Option<SignedIn>,
+}
+
+/// The same without its values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Waits {
+    pub values: BTreeSet<String>,
+    pub sign_in: bool,
+}
+
+impl Waits {
+    /// That of it which `tool` can't start without.
+    pub fn what(&self, tool: &OwnTool) -> Option<What> {
+        match self.values.is_empty() {
+            false => Some(What::of(tool, self.values.iter().cloned())),
+            true => self.sign_in.then_some(What::SignIn),
+        }
+    }
+}
+
+type AllHidden = BTreeMap<String, Hidden>;
+/// IDs in a store that `tools.json` may not name, by the name of that store.
+/// One that the person let go, or whose value was typed anew, has nothing with
+/// it, and is deleted. One that was only about to be written has the [`key`] of
+/// its tool: as long as nobody can say whether that has it, it stays.
+type Left = BTreeMap<String, BTreeMap<String, Option<String>>>;
+
+/// Where in `secrets.json` something waits that was given to a tool called
+/// `name` which isn't in the list now: not for any of that name that was added
+/// at one of `others`. No tool is called this.
+fn aside(name: &str, others: &[i64]) -> String {
+    let others: Vec<_> = others.iter().map(i64::to_string).collect();
+    format!("{name}\n{}", others.join(","))
+}
+
+/// The same, read.
+fn read_aside(of: &str) -> Option<(&str, Vec<i64>)> {
+    let (name, others) = of.split_once('\n')?;
+    Some((name, others.split(',').flat_map(str::parse).collect()))
+}
+
+/// Have nothing in `hidden` be for the tool called `name` that was added at
+/// `added_at`, where another one had that name.
+fn put_aside(hidden: &mut AllHidden, name: &str, added_at: i64) {
+    let is_its = |of: &String| of == name || read_aside(of).is_some_and(|(its, _)| its == name);
+    let all: Vec<_> = hidden.extract_if(.., |of, _| is_its(of)).collect();
+    for (of, it) in all {
+        let mut others = read_aside(&of)
+            .map(|(_, others)| others)
+            .unwrap_or_default();
+        others.push(added_at);
+        // Two of them are never for the same ones, but a file can say anything.
+        while hidden.contains_key(&aside(name, &others)) {
+            others.push(added_at);
+        }
+        hidden.insert(aside(name, &others), it);
+    }
 }
 
 /// Names the address that `tool` has with `secrets`, which may be in it.
@@ -70,6 +167,15 @@ pub(super) fn place(tool: &OwnTool, secrets: &Secrets) -> Option<String> {
         return None;
     };
     Some(digest(fill(url, secrets).ok()?.trim_end_matches('/')))
+}
+
+/// Whether both are at one address, as it is written.
+pub(super) fn is_same_place(one: &OwnTool, other: &OwnTool) -> bool {
+    let at = |tool: &OwnTool| match &tool.runs {
+        Runs::Web { url, .. } => Some(url.trim_end_matches('/').to_owned()),
+        _ => None,
+    };
+    at(one).is_some_and(|it| at(other) == Some(it))
 }
 
 /// What a server had, and how it was spoken to.
@@ -181,7 +287,23 @@ pub(super) struct Store {
     /// `None` keeps it all in memory (tests without a daemon).
     dir: Option<PathBuf>,
     kept: BTreeMap<String, Kept>,
-    hidden: BTreeMap<String, Hidden>,
+    /// The name of the store that this build uses.
+    vault: &'static str,
+    /// What is in `secrets.json`, if that is there and for this build. What an
+    /// entry has in the store too is moved already, and newer there.
+    old: Option<BTreeMap<String, Old>>,
+    /// There was a store of the system's here once.
+    had_store: bool,
+    /// Another build is to move what is in `secrets.json`.
+    leaves_old: bool,
+    left: Left,
+    /// Of `left`, what an earlier run began to write for a tool that isn't in
+    /// the list now, or has lost its keys there: it may come back with them.
+    unsure: BTreeSet<String>,
+    /// A write of `tools.json` failed, and that can be after the file was the
+    /// new one already. Until one succeeds, it may name other keys than `kept`,
+    /// and the next start would go by it.
+    may_differ: bool,
     offers: BTreeMap<String, Offer>,
     computer: Computer,
     /// How many requests under way have each rule that counts down, by its ID.
@@ -207,11 +329,17 @@ fn read_if_there<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 }
 
 impl Store {
-    pub fn in_memory() -> Self {
+    pub fn in_memory(vault: &'static str) -> Self {
         Self {
             dir: None,
             kept: BTreeMap::new(),
-            hidden: BTreeMap::new(),
+            vault,
+            old: None,
+            had_store: false,
+            leaves_old: false,
+            left: Left::new(),
+            unsure: BTreeSet::new(),
+            may_differ: false,
             offers: BTreeMap::new(),
             computer: Computer::default(),
             lent: BTreeMap::new(),
@@ -219,14 +347,23 @@ impl Store {
         }
     }
 
-    pub fn open(dir: PathBuf) -> io::Result<Self> {
+    /// What `dir` has, for a build whose store is `vault` and `takes_over` what
+    /// is in `secrets.json`. Another leaves that file alone.
+    pub fn open(dir: PathBuf, vault: &'static str, takes_over: bool) -> io::Result<Self> {
         let or_without = |error| {
             io::Error::other(format!(
                 "{error}. Mend that file, or move it away to start without it"
             ))
         };
         let kept: Vec<Kept> = read(&dir.join("tools.json")).map_err(or_without)?;
-        let hidden = read(&dir.join("secrets.json")).map_err(or_without)?;
+        let hidden: Option<AllHidden> = match takes_over {
+            true => {
+                forget_half_written(&dir);
+                read_if_there(&dir.join("secrets.json")).map_err(or_without)?
+            }
+            false => None,
+        };
+        let left = read(&dir.join("left.json")).map_err(or_without)?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
         let computer: Option<Computer> = read_if_there(&dir.join(COMPUTER)).map_err(|error| {
@@ -244,14 +381,23 @@ impl Store {
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
         let mut store = Self {
             kept: kept.collect(),
-            hidden,
+            vault,
+            old: hidden.as_ref().map(all_old),
+            had_store: dir.join(HAD_STORE).exists(),
+            leaves_old: !takes_over,
+            left,
+            unsure: BTreeSet::new(),
+            may_differ: false,
             offers,
             computer,
             lent: BTreeMap::new(),
             tightened: 0,
             dir: Some(dir),
         };
-        store.drop_replaced();
+        store.find_again()?;
+        store.settle_names()?;
+        store.settle_left(&[]);
+        store.unsure = store.all_unsure();
         if !is_there {
             // Nobody has chosen yet. Where agents use the apps already, they
             // go on, and ask. Kept at once: a tool that comes later is no
@@ -266,23 +412,6 @@ impl Store {
             store.write(COMPUTER_KEPT, &true)?;
         }
         Ok(store)
-    }
-
-    /// Values whose place a command took are gone, also where this ended before
-    /// they were ([`Self::save`]).
-    fn drop_replaced(&mut self) {
-        let mut hidden = self.hidden.clone();
-        let mut left = false;
-        for kept in self.kept.values() {
-            if let Some(it) = hidden.get_mut(&key(kept.name())) {
-                let had = it.values.len();
-                it.values.retain(|name, _| !kept.fetched.contains_key(name));
-                left |= it.values.len() != had;
-            }
-        }
-        if left && let Err(error) = self.write_hidden(hidden) {
-            tracing::warn!(%error, "a value that a command replaced is still kept");
-        }
     }
 
     /// What agents may do with the apps here.
@@ -461,29 +590,162 @@ impl Store {
         self.kept.get(&key(name))
     }
 
-    /// Every secret of `name` there is a value for.
-    pub fn secrets(&self, name: &str) -> Secrets {
-        let hidden = self.hidden.get(&key(name));
-        hidden.map(|it| it.values.clone()).unwrap_or_default()
+    /// Go by `vault` from now on.
+    pub fn use_vault(&mut self, vault: &'static str) {
+        self.vault = vault;
+    }
+
+    pub fn had_store(&self) -> bool {
+        self.had_store
+    }
+
+    /// Write down, once, that this computer has a store of its system's.
+    pub fn note_store(&mut self) -> io::Result<()> {
+        if !self.had_store {
+            self.write(HAD_STORE, &true)?;
+            self.had_store = true;
+        }
+        Ok(())
+    }
+
+    /// Whether any entry has something in `vault`.
+    pub fn has_keys_in(&self, vault: &str) -> bool {
+        self.kept.values().any(|kept| kept.keys.contains_key(vault))
+    }
+
+    /// What the entries have there, by their [`key`].
+    pub fn keys_in(&self, vault: &str) -> BTreeMap<String, Held> {
+        let all = self.kept.iter();
+        let all = all.filter_map(|(of, kept)| Some((of.clone(), kept.keys.get(vault)?.clone())));
+        all.collect()
+    }
+
+    /// What was in the store `from` is in the store `to` now, as `all` says,
+    /// and `from` is gone.
+    pub fn moved_up(
+        &mut self,
+        from: &str,
+        to: &str,
+        all: BTreeMap<String, Held>,
+    ) -> io::Result<()> {
+        let mut kept = self.kept.clone();
+        let mut left = self.left.clone();
+        let mut let_go = Vec::new();
+        for (of, held) in all {
+            let mut older = Vec::new();
+            if let Some(kept) = kept.get_mut(&of) {
+                let moved = kept.keys.remove(from).unwrap_or_default();
+                let_go.extend(moved.ids().map(|id| (from.to_owned(), id.clone())));
+                let moved = moved.ids().map(|id| (id.clone(), Some(of.clone())));
+                left.entry(from.to_owned()).or_default().extend(moved);
+                // It has some of before the person said that `to` is gone.
+                let there = kept.keys.entry(to.to_owned()).or_default();
+                for (name, id) in held.values {
+                    older.extend(there.values.insert(name, id));
+                }
+                if let Some(sign_in) = held.sign_in {
+                    older.extend(there.sign_in.replace(sign_in).map(|it| it.kept_as));
+                }
+            }
+            let_go.extend(older.iter().map(|id| (to.to_owned(), id.clone())));
+            let older = older.into_iter().map(|id| (id, Some(of.clone())));
+            left.entry(to.to_owned()).or_default().extend(older);
+        }
+        self.write_left(left)?;
+        self.replace_kept(kept)?;
+        self.settle_left(&let_go);
+        Ok(())
+    }
+
+    /// What this build keeps for `name`.
+    pub fn held(&self, name: &str) -> Held {
+        let held = self.get(name).and_then(|it| it.keys.get(self.vault));
+        held.cloned().unwrap_or_default()
+    }
+
+    /// What waits in `secrets.json` for `name`.
+    pub fn waits(&self, name: &str) -> Waits {
+        let old = self.old.as_ref().and_then(|all| all.get(&key(name)));
+        let (Some(old), Some(kept)) = (old, self.get(name).filter(|it| !it.fresh)) else {
+            return Waits::default();
+        };
+        let held = self.held(name);
+        let (uses, mut values) = (kept.tool.uses(), old.names.clone());
+        values.retain(|it| uses.contains(it) && !held.values.contains_key(it));
+        let is_web = matches!(kept.tool.runs, Runs::Web { .. });
+        // Another than in the store is newer: 0.21 made it. Whoever signs in
+        // with this version takes the older one out of the file first.
+        let is_other = |(id, _): &(String, SignIn)| held.sign_in.is_none_or(|it| it.id != *id);
+        Waits {
+            values,
+            sign_in: is_web && old.sign_in.as_ref().is_some_and(is_other),
+        }
+    }
+
+    /// Whether that file is there, for this build to move.
+    pub fn is_old(&self) -> bool {
+        self.old.is_some()
+    }
+
+    /// Whether it has something to move or to take out, for the tools there
+    /// are. Whatever is for another stays, and nobody waits for it.
+    pub fn has_old(&self) -> bool {
+        let mut names = self.kept.values().map(Kept::name);
+        names.any(|name| self.waits(name) != Waits::default() || self.has_moved(name))
+    }
+
+    /// Whether the file still has something of `name` that is in the store.
+    fn has_moved(&self, name: &str) -> bool {
+        let old = self.old.as_ref().and_then(|all| all.get(&key(name)));
+        let kept = self.get(name).filter(|it| !it.fresh);
+        let (Some(old), Some(_)) = (old, kept) else {
+            return false;
+        };
+        let held = self.held(name);
+        let sign_in =
+            |(id, _): &(String, SignIn)| held.sign_in.as_ref().is_some_and(|it| it.id == *id);
+        old.names.iter().any(|it| held.values.contains_key(it))
+            || old.sign_in.as_ref().is_some_and(sign_in)
+    }
+
+    /// Whether it is there, for another build to move.
+    pub fn others_wait(&self) -> bool {
+        let dir = self.dir.as_ref().filter(|_| self.leaves_old);
+        dir.is_some_and(|dir| dir.join("secrets.json").exists())
+    }
+
+    /// Where the secrets of `name` are fetched from that this build has no
+    /// value for.
+    pub fn fetched(&self, name: &str) -> Fetched {
+        let (held, waits) = (self.held(name).values, self.waits(name).values);
+        let kept = self.get(name).into_iter();
+        let all = kept.flat_map(|it| it.fetched.clone());
+        all.filter(|(it, _)| !held.contains_key(it) && !waits.contains(it))
+            .collect()
+    }
+
+    /// Which values `tool` has and where its others are fetched from, to see
+    /// whether that has changed. Nothing once the entry runs something else.
+    pub fn kept_for(&self, tool: &OwnTool) -> Option<(Held, Fetched)> {
+        let kept = self.get(&tool.name)?;
+        (kept.tool.runs == tool.runs).then(|| (self.held(&tool.name), self.fetched(&tool.name)))
+    }
+
+    /// The names of all secrets of `name` that there is a value or a command
+    /// for.
+    fn has(&self, name: &str) -> BTreeSet<String> {
+        let mut has = self.waits(name).values;
+        has.extend(self.held(name).values.into_keys());
+        let kept = self.get(name).into_iter();
+        has.extend(kept.flat_map(|it| it.fetched.keys().cloned()));
+        has
     }
 
     /// The secrets it uses that have none, and are fetched from nowhere.
     pub fn missing(&self, tool: &OwnTool) -> Vec<String> {
-        let have = self.hidden.get(&key(&tool.name));
-        let fetched = self.get(&tool.name).map(|it| &it.fetched);
-        let has = |name: &String| {
-            have.is_some_and(|it| it.values.contains_key(name))
-                || fetched.is_some_and(|it| it.contains_key(name))
-        };
-        tool.uses().into_iter().filter(|it| !has(it)).collect()
-    }
-
-    /// The same and where its others are fetched from, unless the entry is
-    /// something else than `tool` by now: what `tool` runs then has no claim to
-    /// them.
-    pub fn secrets_for(&self, tool: &OwnTool) -> Option<(Secrets, Fetched)> {
-        let kept = self.get(&tool.name)?;
-        (kept.tool.runs == tool.runs).then(|| (self.secrets(&tool.name), kept.fetched.clone()))
+        let has = self.has(&tool.name);
+        let uses = tool.uses().into_iter();
+        uses.filter(|it| !has.contains(it)).collect()
     }
 
     /// The first secret that `tool`, in place of `change`, takes along to
@@ -496,46 +758,25 @@ impl Store {
         if before.tool.runs == tool.runs && given.is_empty() {
             return None;
         }
-        let had = self.secrets(change);
-        let has = |name: &String| had.contains_key(name) || before.fetched.contains_key(name);
+        let has = self.has(change);
         let mut uses = tool.uses().into_iter();
-        uses.find(|name| has(name) && !given.contains_key(name))
+        uses.find(|name| has.contains(name) && !given.contains_key(name))
     }
 
-    /// Fetch `secret` of `name` from `from`, or no longer. Whether it was: not
-    /// for what runs anything but `runs`.
-    pub fn set_fetched(
-        &mut self,
-        name: &str,
-        runs: &Runs,
-        secret: &str,
-        from: Option<FetchedFrom>,
-    ) -> io::Result<bool> {
-        let Some(kept) = self.get(name).filter(|kept| kept.tool.runs == *runs) else {
-            return Ok(false);
-        };
-        let mut kept = kept.clone();
-        match from {
-            Some(from) => kept.fetched.insert(secret.to_owned(), from),
-            None => kept.fetched.remove(secret),
-        };
-        self.save(kept, Secrets::new(), Some(name))?;
-        Ok(true)
+    /// The entry that has the sign-in `id`.
+    pub fn signed_in_as(&self, id: &str) -> Option<String> {
+        let mut names = self.kept.values().map(Kept::name);
+        let has = |name: &&str| self.held(name).sign_in.is_some_and(|it| it.id == id);
+        names.find(has).map(str::to_owned)
     }
 
-    /// The address of `name` as it is now.
-    pub fn place(&self, name: &str) -> Option<String> {
-        place(&self.get(name)?.tool, &self.secrets(name))
-    }
-
-    pub fn sign_in(&self, name: &str) -> Option<&SignedIn> {
-        self.hidden.get(&key(name))?.sign_in.as_ref()
-    }
-
-    pub fn set_sign_in(&mut self, name: &str, it: Option<SignedIn>) -> io::Result<()> {
-        let mut hidden = self.hidden.clone();
-        hidden.entry(key(name)).or_default().sign_in = it;
-        self.write_hidden(hidden)
+    /// How far the person is signed in to `name`.
+    pub fn sign_in(&self, name: &str) -> Option<SignIn> {
+        if self.waits(name).sign_in {
+            let old = self.old.as_ref()?.get(&key(name))?;
+            return old.sign_in.clone().map(|(_, is)| is);
+        }
+        self.held(name).sign_in.map(|it| it.is)
     }
 
     /// What it had, if that was this same entry.
@@ -557,107 +798,548 @@ impl Store {
         true
     }
 
-    /// Keep `kept`, in place of `change`.
-    pub fn save(
+    /// Note that these IDs may be in the store from now on, before they are,
+    /// for the tool `name`.
+    pub fn will_write(
         &mut self,
-        mut kept: Kept,
-        secrets: Secrets,
-        change: Option<&str>,
+        name: &str,
+        ids: impl IntoIterator<Item = String>,
     ) -> io::Result<()> {
-        let (new, old) = (key(kept.name()), change.map(key));
-        if !self.kept.contains_key(&new) && old.is_none() && self.kept.len() >= MOST {
-            return Err(io::Error::other(format!("there are {MOST} tools already")));
-        }
-        if let Some((name, _)) = secrets.iter().find(|(_, it)| {
-            it.expose().len() > LONGEST_SECRET || it.expose().contains(['\0', '\r', '\n'])
-        }) {
-            return Err(io::Error::other(format!(
-                "the value of `{name}` is too long, or has a line break"
-            )));
-        }
-        let before = old.as_ref().and_then(|old| self.hidden.get(old));
-        let mut now = before.cloned().unwrap_or_default();
-        // A value takes the place of a command, and a command of a value.
-        now.values
-            .retain(|name, _| !kept.fetched.contains_key(name));
-        let tool = &kept.tool;
-        kept.fetched
-            .retain(|name, _| tool.may_fetch(name) && !secrets.contains_key(name));
-        let had = |name: &String| before.is_some_and(|it| it.values.contains_key(name));
-        let replaces = kept.fetched.keys().any(had);
-        now.values.extend(secrets);
-        let uses: BTreeSet<String> = kept.tool.uses();
-        now.values.retain(|name, _| uses.contains(name));
-        let place = place(&kept.tool, &now.values);
-        now.sign_in = now.sign_in.filter(|it| Some(&it.place) == place.as_ref());
+        self.will_write_to(self.vault, name, ids)
+    }
 
-        let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
-        if let Some(old) = &old {
-            all.remove(old);
-            hidden.remove(old);
+    pub fn will_write_to(
+        &mut self,
+        vault: &str,
+        name: &str,
+        ids: impl IntoIterator<Item = String>,
+    ) -> io::Result<()> {
+        let mut left = self.left.clone();
+        let ids = ids.into_iter().map(|id| (id, Some(key(name))));
+        left.entry(vault.to_owned()).or_default().extend(ids);
+        self.write_left(left)
+    }
+
+    /// The IDs in the store of this build that nothing uses, for good.
+    pub fn left(&self) -> Vec<String> {
+        self.left_in(self.vault)
+    }
+
+    pub fn left_in(&self, vault: &str) -> Vec<String> {
+        // The next start would look for what is deleted now.
+        if self.may_differ {
+            return Vec::new();
         }
-        all.insert(new.clone(), kept);
-        hidden.insert(new, now);
-        if replaces {
-            // The command first: the value it replaces may be the only copy
-            // that the person has.
-            let was = (self.kept.clone(), self.hidden.clone());
-            // Either can fail once its file is the new one already. So what was
-            // is written again, the value before its command goes.
-            let done = match self.write_kept(all) {
-                Ok(()) => self
-                    .write_hidden(hidden)
-                    .map_err(|why| (why, self.put_back(was.1))),
-                Err(why) => Err((why, Ok(()))),
-            };
-            return done.map_err(|(why, value)| {
-                if let Err(error) = value.and_then(|()| self.write_kept(was.0)) {
-                    tracing::warn!(%error, "a command is kept for a value that it was to replace");
+        // What was to be let go may be in use still, when that failed.
+        let kept = self.kept.values().filter_map(|it| it.keys.get(vault));
+        let used: BTreeSet<_> = kept.flat_map(Held::ids).collect();
+        let left = self.left.get(vault).into_iter().flat_map(BTreeMap::keys);
+        left.filter(|id| !used.contains(id) && !self.unsure.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Of those, `ids` are gone now.
+    pub fn are_gone(&mut self, vault: &str, ids: &[String]) -> io::Result<()> {
+        let mut left = self.left.clone();
+        if let Some(left) = left.get_mut(vault) {
+            left.retain(|id, _| !ids.contains(id));
+        }
+        self.write_left(left)
+    }
+
+    /// Once `tools.json` is written: what it names isn't left, and what was
+    /// replaced there by something else is let go. On disk too, or a list that
+    /// lacks a tool for a while would have its keys deleted.
+    /// `let_go` are those that were replaced, by their store.
+    fn settle_left(&mut self, let_go: &[(String, String)]) {
+        let mut left = self.left.clone();
+        for (vault, id) in let_go {
+            let it = left.get_mut(vault).and_then(|all| all.get_mut(id));
+            it.into_iter().for_each(|of| *of = None);
+        }
+        for kept in self.kept.values() {
+            for (vault, held) in &kept.keys {
+                if let Some(left) = left.get_mut(vault) {
+                    held.ids().for_each(|id| {
+                        left.remove(id);
+                    });
                 }
-                why
-            });
+            }
         }
-        // The secrets first: an entry never waits for its own.
-        self.write_hidden(hidden)?;
+        if let Err(error) = self.write_left(left) {
+            tracing::warn!(%error, "could not note which keys are in use");
+        }
+        // What has its keys by now needs none of an earlier try.
+        let unsure = self.all_unsure();
+        self.unsure.retain(|id| unsure.contains(id));
+    }
+
+    /// What was noted for the tool `of`, but isn't in the list, is for `kept`
+    /// from now on, which has its place. Without one, the person removed it all.
+    fn hand_on_left(&mut self, of: String, kept: Option<&Kept>) {
+        let (of, now) = (Some(of), kept.map(|it| key(it.name())));
+        let mut left = self.left.clone();
+        let all = left.values_mut().flat_map(BTreeMap::values_mut);
+        all.filter(|it| **it == of)
+            .for_each(|it| it.clone_from(&now));
+        if let Err(error) = self.write_left(left) {
+            tracing::warn!(%error, "could not note whose keys are left");
+        }
+    }
+
+    /// Of what an earlier run began to write, what may be a tool's that isn't
+    /// in the list, or not with its keys.
+    fn all_unsure(&self) -> BTreeSet<String> {
+        let is_there = |of: &String| self.kept.get(of).is_some_and(|it| !it.keys.is_empty());
+        let all = self.left.values().flatten();
+        let unsure = all.filter(|(_, of)| of.as_ref().is_some_and(|of| !is_there(of)));
+        unsure.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Find again what 0.21 dropped from the entries as it changed one, for
+    /// those that run the same. What the person typed there is newer. Store by
+    /// store: another build may have kept a key in its own since.
+    fn find_again(&mut self) -> io::Result<()> {
+        // What 0.21 kept since is in `secrets.json`: only who may read that can
+        // tell what is newer.
+        let dir = self.dir.as_ref().filter(|_| !self.others_wait());
+        let Some(dir) = dir else { return Ok(()) };
+        let known: Vec<Kept> = read(&dir.join(KNOWN)).unwrap_or_default();
+        let (mut all, mut left) = (self.kept.clone(), self.left.clone());
+        for was in known {
+            let of = key(was.name());
+            let Some(kept) = all.get_mut(&of) else {
+                continue;
+            };
+            if kept.tool.runs != was.tool.runs || kept.added_at != was.added_at {
+                continue;
+            }
+            let old = self.old.as_ref().and_then(|all| all.get(&of));
+            let is_newer = |name: &String| old.is_some_and(|it| it.names.contains(name));
+            for (vault, mut held) in was.keys {
+                if kept.keys.contains_key(&vault) {
+                    continue;
+                }
+                let left = left.entry(vault.clone()).or_default();
+                held.values.retain(|name, id| {
+                    let newer = is_newer(name);
+                    if newer {
+                        left.insert(id.clone(), None);
+                    }
+                    !newer && left.get(id) != Some(&None)
+                });
+                held.sign_in
+                    .take_if(|it| left.get(&it.kept_as) == Some(&None));
+                if !held.is_empty() {
+                    kept.keys.insert(vault, held);
+                }
+            }
+            for (name, command) in was.fetched {
+                if !is_newer(&name) {
+                    kept.fetched.entry(name).or_insert(command);
+                }
+            }
+        }
+        // First: nothing else names those that something newer replaced.
+        self.write_left(left)?;
+        if all == self.kept {
+            return Ok(());
+        }
         self.write_kept(all)
     }
 
-    /// Whether `secrets.json` has what `was` there, once it is written again if
-    /// it can be.
-    fn put_back(&mut self, was: BTreeMap<String, Hidden>) -> io::Result<()> {
-        let Err(error) = self.write_hidden(was) else {
+    /// Have each tool find in `secrets.json` only what was given to it: what
+    /// another one of its name had goes aside, and comes back with that.
+    fn settle_names(&mut self) -> io::Result<()> {
+        if self.old.is_none() && self.leaves_old {
             return Ok(());
-        };
-        let Some(dir) = &self.dir else { return Ok(()) };
-        let there: Value = read(&dir.join("secrets.json"))?;
-        match there == serde_json::to_value(&self.hidden)? {
+        }
+        let mut hidden = self.read_old()?;
+        let mut kept = self.kept.clone();
+        for (of, kept) in &mut kept {
+            if std::mem::take(&mut kept.fresh) {
+                put_aside(&mut hidden, of, kept.added_at);
+            }
+            let is_its = |it: &&String| {
+                let its = read_aside(it).filter(|(name, _)| name == of);
+                its.is_some_and(|(_, others)| !others.contains(&kept.added_at))
+            };
+            if !hidden.contains_key(of)
+                && let Some(at) = hidden.keys().find(is_its).cloned()
+                && let Some(its) = hidden.remove(&at)
+            {
+                hidden.insert(of.clone(), its);
+            }
+        }
+        if self
+            .old
+            .as_ref()
+            .is_some_and(|old| *old != all_old(&hidden))
+        {
+            self.write_old(hidden)?;
+        }
+        if kept != self.kept {
+            self.write_kept(kept)?;
+        }
+        Ok(())
+    }
+
+    /// Whether another entry can be kept, or why not.
+    pub fn has_room(&self) -> Result<(), String> {
+        match self.kept.len() < MOST {
             true => Ok(()),
-            false => Err(error),
+            false => Err(format!("there are {MOST} tools already")),
         }
     }
 
-    pub fn remove(&mut self, name: &str) -> io::Result<()> {
-        let (mut all, mut hidden) = (self.kept.clone(), self.hidden.clone());
-        all.remove(&key(name));
-        hidden.remove(&key(name));
-        self.write_kept(all)?;
-        self.write_hidden(hidden)?;
-        if self.offers.remove(&key(name)).is_some() {
+    /// Keep `kept`, in place of `change`; without it, `change` is gone.
+    pub fn put(&mut self, mut kept: Option<Kept>, change: Option<&str>) -> io::Result<()> {
+        if let Some(kept) = &mut kept {
+            self.keep_old_before(change, kept)?;
+        }
+        let mut all = self.kept.clone();
+        let before = change.and_then(|change| all.remove(&key(change)));
+        let moves = match (&before, &kept) {
+            (Some(before), Some(kept)) => !is_same_place(&before.tool, &kept.tool),
+            _ => false,
+        };
+        // What it had is for nothing soon. Noted before it is let go; until
+        // then it is its tool's, unless the person removes that.
+        let mut left = self.left.clone();
+        let of = kept.as_ref().and(change).map(key);
+        let mut let_go = Vec::new();
+        for (vault, held) in before.iter().flat_map(|it| &it.keys) {
+            let left = left.entry(vault.clone()).or_default();
+            left.extend(held.ids().map(|id| (id.clone(), of.clone())));
+            let_go.extend(held.ids().map(|id| (vault.clone(), id.clone())));
+        }
+        self.write_left(left)?;
+        if let Some(kept) = &kept {
+            all.insert(key(kept.name()), kept.clone());
+        }
+        self.replace_kept(all)?;
+        if let Some(before) = &before {
+            self.hand_on_left(key(before.name()), kept.as_ref());
+        }
+        self.settle_left(&let_go);
+        if let (true, Some(kept)) = (moves, &kept)
+            && let Err(error) = self.forget_waiting_sign_in(kept.name())
+        {
+            tracing::warn!(%error, "a sign-in for another address stays in `secrets.json`");
+        }
+        if let Some(before) = &before
+            && let Err(error) = self.forget_let_go(before, kept.as_ref())
+        {
+            tracing::warn!(%error, "`secrets.json` still has what the person removed");
+        }
+        self.forget_later();
+        if kept.is_none()
+            && let Some(change) = change
+            && self.offers.remove(&key(change)).is_some()
+        {
             self.write_offers();
         }
         Ok(())
     }
 
-    fn write_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
-        self.write("tools.json", &kept.values().collect::<Vec<_>>())?;
-        self.kept = kept;
+    /// Before `kept` takes the place of `was` in `tools.json`, have what waits
+    /// for that wait for both. So nothing is lost if this daemon ends in
+    /// between. What waited for another tool of that name goes aside.
+    fn keep_old_before(&mut self, was: Option<&str>, kept: &mut Kept) -> io::Result<()> {
+        let (was, name) = (was.map(key), key(kept.name()));
+        if was.as_ref() == Some(&name) {
+            kept.fresh = self.kept.get(&name).is_some_and(|it| it.fresh);
+            return Ok(());
+        }
+        // This build can't look.
+        kept.fresh = self.others_wait();
+        if self.old.is_none() {
+            return Ok(());
+        }
+        let before = self.read_old()?;
+        let mut hidden = before.clone();
+        put_aside(&mut hidden, &name, kept.added_at);
+        if let Some(waits) = was.and_then(|was| hidden.get(&was).cloned()) {
+            hidden.insert(name, waits);
+        }
+        if all_old(&hidden) == all_old(&before) {
+            return Ok(());
+        }
+        self.write_old(hidden)
+    }
+
+    /// Take out of `secrets.json` what `before` had there and `kept`, which has
+    /// its place now, doesn't use. Without one, all of it.
+    fn forget_let_go(&mut self, before: &Kept, kept: Option<&Kept>) -> io::Result<()> {
+        let of = key(before.name());
+        let has = self.old.as_ref().is_some_and(|all| all.contains_key(&of));
+        if before.fresh || !has {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        match kept.filter(|it| key(it.name()) == of) {
+            None => drop(hidden.remove(&of)),
+            Some(kept) => {
+                let (had, uses) = (before.tool.uses(), kept.tool.uses());
+                if let Some(it) = hidden.get_mut(&of) {
+                    (it.values).retain(|name, _| uses.contains(name) || !had.contains(name));
+                }
+            }
+        }
+        // Under its new name, the same.
+        if let Some(kept) = kept.filter(|it| key(it.name()) != of)
+            && let Some(it) = hidden.get_mut(&key(kept.name()))
+        {
+            let uses = kept.tool.uses();
+            it.values.retain(|name, _| uses.contains(name));
+        }
+        self.write_old(hidden)
+    }
+
+    /// What is in `secrets.json`.
+    fn read_old(&self) -> io::Result<AllHidden> {
+        let dir = self.dir.as_ref().filter(|_| self.old.is_some());
+        dir.map_or_else(
+            || Ok(AllHidden::new()),
+            |dir| read(&dir.join("secrets.json")),
+        )
+    }
+
+    /// Leave only `hidden` there, and no file without anything.
+    fn write_old(&mut self, mut hidden: AllHidden) -> io::Result<()> {
+        hidden.retain(|_, it| !it.values.is_empty() || it.sign_in.is_some());
+        if let Some(dir) = &self.dir
+            && hidden.is_empty()
+        {
+            match std::fs::remove_file(dir.join("secrets.json")) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => self.old = None,
+            }
+            return Ok(());
+        }
+        self.write("secrets.json", &hidden)?;
+        self.old = Some(all_old(&hidden));
         Ok(())
     }
 
-    fn write_hidden(&mut self, mut hidden: BTreeMap<String, Hidden>) -> io::Result<()> {
-        hidden.retain(|_, it| !it.values.is_empty() || it.sign_in.is_some());
-        self.write("secrets.json", &hidden)?;
-        self.hidden = hidden;
+    /// Of what is in `secrets.json`, what is for a tool there is, and not in
+    /// the store.
+    fn still_waits(&self) -> io::Result<AllHidden> {
+        let mut hidden = self.read_old()?;
+        hidden.retain(|of, it| {
+            let waits = self.waits(of);
+            it.values.retain(|name, _| waits.values.contains(name));
+            it.sign_in.take_if(|_| !waits.sign_in);
+            !it.values.is_empty() || it.sign_in.is_some()
+        });
+        Ok(hidden)
+    }
+
+    /// The same, with the tools that it is for.
+    pub fn waiting(&self) -> io::Result<Vec<Waiting>> {
+        let all = self.still_waits()?.into_iter();
+        let all = all.filter_map(|(of, it)| {
+            Some(Waiting {
+                kept: self.kept.get(&of)?.clone(),
+                values: it.values,
+                sign_in: it.sign_in,
+            })
+        });
+        Ok(all.collect())
+    }
+
+    /// What `name` had there is in the store now, as `moved` says.
+    pub fn moved(&mut self, name: &str, moved: Held) -> io::Result<()> {
+        let mut all = self.kept.clone();
+        if let Some(kept) = all.get_mut(&key(name)) {
+            let held = kept.keys.entry(self.vault.to_owned()).or_default();
+            held.values.extend(moved.values);
+            held.sign_in = moved.sign_in.or(held.sign_in.take());
+        }
+        // An older sign-in than that is for nothing.
+        let mut left = self.left.clone();
+        let older = self.held(name).sign_in.map(|it| it.kept_as);
+        let let_go: Vec<_> = older
+            .into_iter()
+            .map(|id| (self.vault.to_owned(), id))
+            .collect();
+        let older = let_go.iter().map(|(_, id)| (id.clone(), Some(key(name))));
+        left.entry(self.vault.to_owned()).or_default().extend(older);
+        self.write_left(left)?;
+        self.replace_kept(all)?;
+        self.settle_left(&let_go);
+        Ok(())
+    }
+
+    /// Take out of `secrets.json` what is in the store by now, and nothing
+    /// else: that a tool isn't in the list is no reason. It may come back.
+    pub fn forget_moved(&mut self) -> io::Result<()> {
+        let mut names = self.kept.values().map(Kept::name);
+        if self.old.is_none() || !names.any(|name| self.has_moved(name)) {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        for kept in self.kept.values().filter(|it| !it.fresh) {
+            let Some(it) = hidden.get_mut(&key(kept.name())) else {
+                continue;
+            };
+            let held = self.held(kept.name());
+            it.values.retain(|name, _| !held.values.contains_key(name));
+            let is_held =
+                |one: &mut SignedIn| held.sign_in.as_ref().is_some_and(|it| it.id == one.id);
+            it.sign_in.take_if(is_held);
+        }
+        self.write_old(hidden)
+    }
+
+    /// The same, for what is done already: the next move tries it again.
+    fn forget_later(&mut self) {
+        if let Err(error) = self.forget_moved() {
+            tracing::warn!(%error, "`secrets.json` still has what is for nothing");
+        }
+    }
+
+    /// The person has a command for `secret` of `name` now.
+    pub fn forget_waiting(&mut self, name: &str, secret: &str) -> io::Result<()> {
+        if !self.waits(name).values.contains(secret) {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        if let Some(it) = hidden.get_mut(&key(name)) {
+            it.values.remove(secret);
+        }
+        self.write_old(hidden)
+    }
+
+    fn forget_waiting_sign_in(&mut self, name: &str) -> io::Result<()> {
+        // Also one that has moved, for as long as the file has it too.
+        let old = self.old.as_ref().and_then(|all| all.get(&key(name)));
+        if old.is_none_or(|it| it.sign_in.is_none()) {
+            return Ok(());
+        }
+        let mut hidden = self.read_old()?;
+        hidden.entry(key(name)).or_default().sign_in = None;
+        self.write_old(hidden)
+    }
+
+    /// Keep that the person is signed in to `name` as `it` says, or isn't.
+    pub fn set_sign_in(&mut self, name: &str, it: Option<HeldSignIn>) -> io::Result<()> {
+        let Some(mut kept) = self.get(name).cloned() else {
+            return Ok(());
+        };
+        let had = self.held(name).sign_in.map(|it| it.id);
+        if it.as_ref().is_none_or(|it| Some(&it.id) != had.as_ref()) {
+            // Otherwise it would come back. A renewed one is no other.
+            self.forget_waiting_sign_in(name)?;
+        }
+        kept.keys.entry(self.vault.to_owned()).or_default().sign_in = it;
+        self.put(Some(kept), Some(name))
+    }
+
+    /// Whether the list on disk may be another than the one in use.
+    pub fn may_differ(&self) -> bool {
+        self.may_differ
+    }
+
+    /// Have `tools.json` name what is in use, if it may not. Whether it does.
+    pub fn settle_list(&mut self) -> bool {
+        if self.may_differ {
+            if let Err(error) = self.write_kept(self.kept.clone()) {
+                tracing::warn!(%error, "the list of tools may be one that couldn't be kept");
+                return false;
+            }
+            // What a failed change was to let go is in use.
+            self.settle_left(&[]);
+        }
+        true
+    }
+
+    /// Have `kept` in place of the list there is, or leave that as it was.
+    fn replace_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
+        self.write_kept(kept)
+            .inspect_err(|_| match self.may_differ {
+                true => _ = self.settle_list(),
+                false => self.settle_left(&[]),
+            })
+    }
+
+    fn write_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
+        // First: once a key is let go, nothing may find it again.
+        let known = self.write_known_without(&kept)?;
+        self.may_differ = true;
+        self.write("tools.json", &kept.values().collect::<Vec<_>>())?;
+        self.may_differ = false;
+        self.kept = kept;
+        if let Err(error) = self.write_known(known) {
+            tracing::warn!(%error, "going back to 0.21 would lose which keys the tools have");
+        }
+        Ok(())
+    }
+
+    /// Take out of [`KNOWN`] what `kept` lets go, and give what stays there.
+    fn write_known_without(&self, kept: &BTreeMap<String, Kept>) -> io::Result<Vec<Kept>> {
+        let Some(dir) = &self.dir else {
+            return Ok(Vec::new());
+        };
+        let known: Vec<Kept> = read(&dir.join(KNOWN)).unwrap_or_default();
+        // The rest is for the build to find that `secrets.json` waits for.
+        let all = !self.others_wait();
+        let mut stays = known.clone();
+        for was in &mut stays {
+            let of = key(was.name());
+            let same = |it: &&Kept| it.added_at == was.added_at;
+            let now = kept.get(&of).filter(same);
+            let had = self.kept.get(&of).filter(same);
+            let goes = |has: &dyn Fn(&Kept) -> bool| {
+                !now.is_some_and(has) && (all || had.is_some_and(has))
+            };
+            for (vault, held) in &mut was.keys {
+                let there = |it: &Kept, name: &String, id: &String| {
+                    let held = it.keys.get(vault);
+                    held.is_some_and(|held| held.values.get(name) == Some(id))
+                };
+                (held.values).retain(|name, id| !goes(&|it| there(it, name, id)));
+                held.sign_in.take_if(|sign_in| {
+                    goes(&|it| {
+                        let held = it.keys.get(vault).and_then(|it| it.sign_in.as_ref());
+                        held.is_some_and(|it| it.kept_as == sign_in.kept_as)
+                    })
+                });
+            }
+            was.keys.retain(|_, held| !held.is_empty());
+            (was.fetched).retain(|name, run| !goes(&|it| it.fetched.get(name) == Some(run)));
+        }
+        if stays != known {
+            self.write(KNOWN, &stays)?;
+        }
+        Ok(stays)
+    }
+
+    /// Keep there what the tools have now, beside what `stays` for another
+    /// build.
+    fn write_known(&self, mut stays: Vec<Kept>) -> io::Result<()> {
+        if !self.others_wait() {
+            let known = self.kept.values();
+            let known = known.filter(|it| !it.keys.is_empty() || !it.fetched.is_empty());
+            return self.write(KNOWN, &known.collect::<Vec<_>>());
+        }
+        for was in &mut stays {
+            let now = self.kept.get(&key(was.name()));
+            if let Some(now) = now.filter(|it| it.added_at == was.added_at) {
+                was.keys.extend(now.keys.clone());
+                was.fetched.extend(now.fetched.clone());
+            }
+        }
+        self.write(KNOWN, &stays)
+    }
+
+    fn write_left(&mut self, mut left: Left) -> io::Result<()> {
+        left.retain(|_, ids| !ids.is_empty());
+        if left != self.left {
+            self.write("left.json", &left)?;
+            self.left = left;
+        }
         Ok(())
     }
 
@@ -683,7 +1365,7 @@ impl Store {
 thread_local! {
     /// The files whose next writes say that they failed, and whether they are
     /// done by then, as when the folder can't be synced.
-    static FAILS: std::cell::RefCell<std::collections::VecDeque<(&'static str, bool)>> =
+    pub(super) static FAILS: std::cell::RefCell<std::collections::VecDeque<(&'static str, bool)>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
@@ -702,11 +1384,45 @@ impl Kept {
             added_by,
             added_at,
             fetched: Fetched::new(),
+            keys: BTreeMap::new(),
+            fresh: false,
         }
     }
 
     pub fn name(&self) -> &str {
         &self.tool.name
+    }
+}
+
+fn all_old(hidden: &AllHidden) -> BTreeMap<String, Old> {
+    let all = hidden.iter();
+    all.map(|(of, it)| (of.clone(), Old::of(it))).collect()
+}
+
+/// Delete what is left of a file with secrets that was being written when this
+/// daemon, or an earlier version, was ended.
+fn forget_half_written(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        if [".secrets.json.tmp.", ".keys.json.tmp."]
+            .iter()
+            .any(|it| name.starts_with(it))
+            && let Err(error) = std::fs::remove_file(file.path())
+        {
+            tracing::warn!(%error, "a half written file with keys can't be deleted");
+        }
+    }
+}
+
+/// Whether `value` can be kept for `name`, or why not.
+pub(super) fn check(name: &str, value: &Secret) -> Result<(), String> {
+    let value = value.expose();
+    match value.len() > LONGEST_SECRET || value.contains(['\0', '\r', '\n']) {
+        true => Err(format!(
+            "the value of `{name}` is too long, or has a line break"
+        )),
+        false => Ok(()),
     }
 }
 
@@ -1079,44 +1795,44 @@ mod tests {
         kept
     }
 
+    /// The value waits in `secrets.json`, and the command isn't kept, or this
+    /// ends before the value is taken out: that one counts until they say it
+    /// again.
     #[test]
-    fn given_a_command_that_cannot_be_kept_should_keep_the_value() {
-        // That `secrets.json` can't be, the test after this one has.
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(dir.path().to_owned()).unwrap();
-        let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
-        store.save(mailer(&[]), typed, None).unwrap();
-        let (file, aside) = (dir.path().join("tools.json"), dir.path().join("aside"));
-        std::fs::rename(&file, &aside).unwrap();
-        std::fs::create_dir(&file).unwrap();
-        std::fs::write(file.join("x"), "").unwrap();
+    fn given_a_command_that_is_not_kept_to_the_end_should_lose_no_value() {
+        for blocked in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || Store::open(dir.path().to_owned(), "memory", true).unwrap();
+            open().put(Some(mailer(&[])), None).unwrap();
+            let typed = r#"{"mail":{"values":{"KEY":"typed-in"}}}"#;
+            let old = dir.path().join("secrets.json");
+            std::fs::write(&old, typed).unwrap();
+            let mut store = open();
+            let (file, aside) = (dir.path().join("tools.json"), dir.path().join("aside"));
+            if blocked {
+                std::fs::rename(&file, &aside).unwrap();
+                std::fs::create_dir(&file).unwrap();
+                std::fs::write(file.join("x"), "").unwrap();
+            }
+            let saved = store.put(Some(mailer(&["pass"])), Some("mail"));
+            assert_eq!(saved.is_err(), blocked);
+            if blocked {
+                std::fs::remove_dir_all(&file).unwrap();
+                std::fs::rename(&aside, &file).unwrap();
+            }
+            for store in [&mut store, &mut open()] {
+                assert!(store.fetched("mail").is_empty(), "{blocked}");
+                assert!(store.waits("mail").values.contains("KEY"), "{blocked}");
+            }
+            assert!(std::fs::read_to_string(&old).unwrap().contains("typed-in"));
 
-        let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
-        assert!(saved.is_err());
-        std::fs::remove_dir_all(&file).unwrap();
-        std::fs::rename(&aside, &file).unwrap();
-        for store in [store, Store::open(dir.path().to_owned()).unwrap()] {
-            assert!(store.kept["mail"].fetched.is_empty());
-            let value = &store.hidden["mail"].values["KEY"];
-            assert_eq!(value.expose(), "typed-in");
+            store
+                .put(Some(mailer(&["pass"])), Some("mail"))
+                .and_then(|()| store.forget_waiting("mail", "KEY"))
+                .unwrap();
+            assert_eq!(open().fetched("mail").len(), 1);
+            assert!(!old.exists());
         }
-    }
-
-    #[test]
-    fn given_an_end_between_both_files_should_keep_the_command_and_drop_the_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(dir.path().to_owned()).unwrap();
-        let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
-        store.save(mailer(&[]), typed, None).unwrap();
-        let file = dir.path().join("secrets.json");
-        let before = std::fs::read(&file).unwrap();
-        let fetched = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
-        fetched.unwrap();
-        std::fs::write(&file, before).unwrap();
-
-        let store = Store::open(dir.path().to_owned()).unwrap();
-        assert_eq!(store.kept["mail"].fetched.len(), 1);
-        assert!(!std::fs::read_to_string(&file).unwrap().contains("typed-in"));
     }
 
     #[test]
@@ -1213,41 +1929,130 @@ mod tests {
     }
 
     #[test]
-    fn given_a_write_that_fails_should_lose_neither_the_value_nor_its_command() {
+    fn given_a_list_that_fails_once_it_is_written_should_still_name_its_keys() {
         const TOOLS: &str = "tools.json";
-        const SECRETS: &str = "secrets.json";
-        for (fails, stays) in [
-            (vec![(TOOLS, true)], "value"),
-            (vec![(TOOLS, true), (TOOLS, true)], "value"),
-            (vec![(SECRETS, false)], "value"),
-            (vec![(SECRETS, false), (SECRETS, false)], "value"),
-            (vec![(SECRETS, true)], "value"),
-            (vec![(SECRETS, true), (SECRETS, true)], "value"),
-            // It is gone from the disk, and can't be put back.
-            (vec![(SECRETS, true), (SECRETS, false)], "command"),
+        for fails in [
+            vec![(TOOLS, false)],
+            vec![(TOOLS, true)],
+            vec![(TOOLS, true), (TOOLS, true)],
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let mut store = Store::open(dir.path().to_owned()).unwrap();
-            let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
-            store.save(mailer(&[]), typed, None).unwrap();
-            FAILS.set(fails.clone().into());
-            let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
-            assert!(saved.is_err(), "{fails:?}");
-            assert!(FAILS.take().is_empty(), "{fails:?}");
-            // What the disk has: this drops a value that a command is there for.
-            let store = Store::open(dir.path().to_owned()).unwrap();
-            let value = store
-                .hidden
-                .get("mail")
-                .map(|it| it.values["KEY"].expose().to_owned());
-            let has_command = !store.kept["mail"].fetched.is_empty();
-            match stays {
-                "value" => assert!(
-                    !has_command && value.as_deref() == Some("typed-in"),
-                    "{fails:?}"
-                ),
-                _ => assert!(has_command, "{fails:?}"),
+            let open = || Store::open(dir.path().to_owned(), "memory", true).unwrap();
+            let mut has_key = mailer(&[]);
+            let held = Held {
+                values: [("KEY".to_owned(), "id-1".to_owned())].into(),
+                sign_in: None,
+            };
+            has_key.keys.insert("memory".into(), held.clone());
+            let mut store = open();
+            store.put(Some(has_key), None).unwrap();
+            for kept in [Some(mailer(&["pass"])), None] {
+                FAILS.set(fails.clone().into());
+                assert!(store.put(kept, Some("mail")).is_err(), "{fails:?}");
+                assert!(FAILS.take().is_empty(), "{fails:?}");
+                for store in [&store, &open()] {
+                    assert_eq!(store.held("mail"), held, "{fails:?}");
+                    assert!(store.fetched("mail").is_empty(), "{fails:?}");
+                    assert!(store.left().is_empty(), "{fails:?}");
+                }
             }
+        }
+    }
+
+    /// The list on disk is the new one, and the old one can't be written back.
+    #[test]
+    fn given_a_list_that_may_be_another_on_disk_should_let_no_key_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Store::open(dir.path().to_owned(), "memory", true).unwrap();
+        let with = |id: &str| {
+            let mut kept = mailer(&[]);
+            let held = Held {
+                values: [("KEY".to_owned(), id.to_owned())].into(),
+                sign_in: None,
+            };
+            kept.keys.insert("memory".into(), held);
+            kept
+        };
+        let mut store = open();
+        store.put(Some(with("id-1")), None).unwrap();
+        store.will_write("mail", ["id-2".to_owned()]).unwrap();
+        FAILS.set([("tools.json", true), ("tools.json", false)].into());
+        assert!(store.put(Some(with("id-2")), Some("mail")).is_err());
+        assert!(FAILS.take().is_empty());
+        assert!(store.left().is_empty());
+        // Whichever the next start has, it lets go only the other.
+        let next = open();
+        assert_eq!(next.held("mail").values["KEY"], "id-2");
+        assert_eq!(next.left(), ["id-1"]);
+
+        assert!(store.settle_list());
+        assert_eq!(store.left(), ["id-2"]);
+        let next = open();
+        assert_eq!(next.held("mail").values["KEY"], "id-1");
+        assert_eq!(next.left(), ["id-2"]);
+    }
+
+    /// What 0.21 would have dropped is found again by a file of its own. That
+    /// may not be written, and one build leaves the other's part there.
+    #[test]
+    fn given_a_command_in_place_of_a_key_should_not_bring_the_key_back() {
+        for (vault, fails) in [
+            ("memory", None),
+            ("memory", Some(false)),
+            ("memory", Some(true)),
+            ("development", None),
+            ("development", Some(false)),
+        ] {
+            let case = format!("{vault}, {fails:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let open = || Store::open(dir.path().to_owned(), vault, vault == "memory").unwrap();
+            let mut has_key = mailer(&[]);
+            let held = Held {
+                values: [("KEY".to_owned(), "id-1".to_owned())].into(),
+                sign_in: None,
+            };
+            has_key.keys.insert(vault.into(), held.clone());
+            open().put(Some(has_key), None).unwrap();
+            let old = dir.path().join("secrets.json");
+            let waits = |does: bool| match (vault, does) {
+                ("development", true) => {
+                    std::fs::write(&old, r#"{"other": {"values": {"A": "made-up"}}}"#).unwrap();
+                }
+                _ => drop(std::fs::remove_file(&old)),
+            };
+
+            waits(true);
+            let mut store = open();
+            let run = mailer(&["pass"]);
+            if let Some(is_done) = fails {
+                FAILS.set([(KNOWN, is_done)].into());
+                assert!(
+                    store.put(Some(run.clone()), Some("mail")).is_err(),
+                    "{case}"
+                );
+                assert!(FAILS.take().is_empty(), "{case}");
+                for store in [&store, &open()] {
+                    assert_eq!(store.held("mail"), held, "{case}");
+                    assert!(store.left().is_empty(), "{case}");
+                }
+            }
+            store.put(Some(run.clone()), Some("mail")).unwrap();
+            assert_eq!(store.left(), ["id-1"], "{case}");
+            store.are_gone(vault, &["id-1".to_owned()]).unwrap();
+            waits(false);
+            for _ in 0..2 {
+                let next = open();
+                assert!(next.held("mail").is_empty(), "{case}");
+                assert_eq!(next.fetched("mail"), run.fetched, "{case}");
+            }
+
+            waits(true);
+            open().put(Some(mailer(&[])), Some("mail")).unwrap();
+            waits(false);
+            assert!(
+                open().fetched("mail").is_empty(),
+                "{case}: it was taken back"
+            );
         }
     }
 

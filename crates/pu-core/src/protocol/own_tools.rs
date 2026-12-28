@@ -169,6 +169,11 @@ pub struct OwnToolInfo {
     /// The secrets it uses that nobody has given a value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+    /// Those whose saved value was changed or removed outside PurePoint. The
+    /// person can only type them again; `problem` says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub type_again: Vec<String>,
     /// Those that are fetched each time it starts, and from where.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
@@ -178,6 +183,11 @@ pub struct OwnToolInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub changeable: bool,
+    /// What the person should know of where its secrets are kept, such as that
+    /// this build of PurePoint keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub about_keys: Option<String>,
     /// What it had when it was last asked; `None` before that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -488,11 +498,15 @@ impl OwnTool {
     /// Whether the secret `name` may be fetched as it starts. Not one in an
     /// address: a sign-in is good for one address, which has to be known.
     pub fn may_fetch(&self, name: &str) -> bool {
-        let in_address = match &self.runs {
+        !self.is_in_address(name) && self.uses().contains(name)
+    }
+
+    /// Whether the secret `name` is part of a web address.
+    pub fn is_in_address(&self, name: &str) -> bool {
+        match &self.runs {
             Runs::Web { url, .. } => references(url).any(|it| it == name),
             Runs::Server { .. } | Runs::Program { .. } => false,
-        };
-        !in_address && self.uses().contains(name)
+        }
     }
 
     /// Whether both are the same server or program, whatever they are called.

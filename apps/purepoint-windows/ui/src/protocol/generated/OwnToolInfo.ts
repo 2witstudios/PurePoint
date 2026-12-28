@@ -30,6 +30,11 @@ export type OwnToolInfo = {
    */
   missing?: Array<string>;
   /**
+   * Those whose saved value was changed or removed outside PurePoint. The
+   * person can only type them again; `problem` says so.
+   */
+  type_again?: Array<string>;
+  /**
    * Those that are fetched each time it starts, and from where.
    */
   fetched?: { [key in string]: FetchedFrom };
@@ -38,6 +43,11 @@ export type OwnToolInfo = {
    * shell, or in a folder that they work in.
    */
   changeable?: boolean;
+  /**
+   * What the person should know of where its secrets are kept, such as that
+   * this build of PurePoint keeps its own.
+   */
+  about_keys?: string;
   /**
    * What it had when it was last asked; `None` before that.
    */

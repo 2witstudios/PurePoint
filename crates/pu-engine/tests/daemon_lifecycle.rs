@@ -497,3 +497,22 @@ async fn given_the_app_is_gone_should_end_a_running_check() {
 async fn given_a_crash_should_have_the_guardian_end_a_running_check() {
     check_after(End::Crash).await;
 }
+
+/// The process that reads the tools' keys back always answers, also where
+/// there is no store. Nothing has this ID, so there is nothing to read.
+#[test]
+fn given_a_new_process_that_reads_keys_back_should_say_that_it_cannot() {
+    let home = TempDir::new().unwrap();
+    let mut child = test_isolation::program(env!("CARGO_BIN_EXE_pu-engine"), home.path())
+        .arg(pu_engine::READ_BACK)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut input, br#"[["ky-none", "none"]]"#).unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let said: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(said.get("Err").is_some(), "{said}");
+}

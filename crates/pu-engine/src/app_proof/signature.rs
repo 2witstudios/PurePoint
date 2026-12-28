@@ -64,6 +64,32 @@ pub(super) fn is_delivered() -> bool {
     SecCode::for_self(Flags::NONE).is_ok_and(|me| me.check_validity(Flags::NONE, &rule).is_ok())
 }
 
+/// How this daemon is signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Build {
+    /// By PurePoint's team, for delivery.
+    Released,
+    /// With somebody's certificate from Apple, so that later builds of theirs
+    /// are the same program to macOS.
+    Development,
+    Unsigned,
+}
+
+pub(crate) fn build() -> Build {
+    if is_delivered() {
+        return Build::Released;
+    }
+    let rule = "anchor apple generic and identifier \"pu-engine\"".parse();
+    let is_signed = rule.is_ok_and(|rule: SecRequirement| {
+        let me = SecCode::for_self(Flags::NONE);
+        me.is_ok_and(|me| me.check_validity(Flags::NONE, &rule).is_ok())
+    });
+    match is_signed {
+        true => Build::Development,
+        false => Build::Unsigned,
+    }
+}
+
 /// Whether what runs as `token` was delivered by PurePoint's team as
 /// `identifier`, or why not.
 pub(crate) fn is_delivered_as(token: &Token, identifier: &str) -> Result<(), String> {
@@ -154,6 +180,7 @@ mod tests {
     #[test]
     fn given_a_daemon_that_was_built_here_should_not_count_as_delivered() {
         assert!(!is_delivered());
+        assert_eq!(build(), Build::Unsigned);
     }
 
     #[test]

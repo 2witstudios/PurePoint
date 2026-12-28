@@ -9,6 +9,9 @@ pub const VERSION: &str = match option_env!("PU_RELEASE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// Whether this is a released build, or one that somebody made themselves.
+pub const IS_RELEASED: bool = option_env!("PU_RELEASE_VERSION").is_some();
+
 pub mod agent_def;
 pub mod audit;
 pub mod canon;

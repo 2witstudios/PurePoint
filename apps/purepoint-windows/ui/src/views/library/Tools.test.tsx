@@ -167,7 +167,9 @@ describe('a tool', () => {
       expect(detail().queryByRole('button', { name: 'Save' })).toBeNull();
     });
     expect(detail().getByLabelText('Value of Authorization')).toHaveValue('');
-    expect(detail().getByPlaceholderText('Saved. Type to replace it')).toBeInTheDocument();
+    expect(detail().getByPlaceholderText('Saved')).toHaveAccessibleDescription(
+      'Saved. Type to replace it',
+    );
   });
 
   it('should not write over a change made elsewhere', async () => {
@@ -393,8 +395,23 @@ describe('a secret that a command fetches', () => {
     const { here } = await open({ here: [listed()] });
     fireEvent.click(row('mail'));
     expect(detail().queryByText(says)).toBeNull();
-    here.change([{ ...listed(), changeable: true }]);
+    const keeps = 'This is a development build of PurePoint.';
+    here.change([{ ...listed(), changeable: true, about_keys: keeps }]);
     expect(await detail().findByText(says)).toBeInTheDocument();
+    expect(detail().getByText(keeps)).toBeInTheDocument();
+  });
+
+  it('should say where a sign-in is kept before the person signs in', async () => {
+    const about = 'This computer has no keyring, so sign-ins are kept in a file.';
+    const runs = { kind: 'web' as const, url: 'https://x.example/mcp', headers: [] };
+    const web = toolInfo({ name: 'linear', runs });
+    const { here } = await open({ here: [{ ...web, about_keys: about }] });
+    fireEvent.click(row('linear'));
+    expect(detail().queryByText(about)).toBeNull();
+    const needs = { state: 'needs_sign_in' as const, sign_in: { state: 'needed' as const } };
+    here.change([{ ...web, ...needs, about_keys: about }]);
+    expect(await detail().findByText(about)).toBeInTheDocument();
+    expect(detail().getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
   });
 
   it('should be only for what the person saw the tool run', async () => {

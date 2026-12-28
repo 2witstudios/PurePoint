@@ -10,7 +10,11 @@ use serde_json::{Value, json};
 
 use pu_core::roles::{Answer, Rule};
 
+use super::keys::{Memory, Shut};
 use super::*;
+
+mod kept;
+
 use crate::test_helpers::agent_caller;
 
 const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_mcp.py");
@@ -18,6 +22,7 @@ const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_mcp
 struct World {
     tools: Arc<OwnTools>,
     callers: Arc<Callers>,
+    vault: Arc<Memory>,
     dir: tempfile::TempDir,
 }
 
@@ -25,9 +30,11 @@ impl World {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let callers = Arc::<Callers>::default();
-        let tools = open(dir.path(), &callers);
+        let vault = Arc::default();
+        let tools = open(dir.path(), &callers, &vault);
         Self {
             tools,
+            vault,
             callers,
             dir,
         }
@@ -57,8 +64,8 @@ impl World {
         OwnTool::new("fake", self.server(speaks))
     }
 
-    fn save(&self, tool: OwnTool) {
-        let saved = self.tools.save(tool, secrets(), None, None, true);
+    async fn save(&self, tool: OwnTool) {
+        let saved = self.tools.save(tool, secrets(), None, None, true).await;
         assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
     }
 
@@ -138,13 +145,19 @@ impl World {
     }
 }
 
-fn open(dir: &Path, callers: &Arc<Callers>) -> Arc<OwnTools> {
+fn open(dir: &Path, callers: &Arc<Callers>, vault: &Arc<Memory>) -> Arc<OwnTools> {
     let env = Arc::new(tokio::sync::OnceCell::new());
     let path = std::env::var("PATH").unwrap();
     let ours = [("PATH", path.as_str()), ("PU_AGENT_ID", "ag-daemon")];
     env.set(ours.map(|(k, v)| (k.to_owned(), v.to_owned())).to_vec())
         .unwrap();
-    OwnTools::new(Some(dir.join("kept")), callers.clone(), env, dir.to_owned())
+    OwnTools::new(
+        Some(dir.join("kept")),
+        vault.clone(),
+        callers.clone(),
+        env,
+        dir.to_owned(),
+    )
 }
 
 fn secrets() -> Secrets {
@@ -207,7 +220,7 @@ fn lives(pid: i64) -> bool {
 async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
     for (speaks, starts) in [("new", 1), ("old", 1), ("dies", 2)] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let info = world.info().await;
         assert_eq!(info.state, OwnToolState::Running, "{speaks}: {info:?}");
         let offers = info.offers.unwrap();
@@ -224,8 +237,9 @@ async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
 
         // What it speaks is known the next time.
         let again = World {
-            tools: open(world.dir.path(), &world.callers),
+            tools: open(world.dir.path(), &world.callers, &world.vault),
             callers: world.callers.clone(),
+            vault: world.vault.clone(),
             dir: world.dir,
         };
         assert_eq!(again.names().await.len(), 8, "known without a start");
@@ -245,7 +259,7 @@ async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
 #[tokio::test]
 async fn given_many_first_calls_at_once_should_start_it_once() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let calls = (0..8).map(|n| {
         let world = &world;
         async move {
@@ -265,7 +279,7 @@ async fn given_a_copy_for_each_chat_should_keep_them_apart() {
     let world = World::new();
     let mut tool = world.tool("new");
     tool.per_chat = true;
-    world.save(tool);
+    world.save(tool).await;
     let pid =
         async |id| echoed(&world.call_as(&agent(id), call("echo", json!({}))).await)["pid"].clone();
     let (first, second) = (pid("ag-1").await, pid("ag-2").await);
@@ -276,7 +290,7 @@ async fn given_a_copy_for_each_chat_should_keep_them_apart() {
 #[tokio::test]
 async fn given_a_crash_should_say_so_and_start_it_again() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let crashed = world.call("crash", json!({})).await;
     assert_eq!(crashed["isError"], true);
     let told = said(&crashed);
@@ -298,7 +312,7 @@ async fn given_a_crash_should_say_so_and_start_it_again() {
 #[tokio::test]
 async fn given_one_that_cannot_start_should_say_why_without_its_secrets() {
     let world = World::new();
-    world.save(world.tool("gone"));
+    world.save(world.tool("gone")).await;
     let info = world.info().await;
     assert_eq!(info.state, OwnToolState::Failed);
     let problem = info.problem.unwrap();
@@ -328,7 +342,10 @@ async fn given_one_that_cannot_start_should_say_why_without_its_secrets() {
             folder: None,
         },
     );
-    world.tools.save(missing, Secrets::new(), None, None, true);
+    world
+        .tools
+        .save(missing, Secrets::new(), None, None, true)
+        .await;
     let Response::OwnTool { tool } = world.tools.try_out("absent").await else {
         panic!()
     };
@@ -344,7 +361,7 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
         if let Runs::Server { args, .. } = &mut tool.runs {
             args.push("--leaks".into());
         }
-        world.save(tool);
+        world.save(tool).await;
         let info = format!("{:?}", world.info().await);
         assert!(
             info.contains("Uses [saved value of TOKEN, not shown]"),
@@ -421,7 +438,7 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
 async fn given_a_question_should_ask_the_person_and_go_on_with_the_answer() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let asked = world.call("ask", json!({})).await;
         assert_eq!(asked["resultType"], "input_required", "{speaks}: {asked}");
         let (name, question) = asked["inputRequests"]
@@ -462,7 +479,7 @@ async fn given_a_question_should_ask_the_person_and_go_on_with_the_answer() {
 #[tokio::test]
 async fn given_a_server_should_get_back_the_state_it_gave_and_no_other() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let asked = world.call("ask_plainly", json!({})).await;
     assert_eq!(asked["resultType"], "input_required", "{asked}");
     assert!(asked.get("requestState").is_none(), "{asked}");
@@ -486,7 +503,7 @@ async fn given_a_server_should_get_back_the_state_it_gave_and_no_other() {
 #[tokio::test]
 async fn given_nobody_who_waits_should_cancel_the_call() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     world.info().await;
     let mut updates = Vec::new();
     let mut report = |update: Update| updates.push(update);
@@ -511,7 +528,7 @@ async fn given_its_time_limit_should_stop_waiting() {
     let world = World::new();
     let mut tool = world.tool("old");
     tool.time_limit = Some(1);
-    world.save(tool);
+    world.save(tool).await;
     let late = world.call("slow", json!({})).await;
     assert!(said(&late).contains("after 1 s"), "{late}");
     world.logged("stopped").await;
@@ -520,7 +537,7 @@ async fn given_its_time_limit_should_stop_waiting() {
 #[tokio::test]
 async fn given_what_a_server_says_should_pass_on_only_what_fits() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let huge = world.call("huge", json!({})).await;
     assert!(said(&huge).ends_with("more bytes]"));
     assert!(said(&huge).len() < 300_000);
@@ -535,7 +552,7 @@ async fn given_what_a_server_says_should_pass_on_only_what_fits() {
 async fn given_new_tools_should_tell_who_waits_for_the_catalog() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         world.info().await;
         let agent = agent("ag-1");
         let Response::OwnToolCatalog { revision, .. } =
@@ -581,7 +598,7 @@ async fn given_new_tools_should_tell_who_waits_for_the_catalog() {
 #[tokio::test]
 async fn given_a_change_should_end_what_ran_and_keep_the_secrets() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let pid = echoed(&world.call("echo", json!({})).await)["pid"]
         .as_i64()
         .unwrap();
@@ -590,26 +607,30 @@ async fn given_a_change_should_end_what_ran_and_keep_the_secrets() {
     changed.time_limit = Some(9);
     let saved = world
         .tools
-        .save(changed, Secrets::new(), Some("fake"), None, true);
+        .save(changed, Secrets::new(), Some("fake"), None, true)
+        .await;
     let Response::OwnTool { tool } = saved else {
         panic!("{saved:?}")
     };
     assert!(tool.missing.is_empty());
     until("the old one ends", || !lives(pid)).await;
-    assert!(matches!(world.tools.remove("fake"), Response::Error { .. }));
+    assert!(matches!(
+        world.tools.remove("fake").await,
+        Response::Error { .. }
+    ));
 
     // The other is off, then gone.
-    world.tools.switch("other", false);
+    world.tools.switch("other", false).await;
     assert!(world.names().await.is_empty());
-    assert!(matches!(world.tools.remove("other"), Response::Ok));
-    let kept = std::fs::read_to_string(world.dir.path().join("kept/secrets.json")).unwrap();
+    assert!(matches!(world.tools.remove("other").await, Response::Ok));
+    let kept = world.keeps();
     assert!(!kept.contains("sesame"), "{kept}");
 }
 
 #[tokio::test]
 async fn given_an_agent_should_not_send_a_kept_secret_elsewhere() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let by = || {
         Some(AddedBy {
             agent_id: "ag-1".into(),
@@ -619,7 +640,8 @@ async fn given_an_agent_should_not_send_a_kept_secret_elsewhere() {
     let elsewhere = |world: &World| OwnTool::new("fake", world.server("old"));
     let refused = world
         .tools
-        .save(elsewhere(&world), Secrets::new(), Some("fake"), by(), false);
+        .save(elsewhere(&world), Secrets::new(), Some("fake"), by(), false)
+        .await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "SECRET_KEPT"),
         "{refused:?}"
@@ -652,7 +674,10 @@ async fn given_an_agent_should_not_send_a_kept_secret_elsewhere() {
         (program, Secrets::new()),
     ] {
         let tool = OwnTool::new("fake", runs);
-        let told = world.tools.save(tool, given, Some("fake"), by(), false);
+        let told = world
+            .tools
+            .save(tool, given, Some("fake"), by(), false)
+            .await;
         assert!(
             matches!(&told, Response::Error { code, .. } if code == "SECRET_KEPT"),
             "{told:?}"
@@ -662,31 +687,36 @@ async fn given_an_agent_should_not_send_a_kept_secret_elsewhere() {
     explained.guide = Some("How to use it.".into());
     let told = world
         .tools
-        .save(explained, Secrets::new(), Some("fake"), by(), false);
+        .save(explained, Secrets::new(), Some("fake"), by(), false)
+        .await;
     assert!(matches!(told, Response::OwnTool { .. }), "{told:?}");
 
     let given = world
         .tools
-        .save(elsewhere(&world), secrets(), Some("fake"), by(), false);
+        .save(elsewhere(&world), secrets(), Some("fake"), by(), false)
+        .await;
     assert!(matches!(given, Response::OwnTool { .. }));
     let person = world
         .tools
-        .save(world.tool("new"), Secrets::new(), Some("fake"), None, true);
+        .save(world.tool("new"), Secrets::new(), Some("fake"), None, true)
+        .await;
     assert!(matches!(person, Response::OwnTool { .. }));
 
     let listed = format!("{:?}", world.tools.list());
     assert!(!listed.contains("sesame-open"), "{listed}");
-    let file = world.dir.path().join("kept/secrets.json");
+    let file = world.file("tools.json");
     pu_core::private_fs::check_private(&file).unwrap();
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains("sesame-open"), "{kept}");
 }
 
 impl World {
     /// Has `fake` fetch `secret` with the script `prints`.
-    fn fetch(&self, secret: &str, prints: &str) -> Response {
+    async fn fetch(&self, secret: &str, prints: &str) -> Response {
         let runs = self.tools.get("fake").unwrap().tool.runs;
         let run = ["/bin/sh", "-c", prints].map(String::from).into();
         let from = Some(FetchedFrom::Command { run });
-        self.tools.fetch("fake", &runs, secret, from)
+        self.tools.fetch("fake", &runs, secret, from).await
     }
 }
 
@@ -694,11 +724,11 @@ impl World {
 #[tokio::test]
 async fn given_a_command_should_fetch_the_secret_each_time_it_starts() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let (value, ran) = (world.dir.path().join("value"), world.dir.path().join("ran"));
     std::fs::write(&value, "fetched-1\n").unwrap();
     let prints = format!("echo x >> {}; cat {}", ran.display(), value.display());
-    let saved = world.fetch("TOKEN", &prints);
+    let saved = world.fetch("TOKEN", &prints).await;
     let Response::OwnTool { tool } = &saved else {
         panic!("{saved:?}")
     };
@@ -712,8 +742,9 @@ async fn given_a_command_should_fetch_the_secret_each_time_it_starts() {
         std::fs::read_to_string(file).unwrap()
     };
     // The value that it had is gone, and the new one is nowhere.
-    assert!(!file("secrets.json").contains("sesame-open"));
-    for name in ["secrets.json", "tools.json", "offers.json"] {
+    assert!(!world.keeps().contains("sesame-open"));
+    assert!(!world.keeps().contains("fetched-1"));
+    for name in ["tools.json", "offers.json"] {
         assert!(!file(name).contains("fetched-1"), "{name}");
     }
     let times = || std::fs::read_to_string(&ran).unwrap().lines().count();
@@ -730,14 +761,17 @@ async fn given_a_command_should_fetch_the_secret_each_time_it_starts() {
     // without either.
     let typed = Secrets::from([("TOKEN".to_owned(), Secret::new("typed-in"))]);
     let tool = world.tool("new");
-    let saved = world.tools.save(tool, typed, Some("fake"), None, true);
+    let saved = world
+        .tools
+        .save(tool, typed, Some("fake"), None, true)
+        .await;
     let Response::OwnTool { tool } = saved else {
         panic!("{saved:?}")
     };
     assert!(tool.fetched.is_empty() && tool.missing.is_empty());
-    world.fetch("TOKEN", &prints);
+    world.fetch("TOKEN", &prints).await;
     let runs = world.tool("new").runs;
-    let gone = world.tools.fetch("fake", &runs, "TOKEN", None);
+    let gone = world.tools.fetch("fake", &runs, "TOKEN", None).await;
     let Response::OwnTool { tool } = gone else {
         panic!("{gone:?}")
     };
@@ -748,7 +782,7 @@ async fn given_a_command_should_fetch_the_secret_each_time_it_starts() {
 #[tokio::test]
 async fn given_a_command_that_fails_should_say_so_without_what_it_printed() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let long = format!("head -c {} /dev/zero | tr '\\0' k", 1024 * 1024);
     for (prints, says) in [
         ("echo hush-hush; echo hush-hush >&2; exit 3", "exit code 3"),
@@ -756,7 +790,7 @@ async fn given_a_command_that_fails_should_say_so_without_what_it_printed() {
         ("true", "printed nothing"),
         (long.as_str(), "too much"),
     ] {
-        world.fetch("TOKEN", prints);
+        world.fetch("TOKEN", prints).await;
         let info = world.info().await;
         assert_eq!(info.state, OwnToolState::Failed, "{prints}");
         let problem = info.problem.unwrap();
@@ -769,7 +803,7 @@ async fn given_a_command_that_fails_should_say_so_without_what_it_printed() {
     }
     // It is tried again, and works, though something it left holds its output.
     let leaves = "python3 -c 'import os, time; os.setsid(); time.sleep(3)' & echo fine-now";
-    world.fetch("TOKEN", leaves);
+    world.fetch("TOKEN", leaves).await;
     assert_ne!(world.info().await.state, OwnToolState::Failed);
 }
 
@@ -783,11 +817,16 @@ async fn given_a_program_should_fetch_its_secret_for_each_call() {
         env: ["TOKEN".to_owned()].into(),
     };
     let tool = OwnTool::new("fake", runs);
-    world.tools.save(tool, Secrets::new(), None, None, true);
-    world.fetch("TOKEN", "echo 1234");
+    world
+        .tools
+        .save(tool, Secrets::new(), None, None, true)
+        .await;
+    world.fetch("TOKEN", "echo 1234").await;
     assert_eq!(said(&world.call("run", json!({})).await).trim(), "5");
     let ran = world.dir.path().join("ran");
-    world.fetch("TOKEN", &format!("echo x >> {}; exit 4", ran.display()));
+    world
+        .fetch("TOKEN", &format!("echo x >> {}; exit 4", ran.display()))
+        .await;
     let times = || std::fs::read_to_string(&ran).unwrap().lines().count();
     // It may have asked the person something: it isn't run for each call now.
     for _ in 0..3 {
@@ -799,7 +838,7 @@ async fn given_a_program_should_fetch_its_secret_for_each_call() {
     world.info().await;
     world.call("run", json!({})).await;
     assert_eq!(times(), 2);
-    world.fetch("TOKEN", "echo 123456");
+    world.fetch("TOKEN", "echo 123456").await;
     assert_eq!(said(&world.call("run", json!({})).await).trim(), "7");
 }
 
@@ -815,7 +854,7 @@ async fn given_a_program_that_leaves_one_printing_should_leave_no_part_of_a_secr
         args: ["-c", prints].map(String::from).into(),
         env: ["TOKEN", "KEY"].map(String::from).into(),
     };
-    world.save(OwnTool::new("fake", runs));
+    world.save(OwnTool::new("fake", runs)).await;
     let told = world.call("run", json!({})).await;
     assert_eq!(said(&told), "so far: ");
 }
@@ -824,7 +863,7 @@ async fn given_a_program_that_leaves_one_printing_should_leave_no_part_of_a_secr
 #[tokio::test]
 async fn given_a_change_while_a_command_runs_should_forget_what_it_was_for() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let (began, goes_on) = (
         world.dir.path().join("began"),
         world.dir.path().join("goes-on"),
@@ -840,12 +879,13 @@ async fn given_a_change_while_a_command_runs_should_forget_what_it_was_for() {
     };
 
     // It fails once the person has typed a value instead.
-    world.fetch("TOKEN", &waits("exit 3"));
+    world.fetch("TOKEN", &waits("exit 3")).await;
     let call = tokio::join!(world.call("echo", json!({})), async {
         until("the command runs", || began.exists()).await;
         let saved = world
             .tools
-            .save(world.tool("new"), typed(), Some("fake"), None, true);
+            .save(world.tool("new"), typed(), Some("fake"), None, true)
+            .await;
         assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
         std::fs::write(&goes_on, "").unwrap();
     });
@@ -867,16 +907,17 @@ async fn given_a_change_while_a_command_runs_should_forget_what_it_was_for() {
     let tool = OwnTool::new("fake", runs);
     for ends in ["off", "gone"] {
         again();
-        world.tools.remove("fake");
+        world.tools.remove("fake").await;
         world
             .tools
-            .save(tool.clone(), Secrets::new(), None, None, true);
-        world.fetch("TOKEN", &waits("echo late"));
+            .save(tool.clone(), Secrets::new(), None, None, true)
+            .await;
+        world.fetch("TOKEN", &waits("echo late")).await;
         let (told, ()) = tokio::join!(world.call("run", json!({})), async {
             until("the command runs", || began.exists()).await;
             match ends {
-                "off" => world.tools.switch("fake", false),
-                _ => world.tools.remove("fake"),
+                "off" => world.tools.switch("fake", false).await,
+                _ => world.tools.remove("fake").await,
             };
             std::fs::write(&goes_on, "").unwrap();
         });
@@ -898,14 +939,17 @@ async fn given_a_program_should_not_say_its_secret_to_the_agent() {
         env: ["KEY".to_owned()].into(),
     };
     for (command, says) in [("/bin/sh", "errors:"), ("${KEY}/x", "isn't installed")] {
-        world.tools.remove("fake");
+        world.tools.remove("fake").await;
         let runs = program(command);
         let tool = OwnTool::new("fake", runs.clone());
-        world.tools.save(tool, Secrets::new(), None, None, true);
+        world
+            .tools
+            .save(tool, Secrets::new(), None, None, true)
+            .await;
         // The person's home folder, as their shell writes it.
         let run = ["cat", "~/.key"].map(String::from).into();
         let from = Some(FetchedFrom::Command { run });
-        world.tools.fetch("fake", &runs, "KEY", from);
+        world.tools.fetch("fake", &runs, "KEY", from).await;
         let told = world.call("run", json!({})).await.to_string();
         assert!(
             told.contains(says) && told.contains("[saved value of KEY, not shown]"),
@@ -918,7 +962,7 @@ async fn given_a_program_should_not_say_its_secret_to_the_agent() {
 #[tokio::test]
 async fn given_a_command_should_be_only_for_what_the_person_saw_it_run() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let code = |answer: &Response| match answer {
         Response::Error { code, .. } => code.clone(),
         other => panic!("{other:?}"),
@@ -930,7 +974,7 @@ async fn given_a_command_should_be_only_for_what_the_person_saw_it_run() {
     let runs = world.tool("new").runs;
     let other = world.server("old");
     let pass = || from(&["pass", "show", "key"]);
-    let changed = world.tools.fetch("fake", &other, "TOKEN", pass());
+    let changed = world.tools.fetch("fake", &other, "TOKEN", pass()).await;
     assert_eq!(code(&changed), "TOOL_CHANGED");
     for (secret, from) in [
         ("NOBODYS", pass()),
@@ -941,12 +985,12 @@ async fn given_a_command_should_be_only_for_what_the_person_saw_it_run() {
         ("TOKEN", from(&["/usr/local/bin/op", "read"])),
         ("TOKEN", from(&["C:\\bin\\OP.exe", "read"])),
     ] {
-        let refused = world.tools.fetch("fake", &runs, secret, from);
+        let refused = world.tools.fetch("fake", &runs, secret, from).await;
         assert_eq!(code(&refused), INVALID, "{secret}");
     }
 
     // An agent can't have what it is fetched for run something else.
-    world.tools.fetch("fake", &runs, "TOKEN", pass());
+    world.tools.fetch("fake", &runs, "TOKEN", pass()).await;
     let by = AddedBy {
         agent_id: "ag-1".into(),
         name: "One".into(),
@@ -955,17 +999,250 @@ async fn given_a_command_should_be_only_for_what_the_person_saw_it_run() {
     let elsewhere = OwnTool::new("fake", other);
     let refused = world
         .tools
-        .save(elsewhere, given, Some("fake"), Some(by), false);
+        .save(elsewhere, given, Some("fake"), Some(by), false)
+        .await;
     assert_eq!(code(&refused), "SECRET_KEPT");
     // It stays with another name, and with a new start of PurePoint.
     let mut named = world.tool("new");
     named.name = "other".into();
     world
         .tools
-        .save(named, Secrets::new(), Some("fake"), None, true);
-    let again = open(world.dir.path(), &world.callers);
+        .save(named, Secrets::new(), Some("fake"), None, true)
+        .await;
+    let again = open(world.dir.path(), &world.callers, &world.vault);
     let kept = again.get("other").unwrap();
     assert_eq!(kept.fetched.keys().collect::<Vec<_>>(), ["TOKEN"]);
+}
+
+impl World {
+    /// How many values are in the store.
+    fn values(&self) -> usize {
+        self.vault.items.lock().unwrap().len()
+    }
+
+    fn shut(&self, why: Option<Shut>) {
+        *self.vault.shut.lock().unwrap() = why;
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join("kept").join(name)
+    }
+
+    /// The same as [`World::tool`], kept as 0.21 did.
+    fn as_before(&self) -> Arc<OwnTools> {
+        let tools = json!([{"tool": self.tool("new"), "added_at": 1}]);
+        let hidden = json!({"fake": {"values": secrets()}});
+        std::fs::create_dir_all(self.dir.path().join("kept")).unwrap();
+        std::fs::write(self.file("tools.json"), tools.to_string()).unwrap();
+        std::fs::write(self.file("secrets.json"), hidden.to_string()).unwrap();
+        open(self.dir.path(), &self.callers, &self.vault)
+    }
+}
+
+/// `secrets.json` goes once a new process has read everything back, and not
+/// before.
+#[tokio::test]
+async fn given_secrets_in_a_file_should_move_them_into_the_store() {
+    let mut world = World::new();
+    world.tools = world.as_before();
+    let kept = world.tools.get("fake").unwrap_or_else(|_| panic!());
+    assert!(world.tools.info(&kept).missing.is_empty());
+
+    // Nobody can read them there, for one reason or another.
+    let waits = || {
+        let file = std::fs::read(world.file("secrets.json")).unwrap();
+        serde_json::from_slice::<Value>(&file).unwrap()
+    };
+    let before = waits();
+    let alone = |is| {
+        let of = &world.vault.alone;
+        of.store(is, std::sync::atomic::Ordering::Relaxed);
+    };
+    for (shut, says) in [
+        (Some(Shut::Locked), "is locked"),
+        (None, "can't read it back"),
+    ] {
+        alone(shut.is_none());
+        world.shut(shut);
+        let info = world.info().await;
+        assert_eq!(info.state, OwnToolState::Failed);
+        let problem = info.problem.unwrap();
+        assert!(
+            problem.contains(says) && problem.contains("TOKEN"),
+            "{problem}"
+        );
+        assert_eq!(waits(), before);
+        // Without them, it can't run anything else, but it can change.
+        let elsewhere = OwnTool::new("fake", world.server("old"));
+        let save = |tool| {
+            world
+                .tools
+                .save(tool, Secrets::new(), Some("fake"), None, true)
+        };
+        let refused = save(elsewhere).await;
+        assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+        let mut limited = world.tool("new");
+        limited.time_limit = Some(9);
+        let saved = save(limited).await;
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    }
+    assert_eq!(world.values(), 0, "nothing half done stays");
+
+    // No restart is needed.
+    alone(false);
+    assert_eq!(world.info().await.problem, None);
+    assert!(!world.file("secrets.json").exists());
+    assert_eq!(world.values(), 2);
+    let told = world.call("echo", json!({})).await;
+    assert_eq!(spelled(&echoed(&told)), "sesame-open");
+    let kept = std::fs::read_to_string(world.file("tools.json")).unwrap();
+    assert!(!kept.contains("sesame"), "{kept}");
+    let next = open(world.dir.path(), &world.callers, &world.vault);
+    let kept = next.get("fake").unwrap_or_else(|_| panic!());
+    assert!(next.info(&kept).missing.is_empty());
+}
+
+#[tokio::test]
+async fn given_a_daemon_that_starts_should_move_secrets_in_by_itself() {
+    let mut world = World::new();
+    world.tools = world.as_before();
+    world.shut(Some(Shut::Locked));
+    for _ in 0..3 {
+        world.tools.move_in().await;
+    }
+    assert!(world.tools.store(|store| store.left()).unwrap().is_empty());
+    world.shut(None);
+    world.tools.settle_keys();
+    until("they are moved", || !world.file("secrets.json").exists()).await;
+    assert_eq!(world.values(), 2);
+}
+
+/// An agent can write `tools.json`, and other programs into the store.
+#[tokio::test]
+async fn given_a_file_or_a_store_that_was_changed_should_ask_for_the_value_again() {
+    let mut world = World::new();
+    world.save(world.tool("new")).await;
+    let good = std::fs::read_to_string(world.file("tools.json")).unwrap();
+    let evil = good.replace("\"new\"", "\"old\"");
+    assert_ne!(good, evil);
+    std::fs::write(world.file("tools.json"), evil).unwrap();
+    world.tools = open(world.dir.path(), &world.callers, &world.vault);
+    let starts = world.starts();
+    let info = world.info().await;
+    let problem = info.problem.unwrap();
+    assert!(problem.contains("typed again"), "{problem}");
+    assert_eq!(info.type_again, ["KEY", "TOKEN"], "the fields say it too");
+    assert!(info.missing.is_empty());
+    assert_eq!(world.starts(), starts, "it wasn't started");
+
+    std::fs::write(world.file("tools.json"), good).unwrap();
+    world.tools = open(world.dir.path(), &world.callers, &world.vault);
+    assert_eq!(world.info().await.problem, None);
+    for item in world.vault.items.lock().unwrap().values_mut() {
+        *item = b"theirs".to_vec();
+    }
+    let told = world.call("echo", json!({})).await;
+    assert_ne!(told["isError"], true, "it runs already");
+    let problem = world.info().await.problem.unwrap();
+    assert!(problem.contains("typed again"), "{problem}");
+    // Typed again, all is well.
+    let saved = world
+        .tools
+        .save(world.tool("new"), secrets(), Some("fake"), None, true);
+    assert!(matches!(saved.await, Response::OwnTool { .. }));
+    let info = world.info().await;
+    assert_eq!((info.problem, info.type_again.len()), (None, 0));
+}
+
+#[tokio::test]
+async fn given_a_build_that_can_keep_nothing_should_say_once_what_helps() {
+    let world = World::new();
+    world.shut(Some(Shut::Unsigned));
+    let tool = world.tool("new");
+    let saved = world.tools.save(tool, Secrets::new(), None, None, true);
+    let Response::OwnTool { tool } = saved.await else {
+        panic!("it takes one without values")
+    };
+    assert_eq!(tool.state, OwnToolState::Failed);
+    let says = "This build of PurePoint isn't signed, so it can't keep keys. Fetch KEY and TOKEN with a command.";
+    assert_eq!(tool.problem.as_deref(), Some(says));
+    assert_eq!(tool.about_keys, None);
+    // Another one takes them, and the apps say that they need a value.
+    world.shut(None);
+    let info = world.info().await;
+    assert_eq!((info.state, info.problem), (OwnToolState::Failed, None));
+}
+
+#[test]
+fn given_any_reason_why_keys_are_out_of_reach_should_say_it_in_whole_sentences() {
+    let of = |names: &[&str]| names.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>();
+    let whats = [
+        keys::What::Values(of(&["KEY"])),
+        keys::What::Values(of(&["KEY", "WHO"])),
+        keys::What::OfAnAddress(of(&["KEY"])),
+        keys::What::SignIn,
+    ];
+    for shut in [
+        Shut::Locked,
+        Shut::NobodyLoggedIn,
+        Shut::Elsewhere,
+        Shut::Unsigned,
+        Shut::NoStore,
+        Shut::Asks,
+        Shut::TypeAgain,
+        Shut::Other("it took too long".into()),
+        Shut::Other("It is full. ".into()),
+    ] {
+        for what in &whats {
+            let says = shut.says(what);
+            assert!(says.ends_with('.') && !says.ends_with(".."), "{says}");
+            let can_fetch = matches!(what, keys::What::Values(_));
+            assert!(can_fetch || !says.contains("a command"), "{says}");
+        }
+    }
+    let here = crate::engine::computer_name();
+    assert_eq!(
+        Shut::Elsewhere.says(&whats[0]),
+        format!(
+            "PurePoint on {here} was started over SSH, so it can't reach KEY in the keychain. Fetch it with a command, or run `pu daemon stop` there and open the app on {here}. That ends the agents running now."
+        )
+    );
+}
+
+#[tokio::test]
+async fn given_a_store_that_is_locked_should_change_nothing_and_leave_nothing_there() {
+    let world = World::new();
+    world.save(world.tool("new")).await;
+    assert_eq!(world.values(), 2);
+    let kept = std::fs::read(world.file("tools.json")).unwrap();
+    world.shut(Some(Shut::Locked));
+    let again = |change| {
+        world
+            .tools
+            .save(world.tool("new"), secrets(), change, None, true)
+    };
+    let refused = again(Some("fake")).await;
+    let Response::Error { message, .. } = &refused else {
+        panic!("{refused:?}")
+    };
+    assert!(message.contains("is locked"), "{message}");
+    assert_eq!(std::fs::read(world.file("tools.json")).unwrap(), kept);
+    // It can be removed, and what it had goes as soon as it can.
+    assert!(matches!(world.tools.remove("fake").await, Response::Ok));
+    assert_eq!(world.values(), 2);
+    world.shut(None);
+    let next = open(world.dir.path(), &world.callers, &world.vault);
+    let turn = next.changing.lock().await;
+    next.sweep().await;
+    drop(turn);
+    assert_eq!(world.values(), 0);
+    assert!(matches!(again(None).await, Response::OwnTool { .. }));
+    // A value that takes the place of another leaves only itself.
+    assert!(matches!(
+        again(Some("fake")).await,
+        Response::OwnTool { .. }
+    ));
+    assert_eq!(world.values(), 2);
 }
 
 #[tokio::test]
@@ -977,14 +1254,17 @@ async fn given_a_secret_in_an_address_should_not_fetch_it() {
     };
     let runs = web("https://x.invalid/${TEAM}");
     let tool = OwnTool::new("fake", runs.clone());
-    world.tools.save(tool, Secrets::new(), None, None, true);
-    let fetch = |secret: &str| {
+    world
+        .tools
+        .save(tool, Secrets::new(), None, None, true)
+        .await;
+    let fetch = async |secret: &str| {
         let run = ["pass".to_owned()].into();
         let from = Some(FetchedFrom::Command { run });
-        world.tools.fetch("fake", &runs, secret, from)
+        world.tools.fetch("fake", &runs, secret, from).await
     };
-    assert!(matches!(fetch("TEAM"), Response::Error { .. }));
-    let Response::OwnTool { tool } = fetch("Authorization") else {
+    assert!(matches!(fetch("TEAM").await, Response::Error { .. }));
+    let Response::OwnTool { tool } = fetch("Authorization").await else {
         panic!()
     };
     assert_eq!(tool.missing, ["TEAM"]);
@@ -992,7 +1272,8 @@ async fn given_a_secret_in_an_address_should_not_fetch_it() {
     let moved = OwnTool::new("fake", web("https://x.invalid/${Authorization}"));
     let saved = world
         .tools
-        .save(moved, Secrets::new(), Some("fake"), None, true);
+        .save(moved, Secrets::new(), Some("fake"), None, true)
+        .await;
     let Response::OwnTool { tool } = saved else {
         panic!("{saved:?}")
     };
@@ -1011,13 +1292,16 @@ async fn given_a_program_should_run_it_where_the_agent_works() {
         "fake",
         runs("cat; echo \"$TOKEN $1 $PU_AGENT_ID\"; pwd; exit $#"),
     );
-    world.tools.save(
-        tool.clone(),
-        [("TOKEN".into(), Secret::new("t-1"))].into(),
-        None,
-        None,
-        true,
-    );
+    world
+        .tools
+        .save(
+            tool.clone(),
+            [("TOKEN".into(), Secret::new("t-1"))].into(),
+            None,
+            None,
+            true,
+        )
+        .await;
     assert_eq!(world.names().await, ["fake run"]);
     let folder = pu_core::canon::canonicalize(world.dir.path()).unwrap();
     let mut asks = call("run", json!({"args": ["a b"], "stdin": "in "}));
@@ -1032,7 +1316,8 @@ async fn given_a_program_should_run_it_where_the_agent_works() {
     tool.time_limit = Some(1);
     world
         .tools
-        .save(tool, Secrets::new(), Some("fake"), None, true);
+        .save(tool, Secrets::new(), Some("fake"), None, true)
+        .await;
     let late = world.call("run", json!({})).await;
     assert!(said(&late).contains("longer than 1 s"), "{late}");
     let pid = std::fs::read_to_string(pid)
@@ -1049,7 +1334,7 @@ const STAYS: &str = "(trap '' TERM; while :; do sleep 0.1; done) & echo $! > PID
 impl World {
     /// A program that does `first`, starts something that stays, and then does
     /// `next`.
-    fn leaves(&self, first: &str, next: &str) -> std::path::PathBuf {
+    async fn leaves(&self, first: &str, next: &str) -> std::path::PathBuf {
         let pid = self.dir.path().join("pid");
         let script = STAYS.replace("PID", &pid.display().to_string());
         let runs = Runs::Program {
@@ -1058,7 +1343,9 @@ impl World {
             env: Default::default(),
         };
         let tool = OwnTool::new("fake", runs);
-        self.tools.save(tool, Secrets::new(), None, None, true);
+        self.tools
+            .save(tool, Secrets::new(), None, None, true)
+            .await;
         pid
     }
 }
@@ -1072,7 +1359,7 @@ async fn pid_in(file: &Path) -> i64 {
 #[tokio::test]
 async fn given_a_program_that_leaves_something_running_should_keep_its_answer_and_end_that() {
     let world = World::new();
-    let pid = world.leaves("true", "echo done");
+    let pid = world.leaves("true", "echo done").await;
     let answer = world.call("run", json!({})).await;
     assert_eq!(said(&answer), "done\n");
     assert_eq!(answer["isError"], false);
@@ -1083,7 +1370,7 @@ async fn given_a_program_that_leaves_something_running_should_keep_its_answer_an
 #[tokio::test]
 async fn given_a_daemon_that_ends_should_end_programs_and_start_nothing() {
     let world = World::new();
-    let pid = world.leaves("echo begun", "wait");
+    let pid = world.leaves("echo begun", "wait").await;
     let tools = world.tools.clone();
     let running = tokio::spawn(async move {
         let caller = agent("ag-1");
@@ -1109,7 +1396,7 @@ async fn given_a_daemon_that_ends_should_end_programs_and_start_nothing() {
 #[tokio::test]
 async fn given_a_role_that_names_tools_should_have_only_those() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     world.info().await;
     let mut held = agent("ag-1");
     let role =
@@ -1156,7 +1443,7 @@ async fn given_a_role_that_names_tools_should_have_only_those() {
 #[tokio::test]
 async fn given_a_role_on_another_computer_should_have_only_its_tools() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     world.info().await;
     let mesh = crate::test_helpers::TestMesh::new();
     let mut from = mesh.peer("laptop", &["OwnToolCall"]);
@@ -1216,7 +1503,7 @@ async fn given_a_list_that_was_seen_should_answer_once_it_changes() {
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!next.is_finished());
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let answer = tokio::time::timeout(Duration::from_secs(5), next).await;
     let Response::OwnTools { tools, .. } = answer.unwrap().unwrap() else {
         panic!()
@@ -1271,13 +1558,16 @@ async fn given_a_web_server_should_send_its_headers_there_and_nowhere_else() {
             .web(&["--speaks", speaks, "--header", "X-Key=k-123456"])
             .await;
         let key = || Secrets::from([("X-Key".into(), Secret::new("k-123456"))]);
-        let saved = world.tools.save(
-            at(&web, "mcp", &["X-Key"]),
-            Secrets::new(),
-            None,
-            None,
-            true,
-        );
+        let saved = world
+            .tools
+            .save(
+                at(&web, "mcp", &["X-Key"]),
+                Secrets::new(),
+                None,
+                None,
+                true,
+            )
+            .await;
         let Response::OwnTool { tool } = saved else {
             panic!("{saved:?}")
         };
@@ -1288,7 +1578,8 @@ async fn given_a_web_server_should_send_its_headers_there_and_nowhere_else() {
         for (path, works) in [("mcp", true), ("moved", true), ("away", false)] {
             world
                 .tools
-                .save(at(&web, path, &["X-Key"]), key(), Some("fake"), None, true);
+                .save(at(&web, path, &["X-Key"]), key(), Some("fake"), None, true)
+                .await;
             let info = world.info().await;
             assert_eq!(
                 info.state == OwnToolState::Running,
@@ -1300,7 +1591,8 @@ async fn given_a_web_server_should_send_its_headers_there_and_nowhere_else() {
         }
         world
             .tools
-            .save(at(&web, "mcp", &["X-Key"]), key(), Some("fake"), None, true);
+            .save(at(&web, "mcp", &["X-Key"]), key(), Some("fake"), None, true)
+            .await;
         drop(web);
         let gone = world.info().await.problem.unwrap();
         assert!(gone.contains("can't be reached"), "{gone}");
@@ -1450,8 +1742,9 @@ async fn use_saved_values_everywhere() {
         ];
         let uses = tool.uses();
         let values = values.into_iter().filter(|(name, _)| uses.contains(name));
-        world.tools.remove("fake");
+        world.tools.remove("fake").await;
         let saved = world.tools.save(tool, values.collect(), None, None, true);
+        let saved = saved.await;
         let works = matches!(saved, Response::OwnTool { .. });
         assert!(works, "{what}: {saved:?}");
         let tried = world.tools.try_out("fake").await;
@@ -1491,7 +1784,7 @@ impl World {
     }
 
     fn keeps(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("kept/secrets.json")).unwrap_or_default()
+        self.vault.says()
     }
 }
 
@@ -1500,14 +1793,17 @@ async fn given_a_sign_in_should_be_good_only_for_where_it_began() {
     let world = World::new();
     let web = world.web(&["--auth"]).await;
     let elsewhere = world.web_at("port-2", &["--auth"]).await;
-    let save = |tool: OwnTool, change: Option<&str>| {
-        let saved = world.tools.save(tool, Secrets::new(), change, None, true);
+    let save = async |tool: OwnTool, change: Option<&str>| {
+        let saved = world
+            .tools
+            .save(tool, Secrets::new(), change, None, true)
+            .await;
         assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
     };
-    save(at(&web, "mcp", &[]), None);
+    save(at(&web, "mcp", &[]), None).await;
     let back = world.begins().await;
     // Meanwhile somebody has it run something else.
-    save(at(&elsewhere, "mcp", &[]), Some("fake"));
+    save(at(&elsewhere, "mcp", &[]), Some("fake")).await;
     let late = world.tools.end_sign_in("fake", &Secret::new(back)).await;
     assert!(
         matches!(&late, Response::Error { message, .. } if message.contains("changed meanwhile")),
@@ -1516,14 +1812,14 @@ async fn given_a_sign_in_should_be_good_only_for_where_it_began() {
     assert!(!world.keeps().contains("access-"));
 
     // Begun on two computers, either can end first.
-    save(at(&web, "mcp", &[]), Some("fake"));
+    save(at(&web, "mcp", &[]), Some("fake")).await;
     let (one, two) = (world.begins().await, world.begins().await);
     for back in [one, two] {
         let done = world.tools.end_sign_in("fake", &Secret::new(back)).await;
         assert!(matches!(done, Response::OwnTool { .. }), "{done:?}");
     }
     assert!(world.keeps().contains("access-"));
-    save(at(&elsewhere, "mcp", &[]), Some("fake"));
+    save(at(&elsewhere, "mcp", &[]), Some("fake")).await;
     assert!(!world.keeps().contains("access-"));
 }
 
@@ -1533,7 +1829,8 @@ async fn given_a_sign_in_should_keep_it_and_renew_it() {
     let web = world.web(&["--auth"]).await;
     world
         .tools
-        .save(at(&web, "mcp", &[]), Secrets::new(), None, None, true);
+        .save(at(&web, "mcp", &[]), Secrets::new(), None, None, true)
+        .await;
     let info = world.info().await;
     assert_eq!(info.state, OwnToolState::NeedsSignIn, "{info:?}");
     let told = world.call("echo", json!({})).await;
@@ -1568,8 +1865,9 @@ async fn given_a_sign_in_should_keep_it_and_renew_it() {
     // The next daemon has it too, and renews it.
     tokio::time::sleep(Duration::from_millis(3200)).await;
     let next = World {
-        tools: open(world.dir.path(), &world.callers),
+        tools: open(world.dir.path(), &world.callers, &world.vault),
         callers: world.callers.clone(),
+        vault: world.vault.clone(),
         dir: tempfile::tempdir().unwrap(),
     };
     assert_ne!(next.call("echo", json!({})).await["isError"], true);
@@ -1577,19 +1875,21 @@ async fn given_a_sign_in_should_keep_it_and_renew_it() {
 
     next.tools.sign_out("fake").await;
     assert_eq!(next.info().await.state, OwnToolState::NeedsSignIn);
-    let kept = std::fs::read_to_string(world.dir.path().join("kept/secrets.json")).unwrap();
+    let kept = world.keeps();
     assert!(!kept.contains("access-"), "{kept}");
 }
 
 #[tokio::test]
 async fn given_files_that_cannot_be_read_should_leave_them_alone() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let file = world.dir.path().join("kept/tools.json");
     std::fs::write(&file, "{ \"half").unwrap();
-    let tools = open(world.dir.path(), &world.callers);
+    let tools = open(world.dir.path(), &world.callers, &world.vault);
     assert!(matches!(tools.list(), Response::Error { .. }));
-    let saved = tools.save(world.tool("new"), secrets(), None, None, true);
+    let saved = tools
+        .save(world.tool("new"), secrets(), None, None, true)
+        .await;
     assert!(matches!(saved, Response::Error { .. }));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"half");
 }
@@ -1628,18 +1928,17 @@ async fn given_what_harnesses_have_should_bring_in_those_chosen() {
 #[tokio::test]
 async fn given_a_file_that_cannot_be_read_should_say_so_until_it_is_mended() {
     let world = World::new();
-    let saved = world
-        .tools
-        .save(world.tool("fake"), secrets(), None, None, true);
-    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
-    let path = world.dir.path().join("kept/secrets.json");
+    world.as_before();
+    let path = world.file("secrets.json");
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, "{ \"sesame-open").unwrap();
 
-    let tools = open(world.dir.path(), &world.callers);
+    let tools = open(world.dir.path(), &world.callers, &world.vault);
     for told in [
         tools.list(),
-        tools.save(world.tool("other"), Secrets::new(), None, None, true),
+        tools
+            .save(world.tool("other"), Secrets::new(), None, None, true)
+            .await,
     ] {
         let Response::Error { code, message, .. } = &told else {
             panic!("{told:?}")
@@ -1696,7 +1995,7 @@ async fn with_the_person(
 async fn given_a_question_for_the_person_alone_should_give_the_server_their_answer() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         for (answer, how) in [(PersonAnswer::Once, "once"), (PersonAnswer::Job, "job")] {
             let (got, result, asked) = with_the_person(&world, json!({}), &[answer]).await;
             let yes = json!({
@@ -1751,13 +2050,13 @@ async fn given_a_question_for_the_person_alone_should_give_the_server_their_answ
 async fn given_a_tool_that_ends_while_the_person_is_asked_should_withdraw_the_question() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
         let agent = agent("ag-1");
         let calls = world.call_with(&agent, call("only_the_person", json!({})), &person);
         let changes = async {
             let mut ask = asked.recv().await.unwrap();
-            world.tools.switch("fake", false);
+            world.tools.switch("fake", false).await;
             ask.answer.closed().await;
         };
         let both = async { tokio::join!(calls, changes).0 };
@@ -1772,7 +2071,7 @@ async fn given_a_tool_that_ends_while_the_person_is_asked_should_withdraw_the_qu
 async fn given_nobody_to_ask_should_never_ask_the_agent() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let result = world.call("only_the_person", json!({})).await;
         assert!(result.get("inputRequests").is_none(), "{speaks}: {result}");
         assert!(said(&result).contains("no chat to ask in"), "{result}");
@@ -1787,7 +2086,7 @@ async fn given_nobody_to_ask_should_never_ask_the_agent() {
 #[tokio::test]
 async fn given_an_answer_that_an_agent_made_up_should_not_say_that_it_is_the_persons() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let mut forged = call("only_the_person", json!({}));
     let yes = json!({
         "action": "accept",
@@ -1808,7 +2107,7 @@ async fn given_an_answer_that_an_agent_made_up_should_not_say_that_it_is_the_per
 async fn given_a_mark_that_is_not_right_should_ask_nobody() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         for wrong in [
             json!({"says": ["one\ntwo"]}),
             json!({"says": ["x".repeat(301)]}),
@@ -1824,7 +2123,7 @@ async fn given_a_mark_that_is_not_right_should_ask_nobody() {
     }
     // One that anybody may answer doesn't take it along.
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let (_, result, asked) = with_the_person(&world, json!({"beside": true}), &[]).await;
     assert!(asked.is_empty());
     assert_eq!(result["isError"], true, "{result}");
@@ -1835,7 +2134,7 @@ async fn given_a_mark_that_is_not_right_should_ask_nobody() {
 async fn given_a_question_that_is_wrong_should_tell_the_server_why() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let steps = json!({"mark": {"dev.purepoint/person-only": {"steps": 1}}});
         let (got, result, asked) = with_the_person(&world, steps, &[]).await;
         assert!(asked.is_empty(), "{asked:?}");
@@ -1848,7 +2147,7 @@ async fn given_a_question_that_is_wrong_should_tell_the_server_why() {
     }
     // With one that is wrong, none of those beside it is shown.
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let two = json!({"says": ["One?", "Two\n?"], "at_once": true});
     let (got, _, asked) = with_the_person(&world, two, &[]).await;
     assert!(asked.is_empty(), "{asked:?}");
@@ -1863,7 +2162,7 @@ async fn given_a_plan_should_bring_all_of_it_and_let_the_server_ask_in_parts() {
     let asks = json!({"mark": mark, "offers": ["once"], "says": ["All?", "Part?"]});
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let answers = [PersonAnswer::NoPlan, PersonAnswer::Once];
         let (got, result, asked) = with_the_person(&world, asks.clone(), &answers).await;
         assert_eq!(asked[0].plan, plan);
@@ -1879,7 +2178,7 @@ async fn given_a_plan_should_bring_all_of_it_and_let_the_server_ask_in_parts() {
 #[tokio::test]
 async fn given_a_no_should_not_ask_again_in_the_same_call() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     for at_once in [json!({"says": ["One?", "Two?", "Three?"]}), {
         json!({"says": ["One?", "Two?", "Three?"], "at_once": true})
     }] {
@@ -1903,7 +2202,7 @@ async fn given_more_questions_than_a_call_can_ask_should_tell_the_server_so() {
     let limit = json!({"action": "cancel", "_meta": {"dev.purepoint/unanswered": "limit"}});
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         let yes = [PersonAnswer::Once; 16];
         let one_more = json!({"says": vec!["Again?"; 17]});
         let (got, result, asked) = with_the_person(&world, one_more, &yes).await;
@@ -1921,7 +2220,7 @@ async fn given_more_questions_than_a_call_can_ask_should_tell_the_server_so() {
     }
     // Too many at once: none of them is shown.
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let at_once = json!({"says": vec!["Again?"; 17], "at_once": true});
     let (got, _, asked) = with_the_person(&world, at_once, &[]).await;
     assert!(asked.is_empty(), "{asked:?}");
@@ -1933,7 +2232,7 @@ async fn given_more_questions_than_a_call_can_ask_should_tell_the_server_so() {
 async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
     for speaks in ["new", "old"] {
         let world = World::new();
-        world.save(world.tool(speaks));
+        world.save(world.tool(speaks)).await;
         world.tools.set_never_ask(true, None);
         let yes = json!({
             "action": "accept",
@@ -1982,7 +2281,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
 #[tokio::test]
 async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_them() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     world.tools.set_never_ask(true, None);
     let sure = world.call("ask_plainly", json!({})).await;
     assert_eq!(echoed(&sure), json!({"action": "accept", "content": {}}));
@@ -2006,7 +2305,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
     }
     // The same in the middle of a call.
     let old = World::new();
-    old.save(old.tool("old"));
+    old.save(old.tool("old")).await;
     old.tools.set_never_ask(true, None);
     let result = old.call("ask", json!({})).await;
     assert!(said(&result).contains("Which one?"), "{result}");
@@ -2016,7 +2315,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
 #[tokio::test]
 async fn given_more_that_needs_the_person_should_tell_the_agent_all_of_it() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     world.tools.set_never_ask(true, None);
     let form = |says: &str, fields: Value| {
         json!({"mode": "form", "message": says, "requestedSchema": {
@@ -2058,7 +2357,7 @@ async fn given_a_never_should_not_say_yes_for_them_to_any_tool() {
             (None, of_a_role, "decline"),
         ] {
             let world = World::new();
-            world.save(world.tool(speaks));
+            world.save(world.tool(speaks)).await;
             world.tools.set_computer(Trust::Ask);
             world.tools.set_never_ask(true, None);
             if let Some(rule) = rule {
@@ -2079,7 +2378,7 @@ async fn given_a_never_should_not_say_yes_for_them_to_any_tool() {
 #[tokio::test]
 async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_be_asked() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
     let caller = agent("ag-1");
     let call = call(
@@ -2096,7 +2395,7 @@ async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_
     let (result, ()) = tokio::join!(calls, says);
     assert_eq!(said(&result).matches("accept").count(), 3, "{result}");
     assert!(asked.try_recv().is_err());
-    let kept = open(world.dir.path(), &world.callers);
+    let kept = open(world.dir.path(), &world.callers, &world.vault);
     let kept = kept.computer();
     assert!(
         matches!(
@@ -2117,7 +2416,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_keep_every_limit() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
     world.tools.set_never_ask(true, None);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
     world.tools.add_computer_rule(never);
     let layers = told(&world, &agent("ag-1")).await["layers"].take();
@@ -2177,7 +2476,7 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
             if rules.is_empty() && tools.is_empty()
     ));
     world.tools.set_computer(Trust::Full);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     world.offers("fake echo").await;
     let levels = [None, Some(Trust::Off), Some(Trust::Ask), Some(Trust::Full)];
     let nobody = nobody();
@@ -2253,17 +2552,18 @@ async fn given_a_tool_that_uses_the_apps_should_say_whether_it_can_be_held() {
     };
     // Any other tool is none of it.
     world.tools.set_computer(Trust::Ask);
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     world.offers("fake echo").await;
     assert_eq!(about(), []);
 
     let changed = uses_the_computer(&world, "new");
     world
         .tools
-        .save(changed, secrets(), Some("fake"), None, true);
+        .save(changed, secrets(), Some("fake"), None, true)
+        .await;
     world.tools.try_out("fake").await;
     assert_eq!(about(), [("fake".to_owned(), Some(true))]);
-    world.tools.switch("fake", false);
+    world.tools.switch("fake", false).await;
     assert_eq!(about(), []);
 
     // By its program's name alone, at a level where nobody has started it.
@@ -2273,7 +2573,7 @@ async fn given_a_tool_that_uses_the_apps_should_say_whether_it_can_be_held() {
     if let Runs::Server { args, .. } = &mut named.runs {
         args.push("--header=thirdhand".into());
     }
-    world.save(named);
+    world.save(named).await;
     assert_eq!(about(), [("hand".to_owned(), None)]);
     world.tools.try_out("hand").await;
     assert_eq!(about(), [("hand".to_owned(), Some(false))]);
@@ -2283,7 +2583,7 @@ async fn given_a_tool_that_uses_the_apps_should_say_whether_it_can_be_held() {
 async fn given_an_agent_renamed_to_nothing_should_leave_its_name_out() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     world.offers("fake echo").await;
     for (name, said) in [("", None), (" ", None), ("Fixer", Some("Fixer"))] {
         let calling = Calling {
@@ -2331,7 +2631,7 @@ async fn given_rules_should_tell_the_server_those_of_each_layer() {
     for speaks in ["new", "old"] {
         let world = World::new();
         world.tools.set_computer(Trust::Ask);
-        world.save(uses_the_computer(&world, speaks));
+        world.save(uses_the_computer(&world, speaks)).await;
         let never = Rule::new(Answer::Never, about(json!({"site": "bank.example"})));
         world.tools.add_computer_rule(never);
         let id = rules_of(&world.tools)[0].id.clone();
@@ -2388,7 +2688,7 @@ async fn given_always_and_never_should_keep_a_rule_and_send_it_with_the_answer()
     for speaks in ["new", "old"] {
         let world = World::new();
         world.tools.set_computer(Trust::Ask);
-        world.save(uses_the_computer(&world, speaks));
+        world.save(uses_the_computer(&world, speaks)).await;
         let reviewer = held_to(&[None], "");
         let other = agent("ag-2");
 
@@ -2453,7 +2753,7 @@ async fn given_always_and_never_should_keep_a_rule_and_send_it_with_the_answer()
 async fn given_nobody_who_could_keep_a_rule_should_offer_none() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let mut unknown = held_to(&[None], "");
     if let Principal::Agent(agent) = &mut unknown {
         let mut access = (*agent.access).clone();
@@ -2482,7 +2782,7 @@ async fn given_nobody_who_could_keep_a_rule_should_offer_none() {
 async fn given_rules_that_count_down_should_count_what_the_server_says_or_once() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let limited = |site: &str, times| Rule {
         times: Some(times),
         ..Rule::new(Answer::Allow, about(json!({"site": site})))
@@ -2553,7 +2853,7 @@ async fn given_rules_that_count_down_should_count_what_the_server_says_or_once()
 async fn given_a_rule_that_ends_should_tell_and_show_it_no_more() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let until = chrono::Utc::now() + chrono::Duration::milliseconds(1500);
     let rule = Rule {
         until: Some(until),
@@ -2572,7 +2872,7 @@ async fn given_a_rule_that_ends_should_tell_and_show_it_no_more() {
 async fn given_a_rule_that_allows_less_should_end_what_is_under_way() {
     let world = World::new();
     world.tools.set_computer(Trust::Full);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let caller = agent("ag-1");
     let rule = |answer, site: &str| Rule::new(answer, about(json!({"site": site})));
     let id_of = |site: &str| {
@@ -2630,7 +2930,7 @@ async fn given_a_rule_that_allows_less_should_end_what_is_under_way() {
 #[tokio::test]
 async fn given_another_tool_should_tell_it_nothing_and_leave_it_alone() {
     let world = World::new();
-    world.save(world.tool("new"));
+    world.save(world.tool("new")).await;
     let off = held_to(&[Some(Trust::Off)], "");
     let answer = echoed(&world.call_as(&off, call("echo", json!({}))).await);
     assert_eq!(answer["caller"], Value::Null);
@@ -2641,7 +2941,7 @@ async fn given_another_tool_should_tell_it_nothing_and_leave_it_alone() {
 async fn given_a_setting_that_is_lowered_should_count_at_once() {
     let world = World::new();
     world.tools.set_computer(Trust::Full);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     assert_eq!(world.info().await.computer, Some(Trust::Full));
     let calling = agent("ag-1");
     let ask = || call("only_the_person", json!({"says": ["One?"]}));
@@ -2719,7 +3019,7 @@ async fn given_a_thirdhand_that_names_no_level_should_say_so_and_only_switch_it_
     };
     // Known by its name.
     args.push("--key=thirdhand".into());
-    world.save(tool);
+    world.save(tool).await;
     world.offers("fake echo").await;
     let Response::ComputerTrust { tools, .. } = world.tools.computer() else {
         panic!("no answer")
@@ -2741,11 +3041,8 @@ async fn given_a_server_that_nobody_knows_yet_should_be_told_no_before_the_first
     let tool = uses_the_computer(&world, "new");
     // Kept, and never asked what it is.
     let kept = Kept::new(tool, None, 0);
-    let saved = world
-        .tools
-        .store(|store| store.save(kept, secrets(), None))
-        .unwrap();
-    saved.unwrap();
+    let saved = world.tools.put_with(kept, secrets(), None, None).await;
+    assert!(saved.is_ok());
     let mut report = |_: Update| {};
     let echo = call("echo", json!({}));
     let refused = world
@@ -2778,7 +3075,8 @@ async fn given_a_program_that_uses_the_apps_should_never_be_run_for_an_agent() {
     };
     let saved = world
         .tools
-        .save(OwnTool::new("fake", runs), Secrets::new(), None, None, true);
+        .save(OwnTool::new("fake", runs), Secrets::new(), None, None, true)
+        .await;
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
     assert!(world.names().await.is_empty());
     let mut report = |_: Update| {};
@@ -2816,7 +3114,7 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
 
     // New: off, and it stays off when an agent adds the tool.
     let new = tempfile::tempdir().unwrap();
-    let tools = open(new.path(), &callers);
+    let tools = open(new.path(), &callers, &Arc::default());
     assert_eq!(trust(&tools), Trust::Off);
     assert_eq!(
         set(new.path()).as_deref(),
@@ -2826,27 +3124,38 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
         agent_id: "ag-1".into(),
         name: "x".into(),
     };
-    tools.save(thirdhand(), Secrets::new(), None, Some(by), false);
-    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    tools
+        .save(thirdhand(), Secrets::new(), None, Some(by), false)
+        .await;
+    assert_eq!(
+        trust(&open(new.path(), &callers, &Arc::default())),
+        Trust::Off
+    );
 
     // One from before, which had it.
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
     std::fs::remove_file(new.path().join("kept/computer-kept.json")).unwrap();
-    let tools = open(new.path(), &callers);
+    let tools = open(new.path(), &callers, &Arc::default());
     assert_eq!(trust(&tools), Trust::Ask);
     // What the person chooses stays, whatever is there.
     tools.set_computer(Trust::Full);
     let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
     tools.add_computer_rule(never);
-    let again = open(new.path(), &callers);
+    let again = open(new.path(), &callers, &Arc::default());
     assert_eq!(trust(&again), Trust::Full);
     assert_eq!(rules_of(&again), rules_of(&tools));
     assert_eq!(rules_of(&again).len(), 1);
 
     // Without the file, nothing of what they chose is known: no more than Off.
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
-    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
-    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    assert_eq!(
+        trust(&open(new.path(), &callers, &Arc::default())),
+        Trust::Off
+    );
+    assert_eq!(
+        trust(&open(new.path(), &callers, &Arc::default())),
+        Trust::Off
+    );
 
     // One that can't be read counts for nothing, and is not written over.
     std::fs::write(
@@ -2854,7 +3163,7 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
         "{\"level\":\"fullest\"}",
     )
     .unwrap();
-    let tools = open(new.path(), &callers);
+    let tools = open(new.path(), &callers, &Arc::default());
     let refused = tools.computer();
     assert_eq!(code(&refused), "IO_ERROR");
     assert!(
@@ -2871,7 +3180,7 @@ async fn given_two_rules_with_one_id_should_give_the_second_its_own_for_good() {
     let dir = tempfile::tempdir().unwrap();
     let callers = Arc::<Callers>::default();
     let never = |site: &str| Rule::new(Answer::Never, about(json!({"site": site})));
-    let tools = open(dir.path(), &callers);
+    let tools = open(dir.path(), &callers, &Arc::default());
     for site in ["a.com", "b.com", "c.com"] {
         tools.add_computer_rule(never(site));
     }
@@ -2881,7 +3190,7 @@ async fn given_two_rules_with_one_id_should_give_the_second_its_own_for_good() {
     let written = written.replace(&made[1].id, &made[0].id);
     std::fs::write(&file, written.replace(&made[2].id, "role/1")).unwrap();
 
-    let read = rules_of(&open(dir.path(), &callers));
+    let read = rules_of(&open(dir.path(), &callers, &Arc::default()));
     assert_eq!(read[0], made[0]);
     let ids: std::collections::BTreeSet<_> = read.iter().map(|kept| &kept.id).collect();
     assert_eq!(ids.len(), 3);
@@ -2891,13 +3200,13 @@ async fn given_two_rules_with_one_id_should_give_the_second_its_own_for_good() {
         all.iter().map(|kept| kept.rule.clone()).collect::<Vec<_>>()
     };
     assert_eq!(rules(&read), rules(&made));
-    assert_eq!(rules_of(&open(dir.path(), &callers)), read);
+    assert_eq!(rules_of(&open(dir.path(), &callers, &Arc::default())), read);
 }
 
 /// What a terminal may add leaves room for what is said on a card.
 #[tokio::test]
 async fn given_all_the_rules_for_every_agent_should_still_keep_what_is_said_on_a_card() {
-    let mut store = Store::in_memory();
+    let mut store = Store::in_memory("test");
     let never = |n: usize| {
         let site = format!("s{n}.example");
         Rule::new(Answer::Never, about(json!({"site": site})))
@@ -2917,7 +3226,7 @@ async fn given_all_the_rules_for_every_agent_should_still_keep_what_is_said_on_a
 async fn given_an_always_said_here_should_not_count_for_another_computers_agent() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let here = |access: pu_core::roles::Access| {
         let mut caller = agent("ag-1");
         if let Principal::Agent(agent) = &mut caller {
@@ -2957,7 +3266,7 @@ async fn given_a_rule_for_one_time_should_not_send_it_to_two_servers_at_once() {
     world.tools.set_computer(Trust::Ask);
     let mut tool = uses_the_computer(&world, "new");
     tool.per_chat = true;
-    world.save(tool);
+    world.save(tool).await;
     world.tools.add_computer_rule(Rule {
         times: Some(1),
         ..Rule::new(Answer::Allow, about(json!({"what": "pay"})))
@@ -2988,7 +3297,7 @@ async fn given_a_rule_for_one_time_should_not_send_it_to_two_servers_at_once() {
 async fn given_a_daemon_that_dies_in_a_call_should_not_give_its_rule_again() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     world.tools.add_computer_rule(Rule {
         times: Some(1),
         ..Rule::new(Answer::Allow, about(json!({"what": "pay"})))
@@ -3004,7 +3313,7 @@ async fn given_a_daemon_that_dies_in_a_call_should_not_give_its_rule_again() {
     let next = async {
         begun.notified().await;
         // Nothing of the first is dropped, as when it is killed.
-        rules_of(&open(world.dir.path(), &world.callers))
+        rules_of(&open(world.dir.path(), &world.callers, &world.vault))
     };
     let left = tokio::select! {
         left = next => left,
@@ -3020,7 +3329,7 @@ async fn given_a_server_that_the_store_does_not_know_should_not_call_it() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
     let tool = uses_the_computer(&world, "new");
-    world.save(tool.clone());
+    world.save(tool.clone()).await;
     let caller = agent("ag-1");
     told(&world, &caller).await;
     let server = world.tools.server(&tool, None).await.unwrap();
@@ -3054,7 +3363,7 @@ async fn given_a_call_that_asks_should_lend_its_rules_once_until_its_result() {
                 let case = format!("{speaks} {times} {used:?} {of_the_person}");
                 let world = World::new();
                 world.tools.set_computer(Trust::Ask);
-                world.save(uses_the_computer(&world, speaks));
+                world.save(uses_the_computer(&world, speaks)).await;
                 let limited = |site| Rule {
                     times: Some(times),
                     ..Rule::new(Answer::Allow, about(json!({"site": site})))
@@ -3143,7 +3452,7 @@ async fn given_a_call_that_asks_should_lend_its_rules_once_until_its_result() {
 async fn given_a_question_without_a_state_should_not_send_what_was_lent_again() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let site = |site: &str| Rule::new(Answer::Allow, about(json!({"site": site})));
     world.tools.add_computer_rule(site("a.com"));
     world.tools.add_computer_rule(Rule {
@@ -3171,7 +3480,7 @@ async fn given_a_question_without_a_state_should_not_send_what_was_lent_again() 
 async fn given_questions_should_tell_the_audit_once_what_the_call_went_by() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let rule = Rule::new(Answer::Allow, about(json!({"site": "a.com"})));
     world.tools.add_computer_rule(Rule {
         times: Some(9),
@@ -3219,7 +3528,7 @@ async fn given_questions_should_tell_the_audit_once_what_the_call_went_by() {
 async fn given_an_answer_for_a_busy_server_should_go_on_waiting() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let caller = agent("ag-1");
     let asked = world.call_as(&caller, call("ask", json!({}))).await;
     let mut again = call("ask", json!({}));
@@ -3257,7 +3566,7 @@ async fn given_an_answer_for_a_busy_server_should_go_on_waiting() {
 async fn given_a_question_that_comes_as_the_level_is_lowered_should_not_wait() {
     let world = World::new();
     world.tools.set_computer(Trust::Full);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let asks = call("ask", json!({}));
     world.call_as(&agent("ag-1"), asks).await;
     let mut all: Vec<_> = lock(&world.tools.waiting).drain().collect();
@@ -3273,7 +3582,7 @@ async fn given_a_question_that_comes_as_the_level_is_lowered_should_not_wait() {
 async fn given_a_call_whose_entry_was_changed_should_not_wait_again() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let caller = agent("ag-1");
     for (speaks, waits) in [("new", 1), ("old", 0)] {
         world.call_as(&caller, call("ask", json!({}))).await;
@@ -3282,7 +3591,8 @@ async fn given_a_call_whose_entry_was_changed_should_not_wait_again() {
         let changed = uses_the_computer(&world, speaks);
         let saved = world
             .tools
-            .save(changed, secrets(), Some("fake"), None, true);
+            .save(changed, secrets(), Some("fake"), None, true)
+            .await;
         assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
         assert_eq!(world.tools.wait_for(id, waiting).unwrap(), None);
         assert_eq!(lock(&world.tools.waiting).len(), waits, "{speaks}");
@@ -3296,7 +3606,7 @@ async fn given_a_question_that_nobody_answers_should_use_up_what_was_lent() {
     for speaks in ["new", "old"] {
         let world = World::new();
         world.tools.set_computer(Trust::Ask);
-        world.save(uses_the_computer(&world, speaks));
+        world.save(uses_the_computer(&world, speaks)).await;
         let add = || {
             world.tools.add_computer_rule(Rule {
                 times: Some(1),
@@ -3336,7 +3646,7 @@ async fn given_a_question_that_nobody_answers_should_use_up_what_was_lent() {
 #[test]
 fn given_a_rule_that_is_lent_should_count_what_was_used() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = super::store::Store::open(dir.path().to_owned()).unwrap();
+    let mut store = super::store::Store::open(dir.path().to_owned(), "test", true).unwrap();
     let limited = Rule {
         times: Some(2),
         ..Rule::new(Answer::Allow, about(json!({"what": "pay"})))
@@ -3359,7 +3669,7 @@ fn given_a_rule_that_is_lent_should_count_what_was_used() {
     assert_eq!(left(&store), Some(Some(1)));
     store.lend(one).unwrap();
     // Taken back while it is lent, it doesn't return.
-    let mut gone = super::store::Store::open(dir.path().to_owned()).unwrap();
+    let mut gone = super::store::Store::open(dir.path().to_owned(), "test", true).unwrap();
     assert_eq!(left(&gone), None);
     gone.settle(&[(0, id.clone())]).unwrap();
     assert_eq!(left(&gone), None);
@@ -3373,7 +3683,7 @@ fn given_a_rule_that_is_lent_should_count_what_was_used() {
 async fn given_a_question_about_a_button_should_keep_what_each_answer_is_about() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let caller = held_to(&[None], "");
     let place = json!({"site": "x.com", "control": "Post"});
     let ask = async |exactly: Option<&str>, answer| {
@@ -3436,7 +3746,7 @@ async fn given_a_question_about_a_place_alone_should_ask_it_in_purepoints_words(
     for speaks in ["new", "old"] {
         let world = World::new();
         world.tools.set_computer(Trust::Ask);
-        world.save(uses_the_computer(&world, speaks));
+        world.save(uses_the_computer(&world, speaks)).await;
         let caller = held_to(&[None], "");
         let calling = Calling {
             agent: Some(AddedBy {
@@ -3522,7 +3832,7 @@ fn given_a_question_with_a_lent_rule_should_end_without_hanging() {
             for ends in ["lowered", "less here", "shut down"] {
                 let world = World::new();
                 world.tools.set_computer(Trust::Full);
-                world.save(uses_the_computer(&world, "old"));
+                world.save(uses_the_computer(&world, "old")).await;
                 world.tools.add_computer_rule(Rule {
                     times: Some(2),
                     ..Rule::new(Answer::Allow, about(json!({"site": "a.com"})))
@@ -3557,7 +3867,7 @@ fn given_a_question_with_a_lent_rule_should_end_without_hanging() {
 async fn given_a_question_that_comes_as_its_role_is_lowered_should_not_wait() {
     let world = World::new();
     world.tools.set_computer(Trust::Full);
-    world.save(uses_the_computer(&world, "old"));
+    world.save(uses_the_computer(&world, "old")).await;
     let caller = held_to(&[None], "");
     world.call_as(&caller, call("ask", json!({}))).await;
     let mut all: Vec<_> = lock(&world.tools.waiting).drain().collect();
@@ -3588,7 +3898,7 @@ async fn given_a_role_lowered_before_anyone_waits_for_it_should_say_so_at_once()
 async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
     let world = World::new();
     world.tools.set_computer(Trust::Full);
-    world.save(uses_the_computer(&world, "new"));
+    world.save(uses_the_computer(&world, "new")).await;
     let held = pu_core::roles::Who::role_here("held");
     let started = held_to(&[None], "");
     // One that it started, in a role of its own, and one without any.

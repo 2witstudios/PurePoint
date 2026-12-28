@@ -12,15 +12,32 @@ use crate::principal::{AgentCaller, Principal};
 
 impl Engine {
     /// Keep the person's tools beside `socket`'s other state.
-    pub fn with_own_tools_for(mut self, socket: &Path) -> Self {
+    pub fn with_own_tools_for(self, socket: &Path) -> Self {
+        self.with_own_tools(socket, crate::own_tools::store_of_this_computer())
+    }
+
+    /// The same for a test: their keys never reach the person's own store.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_own_tools_and_keys_in_memory(self, socket: &Path) -> Self {
+        self.with_own_tools(socket, Arc::new(crate::own_tools::Memory::default()))
+    }
+
+    fn with_own_tools(mut self, socket: &Path, keys: Arc<dyn crate::own_tools::Vault>) -> Self {
         let dir = crate::engine_state::state_dir_for_socket(socket).join("own-tools");
         self.own_tools = OwnTools::new(
             Some(dir),
+            keys,
             Arc::clone(&self.callers),
             Arc::clone(&self.login_env),
             self.home.clone().unwrap_or_default(),
         );
         self
+    }
+
+    /// Bring the tools' secrets into the system's store, for as long as it
+    /// takes.
+    pub fn settle_keys(&self) {
+        self.own_tools.settle_keys();
     }
 
     pub(crate) fn own_tools(&self) -> &Arc<OwnTools> {
@@ -48,7 +65,10 @@ impl Engine {
                 // at whether the app has to prove this.
                 let unproven = self.lacks_proof(principal);
                 let person = principal.is_the_person() && !unproven;
-                match tools.save(tool, secrets, change.as_deref(), by, person) {
+                match tools
+                    .save(tool, secrets, change.as_deref(), by, person)
+                    .await
+                {
                     Response::Error { code, .. } if unproven && code == "SECRET_KEPT" => {
                         Response::error(
                             "APP_ONLY",
@@ -58,8 +78,8 @@ impl Engine {
                     answer => answer,
                 }
             }
-            Request::OwnToolSwitch { name, on } => tools.switch(&name, on),
-            Request::OwnToolRemove { name } => tools.remove(&name),
+            Request::OwnToolSwitch { name, on } => tools.switch(&name, on).await,
+            Request::OwnToolRemove { name } => tools.remove(&name).await,
             Request::OwnToolTry { name } => tools.try_out(&name).await,
             Request::OwnToolsFind => tools.find(self.project_folders()).await,
             Request::OwnToolsBringIn { names } => {

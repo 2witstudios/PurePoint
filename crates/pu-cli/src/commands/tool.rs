@@ -331,7 +331,7 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
         Action::Import { names, json } => import(socket, names, json).await,
         Action::SignIn { name, no_browser } => {
             let (machine, info) = find(&name).await?;
-            sign_in(&machine, &info.tool.name, no_browser).await
+            sign_in(&machine, &info, no_browser).await
         }
         Action::SignOut { name } => {
             let (machine, info) = find(&name).await?;
@@ -443,6 +443,11 @@ fn changeable(info: &OwnToolInfo) -> Option<&'static str> {
         .then_some("Agents can change what this runs, so they can get at this key.")
 }
 
+/// Whether anything of it is kept in a store: a value, or a sign-in.
+fn is_kept(info: &OwnToolInfo) -> bool {
+    !info.tool.uses().is_empty() || info.sign_in.is_some()
+}
+
 fn show(machine: &Machine, info: &OwnToolInfo) {
     let tool = &info.tool;
     println!("{} ({})", at(machine, info).bold(), state(info));
@@ -458,6 +463,9 @@ fn show(machine: &Machine, info: &OwnToolInfo) {
     }
     if let Some(said) = changeable(info) {
         println!("  {said}");
+    }
+    if let Some(about) = info.about_keys.as_ref().filter(|_| is_kept(info)) {
+        println!("  {}", plain(about));
     }
     for (name, FetchedFrom::Command { run }) in &info.fetched {
         let run = written_out(&shell_words::join(run));
@@ -599,7 +607,11 @@ pub fn print_found(found: &[FoundTool]) {
     }
 }
 
-async fn sign_in(machine: &Machine, name: &str, no_browser: bool) -> Result<(), CliError> {
+async fn sign_in(machine: &Machine, info: &OwnToolInfo, no_browser: bool) -> Result<(), CliError> {
+    let name = info.tool.name.as_str();
+    if let Some(about) = &info.about_keys {
+        println!("{}", plain(about));
+    }
     let sign_in = own::SignIn::begin(machine.daemon.clone(), name.into()).await?;
     let url = &sign_in.url;
     let opened = !no_browser && sign_in.show();
