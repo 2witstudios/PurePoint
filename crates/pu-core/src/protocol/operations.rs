@@ -418,12 +418,26 @@ mod tests {
         if share != Some(Permission::Admin) {
             return;
         }
-        let packages = std::process::Command::new(env!("CARGO"))
-            .args(["metadata", "--format-version", "1", "--offline", "--locked"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
-        let packages: serde_json::Value = serde_json::from_slice(&packages.stdout).unwrap();
+        let cargo = |args: &[&str]| {
+            let mut cargo = std::process::Command::new(env!("CARGO"));
+            let cargo = cargo.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+            let output = cargo.output().unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "cargo {args:?}: {error}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        // Only this platform's packages are sure to be here already.
+        let version = cargo(&["-vV"]);
+        let host = version.lines().find_map(|line| line.strip_prefix("host: "));
+        let packages = cargo(&[
+            "metadata",
+            "--format-version=1",
+            "--offline",
+            "--locked",
+            "--filter-platform",
+            host.unwrap(),
+        ]);
+        let packages: serde_json::Value = serde_json::from_str(&packages).unwrap();
         let packages = packages["packages"].as_array().unwrap();
         let mut dirs: Vec<_> = ["byo-agent-kit", "pu-engine"]
             .map(|name| {
@@ -441,8 +455,11 @@ mod tests {
                     dirs.push(path);
                 } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
                     let source = std::fs::read_to_string(&path).unwrap();
-                    let code = source.split("\nmod tests {").next().unwrap();
-                    for line in code.lines().map(str::trim) {
+                    let is_tests = |line: &&str| {
+                        !line.starts_with(' ') && line.contains("mod ") && line.ends_with("tests {")
+                    };
+                    let code = source.lines().take_while(|line| !is_tests(line));
+                    for line in code.map(str::trim) {
                         match line {
                             "pub share: bool," => kit_has_it = true,
                             // Two sets of what is offered, put together.
