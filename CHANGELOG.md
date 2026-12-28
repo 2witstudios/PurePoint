@@ -114,7 +114,7 @@ This release fixes one thing, in the Windows app. It works together with machine
 
 ### Fixed
 
-- **On Windows, an agent you start from Agents & skills starts in the role you saved it with.** In v0.21.0 and v0.21.1 it started as Full there, whatever its role. If you can't update yet, start such agents from the command palette, which keeps the role. If one you started from that page is still there, end it and start a new one. If PurePoint can't hold an agent to its role, it doesn't start, and the page says why.
+- **On Windows, an agent you start from Agents & skills starts in the role you saved it with.** In v0.21.0 and v0.21.1 it started as Full there, whatever its role. If you can't update yet, start such agents from the command palette, which keeps the role. If one you started from that page is still there, end it and start a new one. If PurePoint can't hold an agent to its role, it doesn't start, and the page says why. A terminal, or an agent with a command of its own, can't have a role: set it to Full.
 
 ## [0.21.1] — 2026-12-27
 
