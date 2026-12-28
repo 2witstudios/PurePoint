@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Response } from '../protocol';
+import { setOpensAgentsAsChat } from '../model/conversation.ts';
 import { newDefinition, type Definition } from '../model/library.ts';
 import { refusalText } from '../model/meshErrors.ts';
 import { agentLaunch, DefinitionsState } from './definitionsState.ts';
@@ -169,6 +170,55 @@ describe('launching', () => {
       agent: 'claude',
       root: true,
     });
+  });
+
+  it('should start an agent in the role it was saved with', async () => {
+    const { daemon, state } = setup({
+      agents: {
+        [ATLAS]: [
+          storedAgent('reviewer', { role: 'reader' }),
+          storedAgent('shell', { role: 'reader', agent_type: 'terminal' }),
+          storedAgent('writer'),
+          storedAgent('all', { role: 'full' }),
+        ],
+      },
+    });
+    await state.load('agent', [ATLAS]);
+    for (const name of ['reviewer', 'shell', 'writer', 'all']) {
+      const agent = state.items.agent.find((item) => item.name === name);
+      if (agent === undefined) throw new Error(`no ${name}`);
+      expect(await state.launch(agent, ATLAS)).toEqual({ started: ['ag-1'], error: null });
+    }
+    const roles = daemon.of('spawn').map((request) => ('role' in request ? request.role : 'none'));
+    expect(roles).toEqual(['reader', 'reader', 'none', 'none']);
+  });
+
+  it('given agents open as terminals, should still name the role, and say why it is refused', async () => {
+    const { daemon, state } = setup({
+      agents: { [ATLAS]: [storedAgent('reviewer', { role: 'reader' })] },
+    });
+    await state.load('agent', [ATLAS]);
+    const [agent] = state.items.agent;
+    if (agent === undefined) throw new Error('no agent');
+    setOpensAgentsAsChat(false);
+    try {
+      daemon.intercept = (request) =>
+        request.type === 'spawn'
+          ? Promise.resolve({
+              type: 'error',
+              code: 'NOT_ALLOWED',
+              message: "The agent can't be held to the role `reader`: it starts as it is set up",
+            })
+          : undefined;
+      const { started, error } = await state.launch(agent, ATLAS);
+      expect(started).toEqual([]);
+      expect(error).toContain("can't be held to the role `reader`");
+      expect(daemon.of('spawn')).toEqual([
+        expect.objectContaining({ role: 'reader', mode: 'terminal' }),
+      ]);
+    } finally {
+      setOpensAgentsAsChat(true);
+    }
   });
 
   it('given a swarm that stopped part way, should name what started and why it stopped', async () => {
