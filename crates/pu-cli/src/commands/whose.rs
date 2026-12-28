@@ -121,7 +121,10 @@ mod tests {
     fn given_unknown_agents_should_list_them_and_say_what_helps() {
         let shown = says(&[agent("ag-1", "fix \u{1b}[2Jcart")], false);
         assert_eq!(shown.len(), 3);
-        assert!(shown[0].contains("has no note"), "{shown:?}");
+        assert!(
+            shown[0].contains("can't tell whether only you"),
+            "{shown:?}"
+        );
         assert!(shown[1].contains("ag-1  agent  fix "), "{shown:?}");
         assert!(
             shown[1].contains("(shop)  started from laptop"),
