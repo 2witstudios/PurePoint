@@ -94,12 +94,81 @@ pub(super) struct ConPty {
     pid: u32,
     /// `(cols, rows)` last set; ConPTY has no `TIOCGWINSZ`.
     size: Mutex<(u16, u16)>,
+    #[cfg(test)]
+    writes: writes::Writes,
+}
+
+/// What was written to a console, and whether the console read it
+/// (MESH-ISSUE.127: once, a typed line never showed).
+#[cfg(test)]
+mod writes {
+    use std::fmt::Write as _;
+
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Writes(Mutex<String>);
+
+    impl Writes {
+        pub(super) fn note(&self, data: &[u8], written: &io::Result<()>, pipe: &File) {
+            let now = chrono::Utc::now().format("%H:%M:%S%.3f");
+            let data = String::from_utf8_lossy(data);
+            let after = unread(pipe);
+            let _ = writeln!(lock(&self.0), "{now} {data:?}: {written:?}, then {after}");
+        }
+
+        pub(super) fn told(&self, pipe: &File) -> String {
+            format!("{}now {}", lock(&self.0), unread(pipe))
+        }
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationFile(
+            file: HANDLE,
+            status: *mut [usize; 2],
+            info: *mut c_void,
+            length: u32,
+            class: u32,
+        ) -> i32;
+    }
+
+    /// What of the input the console hasn't read, by how much room its pipe
+    /// has: a read that waits for input takes all of it.
+    fn unread(pipe: &File) -> String {
+        const PIPE_LOCAL_INFORMATION: u32 = 24;
+        let (mut status, mut info) = ([0usize; 2], [0u32; 10]);
+        let failed = unsafe {
+            NtQueryInformationFile(
+                pipe.as_raw_handle(),
+                &mut status,
+                info.as_mut_ptr().cast(),
+                size_of_val(&info) as u32,
+                PIPE_LOCAL_INFORMATION,
+            )
+        };
+        let (all, free) = (info[6], info[7]);
+        match free {
+            _ if failed != 0 => format!("its pipe can't be asked: {failed:#x}"),
+            0 => "the console waits for more (or its pipe is full)".into(),
+            _ if free == all => "all of it is read".into(),
+            _ => format!("{} bytes are unread", all.saturating_sub(free)),
+        }
+    }
 }
 
 impl PtyHandle for ConPty {
     fn write(&self, data: &[u8]) -> io::Result<()> {
-        (&self.input).write_all(data)?;
+        let written = (&self.input).write_all(data);
+        #[cfg(test)]
+        self.writes.note(data, &written, &self.input);
+        written?;
         (&self.input).flush()
+    }
+
+    #[cfg(test)]
+    fn writes(&self) -> String {
+        self.writes.told(&self.input)
     }
 
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
@@ -487,6 +556,8 @@ pub(super) fn spawn(
         job,
         pid: pi.dwProcessId,
         size: Mutex::new((config.cols, config.rows)),
+        #[cfg(test)]
+        writes: Default::default(),
     });
 
     // 8. Dedicated reader thread until EOF.
