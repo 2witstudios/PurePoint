@@ -449,11 +449,12 @@ pub fn renew_log(path: &Path) -> std::io::Result<bool> {
         let mut note = pu_core::private_fs::create_new_private_file(&new)?;
         note.write_all(b"PurePoint emptied daemon.log once, if an older version had written it. Without this file it does so again.\n")?;
         note.sync_all()?;
+        drop(note);
         if let Some(log) = &log {
             emptied = log.metadata()?.len() > 0;
             log.set_len(0)?;
         }
-        std::fs::rename(&new, &done)?;
+        pu_core::fs_retry::rename(&new, &done)?;
     }
     #[cfg(unix)]
     if let Some(log) = &log {
