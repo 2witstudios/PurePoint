@@ -860,6 +860,22 @@ impl Store {
         if let Err(error) = self.write_left(left) {
             tracing::warn!(%error, "could not note which keys are in use");
         }
+        // What has its keys by now needs none of an earlier try.
+        let unsure = self.all_unsure();
+        self.unsure.retain(|id| unsure.contains(id));
+    }
+
+    /// What was noted for the tool `of`, but isn't in the list, is for `kept`
+    /// from now on, which has its place. Without one, the person removed it all.
+    fn hand_on_left(&mut self, of: String, kept: Option<&Kept>) {
+        let (of, now) = (Some(of), kept.map(|it| key(it.name())));
+        let mut left = self.left.clone();
+        let all = left.values_mut().flat_map(BTreeMap::values_mut);
+        all.filter(|it| **it == of)
+            .for_each(|it| it.clone_from(&now));
+        if let Err(error) = self.write_left(left) {
+            tracing::warn!(%error, "could not note whose keys are left");
+        }
     }
 
     /// Of what an earlier run began to write, what may be a tool's that isn't
@@ -992,6 +1008,9 @@ impl Store {
                 tracing::warn!(%error, "keys in use are noted as left");
             }
             return Err(error);
+        }
+        if let Some(before) = &before {
+            self.hand_on_left(key(before.name()), kept.as_ref());
         }
         self.settle_left(&let_go);
         if let (true, Some(kept)) = (moves, &kept)

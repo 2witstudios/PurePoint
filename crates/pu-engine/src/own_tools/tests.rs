@@ -3131,8 +3131,14 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
 
     // Without the file, nothing of what they chose is known: no more than Off.
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
-    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
-    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    assert_eq!(
+        trust(&open(new.path(), &callers, &Arc::default())),
+        Trust::Off
+    );
+    assert_eq!(
+        trust(&open(new.path(), &callers, &Arc::default())),
+        Trust::Off
+    );
 
     // One that can't be read counts for nothing, and is not written over.
     std::fs::write(

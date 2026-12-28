@@ -291,6 +291,45 @@ async fn given_a_tool_or_a_key_that_the_person_removed_should_delete_it_alone() 
     assert!(!world.file("secrets.json").exists());
 }
 
+/// This daemon ended after it had put a key in the store, and before the list
+/// said so. Once the tool has it from a new try, or is removed, that one goes:
+/// not only at the next start, which may be weeks away.
+#[tokio::test]
+async fn given_a_key_of_a_move_that_did_not_end_should_delete_it_once_nothing_needs_it() {
+    for (what, left) in [("moved", 1), ("removed", 0), ("renamed", 1)] {
+        let mut world = World::new();
+        drop(world.as_before());
+        world
+            .vault
+            .write("from-before", b"sesame")
+            .expect("it is open");
+        let noted = json!({"from-before": "fake"});
+        world.write("left.json", &json!({ (world.vault.name()): noted }));
+        world.again();
+        // Not as long as it may be the only one.
+        world.sweeps().await;
+        assert_eq!(world.values(), 1, "{what}");
+
+        let mut renamed = world.tool("new");
+        renamed.name = "other".into();
+        match what {
+            "removed" => drop(world.tools.remove("fake").await),
+            "renamed" => {
+                let saved = world.change(renamed, Secrets::new()).await;
+                assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+            }
+            _ => {}
+        }
+        world.moves().await;
+        world.sweeps().await;
+        assert_eq!(world.values(), left, "{what}");
+        let items = world.vault.items.lock().unwrap();
+        assert!(!items.contains_key("from-before"), "{what}");
+        drop(items);
+        assert_eq!(world.read("left.json"), json!({}), "{what}");
+    }
+}
+
 /// 0.21 writes `tools.json` without what it doesn't know, for every tool.
 #[tokio::test]
 async fn given_a_way_back_to_an_older_version_should_find_every_key_again() {
