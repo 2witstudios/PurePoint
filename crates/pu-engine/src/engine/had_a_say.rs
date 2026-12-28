@@ -228,7 +228,7 @@ pub(super) async fn for_others(engine: &Engine, request: &Request) -> Option<For
         | Request::SkillResolveConflict { .. } => {
             skill(engine.skills_project(request).await.is_none())
         }
-        Request::FsWrite { .. } => skill(engine.in_persons_skills(request).await),
+        Request::FsWrite { path, .. } => skill(engine.changes_persons_skill(path).await),
         _ => None,
     }
 }

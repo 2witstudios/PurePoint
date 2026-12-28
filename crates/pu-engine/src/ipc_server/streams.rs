@@ -196,7 +196,7 @@ async fn run_attachment(
                     continue;
                 }
                 match request {
-                    Some(input @ Request::Input { .. }) if !gate.may_type(writer, &input).await => {}
+                    Some(input @ Request::Input { .. }) if !gate.is_noted(writer, &input).await => {}
                     Some(Request::Input { data, .. }) => {
                         engine.write_user_input(agent_id, &pty, &data).await.ok();
                     }
@@ -262,8 +262,7 @@ impl<'a> FrameGate<'a> {
                 if self.engine.callers().still(&self.principal).is_err() {
                     return false;
                 }
-                let checked = self.engine.authorize_request(&self.principal, request);
-                let checked = checked.await;
+                let checked = self.check(request).await;
                 let answer = checked
                     .as_ref()
                     .err()
@@ -284,11 +283,7 @@ impl<'a> FrameGate<'a> {
             }
             crate::principal::Principal::Peer(_) => {}
         }
-        let Err(refusal) = self
-            .engine
-            .authorize_request(&self.principal, request)
-            .await
-        else {
+        let Err(refusal) = self.check(request).await else {
             return true;
         };
         if !self.answered {
@@ -305,19 +300,23 @@ impl<'a> FrameGate<'a> {
         false
     }
 
-    /// Whether they may type into the agent, and it is noted, where that has to
-    /// be, that they had a say in it: a refusal is answered once, as above.
-    async fn may_type(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
-        let may = match self.engine.may_act_through(&self.principal, request).await {
-            Ok(()) => self.engine.note_a_say(&self.principal, request).await,
-            refused => refused,
-        };
-        if let Err(refusal) = &may
+    /// Whether they may send `request`, and to this agent.
+    async fn check(&self, request: &Request) -> Result<(), crate::callers::Refusal> {
+        let (engine, by) = (self.engine, &self.principal);
+        engine.authorize_request(by, request).await?;
+        engine.may_act_through(by, request).await
+    }
+
+    /// Whether it is noted that whoever types had a say in the agent, where
+    /// that has to be: a refusal is answered once, as above.
+    async fn is_noted(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
+        let noted = self.engine.note_a_say(&self.principal, request).await;
+        if let Err(refusal) = &noted
             && !std::mem::replace(&mut self.answered, true)
         {
             let _ = write_response(writer, refusal).await;
         }
-        may.is_ok()
+        noted.is_ok()
     }
 }
 

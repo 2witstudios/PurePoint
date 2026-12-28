@@ -89,7 +89,22 @@ fn acts(agent: &str, root: &str) -> Vec<(&'static str, Request)> {
             "agent_trigger_set",
             json!({"trigger_id": "t", "state": "resume"}),
         ),
+        (
+            "change its triggers",
+            "agent_trigger_set",
+            json!({"trigger_id": "t", "state": "off"}),
+        ),
+        (
+            "change its triggers",
+            "agent_trigger_remove",
+            json!({"trigger_id": "t"}),
+        ),
         ("change its triggers", "agent_pr_subscribe", json!({})),
+        (
+            "say how its loop went",
+            "agent_trigger_report",
+            json!({"report": "done"}),
+        ),
     ]
     .into_iter()
     .map(|(what, kind, more)| (what, of(kind, more)))
@@ -198,6 +213,67 @@ async fn given_a_role_should_act_only_through_agents_that_may_do_no_more() {
     }
 }
 
+/// No manifest has a plain shell: what is typed there may do what the agent
+/// that opened it may, or all.
+#[tokio::test]
+async fn given_a_plain_shell_should_type_only_into_one_that_may_do_no_more() {
+    let engine = Engine::new();
+    let (_dir, root) = project(&engine).await;
+    let by = lead(&root, access(LEAD));
+    for (opener, may) in [
+        (by.clone(), true),
+        (lead(&root, access("read, terminal_input")), true),
+        (lead(&root, access("read, terminal_input, delete")), false),
+        (lead(&root, Arc::default()), false),
+        (Principal::Local, false),
+    ] {
+        let open = asks(&json!({"type": "spawn_shell", "cwd": root}));
+        let opened = engine.handle_request_as(&opener, open).await;
+        let Response::SpawnResult { agent_id, .. } = opened else {
+            panic!("{opened:?}")
+        };
+        let types = json!({"type": "input", "agent_id": agent_id, "data": "", "submit": false});
+        let (code, says) = match engine.handle_request_as(&by, asks(&types)).await {
+            Response::Ok => Default::default(),
+            other => said(Err(Box::new(other))),
+        };
+        assert_eq!(
+            code,
+            if may { "" } else { ROLE_REFUSED },
+            "{opener:?}: {says}"
+        );
+        engine.stop_agents_for_test(&[agent_id]).await;
+    }
+}
+
+/// What the person has lowered since counts for both, also while they run.
+#[tokio::test]
+async fn given_a_lowered_role_should_compare_what_is_left_of_it() {
+    use pu_core::roles::Trust;
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let (_dir, root) = project(&engine).await;
+    let role = Role::parse(&format!("permissions: [{LEAD}]")).unwrap();
+    let above = role.within(Who::role_here("above"), &Access::full());
+    let by = lead(&root, Arc::new(above));
+    let add = &acts("ag-same", &root)
+        .into_iter()
+        .find(|(what, _)| *what == "change its triggers")
+        .unwrap()
+        .1;
+    let may = async || said(engine.may_act_through(&by, add).await).0;
+    assert_eq!(may().await, "");
+    let lower = |name: &str| {
+        let tools = engine.own_tools();
+        tools.lower_role(Who::role_here(name), Trust::Ask).unwrap();
+    };
+    lower("above");
+    assert_eq!(may().await, ROLE_REFUSED);
+    lower("tester");
+    assert_eq!(may().await, "");
+}
+
 /// Also through the daemon's own way in, before anything is carried out.
 #[tokio::test]
 async fn given_a_refused_request_should_not_reach_the_agent() {
@@ -244,8 +320,7 @@ fn given_what_carries_no_rights_over_should_ask_only_for_the_permission() {
         json!({"type": "conversation_action", "agent_id": "a", "action": {"type": "open_session", "session_id": "s"}}),
         json!({"type": "conversation_action", "agent_id": "a", "action": {"type": "redo"}}),
         json!({"type": "resume", "project_root": "/p", "agent_id": "a"}),
-        json!({"type": "agent_trigger_set", "project_root": "/p", "agent_id": "a", "trigger_id": "t", "state": "off"}),
-        json!({"type": "agent_trigger_remove", "project_root": "/p", "agent_id": "a", "trigger_id": "t"}),
+        json!({"type": "agent_triggers_get", "project_root": "/p", "agent_id": "a"}),
     ] {
         let request: Request = serde_json::from_value(request).unwrap();
         assert_eq!(acts_through(&request), None, "{request:?}");
@@ -433,6 +508,23 @@ async fn given_a_role_should_save_agents_only_in_roles_that_may_do_no_more() {
         assert!(says.contains(why), "{request}: {says}");
     }
     assert_eq!(save(&by, &swarm("team", &["small", "mine"])).await, ok);
+    // What is checked is what is replaced: the person can't come in between.
+    let saving = engine.saving_definitions.lock().await;
+    let keeps = agent("small", None);
+    let mut waits = Box::pin(save(&by, &keeps));
+    let moment = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(moment, &mut waits).await.is_err());
+    let dir = pu_core::paths::agents_dir(std::path::Path::new(&root));
+    let mut small =
+        pu_core::agent_def::find_agent_def_in(std::path::Path::new(&root), "small", Some("local"))
+            .unwrap();
+    small.role = Some("other".into());
+    pu_core::agent_def::save_agent_def(&dir, &small).unwrap();
+    drop(saving);
+    let (code, says) = waits.await;
+    assert_eq!(code, ROLE_REFUSED, "{says}");
+    small.role = Some("less".into());
+    pu_core::agent_def::save_agent_def(&dir, &small).unwrap();
     // Elsewhere the name may be a freer role's.
     let mut everywhere = agent("small", Some("less"));
     everywhere["scope"] = "global".into();

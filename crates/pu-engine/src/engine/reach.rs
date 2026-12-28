@@ -9,7 +9,8 @@
 //! What it leaves for others is the same a step later: a saved agent runs with
 //! the rights of the role it names, and a tool, a prompt or a skill with those
 //! of whoever uses it. So it saves agents only in roles that may do no more
-//! than its own, and leaves the rest to the person.
+//! than its own, and leaves the rest to the person. The terminal that a swarm
+//! can open is empty, and belongs to whoever starts the swarm.
 //!
 //! An agent without a role may do everything, and notices nothing of this.
 
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 use pu_core::agent_def::find_agent_def_in;
 use pu_core::conversation::ConversationAction as Action;
-use pu_core::protocol::{Request, Response, TriggerSwitch};
+use pu_core::protocol::{Request, Response};
 use pu_core::roles::Access;
 use pu_core::swarm_def::{SwarmDef, find_swarm_def, find_swarm_def_in};
 use pu_core::types::AgentLocation;
@@ -59,13 +60,11 @@ fn acts_through(request: &Request) -> Option<(&str, &'static str)> {
         Request::AgentTriggerAdd { agent_id, .. }
         | Request::AgentTriggerAddPreset { agent_id, .. }
         | Request::AgentTriggerUpdate { agent_id, .. }
-        // Off, one only does less, as when it is removed.
-        | Request::AgentTriggerSet {
-            agent_id,
-            state: TriggerSwitch::On | TriggerSwitch::Resume,
-            ..
-        }
+        // Those below act without a check that is off, gone or said to be done.
+        | Request::AgentTriggerSet { agent_id, .. }
+        | Request::AgentTriggerRemove { agent_id, .. }
         | Request::AgentPrSubscribe { agent_id, .. } => (agent_id, "change its triggers"),
+        Request::AgentTriggerReport { agent_id, .. } => (agent_id, "say how its loop went"),
         _ => return None,
     })
 }
@@ -210,6 +209,7 @@ impl Engine {
         if mine.is_full() {
             return Ok(());
         }
+        let mine = self.own_tools().held(&mine)?;
         let refuse = |why: String| {
             let role = &mine.role;
             let text = format!("your role `{role}` can't {why}");
@@ -349,7 +349,9 @@ impl Engine {
         let Some((agent, what)) = acts_through(request) else {
             return Ok(());
         };
-        if self.access_of(agent).await?.is_within(&mine) {
+        // The person may have lowered the level of either role since.
+        let theirs = self.own_tools().held(&*self.access_of(agent).await?)?;
+        if theirs.is_within(&self.own_tools().held(&mine)?) {
             return Ok(());
         }
         Err(Box::new(Response::error(
@@ -363,6 +365,10 @@ impl Engine {
 
     /// What `agent` may do. A terminal has what its owner has.
     async fn access_of(&self, agent: &str) -> Result<Arc<Access>, Refusal> {
+        // No manifest has a plain shell.
+        if let Some(access) = self.callers.shell_access(agent) {
+            return Ok(access);
+        }
         let gone = || Box::new(Self::agent_not_found(agent));
         let (root, _) = self.resolve_agent(agent, None).await?;
         let manifest = self.read_manifest_async(&root.ok_or_else(gone)?).await;
