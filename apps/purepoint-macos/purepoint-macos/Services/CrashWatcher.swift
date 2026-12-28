@@ -6,7 +6,7 @@ import os
 /// its agents can be reached only while the app runs (HAND-5.3).
 ///
 /// A shell waits at the end of a pipe from the app. An app that quits, for an update or a logout too,
-/// says so there first; one that crashed can't. The shell ends with the app either way.
+/// says so there first; one that crashed or was forced to quit can't. The shell ends with the app either way.
 nonisolated final class CrashWatcher: Sendable {
     static let shared = CrashWatcher()
 
@@ -52,6 +52,7 @@ nonisolated final class CrashWatcher: Sendable {
     private struct State {
         var pipe: FileHandle?
         var daemon: pid_t?
+        var quits = false
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -65,6 +66,8 @@ nonisolated final class CrashWatcher: Sendable {
             before: defaults.array(forKey: Crashes.key) as? [Date] ?? [], opened: arguments.contains(Self.argument),
             now: now)
         defaults.set(crashes.times, forKey: Crashes.key)
+        // Lost in a crash that comes at once, the count would never reach its end.
+        defaults.synchronize()
         atexit { CrashWatcher.shared.quits() }
         let pause = crashes.pause(now: now)
         if pause == 0 { return watch(app) }
@@ -80,7 +83,13 @@ nonisolated final class CrashWatcher: Sendable {
         }
     }
 
-    func quits() { state.withLock { Self.say("quits", to: $0.pipe) } }
+    /// The person quit, or an update or a logout did.
+    func quits() {
+        state.withLock {
+            $0.quits = true
+            Self.say("quits", to: $0.pipe)
+        }
+    }
 
     private func watch(_ app: URL) {
         let shell = Process()
@@ -105,6 +114,7 @@ nonisolated final class CrashWatcher: Sendable {
         state.withLock {
             $0.pipe = end
             if let daemon = $0.daemon { Self.say("daemon \(daemon)", to: end) }
+            if $0.quits { Self.say("quits", to: end) }
         }
     }
 

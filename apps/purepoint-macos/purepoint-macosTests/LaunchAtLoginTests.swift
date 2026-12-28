@@ -100,22 +100,25 @@ struct LaunchAtLoginTests {
             delegate.runningAgents = { agents }
             delegate.isReplacedOrLoggingOut = { leaves }
             delegate.confirmStoppingAgents = { asked.append($0); return answer }
+            var said = 0
+            delegate.saysItQuits = { said += 1 }
             func quit() -> NSApplication.TerminateReply { delegate.applicationShouldTerminate(.shared) }
 
             #expect(quit() == .terminateNow)
             agents = 2
             leaves = true
             #expect(quit() == .terminateNow)
-            #expect(asked.isEmpty)
+            #expect(asked.isEmpty && said == 2)
             leaves = false
             // Not to be asked again counts only with a yes.
             #expect(quit() == .terminateCancel)
+            #expect(said == 2, "a quit that was cancelled isn't one")
             answer = (true, true)
             #expect(quit() == .terminateNow)
             answer = (true, false)
             #expect(quit() == .terminateNow)
             #expect(quit() == .terminateNow)
-            #expect(asked == [2, 2, 2])
+            #expect(asked == [2, 2, 2] && said == 5)
         }
     }
 

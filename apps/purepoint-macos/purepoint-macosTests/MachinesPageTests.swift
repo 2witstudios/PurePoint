@@ -329,13 +329,16 @@ struct MachinesPageTests {
         var asked = 0
         var quit = false
         delegate.confirmLosingRecoveryKey = { asked += 1; return quit }
+        var said = 0
+        delegate.saysItQuits = { said += 1 }
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
         #expect(asked == 0)
         app.unsavedRecoveryKey = "PAPER"
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateCancel)
+        #expect(said == 1)
         quit = true
         #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
-        #expect(asked == 2)
+        #expect(asked == 2 && said == 2)
     }
 
     @Test func givenAJoinAlreadyWaitingShouldOnlyAnswerTheOneANewCodeBrought() {
