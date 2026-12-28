@@ -11,16 +11,22 @@
 //!
 //! It can't see what an agent reads: files, branches, web pages, what a tool
 //! answers. Nor what it was told before PurePoint kept this.
+//!
+//! Who started the agents that are older than this is taken over from the
+//! projects' manifests once ([`Engine::take_over_starters`]). After that no
+//! manifest is asked: an agent can change it. One that isn't kept here is one
+//! of which nobody knows who is behind it, also when all that was kept is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::Response;
 use pu_core::protocol::{Request, TriggerSwitch};
 use pu_core::roles::Who;
-use pu_core::types::AgentLocation;
+use pu_core::types::{AgentLocation, LaunchedBy};
 use serde::{Deserialize, Serialize};
 
 use super::Engine;
@@ -35,31 +41,40 @@ use crate::roles::PERSON_ONLY;
 const FILE: &str = "had-a-say.json";
 /// Where one goes that can't be read.
 const DAMAGED: &str = "had-a-say.damaged.json";
+/// That there was one: without it, no agent from before is known, as if none
+/// had been taken over.
+const WAS_THERE: &str = "had-a-say-kept.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Kept {
+    /// The agents and terminals of which `agents` and `starts` tell all that
+    /// this computer can know: those taken over, and those that began since.
+    #[serde(default)]
+    known: BTreeSet<String>,
+    /// The agents that are older than this are among them, or can't be.
+    #[serde(default)]
+    taken_over: bool,
     /// By agent or terminal, the members that had a say in it, and
     /// [`A_TOOL`].
     agents: BTreeMap<String, BTreeSet<String>>,
     /// By agent or terminal, who is at the beginning of it, unless that is the
     /// person: members, nearest first, which `agents` has too, or
-    /// [`IN_A_TERMINAL`]. The project's manifest says so as well, but that is
-    /// a file that an agent can change.
+    /// [`IN_A_TERMINAL`]. For one that goes on with another's conversation,
+    /// that one's too ([`both`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     starts: BTreeMap<String, Vec<String>>,
-    /// Set once a file couldn't be read: only the agents that began since, of
-    /// which `agents` tells everything.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    since: Option<BTreeSet<String>>,
     /// The file that couldn't be read is still in its place.
     #[serde(skip)]
     unread: bool,
+    /// This daemon has no folder to keep anything in (tests).
+    #[serde(skip)]
+    nowhere: bool,
 }
 
 impl Kept {
     fn knows(&self, agent: &str) -> bool {
-        let since = self.since.as_ref();
-        since.is_none_or(|since| since.contains(agent))
+        // Another machine's agents and terminals have only its name here.
+        self.nowhere || !agent.starts_with("ag-") || self.known.contains(agent)
     }
 
     fn add(&mut self, agent: &str, say: &Say, begins: bool) {
@@ -70,12 +85,10 @@ impl Kept {
         if begins && !say.starts.is_empty() {
             self.starts.insert(agent.to_owned(), say.starts.clone());
         }
-        if let Some(since) = &mut self.since {
-            if !say.all {
-                since.remove(agent);
-            } else if begins {
-                since.insert(agent.to_owned());
-            }
+        if !say.all {
+            self.known.remove(agent);
+        } else if begins {
+            self.known.insert(agent.to_owned());
         }
     }
 }
@@ -199,7 +212,38 @@ fn members(ids: &[String]) -> impl Iterator<Item = String> + '_ {
     ids.iter().filter(is_one).cloned()
 }
 
+/// Who is at the beginning of something, where that is `one` and `other`
+/// ([`Kept::starts`]). What a computer began goes first: a computer that comes
+/// after a phone only passed it on.
+fn both(one: Vec<String>, other: Vec<String>) -> Vec<String> {
+    let by_a_computer = (other.first()).is_some_and(|by| pu_core::mesh::is_computer(by));
+    let (mut starts, then) = if by_a_computer {
+        (other, one)
+    } else {
+        (one, other)
+    };
+    for by in then {
+        if !starts.contains(&by) {
+            starts.push(by);
+        }
+    }
+    starts
+}
+
+/// Those among `started_by` that are no agents of this computer.
+fn elsewhere(started_by: &[String]) -> Vec<String> {
+    let others = started_by.iter().filter(|by| !by.starts_with("ag-"));
+    others.cloned().collect()
+}
+
 impl Engine {
+    /// Take over who started the agents that are older than this from the
+    /// manifests, unless that was done. For the start of the daemon, before
+    /// it hears any request: whoever is first to ask does it, else.
+    pub fn take_over_starters(&self) {
+        self.with_said(|_, _| ());
+    }
+
     fn said(&self) -> MutexGuard<'_, State> {
         let state = self.had_a_say.0.lock();
         state.unwrap_or_else(PoisonError::into_inner)
@@ -209,31 +253,84 @@ impl Engine {
     fn with_said<T>(&self, f: impl FnOnce(&mut Kept, &mut bool) -> T) -> T {
         let mut state = self.said();
         let State { kept, unsaved } = &mut *state;
-        f(kept.get_or_insert_with(|| self.read_said()), unsaved)
+        let kept = kept.get_or_insert_with(|| {
+            let (kept, saved) = self.read_said();
+            *unsaved = !saved;
+            kept
+        });
+        f(kept, unsaved)
     }
 
-    fn read_said(&self) -> Kept {
+    /// What is kept, and whether it is written down as it is.
+    fn read_said(&self) -> (Kept, bool) {
         let Some(store) = self.mesh_store_if_any() else {
-            return Kept::default();
-        };
-        let file = store.dir().join(FILE);
-        let read = match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::from),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Kept::default(),
-            Err(error) => Err(error),
-        };
-        read.unwrap_or_else(|error| {
-            tracing::error!(%error, "who had a say in the agents can't be read: none that began before stands in for the person");
-            let mut kept = Kept {
-                since: Some(BTreeSet::new()),
-                unread: true,
+            let nowhere = Kept {
+                nowhere: true,
                 ..Kept::default()
             };
-            if let Err(error) = self.write_said(&mut kept) {
-                tracing::warn!(%error, "could not begin a new one");
+            return (nowhere, true);
+        };
+        let was_there = store.dir().join(WAS_THERE).try_exists().unwrap_or(true);
+        let read = match std::fs::read(store.dir().join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::from),
+            Err(error) if error.kind() == ErrorKind::NotFound && !was_there => Ok(Kept::default()),
+            Err(error) => Err(error),
+        };
+        let mut kept = match read {
+            Ok(kept) if was_there => return (kept, true),
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::error!(%error, "who had a say in the agents is gone or can't be read: none that began before stands in for the person");
+                Kept {
+                    // The manifests can say anything by now.
+                    taken_over: true,
+                    unread: error.kind() != ErrorKind::NotFound,
+                    ..Kept::default()
+                }
             }
-            kept
-        })
+        };
+        if !kept.taken_over {
+            self.take_over(&mut kept);
+        }
+        let written = self.write_said(&mut kept);
+        if let Err(error) = &written {
+            tracing::warn!(%error, "who had a say in the agents is kept in memory only");
+        }
+        (kept, written.is_ok())
+    }
+
+    /// Add to `kept` who started the agents that the manifests have. Those of
+    /// a manifest that can't be read stay unknown.
+    fn take_over(&self, kept: &mut Kept) {
+        let projects = self.registered_projects().into_iter().map(PathBuf::from);
+        for root in projects.chain(self.home_scope_on_disk()) {
+            let manifest = match pu_core::manifest::read_manifest(&root) {
+                Ok(manifest) => manifest,
+                Err(pu_core::error::PuError::NotInitialized) => continue,
+                Err(error) => {
+                    tracing::warn!(root = %root.display(), %error, "who started its agents can't be read: none of them stands in for the person");
+                    continue;
+                }
+            };
+            for agent in manifest.all_agents() {
+                let mut starts = elsewhere(&agent.started_by);
+                // All that a manifest from before the agents' tools says.
+                if let LaunchedBy::Peer { member } = &agent.launched_by
+                    && starts.is_empty()
+                {
+                    starts.push(member.clone());
+                }
+                let before = kept.starts.remove(&agent.id).unwrap_or_default();
+                let starts = both(before, starts);
+                let say = Say {
+                    members: members(&starts).collect(),
+                    starts,
+                    all: true,
+                };
+                kept.add(&agent.id, &say, true);
+            }
+        }
+        kept.taken_over = true;
     }
 
     /// The whole of it, in the place of what was there. One that couldn't be
@@ -251,6 +348,11 @@ impl Engine {
         }
         write_private_file(&file, &serde_json::to_vec_pretty(kept)?)?;
         kept.unread = false;
+        // After it: a stop between the two finds that all was taken over.
+        let was_there = store.dir().join(WAS_THERE);
+        if !was_there.try_exists()? {
+            write_private_file(&was_there, b"true")?;
+        }
         Ok(())
     }
 
@@ -293,12 +395,11 @@ impl Engine {
             let mut next = kept.clone();
             for agent in agents {
                 next.starts.remove(agent);
-                if let Some(of) = next.agents.remove(agent) {
+                let of = next.agents.remove(agent).unwrap_or_default();
+                // Of one that isn't known, nobody knows it later either.
+                if next.known.remove(agent) {
                     let of: Vec<_> = of.into_iter().collect();
-                    self.callers.had_a_say(agent, &of);
-                }
-                if let Some(since) = &mut next.since {
-                    since.remove(agent);
+                    self.callers.removed_terminal(agent, &of);
                 }
             }
             if next == *kept {
@@ -329,10 +430,13 @@ impl Engine {
     /// for whatever an agent does in the place of the person.
     fn behind(&self, agent: &AgentCaller) -> Say {
         let mut say = self.said_to(&agent.agent_id);
-        say.members.extend(members(&agent.started_by));
-        // One of another machine has only that machine's name here.
-        say.members
-            .extend(members(std::slice::from_ref(&agent.agent_id)));
+        // One of another machine has only that machine's name here, and
+        // nothing is kept of it.
+        if !agent.agent_id.starts_with("ag-") {
+            say.members
+                .extend(members(std::slice::from_ref(&agent.agent_id)));
+            say.members.extend(members(&agent.started_by));
+        }
         if agent.by_a_tool {
             say.members.insert(A_TOOL.to_owned());
         }
@@ -461,7 +565,7 @@ impl Engine {
     /// the terminal that starts it, or that it is made from, has one in it.
     /// `speaks`: what runs in it speaks for the agent that starts it, as a
     /// terminal does.
-    pub(super) fn note_a_start(
+    pub(crate) fn note_a_start(
         &self,
         agent: &str,
         by: &Launcher,
@@ -481,16 +585,15 @@ impl Engine {
                     .map_err(|error| *self.not_noted(&say, &error))?;
             }
         }
+        say.starts = match starter {
+            Some(starter) => self.starts_of(starter),
+            None => elsewhere(&by.agents),
+        };
         if let Some(from) = &by.made_from {
+            say.starts = both(say.starts, self.starts_of(&from.agent_id));
             let from = self.behind(from);
             say.members.extend(from.members);
             say.all &= from.all;
-        }
-        // What is kept of the starter goes before what the manifest said of it.
-        say.starts = starter.map_or_else(Vec::new, |starter| self.starts_of(starter));
-        if say.starts.is_empty() {
-            let elsewhere = by.agents.iter().filter(|by| !by.starts_with("ag-"));
-            say.starts = elsewhere.cloned().collect();
         }
         say.members.extend(members(&say.starts));
         let must = self.must_note(&say);
@@ -505,7 +608,6 @@ impl Engine {
         if !self.own_tools().never_asks() {
             return Ok(false);
         }
-        // Kept here, whatever the manifest says of it now.
         let starts = self.starts_of(&agent.agent_id);
         // Behind a phone comes the computer that passed it on.
         let machine = starts.first().filter(|by| pu_core::mesh::is_computer(by));
@@ -558,7 +660,9 @@ impl Engine {
         if !say.all {
             return Err(refusal(
                 PERSON_ONLY,
-                format!("PurePoint can't read any more who had a say in {here}, so only {anew}"),
+                format!(
+                    "PurePoint doesn't know who had a say in {here}: it has no note of it, or lost it. So only {anew}"
+                ),
             ));
         }
         let unconfirmed = self.not_confirmed(say.elsewhere());

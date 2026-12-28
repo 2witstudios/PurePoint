@@ -259,6 +259,7 @@ async fn given_an_agent_that_uses_a_tool_should_still_stand_in_for_the_person() 
     give_the_computer(engine);
     known(engine).await;
     daemon.ask(&set(Trust::Full)).await;
+    crate::test_helpers::begin_agent(engine, "ag-1");
     engine.own_tools().set_never_ask(true, None);
     let mut calling = daemon.dial().await;
     calling

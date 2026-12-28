@@ -571,16 +571,16 @@ fn given_a_terminal_that_is_closed_should_still_know_who_had_a_say_there() {
     terminal.terminal = true;
     callers.accepted("r-1", terminal);
     let behind = || match callers.by_environment(person(), Some("r-1")).unwrap() {
-        Principal::Terminal(terminal) => (terminal.agent_id.unwrap(), terminal.started_by),
+        Principal::Terminal(terminal) => (terminal.agent_id, terminal.started_by),
         other => panic!("{other:?}"),
     };
-    assert_eq!(behind(), ("ag-term".into(), vec!["d-phone".into()]));
+    assert_eq!(behind(), (Some("ag-term".into()), vec!["d-phone".into()]));
     callers.ended("r-1", HashSet::new());
     assert!(!callers.never_had("r-1"));
-    callers.had_a_say("ag-other", &["d-else".into()]);
-    callers.had_a_say("ag-term", &["m-laptop".into()]);
+    callers.removed_terminal("ag-other", &["d-else".into()]);
+    callers.removed_terminal("ag-term", &["m-laptop".into()]);
     let both = vec!["d-phone".into(), "m-laptop".into()];
-    assert_eq!(behind(), ("ag-term".into(), both));
+    assert_eq!(behind(), (None, both));
 }
 
 /// ROLE-2's cost: it runs for every connection.
