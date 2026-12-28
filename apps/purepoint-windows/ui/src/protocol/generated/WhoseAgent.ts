@@ -13,8 +13,9 @@ export type WhoseAgent = {
   project?: string;
   terminal?: boolean;
   /**
-   * The phone or the computer that started it, as the project's list says.
-   * An agent can change that list, so nothing here is no proof.
+   * The phone or the computer that started it, as this computer noted it,
+   * or else as the project's list says. An agent can change that list, so
+   * nothing here is no proof.
    */
   from?: string;
 };

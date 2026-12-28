@@ -971,6 +971,75 @@ mod ways_in {
         clean(&engine, "ag-copied");
     }
 
+    /// Where it was started from is this computer's own note, which an agent
+    /// can't take out of the project's list.
+    #[tokio::test]
+    async fn given_a_list_that_an_agent_changed_should_still_say_where_one_was_started() {
+        let (_mesh, engine, phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let phones = start(&engine, &phone, &root, json!({})).await;
+        only_listed(&root, "ag-copied", &phones);
+        // From one that nobody knows: now this one isn't known either.
+        let copied = Principal::Agent(agent("ag-copied"));
+        no_error(&engine.handle_request_as(&copied, send(&phones)).await);
+        pu_core::manifest::update_manifest(std::path::Path::new(&root), |mut manifest| {
+            let entry = manifest.agents.get_mut(&phones).unwrap();
+            entry.started_by.clear();
+            manifest
+        })
+        .unwrap();
+        match engine.handle_request(Request::AgentsWhose).await {
+            Response::AgentsWhose { agents, .. } => {
+                let one = agents.iter().find(|one| one.id == phones).unwrap();
+                assert_eq!(one.from.as_deref(), Some("phone"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What a phone says holds as long as it is confirmed, like a message from
+    /// it: an agent can't keep what a phone of its own once said.
+    #[tokio::test]
+    async fn given_a_phone_that_is_taken_back_should_count_no_more_for_the_agents_it_spoke_for() {
+        let (mesh, engine, phone, _laptop) = here();
+        let (root, _tmp) = project(&engine).await;
+        let mine = start(&engine, &Principal::Local, &root, json!({})).await;
+        only_listed(&root, "ag-copied", &mine);
+        only_listed(&root, "ag-here", &mine);
+        confirm(&engine, &[id(&phone)]).await;
+        let theirs = json!({"type": "agents_say_whose", "mine": ["ag-copied"]});
+        no_error(&engine.handle_request_as(&phone, ask(theirs)).await);
+        let here = json!({"type": "agents_say_whose", "mine": ["ag-here"]});
+        no_error(&engine.handle_request(ask(here)).await);
+        clean(&engine, "ag-copied");
+        engine
+            .mesh_audit_written(std::time::Duration::from_secs(10))
+            .await;
+        let audit = std::fs::read_to_string(mesh.store.dir().join("audit.log")).unwrap();
+        let line = |id: &str| {
+            let said = format!("event=agent_mine peer={id} ");
+            audit.lines().find(|line| line.contains(&said)).unwrap()
+        };
+        assert!(line("ag-copied").ends_with(&format!(" by={}", id(&phone))));
+        assert!(!line("ag-here").contains(" by="));
+
+        let taken = json!({"type": "mesh_not_mine", "member": id(&phone)});
+        no_error(&engine.handle_request(ask(taken)).await);
+        for engine in [&engine, &with_project(&mesh, &root).await] {
+            assert_eq!(refused(engine, &agent("ag-copied")).0, NOT_CONFIRMED);
+            // What the person said at this computer stays.
+            clean(engine, "ag-here");
+        }
+        confirm(&engine, &[id(&phone)]).await;
+        clean(&engine, "ag-copied");
+        let removed = json!({"type": "mesh_revoke", "member": id(&phone)});
+        no_error(&engine.handle_request(ask(removed)).await);
+        let (code, says) = refused(&engine, &agent("ag-copied"));
+        assert_eq!(code, PERSON_ONLY);
+        assert!(says.contains("no longer in this mesh"), "{says}");
+        clean(&engine, "ag-here");
+    }
+
     /// Then it says so, until the person has said whose those from before are.
     #[tokio::test]
     async fn given_a_lost_file_should_ask_about_all_from_before_and_say_that_it_was_lost() {

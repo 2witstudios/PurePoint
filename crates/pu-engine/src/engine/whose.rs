@@ -19,6 +19,11 @@ struct Listed {
     by: Option<String>,
 }
 
+/// Whether `by` is a phone or a computer.
+fn is_elsewhere(by: &str) -> bool {
+    pu_core::mesh::is_device(by) || pu_core::mesh::is_computer(by)
+}
+
 /// The agents and terminals of `roots`, of which the last is this computer's
 /// Home if `has_home`. Those of a manifest that can't be read aren't there.
 fn listed(roots: &[PathBuf], has_home: bool) -> BTreeMap<String, Listed> {
@@ -39,7 +44,7 @@ fn listed(roots: &[PathBuf], has_home: bool) -> BTreeMap<String, Listed> {
                 from: None,
             };
             let mut by = elsewhere(&entry.started_by).into_iter();
-            let by = by.find(|by| pu_core::mesh::is_device(by) || pu_core::mesh::is_computer(by));
+            let by = by.find(|by| is_elsewhere(by));
             all.entry(entry.id.clone()).or_insert(Listed { agent, by });
         }
     }
@@ -75,6 +80,12 @@ impl Engine {
         let (open, lost) = self.with_said(|kept, _| {
             let listed = listed.into_values();
             let open = listed.filter(|it| kept.asks_about(&it.agent.id));
+            // What this computer noted itself, an agent can't have changed.
+            let open = open.map(|mut it| {
+                let mut noted = kept.starts.get(&it.agent.id).into_iter().flatten();
+                it.by = noted.find(|by| is_elsewhere(by)).cloned().or(it.by);
+                it
+            });
             (open.collect::<Vec<_>>(), kept.lost)
         });
         let agents = open.into_iter().map(|Listed { agent, by }| WhoseAgent {
@@ -90,7 +101,11 @@ impl Engine {
 
     /// `AgentsSayWhose`: `mine` are the person's, `not_mine` aren't. Whoever
     /// calls this made sure that the person asks, and at this computer for
-    /// `mine` in the app ([`Engine::said_in_the_app`]).
+    /// `mine` in the app ([`crate::roles::says_mine`]).
+    ///
+    /// A phone that says `mine` has a say in that agent from then on, as with a
+    /// message: it counts only as long as the phone is confirmed, also where
+    /// that ends while this is being answered.
     pub(in crate::engine) async fn agents_say_whose(
         &self,
         principal: &Principal,
@@ -119,9 +134,14 @@ impl Engine {
                 format!("nothing was changed: no agent on this machine has the ID {id}"),
             );
         }
+        let says_so = self.behind_it(principal).members;
         let written = self.with_said(|kept, unsaved| {
             let mut next = kept.clone();
             for id in &mine {
+                if !says_so.is_empty() {
+                    let of = next.agents.entry(id.clone()).or_default();
+                    of.extend(says_so.iter().cloned());
+                }
                 next.known.insert(id.clone());
                 next.not_mine.remove(id);
             }
@@ -143,11 +163,12 @@ impl Engine {
                 format!("nothing was changed: PurePoint couldn't write it down: {error}"),
             );
         }
+        let by = principal.peer_member_id();
         for id in &mine {
-            self.join_audit("agent_mine", id);
+            self.join_audit_by("agent_mine", id, by);
         }
         for id in &not_mine {
-            self.join_audit("agent_not_mine", id);
+            self.join_audit_by("agent_not_mine", id, by);
         }
         self.still_asks(principal, listed)
     }

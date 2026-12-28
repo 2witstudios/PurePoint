@@ -1913,8 +1913,9 @@ pub struct WhoseAgent {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub terminal: bool,
-    /// The phone or the computer that started it, as the project's list says.
-    /// An agent can change that list, so nothing here is no proof.
+    /// The phone or the computer that started it, as this computer noted it,
+    /// or else as the project's list says. An agent can change that list, so
+    /// nothing here is no proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub from: Option<String>,
