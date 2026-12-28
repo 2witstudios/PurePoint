@@ -426,6 +426,7 @@ impl Engine {
                         started_by: entry.started_by.clone(),
                         call: None,
                         access: own,
+                        by_a_tool: false,
                     })),
                     ..launched_by
                 },

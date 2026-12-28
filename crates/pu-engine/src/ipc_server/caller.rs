@@ -77,7 +77,7 @@ impl Caller {
         }
         // Where an agent can type, it could approve what it may do. An
         // agent's own request is refused where its other ones are.
-        if self.principal == Principal::Terminal
+        if matches!(self.principal, Principal::Terminal(_))
             && let Ok(request) = &request
             && let Some(refusal) = crate::roles::only_the_person(request)
         {
@@ -143,11 +143,12 @@ impl Caller {
                         let caller = callers.by_environment(process, run_id.as_deref())?;
                         if caller == Principal::Local
                             && let Some(run_id) = run_id
-                            && engine.was_an_agents(run_id).await
+                            && let Some(earlier) = engine.earlier_run(run_id).await
                         {
-                            return Err(crate::callers::old_shell());
+                            earlier?
+                        } else {
+                            caller
                         }
-                        caller
                     }
                 };
                 if let Principal::Agent(agent) = &mut principal {
@@ -158,7 +159,7 @@ impl Caller {
             _ => process.caller,
         };
         if self.principal == Principal::Local && !person {
-            self.principal = Principal::Terminal;
+            self.principal = Principal::Terminal(Default::default());
         }
         Ok(())
     }

@@ -7,7 +7,7 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Failure, NOT_CONFIRMED, Outcome, PERSON_ONLY, ROLE_REFUSED, Session, iso, next};
+use super::{Failure, Outcome, PERSON_ONLY, ROLE_REFUSED, Session, iso, next};
 use crate::ops::agent::unexpected;
 use crate::ops::role::{changes, plain};
 use crate::{Daemon, Error};
@@ -127,7 +127,6 @@ fn failed(error: Error) -> Failure {
         "TIMEOUT" | "CONNECTION_LOST" | "DELIVERY_UNKNOWN" => {
             "It may have been done. Call again without `confirm`: that says whether it is approved."
         }
-        NOT_CONFIRMED => super::TO_CONFIRM,
         "ROLE_CHANGED" => "Call again without `confirm` to see it as it is now.",
         _ => return failure,
     };

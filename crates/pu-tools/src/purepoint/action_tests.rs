@@ -1710,6 +1710,7 @@ async fn given_somebody_behind_it_who_is_not_confirmed_should_say_to_tell_the_pe
         Request::RoleList { .. } => Some(json!({"type": "role_list", "roles": [
             {"name": "fixer", "place": "project", "approved": false, "digest": "d1",
              "content": "permissions: [read]"}]})),
+        Request::GetTemplate { .. } => no("NOT_CONFIRMED"),
         _ => None,
     });
     for (tool, arguments) in [
@@ -1718,6 +1719,11 @@ async fn given_somebody_behind_it_who_is_not_confirmed_should_say_to_tell_the_pe
             json!({"action": "approve", "member": "d-ph"}),
         ),
         ("role_approve", json!({"role": "fixer", "confirm": "d1"})),
+        // What every agent gets, which is another tool's.
+        (
+            "definition_change",
+            json!({"action": "delete", "kind": "template", "name": "x"}),
+        ),
     ] {
         let answer = fake.call(tool, arguments).await;
         let next = answer["error"]["next"].as_str().unwrap();

@@ -50,7 +50,7 @@ pub async fn run(client: DaemonClient, policy: RetryPolicy, emit: Emit) {
 /// What one line of the stream is.
 #[derive(Debug, PartialEq)]
 pub enum Line {
-    Frame(MeshFrame),
+    Frame(Box<MeshFrame>),
     /// The daemon refused or ended the stream.
     Refused(String),
     /// Anything else; skipped.
@@ -60,7 +60,7 @@ pub enum Line {
 /// Read one line: a frame, or a refusal (an `error` reply).
 pub fn read_line(line: &[u8]) -> Line {
     if let Ok(frame) = serde_json::from_slice::<MeshFrame>(line) {
-        return Line::Frame(frame);
+        return Line::Frame(Box::new(frame));
     }
     match parse(line) {
         Ok(Response::Error { message, .. }) => Line::Refused(message),
@@ -98,7 +98,7 @@ async fn stream(
                         SubscriptionState::Subscribed,
                     );
                 }
-                emit(SubscriptionEvent::Mesh(frame));
+                emit(SubscriptionEvent::Mesh(*frame));
             }
             Line::Refused(message) => {
                 return DaemonError::Io(format!("Mesh subscribe failed: {message}"));
@@ -114,19 +114,23 @@ mod tests {
 
     #[test]
     fn given_raw_frames_should_read_snapshots_and_flat_events() {
-        let snapshot = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#;
-        let Line::Frame(MeshFrame::Snapshot {
+        let snapshot: &[u8] = br#"{"type":"snapshot","members":[{"member_id":"m-a","state":"ok","since":1}],"pending":[],"device_sessions":[{"session":"7","member_id":"d-a","since":1,"address":"10.0.0.2:1","via_hub":true}],"admins":[],"founding":false,"root_key":false,"added_admins":false,"project_settings":{"version":0,"order":[],"projects":{}}}"#;
+        let read = |line| match read_line(line) {
+            Line::Frame(frame) => *frame,
+            other => panic!("{other:?}"),
+        };
+        let MeshFrame::Snapshot {
             members,
             device_sessions,
             ..
-        }) = read_line(snapshot)
+        } = read(snapshot)
         else {
             panic!("snapshot");
         };
         assert_eq!(members[0].member_id, "m-a");
         assert!(device_sessions[0].via_hub);
-        let event = br#"{"type":"event","member_id":"m-b","state":null,"since":2}"#;
-        let Line::Frame(MeshFrame::Event(entry)) = read_line(event) else {
+        let event: &[u8] = br#"{"type":"event","member_id":"m-b","state":null,"since":2}"#;
+        let MeshFrame::Event(entry) = read(event) else {
             panic!("event");
         };
         assert_eq!(entry.member_id, "m-b");

@@ -797,8 +797,9 @@ fn next(code: &str) -> &'static str {
             "Your role keeps you from this, and no other way round it is meant to work. Ask the agent or person who gave you the task to do it."
         }
         PERSON_ONLY | "APP_ONLY" => {
-            "Leave it to the person: they see it in PurePoint. Don't look for another way."
+            "Leave it to the person, and tell them what the message says. Don't look for another way."
         }
+        NOT_CONFIRMED => TO_CONFIRM,
         "COMPUTER_OFF" => {
             "Only the person can switch it on. Say what you would have done, and don't look for another way."
         }

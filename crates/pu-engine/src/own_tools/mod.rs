@@ -798,10 +798,11 @@ impl OwnTools {
         Ok(server)
     }
 
-    /// Who a process with this ID stands for: the chat it is for, and
-    /// otherwise nobody, so it can't use PurePoint.
+    /// Who a process with this ID stands for: whoever it is for, here or on
+    /// another machine, as [`Principal::behind_a_tool`] says, and otherwise
+    /// nobody, so it can't use PurePoint.
     fn register(&self, pid: u32, of: Option<&Principal>) -> Option<Registered> {
-        of.map(|of| self.callers.register(pid, of))
+        Some(self.callers.register(pid, &of?.behind_a_tool()))
     }
 
     /// Ask what it offers, and remember that.
@@ -1118,7 +1119,7 @@ impl OwnTools {
         let access = caller.access();
         let said_of = match caller {
             Principal::Agent(_) => SaidOf::of(&access.chain),
-            Principal::Local | Principal::Terminal | Principal::Peer(_) => None,
+            Principal::Local | Principal::Terminal(_) | Principal::Peer(_) => None,
         };
         let asker = Asker {
             entry: &tool.name,
@@ -1630,7 +1631,7 @@ fn chat_of(caller: &Principal, named: &str) -> String {
     match caller {
         Principal::Agent(agent) => agent.agent_id.clone(),
         Principal::Peer(peer) => format!("{}/{named}", peer.member_id()),
-        Principal::Local | Principal::Terminal => named.to_owned(),
+        Principal::Local | Principal::Terminal(_) => named.to_owned(),
     }
 }
 

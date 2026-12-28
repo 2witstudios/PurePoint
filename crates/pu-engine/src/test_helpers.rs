@@ -515,6 +515,7 @@ pub(crate) fn agent_caller(id: &str, project_root: &str) -> crate::principal::Pr
         started_by: Vec::new(),
         access: Default::default(),
         call: None,
+        by_a_tool: false,
     })
 }
 
