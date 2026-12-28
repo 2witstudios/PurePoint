@@ -317,15 +317,33 @@ fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
 }
 
 fn read_if_there<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let Some(bytes) = bytes_if_there(path)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+        // Its message can quote a value.
+        let at = format!("line {}, column {}", error.line(), error.column());
+        io::Error::other(format!("{} can't be read ({at})", path.display()))
+    })
+}
+
+fn bytes_if_there(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
-            // Its message can quote a value.
-            let at = format!("line {}, column {}", error.line(), error.column());
-            io::Error::other(format!("{} can't be read ({at})", path.display()))
-        }),
+        Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Err(error) => Err(io::Error::other(format!(
+            "{} can't be read ({error})",
+            path.display()
+        ))),
     }
+}
+
+/// What finds the tools' keys again after 0.21. Nothing is found by a damaged
+/// one. One that can't be read may name some: no key may be lost for that.
+fn read_known(dir: &Path) -> io::Result<Vec<Kept>> {
+    let bytes = bytes_if_there(&dir.join(KNOWN))?;
+    let known = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    Ok(known.unwrap_or_default())
 }
 
 impl Store {
@@ -905,7 +923,7 @@ impl Store {
         // tell what is newer.
         let dir = self.dir.as_ref().filter(|_| !self.others_wait());
         let Some(dir) = dir else { return Ok(()) };
-        let known: Vec<Kept> = read(&dir.join(KNOWN)).unwrap_or_default();
+        let known = read_known(dir)?;
         let (mut all, mut left) = (self.kept.clone(), self.left.clone());
         for was in known {
             let of = key(was.name());
@@ -1282,12 +1300,7 @@ impl Store {
         let Some(dir) = &self.dir else {
             return Ok(Vec::new());
         };
-        let known: Vec<Kept> = match std::fs::read(dir.join(KNOWN)) {
-            // Nothing is found again from a damaged one.
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error),
-        };
+        let known = read_known(dir)?;
         // The rest is for the build to find that `secrets.json` waits for.
         let all = !self.others_wait();
         let mut stays = known.clone();
@@ -2059,6 +2072,40 @@ mod tests {
                 "{case}: it was taken back"
             );
         }
+    }
+
+    /// A folder in its place can't be read on any system.
+    #[test]
+    fn given_that_what_finds_keys_again_cannot_be_read_should_wait_and_name_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Store::open(dir.path().to_owned(), "memory", true);
+        let mut kept = mailer(&[]);
+        let held = Held {
+            values: [("KEY".to_owned(), "id-1".to_owned())].into(),
+            sign_in: None,
+        };
+        kept.keys.insert("memory".into(), held.clone());
+        let mut store = open().unwrap();
+        store.put(Some(kept), None).unwrap();
+        // As 0.21 leaves the list.
+        let list = dir.path().join("tools.json");
+        std::fs::write(&list, serde_json::to_vec(&[mailer(&[])]).unwrap()).unwrap();
+
+        let (known, aside) = (dir.path().join(KNOWN), dir.path().join("aside"));
+        std::fs::rename(&known, &aside).unwrap();
+        std::fs::create_dir(&known).unwrap();
+        let before = std::fs::read(&list).unwrap();
+        let changed = store.put(None, Some("mail")).err();
+        for error in [open().err(), changed] {
+            let error = error.unwrap().to_string();
+            let file = known.display().to_string();
+            assert!(error.starts_with(&file), "{error}");
+        }
+        assert_eq!(std::fs::read(&list).unwrap(), before);
+
+        std::fs::remove_dir(&known).unwrap();
+        std::fs::rename(&aside, &known).unwrap();
+        assert_eq!(open().unwrap().held("mail"), held);
     }
 
     #[test]
