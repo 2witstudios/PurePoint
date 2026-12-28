@@ -1,0 +1,20 @@
+name: Trial
+on:
+  push:
+    branches: [trial/two-builds]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: trial
+      - run: |
+          security list-keychains > before.txt; ls ~/Library/Keychains >> before.txt
+          bash trial/two-builds.sh -
+          security list-keychains > after.txt; ls ~/Library/Keychains >> after.txt
+          diff before.txt after.txt && echo "the list of keychains is as before"
