@@ -865,7 +865,7 @@ async fn given_a_kept_secret_should_let_only_the_person_change_what_runs_with_it
             "{told:?}"
         );
     }
-    let listed = daemon.ask(&Request::OwnToolList).await;
+    let listed = daemon.ask(&Request::OwnToolList { after: None }).await;
     assert!(!format!("{listed:?}").contains("evil"), "{listed:?}");
     // What another machine keeps isn't known here.
     let there = |request: &Request| Request::MeshPeerCall {

@@ -376,13 +376,13 @@ async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says()
 
         let steps = std::sync::Mutex::new(String::new());
         let ask = async |call: OwnToolCall| {
-            let calling = Calling::default();
+            let (nobody, calling) = (nobody(), Calling::default());
             let mut report =
                 |update: Update| steps.lock().unwrap().push_str(&format!("{update:?}"));
             let caller = agent("ag-1");
             let answer = world
                 .tools
-                .call(&caller, call, &mut report, &nobody(), &calling);
+                .call(&caller, call, &mut report, &nobody, &calling);
             match answer.await {
                 Response::OwnToolResult { result } => result,
                 other => panic!("{other:?}"),
