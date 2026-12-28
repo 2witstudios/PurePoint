@@ -229,7 +229,10 @@ impl Registered {
         let runs = self.callers.runs();
         let root = runs.live.get(&self.id).and_then(|run| run.root);
         drop(runs);
-        root.is_some_and(|root| Process::of(root.pid).is_some_and(|now| now.belongs_to(&root)))
+        root.is_some_and(|root| {
+            Process::of(root.pid).is_some_and(|now| now.belongs_to(&root))
+                && !crate::os::is_zombie(root.pid.cast_signed())
+        })
     }
 }
 

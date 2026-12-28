@@ -98,3 +98,27 @@ fn given_a_root_that_is_gone_should_tell_once_the_rest_is_too() {
     until_gone("r-never", move || told.send(()).unwrap());
     gone.try_recv().unwrap();
 }
+
+/// A run's process can end before its identity is recorded.
+#[test]
+fn given_a_root_that_is_gone_should_find_what_it_left_and_name_each_by_itself() {
+    let mut run = Session::sh("sleep 30 >/dev/null 2>&1 &");
+    let root = run.0.id();
+    run.0.wait().unwrap();
+    track_left_by("r-unseen-root", root);
+    let tree = finish("r-unseen-root").expect("what it left");
+    assert_eq!(tree.known.len(), 1, "{tree:?}");
+    assert_eq!((tree.root, tree.pgid, tree.sid), (None, None, None));
+    let own = sweep::own_ids();
+    let survived = sweep::kill(&[tree], sweep::current_uid(), &own, Duration::from_secs(5));
+    assert!(survived.is_empty(), "{survived:?}");
+
+    // Whoever has the ID now is not the run's, nor is what it started.
+    let other = Session::sh("sleep 30 & wait");
+    wait_for("its child", || {
+        let table = table::snapshot();
+        table.iter().any(|entry| entry.ppid == other.0.id())
+    });
+    track_left_by("r-reused-root", other.0.id());
+    assert!(finish("r-reused-root").is_none());
+}

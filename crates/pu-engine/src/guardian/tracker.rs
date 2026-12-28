@@ -73,6 +73,39 @@ pub fn track(run_id: &str, root: Member) {
     scan();
 }
 
+/// The root `pid` of `run_id` ended before anything could be told of it. What
+/// it left in its session or group is the run's all the same. An ID that a
+/// group or session still has is given to nobody else, so if a process has
+/// `pid` now, the root left nothing there and the ID is that one's. From here
+/// on each is named by its own ID and start time, never by `pid`.
+pub fn track_left_by(run_id: &str, pid: u32) {
+    let table = table::snapshot();
+    if table.iter().any(|entry| entry.pid == pid && !entry.zombie) {
+        return;
+    }
+    let led = RunTree {
+        root: Some((pid, 0)),
+        pgid: Some(pid),
+        sid: Some(pid),
+        ..RunTree::new(run_id)
+    };
+    let left = sweep::members(&led, &table, sweep::current_uid(), &sweep::own_ids(), None);
+    if left.is_empty() {
+        return;
+    }
+    runs().get_or_insert_with(HashMap::new).insert(
+        run_id.to_string(),
+        Tracked {
+            tree: RunTree {
+                known: left.clone(),
+                ..RunTree::new(run_id)
+            },
+            leaders: left,
+            gone: None,
+        },
+    );
+}
+
 /// The runs that the process `own` belongs to: it is a member itself, or one
 /// led its session or group, whose IDs are `led`. `alive` says when the
 /// process that has an ID now started. A session or group keeps its leader's

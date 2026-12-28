@@ -29,12 +29,17 @@ impl Process {
         imp::read(pid).ok()
     }
 
+    /// [`Self::of`], also for one that has ended and wasn't collected yet.
+    pub fn even_ended(pid: u32) -> Option<Self> {
+        Self::of(pid).or_else(|| imp::read_ended(pid))
+    }
+
     /// The process `pid` that the daemon just started, which leads its own
-    /// session or group. It can have ended already, and macOS tells nothing of
-    /// one that has. Until the daemon collects it nothing else takes its ID, so
-    /// what it left running is still found by its group.
+    /// session or group. If it has been collected already, only its ID is left.
+    /// That stays taken as long as anything it started is in its session or
+    /// group, which is how that is still found.
     pub fn just_started(pid: u32) -> Self {
-        Self::of(pid).unwrap_or(Self {
+        Self::even_ended(pid).unwrap_or(Self {
             pid,
             parent: 0,
             started: 0,
@@ -84,7 +89,9 @@ pub(super) fn line_of(pid: u32, deepest: usize) -> Result<Vec<Process>, Unread> 
         if pid <= 1 || line.iter().any(|seen| seen.pid == pid) {
             continue;
         }
-        let Some(process) = Process::of(pid) else {
+        // Also one that has ended: a command of the daemon's can be over before
+        // it is registered, and what it left has to wait for that.
+        let Some(process) = Process::even_ended(pid) else {
             continue;
         };
         // Windows leaves a dead parent's ID in its children, and gives it to
@@ -130,6 +137,11 @@ mod imp {
         let stat =
             std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|_| Unread::Gone)?;
         parse(pid, &stat).ok_or(Unread::Hidden)
+    }
+
+    /// `/proc` names it like any other until it is collected.
+    pub(super) fn read_ended(_pid: u32) -> Option<Process> {
+        None
     }
 
     fn parse(pid: u32, stat: &str) -> Option<Process> {
@@ -195,6 +207,46 @@ mod imp {
         })
     }
 
+    /// `proc_pidinfo` and `getsid` tell nothing of a process that has ended;
+    /// `KERN_PROC_PID` does until it is collected, all but its session.
+    pub(super) fn read_ended(pid: u32) -> Option<Process> {
+        // `struct kinfo_proc` of <sys/sysctl.h>, which `libc` doesn't have. Its
+        // layout is part of the system's binary interface.
+        const SIZE: usize = 648;
+        const STARTED_SEC: usize = 0;
+        const STARTED_USEC: usize = 8;
+        const PID: usize = 40;
+        const PARENT: usize = 560;
+        const GROUP: usize = 564;
+        let id = libc::c_int::try_from(pid).ok()?;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, id];
+        let mut info = [0u8; SIZE];
+        let mut size = SIZE;
+        // SAFETY: `info` holds `size` bytes, and `mib` four entries.
+        let answered = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                4,
+                info.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if answered != 0 || size != SIZE {
+            return None;
+        }
+        let number = |at: usize| u32::from_ne_bytes(info[at..at + 4].try_into().unwrap());
+        let seconds = u64::from_ne_bytes(info[STARTED_SEC..][..8].try_into().unwrap());
+        (number(PID) == pid).then(|| Process {
+            pid,
+            parent: number(PARENT),
+            started: seconds * 1_000_000 + u64::from(number(STARTED_USEC)),
+            group: number(GROUP),
+            session: 0,
+        })
+    }
+
     pub(super) fn cgroup_names(_pid: u32) -> Vec<String> {
         Vec::new()
     }
@@ -203,6 +255,10 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{Process, Unread};
+
+    pub(super) fn read_ended(_pid: u32) -> Option<Process> {
+        None
+    }
 
     pub(super) fn read(pid: u32) -> Result<Process, Unread> {
         // An elevated client's process can't be opened, and that is all the
