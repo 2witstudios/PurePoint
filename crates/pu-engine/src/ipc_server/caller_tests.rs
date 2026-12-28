@@ -692,9 +692,19 @@ async fn given_an_agent_that_watches_a_terminal_should_type_only_if_its_role_all
         };
         assert_eq!(typed, types);
         wait_for_echo(&daemon.engine, &terminal, b"from-the-person").await;
-        let (buffer, ..) = daemon.engine.get_attach_handles(&terminal).await.unwrap();
+        let (buffer, _pty, _) = daemon.engine.get_attach_handles(&terminal).await.unwrap();
         let seen = String::from_utf8_lossy(&buffer.read_all()).into_owned();
         assert_eq!(seen.contains("from-the-agent"), types, "{seen}");
+        // What `wait_for_echo` tells of when a line never shows.
+        #[cfg(windows)]
+        {
+            let writes = _pty.writes();
+            assert!(
+                writes.contains(r#""from-the-person\r": Ok(())"#),
+                "{writes}"
+            );
+            assert!(!writes.contains("can't be asked"), "{writes}");
+        }
         daemon.kill(&terminal).await;
     }
 }

@@ -325,6 +325,11 @@ impl PtyHandle for SerializedPty {
         self.inner.size()
     }
 
+    #[cfg(all(test, windows))]
+    fn writes(&self) -> String {
+        self.inner.writes()
+    }
+
     fn barrier(&self) -> bool {
         matches!(
             self.run(|claim, reply| Command::Barrier { claim, reply }),
