@@ -148,7 +148,7 @@ pu tool call linear__search_issues '{"query": "login"}'
 
 - **Not working.** The tool's page and `pu tool try <name>` give the reason, with the last lines a server printed. A command is looked up as your login shell would, so one that works only in a terminal with extra set-up needs its full path.
 - **Needs a value.** A key has no value yet, and no command that fetches it.
-- **A key couldn't be fetched.** Run its command in a terminal on that machine: it has to print the key and nothing else. Then **Check again**.
+- **A key couldn't be fetched.** Run its command on that machine, in a terminal outside PurePoint, because agents may be able to read one inside it. It has to print the key and nothing else. Then **Check again**.
 - **Can't sign in.** Some services only let apps in that were registered with them beforehand. Use a header with a key or token of yours there.
 - **An older server** that only speaks HTTP with SSE (an address that often ends in `/sse`) isn't supported. Most services have a newer address beside it.
 - **An agent doesn't have a tool that uses your apps.** See `pu computer`.

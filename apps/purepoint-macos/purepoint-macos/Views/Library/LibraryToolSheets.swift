@@ -111,9 +111,11 @@ struct FetchSecretSheet: View {
     @State private var error: String?
 
     private let isFetched: Bool
+    /// The command fetches it from now on.
+    private let onUse: () -> Void
 
-    init(library: LibraryState, tool: ListedTool, secret: String) {
-        (self.library, self.secret) = (library, secret)
+    init(library: LibraryState, tool: ListedTool, secret: String, onUse: @escaping () -> Void) {
+        (self.library, self.secret, self.onUse) = (library, secret, onUse)
         _tool = State(initialValue: tool)
         let now = tool.info.fetched[secret]?.line
         isFetched = now != nil
@@ -159,6 +161,7 @@ struct FetchSecretSheet: View {
             defer { isSaving = false }
             do {
                 try await library.tools.fetch(secret, with: line, for: tool)
+                if line != nil { onUse() }
                 dismiss()
             } catch { self.error = error.localizedDescription }
         }

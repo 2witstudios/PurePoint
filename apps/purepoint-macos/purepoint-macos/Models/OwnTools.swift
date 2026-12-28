@@ -530,6 +530,16 @@ nonisolated struct ToolDraft: Equatable, Sendable {
         return machineId == nil && runs == info.tool.runs && (saved.kind == .web ? isNamed && !isPart : isNamed || isPart)
     }
 
+    /// Drop the value for `secret` that `then` had, when its command was sent: a later save would put it in
+    /// place of the command. What was typed since stays.
+    mutating func forgetTyped(_ secret: String, in then: ToolDraft) {
+        if values[secret] == then.values[secret] { values[secret] = nil }
+        for at in named.indices where trimmed(named[at].name) == secret {
+            let had = then.named.first { $0.id == named[at].id }?.value
+            if named[at].value == had { named[at].value = "" }
+        }
+    }
+
     mutating func addName() { named.append(.init(id: (named.map(\.id).max() ?? -1) + 1, name: "")) }
 
     private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -214,7 +214,7 @@ impl OwnTools {
             Ok(Ok(status)) if status.success() => Ok(printed),
             Ok(Ok(status)) => Err(match status.code() {
                 Some(code) => format!(
-                    "it failed with exit code {code}. Run it in a terminal on this computer to see why"
+                    "it failed with exit code {code}. Run it in a terminal outside PurePoint on this computer to see why"
                 ),
                 None => "it was ended by a signal".into(),
             }),

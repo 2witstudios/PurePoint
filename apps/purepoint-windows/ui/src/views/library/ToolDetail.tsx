@@ -329,7 +329,15 @@ function ToolFields({
           />
         </div>
       )}
-      <SecretFields library={library} draft={draft} tool={tool} onEdit={edit} />
+      <SecretFields
+        library={library}
+        draft={draft}
+        tool={tool}
+        onEdit={edit}
+        onFetched={(secret) => {
+          session.forgetTyped(secret, draft);
+        }}
+      />
       <Checkbox
         label="Each chat gets its own copy"
         checked={draft.perChat}
@@ -354,11 +362,13 @@ function SecretFields({
   draft,
   tool,
   onEdit,
+  onFetched,
 }: {
   library: LibraryState;
   draft: ToolDraft;
   tool: ListedTool;
   onEdit: (changes: Partial<ToolDraft>) => void;
+  onFetched: (secret: string) => void;
 }) {
   const { info, place } = tool;
   const [fetching, setFetching] = useState<string | null>(null);
@@ -463,8 +473,12 @@ function SecretFields({
           library={library}
           tool={tool}
           secret={fetching}
+          onUse={() => {
+            onFetched(fetching);
+          }}
           onDismiss={() => {
-            setFetching(null);
+            // One that was cancelled ends later, and another can be open by then.
+            setFetching((now) => (now === fetching ? null : now));
           }}
         />
       )}
