@@ -108,6 +108,14 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.21.2] — 2026-12-28
+
+This release fixes one thing, in the Windows app. It works together with machines and devices on v0.21.0 and v0.21.1.
+
+### Fixed
+
+- **On Windows, an agent you start from Agents & skills starts in the role you saved it with.** In v0.21.0 and v0.21.1 it started as Full there, whatever its role. If you can't update yet, start such agents from the command palette, which keeps the role. If one you started from that page is still there, end it and start a new one. If PurePoint can't hold an agent to its role, it doesn't start, and the page says why.
+
 ## [0.21.1] — 2026-12-27
 
 This release gives agents in a terminal PurePoint's tools too, lets every agent do almost all that the `pu` commands do, and lets you try PurePoint on an iPhone or iPad before you connect a computer. It works together with machines and devices on v0.21.0.

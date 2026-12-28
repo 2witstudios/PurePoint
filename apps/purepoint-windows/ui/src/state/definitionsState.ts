@@ -26,6 +26,7 @@ import {
   type SavedPrompt,
 } from '../model/library.ts';
 import { refusalText } from '../model/meshErrors.ts';
+import { FULL_ROLE } from '../model/roles.ts';
 import {
   type DaemonRequester,
   describeRequestError,
@@ -198,20 +199,21 @@ export class DefinitionsState {
   private async launchOf(
     item: SavedPrompt | AgentDefinition,
     root: string,
-  ): Promise<{ agent: string; prompt: string; command: string | null }> {
+  ): Promise<{ agent: string; prompt: string; command: string | null; role: string | null }> {
     if (item.kind === 'agent') {
-      return { agent: item.agentType, ...(await agentLaunch(this.client, root, item)) };
+      const { agentType: agent, role } = item;
+      return { agent, ...(await agentLaunch(this.client, root, item)), role };
     }
     const saved = await this.read(item);
     if (saved?.kind !== 'prompt') throw new Error('it is no longer there');
-    return { agent: saved.agent, prompt: saved.body, command: saved.command };
+    return { agent: saved.agent, prompt: saved.body, command: saved.command, role: null };
   }
 
   /** Start a prompt or an agent at the project's root, or run a swarm. */
   async launch(item: Exclude<Definition, PresetDefinition>, root: string): Promise<LaunchResult> {
     if (item.kind === 'swarm') return this.runSwarm(root, item.name);
     try {
-      const { agent, prompt, command } = await this.launchOf(item, root);
+      const { agent, prompt, command, role } = await this.launchOf(item, root);
       const response = await send(this.client, {
         type: 'spawn',
         project_root: root,
@@ -220,6 +222,8 @@ export class DefinitionsState {
         root: true,
         command,
         mode: spawnMode(),
+        // Without one the daemon starts it as Full. One it can't be held to, it refuses and says why.
+        ...(role === null || role === FULL_ROLE ? {} : { role }),
       });
       return { started: response.type === 'spawn_result' ? [response.agent_id] : [], error: null };
     } catch (error) {
