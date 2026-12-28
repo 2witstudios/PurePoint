@@ -140,7 +140,9 @@ fn piece(secrets: &Secrets, told: &str) -> Option<String> {
     // What stands there for one, which one can contain.
     let mut told = told.to_owned();
     for name in secrets.keys() {
-        told = told.replace(&format!("[saved value of {name}, not shown]"), "\n");
+        // A code before it can take its bracket.
+        let says = format!("saved value of {name}, not shown]");
+        told = told.replace(&format!("[{says}"), "\n").replace(&says, "\n");
     }
     let is_ours = |it: &str| "[saved value of A, not shown]Bearer ".contains(it);
     secrets.values().find_map(|it| {

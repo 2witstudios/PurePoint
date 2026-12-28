@@ -607,7 +607,7 @@ impl Store {
             let done = match self.write_kept(all) {
                 Ok(()) => self
                     .write_hidden(hidden)
-                    .map_err(|why| (why, self.write_hidden(was.1))),
+                    .map_err(|why| (why, self.put_back(was.1))),
                 Err(why) => Err((why, Ok(()))),
             };
             return done.map_err(|(why, value)| {
@@ -620,6 +620,20 @@ impl Store {
         // The secrets first: an entry never waits for its own.
         self.write_hidden(hidden)?;
         self.write_kept(all)
+    }
+
+    /// Whether `secrets.json` has what `was` there, once it is written again if
+    /// it can be.
+    fn put_back(&mut self, was: BTreeMap<String, Hidden>) -> io::Result<()> {
+        let Err(error) = self.write_hidden(was) else {
+            return Ok(());
+        };
+        let Some(dir) = &self.dir else { return Ok(()) };
+        let there: Value = read(&dir.join("secrets.json"))?;
+        match there == serde_json::to_value(&self.hidden)? {
+            true => Ok(()),
+            false => Err(error),
+        }
     }
 
     pub fn remove(&mut self, name: &str) -> io::Result<()> {
@@ -656,27 +670,27 @@ impl Store {
     fn write(&self, name: &str, what: &impl Serialize) -> io::Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
         create_private_dir(dir)?;
+        #[cfg(test)]
+        fails(name, false)?;
         write_private_file(&dir.join(name), &serde_json::to_vec_pretty(what)?)?;
         #[cfg(test)]
-        fails_after(name)?;
+        fails(name, true)?;
         Ok(())
     }
 }
 
 #[cfg(test)]
 thread_local! {
-    /// The files whose next writes say that they failed, and are done.
-    static FAILS_AFTER: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The files whose next writes say that they failed, and whether they are
+    /// done by then, as when the folder can't be synced.
+    static FAILS: std::cell::RefCell<std::collections::VecDeque<(&'static str, bool)>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
-/// As when a folder can't be synced once the file is in it.
 #[cfg(test)]
-fn fails_after(name: &str) -> io::Result<()> {
-    FAILS_AFTER.with_borrow_mut(|all| match all.iter().position(|it| *it == name) {
-        Some(at) => {
-            all.remove(at);
-            Err(io::Error::other("it isn't sure to stay"))
-        }
+fn fails(name: &str, is_done: bool) -> io::Result<()> {
+    FAILS.with_borrow_mut(|all| match all.pop_front_if(|it| *it == (name, is_done)) {
+        Some(_) => Err(io::Error::other("it isn't sure to stay")),
         None => Ok(()),
     })
 }
@@ -1067,25 +1081,24 @@ mod tests {
 
     #[test]
     fn given_a_command_that_cannot_be_kept_should_keep_the_value() {
-        for blocked in ["tools.json", "secrets.json"] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut store = Store::open(dir.path().to_owned()).unwrap();
-            let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
-            store.save(mailer(&[]), typed, None).unwrap();
-            let (file, aside) = (dir.path().join(blocked), dir.path().join("aside"));
-            std::fs::rename(&file, &aside).unwrap();
-            std::fs::create_dir(&file).unwrap();
-            std::fs::write(file.join("x"), "").unwrap();
+        // That `secrets.json` can't be, the test after this one has.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().to_owned()).unwrap();
+        let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
+        store.save(mailer(&[]), typed, None).unwrap();
+        let (file, aside) = (dir.path().join("tools.json"), dir.path().join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("x"), "").unwrap();
 
-            let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
-            assert!(saved.is_err(), "{blocked}");
-            std::fs::remove_dir_all(&file).unwrap();
-            std::fs::rename(&aside, &file).unwrap();
-            for store in [store, Store::open(dir.path().to_owned()).unwrap()] {
-                assert!(store.kept["mail"].fetched.is_empty(), "{blocked}");
-                let value = &store.hidden["mail"].values["KEY"];
-                assert_eq!(value.expose(), "typed-in", "{blocked}");
-            }
+        let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
+        assert!(saved.is_err());
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        for store in [store, Store::open(dir.path().to_owned()).unwrap()] {
+            assert!(store.kept["mail"].fetched.is_empty());
+            let value = &store.hidden["mail"].values["KEY"];
+            assert_eq!(value.expose(), "typed-in");
         }
     }
 
@@ -1200,29 +1213,40 @@ mod tests {
     }
 
     #[test]
-    fn given_a_write_that_fails_once_it_is_done_should_not_lose_the_value() {
-        for fails in [
-            vec!["tools.json"],
-            vec!["tools.json", "tools.json"],
-            vec!["secrets.json"],
-            vec!["secrets.json", "secrets.json"],
+    fn given_a_write_that_fails_should_lose_neither_the_value_nor_its_command() {
+        const TOOLS: &str = "tools.json";
+        const SECRETS: &str = "secrets.json";
+        for (fails, stays) in [
+            (vec![(TOOLS, true)], "value"),
+            (vec![(TOOLS, true), (TOOLS, true)], "value"),
+            (vec![(SECRETS, false)], "value"),
+            (vec![(SECRETS, false), (SECRETS, false)], "value"),
+            (vec![(SECRETS, true)], "value"),
+            (vec![(SECRETS, true), (SECRETS, true)], "value"),
+            // It is gone from the disk, and can't be put back.
+            (vec![(SECRETS, true), (SECRETS, false)], "command"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut store = Store::open(dir.path().to_owned()).unwrap();
             let typed = Secrets::from([("KEY".to_owned(), Secret::new("typed-in"))]);
             store.save(mailer(&[]), typed, None).unwrap();
-            FAILS_AFTER.set(fails.clone());
+            FAILS.set(fails.clone().into());
             let saved = store.save(mailer(&["pass"]), Secrets::new(), Some("mail"));
             assert!(saved.is_err(), "{fails:?}");
-            FAILS_AFTER.take();
-            // `drop_replaced` takes a value away that a command is there for.
+            assert!(FAILS.take().is_empty(), "{fails:?}");
+            // What the disk has: this drops a value that a command is there for.
             let store = Store::open(dir.path().to_owned()).unwrap();
-            let has_value = store.hidden.get("mail").map(|it| it.values["KEY"].expose());
+            let value = store
+                .hidden
+                .get("mail")
+                .map(|it| it.values["KEY"].expose().to_owned());
             let has_command = !store.kept["mail"].fetched.is_empty();
-            match fails[..] {
-                // It can't be told whether the value is back, so the command stays.
-                ["secrets.json", "secrets.json"] => assert!(has_command),
-                _ => assert!(!has_command && has_value == Some("typed-in"), "{fails:?}"),
+            match stays {
+                "value" => assert!(
+                    !has_command && value.as_deref() == Some("typed-in"),
+                    "{fails:?}"
+                ),
+                _ => assert!(has_command, "{fails:?}"),
             }
         }
     }

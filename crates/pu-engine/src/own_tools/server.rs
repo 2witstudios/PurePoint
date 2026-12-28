@@ -210,13 +210,18 @@ impl LastWords {
             true => blank.text(&said),
             false => blank.end_of(&said),
         };
-        let said = clean::text(&said, LAST_WORDS);
+        let said = clean::text(&said, usize::MAX);
         // What went wrong comes last.
         let lines: Vec<_> = said
             .lines()
             .filter(|line| !line.trim().is_empty())
             .collect();
-        blank.line(&lines[lines.len().saturating_sub(6)..].join(" "), 600)
+        let last = lines[lines.len().saturating_sub(6)..].join(" ");
+        let last = blank.line(&last, usize::MAX);
+        match last.char_indices().rev().nth(599) {
+            Some((at, _)) if at > 0 => format!("…{}", &last[at..]),
+            _ => last,
+        }
     }
 }
 
@@ -892,7 +897,7 @@ mod tests {
         for before in 0..14 {
             let begins = format!("{}sesame-open", "1".repeat(before));
             let ends = " it broke at line 5";
-            let room = " ".repeat(LAST_WORDS - begins.len() - ends.len());
+            let room = "0".repeat(LAST_WORDS - begins.len() - ends.len());
             for (more, last) in [("", ""), ("sesa", ""), ("", "\n")] {
                 let printed = format!("{more}{begins}{room}{ends}{last}");
                 let words = LastWords::default();
