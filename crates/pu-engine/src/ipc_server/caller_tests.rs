@@ -725,6 +725,10 @@ async fn given_an_agent_that_watches_a_terminal_should_type_only_if_its_role_all
         let (buffer, _pty, _) = daemon.engine.get_attach_handles(&terminal).await.unwrap();
         let seen = String::from_utf8_lossy(&buffer.read_all()).into_owned();
         assert_eq!(seen.contains("from-the-agent"), types, "{seen}");
+        let audit = daemon.audit().await;
+        let input = audit.iter().find(|it| it.fields["op"] == "input");
+        let outcome = &input.expect("not in the audit").fields["outcome"];
+        assert_eq!(outcome == "ok", types, "{outcome}");
         // What `wait_for_echo` tells of when a line never shows.
         #[cfg(windows)]
         {

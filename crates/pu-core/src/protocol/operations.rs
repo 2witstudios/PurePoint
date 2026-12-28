@@ -431,13 +431,12 @@ mod tests {
             assert!(output.status.success(), "cargo {args:?}: {error}");
             String::from_utf8(output.stdout).unwrap()
         };
-        // Only this platform's packages are sure to be here already.
+        // Fetches what a build of this crate alone left out, as `cargo` would.
         let version = cargo(&["-vV"]);
         let host = version.lines().find_map(|line| line.strip_prefix("host: "));
         let packages = cargo(&[
             "metadata",
             "--format-version=1",
-            "--offline",
             "--locked",
             "--filter-platform",
             host.unwrap(),

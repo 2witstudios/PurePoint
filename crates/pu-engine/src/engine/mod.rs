@@ -172,6 +172,9 @@ pub struct Engine {
     /// One skills change at a time: the merge, installs, links and the hub's
     /// edits all move folders.
     skills_lock: Arc<std::sync::Mutex<()>>,
+    /// One change at a time to the saved agents and swarms, together with what
+    /// is checked before it.
+    saving_definitions: tokio::sync::Mutex<()>,
     /// This computer's mesh state (MESH-ROOT); unset without a state home.
     mesh: std::sync::OnceLock<pu_core::mesh::store::MeshStore>,
     /// Every member's last published wake interfaces (C51).
@@ -666,6 +669,7 @@ impl Engine {
             machine_identity_home: Default::default(),
             skill_home: std::sync::OnceLock::new(),
             skills_lock: Arc::default(),
+            saving_definitions: Default::default(),
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
             agents_audit: Arc::default(),
@@ -1135,6 +1139,14 @@ impl Engine {
         if let Err(refusal) = self.may_act_through(principal, &request).await {
             return *refusal;
         }
+        // Nobody saves between what is checked of a saved agent and its change.
+        let _saving = match &request {
+            Request::SaveAgentDef { .. }
+            | Request::DeleteAgentDef { .. }
+            | Request::SaveSwarmDef { .. }
+            | Request::DeleteSwarmDef { .. } => Some(self.saving_definitions.lock().await),
+            _ => None,
+        };
         if let Err(refusal) = self.may_leave_for_others(principal, &request).await {
             return *refusal;
         }

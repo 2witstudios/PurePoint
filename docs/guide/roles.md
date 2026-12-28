@@ -88,7 +88,7 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 
 ¹ Only on an agent that may do no more than the one with the role: it would act with that agent's rights. So also not in a terminal that you opened. The refusal tells the agent to leave it to you, or to ask an agent that may do as much.
 
-² Only in this project, and only agents in a role that may do no more than its own, in the new one and in the one it replaces. Prompts, trigger presets, your tools, your own skills and commit checks stay with you: they are used by agents that may do more. It may still turn a tool off, and remove any of these, except an agent or a swarm of this project where one of the same name for every project would take its place and may do more.
+² Only in this project, and only agents in a role that may do no more than its own, in the new one and in the one it replaces. The terminal that a swarm can open is empty and belongs to whoever starts the swarm. Prompts, trigger presets, your tools, your own skills and commit checks stay with you: they are used by agents that may do more. It may still turn a tool off, and remove any of these, except an agent or a swarm of this project where one of the same name for every project would take its place and may do more.
 
 ³ An older version may not hold agents to their roles.
 
