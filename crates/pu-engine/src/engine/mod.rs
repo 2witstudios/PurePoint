@@ -1135,6 +1135,9 @@ impl Engine {
         if let Err(refusal) = self.may_act_through(principal, &request).await {
             return *refusal;
         }
+        if let Err(refusal) = self.may_leave_for_others(principal, &request).await {
+            return *refusal;
+        }
         if let Err(refusal) = self.may_change_for_others(principal, &request).await {
             return *refusal;
         }

@@ -74,7 +74,7 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 | `message` | Message an agent, also one that may do more: that one decides what it does with it |
 | `start` | Start agents and create worktrees |
 | `control` | Stop, end and rename agents, and undo or compact their chats |
-| `configure` | Change a chat's model, mode¹ and settings¹, saved agents, skills and commit checks |
+| `configure` | [Comes with a shell, so it is no real limit](#configure-comes-with-a-shell). Change a chat's model, mode¹ and settings¹, saved agents and swarms², and the project's skills |
 | `approve` | Answer another agent's questions and requests for approval, and approve its plan¹ |
 | `terminal_input` | Open terminals and type into them¹, which runs any command |
 | `files` | Edit files. Without `commands`, only what it does through PurePoint is limited |
@@ -87,6 +87,12 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 | `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours |
 
 ¹ Only on an agent that may do no more than the one with the role: it would act with that agent's rights. So also not in a terminal that you opened. The refusal tells the agent to leave it to you, or to ask an agent that may do as much.
+
+² Only in this project, and only agents in a role that may do no more than its own, in the new one and in the one it replaces. Prompts, trigger presets, your tools, your own skills and commit checks stay with you: they are used by agents that may do more. It may still turn a tool off, and remove any of these.
+
+### `configure` comes with a shell
+
+**If an agent must not change what your other agents get, leave `configure` out and give its role `commands`.** The two can't go together, so an agent with `configure` always has a shell of its own. PurePoint refuses it what ² leaves to you, but in that shell it can still write the files behind it.
 
 ## With `commands` and without
 

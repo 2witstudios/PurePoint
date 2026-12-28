@@ -146,33 +146,53 @@ fn told(request: &Request) -> Option<&str> {
     }
 }
 
-/// Whether `request` adds or changes what others get later: it runs as every
-/// agent that uses it, or is read by them, whoever starts them. So it can't be
-/// noted for one agent, and nobody has it who isn't confirmed. Where it is
-/// only about one project's files, that is no more than those files are.
+/// What others get later: it runs as every agent that uses it, or is read by
+/// them, whoever starts them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ForOthers {
+    Tool,
+    /// One of the person's own, which every agent reads.
+    Skill,
+    Prompt,
+    Agent,
+    Swarm,
+    Preset,
+    Check,
+    /// How agents of a kind are started.
+    Start,
+}
+
+/// What `request` adds or changes for others. It can't be noted for one agent,
+/// so nobody has it who isn't confirmed, and an agent with a role only as far
+/// as `reach.rs` says. Where it is only about one project's files, that is no
+/// more than those files are.
 ///
 /// Not among it is what takes something away, starts it again as it is, or
 /// says whose account it uses.
-async fn for_others(engine: &Engine, request: &Request) -> bool {
+pub(super) async fn for_others(engine: &Engine, request: &Request) -> Option<ForOthers> {
+    let skill = |persons: bool| persons.then_some(ForOthers::Skill);
     match request {
         Request::OwnToolSave { .. }
         | Request::OwnToolSwitch { on: true, .. }
-        | Request::OwnToolsBringIn { .. }
-        | Request::SaveTemplate { .. }
-        | Request::SaveAgentDef { .. }
-        | Request::SaveSwarmDef { .. }
-        | Request::SaveTriggerPreset { .. }
-        | Request::CommitCheckSet { enabled: true, .. }
-        | Request::UpdateAgentConfig { .. }
-        | Request::UpdateGlobalAgentSettings { .. } => true,
+        | Request::OwnToolsBringIn { .. } => Some(ForOthers::Tool),
+        Request::SaveTemplate { .. } => Some(ForOthers::Prompt),
+        Request::SaveAgentDef { .. } => Some(ForOthers::Agent),
+        Request::SaveSwarmDef { .. } => Some(ForOthers::Swarm),
+        Request::SaveTriggerPreset { .. } => Some(ForOthers::Preset),
+        Request::CommitCheckSet { enabled: true, .. } => Some(ForOthers::Check),
+        Request::UpdateAgentConfig { .. } | Request::UpdateGlobalAgentSettings { .. } => {
+            Some(ForOthers::Start)
+        }
         Request::SkillImport { project_root, .. } => {
-            project_root.as_deref().is_none_or(str::is_empty)
+            skill(project_root.as_deref().is_none_or(str::is_empty))
         }
         Request::SkillCreate { .. }
         | Request::SkillDuplicate { .. }
-        | Request::SkillResolveConflict { .. } => engine.skills_project(request).await.is_none(),
-        Request::FsWrite { .. } => engine.in_persons_skills(request).await,
-        _ => false,
+        | Request::SkillResolveConflict { .. } => {
+            skill(engine.skills_project(request).await.is_none())
+        }
+        Request::FsWrite { .. } => skill(engine.in_persons_skills(request).await),
+        _ => None,
     }
 }
 
@@ -374,7 +394,7 @@ impl Engine {
         if say.members.is_empty() && say.all {
             return Ok(());
         }
-        if !for_others(self, request).await {
+        if for_others(self, request).await.is_none() {
             return Ok(());
         }
         self.all_confirmed(principal, &say)

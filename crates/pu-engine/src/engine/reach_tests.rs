@@ -224,3 +224,175 @@ fn given_what_carries_no_rights_over_should_ask_only_for_the_permission() {
         assert_eq!(acts_through(&request), None, "{request:?}");
     }
 }
+
+fn asks(request: &Value) -> Request {
+    serde_json::from_value(request.clone()).unwrap_or_else(|error| panic!("{request}: {error}"))
+}
+
+/// What others get later with more rights than a role has is the person's.
+#[tokio::test]
+async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
+    let engine = Engine::new();
+    let (_dir, root) = project(&engine).await;
+    let tool = json!({"name": "x", "runs": {"kind": "server", "command": "true"}});
+    let trigger = json!({"event": "turn_finished", "repeat": "once",
+        "action": {"kind": "send", "message": {"text": "go on"}}});
+    let check = |enabled: bool| {
+        json!({"type": "commit_check_set", "project_root": root, "phase": "pre_commit",
+            "command": "true", "enabled": enabled})
+    };
+    let persons = [
+        json!({"type": "own_tool_save", "tool": tool}),
+        json!({"type": "own_tool_save", "tool": tool, "change": "x"}),
+        json!({"type": "own_tool_switch", "name": "x", "on": true}),
+        json!({"type": "own_tools_bring_in", "names": ["x"]}),
+        json!({"type": "skill_create", "name": "x"}),
+        json!({"type": "skill_import", "path": "/x"}),
+        json!({"type": "skill_duplicate", "name": "x", "new_name": "y"}),
+        json!({"type": "save_template", "project_root": root, "name": "x", "description": "",
+            "agent": "claude", "body": "x", "scope": "local"}),
+        json!({"type": "save_trigger_preset", "project_root": root, "name": "x",
+            "triggers": [trigger], "scope": "local"}),
+        check(true),
+        check(false),
+    ];
+    let open = [
+        json!({"type": "own_tool_switch", "name": "x", "on": false}),
+        json!({"type": "own_tool_remove", "name": "x"}),
+        json!({"type": "skill_create", "name": "x", "project_root": root}),
+        json!({"type": "skill_import", "path": "/x", "project_root": root}),
+        json!({"type": "delete_template", "project_root": root, "name": "x", "scope": "local"}),
+        json!({"type": "delete_agent_def", "project_root": root, "name": "x", "scope": "local"}),
+        json!({"type": "commit_checks_get", "project_root": root}),
+    ];
+    let by = lead(&root, access(LEAD));
+    for request in &persons {
+        let answer = engine.may_leave_for_others(&by, &asks(request)).await;
+        let (code, says) = said(answer);
+        assert_eq!(code, ROLE_REFUSED, "{request}");
+        assert!(says.starts_with("your role `tester` can't "), "{says}");
+        assert!(says.contains("Ask the person to do it, in "), "{says}");
+    }
+    for request in &open {
+        let answer = engine.may_leave_for_others(&by, &asks(request)).await;
+        assert_eq!(said(answer), Default::default(), "{request}");
+    }
+    for by in [lead(&root, Arc::default()), Principal::Local] {
+        for request in persons.iter().chain(&open) {
+            let answer = engine.may_leave_for_others(&by, &asks(request)).await;
+            assert_eq!(said(answer), Default::default(), "{request}");
+        }
+    }
+}
+
+/// A saved agent runs with the rights of the role it names, whoever starts it.
+#[tokio::test]
+async fn given_a_role_should_save_agents_only_in_roles_that_may_do_no_more() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let (_dir, root) = project(&engine).await;
+    let roles = std::path::Path::new(&root).join(".pu/roles");
+    std::fs::create_dir_all(&roles).unwrap();
+    for (name, permissions) in [
+        ("tester", LEAD),
+        ("less", "read, message"),
+        ("other", "read, delete"),
+        ("new", "read"),
+    ] {
+        let content = format!("permissions: [{permissions}]");
+        std::fs::write(roles.join(format!("{name}.yaml")), content).unwrap();
+    }
+    let Response::RoleList { roles } = engine.handle_role_list(&root).await else {
+        panic!("no roles");
+    };
+    for role in roles.iter().filter(|role| {
+        // `new` is as an agent wrote it.
+        ["tester", "less", "other"].contains(&role.name.as_str())
+    }) {
+        let person = Principal::Local;
+        let answer = engine.handle_role_approve(&person, &root, &role.name, &role.digest);
+        assert!(matches!(answer.await, Response::Ok), "{}", role.name);
+    }
+
+    let by = lead(&root, access(LEAD));
+    let agent = |name: &str, role: Option<&str>| {
+        json!({"type": "save_agent_def", "project_root": root, "name": name,
+            "agent_type": "claude", "inline_prompt": "go", "role": role, "scope": "local"})
+    };
+    let swarm = |name: &str, agents: &[&str]| {
+        let entry = |agent: &&str| json!({"agent_def": agent, "role": "", "quantity": 1});
+        let roster: Vec<_> = agents.iter().map(entry).collect();
+        json!({"type": "save_swarm_def", "project_root": root, "name": name,
+            "roster": roster, "scope": "local"})
+    };
+    let save = async |by: &Principal, request: &Value| {
+        let answer = engine.handle_request_as(by, asks(request)).await;
+        match answer {
+            Response::Ok => Default::default(),
+            other => said(Err(Box::new(other))),
+        }
+    };
+    let ok = Default::default();
+    for (name, role) in [("persons", None), ("wide", Some("other"))] {
+        assert_eq!(save(&Principal::Local, &agent(name, role)).await, ok);
+    }
+    let persons = swarm("crew", &["persons"]);
+    assert_eq!(save(&Principal::Local, &persons).await, ok);
+
+    assert_eq!(save(&by, &agent("mine", Some("tester"))).await, ok);
+    assert_eq!(save(&by, &agent("small", Some("less"))).await, ok);
+    // Left out, it keeps the one it has.
+    assert_eq!(save(&by, &agent("small", None)).await, ok);
+    for (request, code, why) in [
+        (agent("x", None), ROLE_REFUSED, "`x` has no role"),
+        (agent("x", Some("full")), ROLE_REFUSED, "in the role `full`"),
+        (
+            agent("x", Some("other")),
+            ROLE_REFUSED,
+            "in the role `other`",
+        ),
+        (agent("x", Some("new")), "ROLE_NOT_APPROVED", "`new`"),
+        (agent("x", Some("none")), "ROLE_NOT_FOUND", "`none`"),
+        // Nor in the place of one that may do more.
+        (
+            agent("persons", Some("less")),
+            ROLE_REFUSED,
+            "`persons` has no role",
+        ),
+        (
+            agent("wide", Some("less")),
+            ROLE_REFUSED,
+            "in the role `other`",
+        ),
+        (
+            swarm("team", &["small", "persons"]),
+            ROLE_REFUSED,
+            "`persons` has no role",
+        ),
+        (
+            swarm("team", &["nobody"]),
+            ROLE_REFUSED,
+            "`nobody` has no role",
+        ),
+        (
+            swarm("crew", &["small"]),
+            ROLE_REFUSED,
+            "`persons` has no role",
+        ),
+    ] {
+        let (got, says) = save(&by, &request).await;
+        assert_eq!(got, code, "{request}: {says}");
+        assert!(says.contains(why), "{request}: {says}");
+    }
+    assert_eq!(save(&by, &swarm("team", &["small", "mine"])).await, ok);
+    // Elsewhere the name may be a freer role's.
+    let mut everywhere = agent("small", Some("less"));
+    everywhere["scope"] = "global".into();
+    let (code, says) = save(&by, &everywhere).await;
+    assert_eq!(code, ROLE_REFUSED);
+    assert!(says.contains("for every project"), "{says}");
+    // An agent without a role saves what it likes.
+    let free = lead(&root, Arc::default());
+    assert_eq!(save(&free, &agent("persons", Some("full"))).await, ok);
+}
