@@ -78,6 +78,13 @@ pub fn daemon_log_path() -> Result<PathBuf, std::io::Error> {
     Ok(global_pu_dir()?.join("daemon.log"))
 }
 
+/// A folder of the project at `project_root`, by one of the functions below.
+/// None where there is no project: an empty path would be this process's own
+/// folder.
+pub fn of_project(project_root: &Path, dir: fn(&Path) -> PathBuf) -> Option<PathBuf> {
+    (!project_root.as_os_str().is_empty()).then(|| dir(project_root))
+}
+
 pub fn templates_dir(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("templates")
 }
@@ -271,6 +278,13 @@ mod tests {
             path.ends_with(".pu/daemon.log"),
             "unexpected path: {path:?}"
         );
+    }
+
+    #[test]
+    fn given_no_project_should_have_no_folder_of_it() {
+        let own = |root: &str| of_project(Path::new(root), agents_dir);
+        assert_eq!(own(""), None);
+        assert_eq!(own("/project"), Some(agents_dir(Path::new("/project"))));
     }
 
     #[test]

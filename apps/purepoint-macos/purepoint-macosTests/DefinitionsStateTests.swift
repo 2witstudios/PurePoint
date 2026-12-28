@@ -37,6 +37,15 @@ struct DefinitionsStateTests {
         #expect(await launch(AgentDefinition(name: "own", inlinePrompt: "Own")).0?.prompt == "Own")
     }
 
+    /// It was listed before any project was open.
+    @Test func anAgentListedWithoutAProjectShouldStartWithThePromptOfTheOneItStartsIn() async {
+        daemon.prompt("tidy", root: nil, body: "For every project")
+        daemon.prompt("tidy", root: "/a", body: "For this one")
+        var def = AgentDefinition(name: "cleaner", template: "tidy")
+        def.root = DefinitionsState.noProject
+        #expect(await launch(def).0?.prompt == "For this one")
+    }
+
     @Test func anAgentWhoseSavedPromptIsGoneShouldNotStart() async {
         let (started, reason) = await launch(AgentDefinition(name: "cleaner", template: "gone", inlinePrompt: "Own"))
         #expect(started == nil)

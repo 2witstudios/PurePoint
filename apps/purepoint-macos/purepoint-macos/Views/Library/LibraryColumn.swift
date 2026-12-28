@@ -54,8 +54,6 @@ struct LibraryColumn: View {
             Menu("New") {
                 ForEach(LibraryKind.allCases) { kind in
                     Button(kind.singular) { onNew(kind) }
-                        // Everything but a person's own skill or tool is saved through a project.
-                        .disabled(projectRoots.isEmpty && kind != .skills && kind != .tools)
                 }
                 Divider()
                 Button("Bring in tools", action: onBringInTools)
