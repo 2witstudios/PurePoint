@@ -70,8 +70,10 @@ jobs:
             exit 0
           fi
           if [[ "$RELEASE_TAG" == candidate-* ]]; then
-            if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^candidate-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$'; then
-              echo "::error::candidate tag must be candidate-X.Y.Z-N, got: $RELEASE_TAG"
+            # No leading zeros: 0.21.01 would pass for 0.21.1, whose tag it isn't.
+            NUMBER='(0|[1-9][0-9]*)'
+            if ! printf '%s' "$RELEASE_TAG" | grep -Eq "^candidate-$NUMBER\.$NUMBER\.$NUMBER-$NUMBER\$"; then
+              echo "::error::candidate tag must be candidate-X.Y.Z-N without leading zeros, got: $RELEASE_TAG"
               exit 1
             fi
             echo "::notice::$RELEASE_TAG is a candidate; no release is made, but anyone signed in to GitHub can download its DMG from this run"

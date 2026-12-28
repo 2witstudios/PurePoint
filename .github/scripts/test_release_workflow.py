@@ -266,7 +266,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(output, f"raw={raw}\nbuild_number={number}\n")
         for tag in ("v0.22", "v0.22.0-1", "vcandidate-0.22.0-1", "candidate-0.22.0", "candidate-v0.22.0-1", "candidate-0.22-1",
-                    "candidate-0.22.0-", "candidate-0.22.0-1-2", "candidate-0.22.0-a", "candidate-0.22.0-1;id"):
+                    "candidate-0.22.0-", "candidate-0.22.0-1-2", "candidate-0.22.0-a", "candidate-0.22.0-1;id",
+                    "candidate-0.21.01-1", "candidate-00.21.1-1", "candidate-0.021.1-1", "candidate-0.22.0-01"):
             with self.subTest(tag=tag):
                 result, output = self.run_version_step(tag)
                 self.assertNotEqual(result.returncode, 0)
