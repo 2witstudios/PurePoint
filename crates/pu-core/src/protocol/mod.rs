@@ -25,9 +25,9 @@ pub use caller::*;
 pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
-    AddedBy, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState,
-    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, Runs, Secret, Secrets,
-    SignIn, SignInState,
+    AddedBy, FetchedFrom, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo,
+    OwnToolState, OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, Runs, Secret,
+    Secrets, SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -925,6 +925,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         change: Option<String>,
+    },
+    /// Have the entry `name` fetch its secret `secret` each time it starts,
+    /// or no longer. `runs` is what the person sees it run: it isn't fetched
+    /// for anything else. Only the person can, on this computer. → `OwnTool`
+    OwnToolFetch {
+        name: String,
+        runs: Runs,
+        secret: String,
+        /// Without it, PurePoint has no value until one is given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        from: Option<FetchedFrom>,
     },
     /// Turn an entry on or off. → `OwnTool`
     OwnToolSwitch {

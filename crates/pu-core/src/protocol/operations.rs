@@ -269,6 +269,7 @@ operations! {
         // The person's.
         Admin, Tool("role_approve"): [RoleApprove];
         Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
+        Admin, Cli("only the person can say what is run to fetch a secret"): [OwnToolFetch];
         Admin, Tool("project_change"): [
             ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,
         ];

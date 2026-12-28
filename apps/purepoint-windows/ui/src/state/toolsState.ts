@@ -3,7 +3,13 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { FoundTool, OwnTool, OwnToolInfo, Request, Response } from '../protocol';
 import { refusalText } from '../model/meshErrors.ts';
-import { isSamePlace, listedTool, type ListedTool, type ToolPlace } from '../model/ownTools.ts';
+import {
+  isSamePlace,
+  listedTool,
+  splitCommand,
+  type ListedTool,
+  type ToolPlace,
+} from '../model/ownTools.ts';
 import {
   type DaemonRequester,
   describeRequestError,
@@ -192,6 +198,14 @@ export class ToolsState {
       secrets,
       ...(change !== undefined && { change }),
     });
+  }
+
+  /** Have `secret` fetched with the command `line` each time the tool starts; null: no longer. */
+  async fetch({ place, info }: ListedTool, secret: string, line: string | null): Promise<void> {
+    const { name, runs } = info.tool;
+    const from =
+      line === null ? {} : { from: { from: 'command', run: splitCommand(line) } as const };
+    await this.askForTool(place, { type: 'own_tool_fetch', name, runs, secret, ...from });
   }
 
   async switch({ place, info }: ListedTool, on: boolean): Promise<void> {

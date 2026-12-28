@@ -38,7 +38,7 @@ extension LibraryDetail {
                     draft: Binding(
                         get: { if case .tool(let now) = draft.item { now } else { .init(tool.info.tool, on: nil) } },
                         set: { draft.item = .tool($0) }),
-                    info: tool.info, placeName: tool.place.name)
+                    tool: tool, library: library)
                 origin(tool)
             }
             SettingsLine()
@@ -200,8 +200,14 @@ private struct LibraryToolScroll<Content: View>: View {
 
 struct LibraryToolFields: View {
     @Binding var draft: ToolDraft
-    let info: OwnToolInfo
-    let placeName: String
+    let tool: ListedTool
+    let library: LibraryState
+    @State private var fetching: Fetching?
+
+    private struct Fetching: Identifiable { let id: String }
+
+    private var info: OwnToolInfo { tool.info }
+    private var placeName: String { tool.place.name }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -214,6 +220,7 @@ struct LibraryToolFields: View {
         }
         .font(.system(size: 13))
         .padding(20)
+        .sheet(item: $fetching) { FetchSecretSheet(library: library, tool: tool, secret: $0.id) }
     }
 
     @ViewBuilder
@@ -261,6 +268,11 @@ struct LibraryToolFields: View {
             if !draft.named.isEmpty || !parts.isEmpty {
                 Text("Values stay on \(placeName) and are never shown again.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
+                if info.isChangeable {
+                    Text("Agents can change what this runs, so they can get at this key.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             ForEach($draft.named) { $row in
                 HStack(spacing: 8) {
@@ -292,15 +304,26 @@ struct LibraryToolFields: View {
         .accessibilityLabel("Secrets")
     }
 
+    @ViewBuilder
     private func value(_ name: String, _ typed: Binding<String>) -> some View {
-        SecureField(
-            "Value of \(name)", text: typed,
-            prompt: Text(draft.isKept(name, in: info) ? "Saved. Type to replace it" : "Needs a value")
-        )
-        .textFieldStyle(.roundedBorder)
-        // Never the person's own password.
-        .textContentType(.oneTimeCode)
-        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+        let name = name.trimmingCharacters(in: .whitespaces)
+        let from = info.fetched[name]
+        SecureField("Value of \(name)", text: typed, prompt: Text(hint(name, from)))
+            .textFieldStyle(.roundedBorder)
+            // Never the person's own password.
+            .textContentType(.oneTimeCode)
+            .disabled(name.isEmpty)
+            .help(from?.line ?? "")
+        if draft.canFetch(name, in: info) {
+            Button(from == nil ? "Use a command…" : "Change…") { fetching = Fetching(id: name) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(from == nil ? "Fetch \(name) with a command" : "Change the command for \(name)")
+        }
+    }
+
+    private func hint(_ name: String, _ from: OwnToolInfo.FetchedFrom?) -> String {
+        if let from { return "Fetched with \(from.line)" }
+        return draft.isKept(name, in: info) ? "Saved. Type to replace it" : "Needs a value"
     }
 }
 

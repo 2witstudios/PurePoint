@@ -135,6 +135,10 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "computer_trust_set", "trust": "ask"}),
         json!({"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "pay"}}}),
         json!({"type": "computer_rule_remove", "id": "cr-0001"}),
+        // What is run to fetch a secret of a tool's (HAND-5.9).
+        json!({"type": "own_tool_fetch", "name": "mail", "secret": "KEY",
+            "runs": {"kind": "program", "command": "mail"},
+            "from": {"from": "command", "run": ["pass", "show", "mail"]}}),
         // Enrolment (C46, V8): invites and an admin's approvals.
         json!({"type": "mesh_invite", "for": "computer"}),
         json!({"type": "mesh_pending"}),

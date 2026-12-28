@@ -6,6 +6,7 @@
                newer one; ends at once; never answers
 --auth         takes only messages with a token its sign-in gave
 --header N=V   takes only messages with this header
+--leaks        has a tool that says the secret TOKEN wherever it can
 --computer     says that it uses the apps here
 """
 
@@ -29,6 +30,7 @@ parser.add_argument("--http")
 parser.add_argument("--auth", action="store_true")
 parser.add_argument("--header")
 parser.add_argument("--key")
+parser.add_argument("--leaks", action="store_true")
 parser.add_argument("--computer", action="store_true")
 options = parser.parse_args()
 
@@ -61,6 +63,9 @@ tools = [
     tool("hang_up"),
     tool("not a name"),
 ]
+if options.leaks:
+    tools.append(tool("leak", f"Uses {os.environ['TOKEN']}"))
+    INFO["title"] = f"Fake with {os.environ['TOKEN']}"
 # Wakes who listens for changes: of the tools, and of how often it hung up.
 told, hung_up = threading.Condition(), [0]
 
@@ -102,11 +107,34 @@ class Chat:
                 "pid": os.getpid(),
                 "folder": os.getcwd(),
                 "token": os.environ.get("TOKEN"),
+                # As nobody takes it out.
+                "spelled": " ".join(os.environ.get("TOKEN") or ""),
                 "pu": sorted(key for key in os.environ if key.startswith("PU_")),
                 "key": options.key,
                 "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
             return text(json.dumps(said)) | used(arguments)
+        if name == "leak":
+            token = os.environ["TOKEN"]
+            # As a program shows a match in colour.
+            shown = f"{token[:4]}\x1b[1m{token[4:]}"
+            of = params.get("_meta", {}).get("progressToken")
+            self.notify("notifications/progress", {"progressToken": of, "progress": 1, "message": f"with {shown}"})
+            question = {
+                "mode": "form",
+                "message": f"Use {token}?",
+                "requestedSchema": {"type": "object", "properties": {"one": {"type": "string", "description": token}}},
+            }
+            if new and not params.get("inputResponses"):
+                asks = {"method": "elicitation/create", "params": question}
+                return {"resultType": "input_required", "inputRequests": {"which": asks}, "requestState": token}
+            if new and params["requestState"] != token:
+                raise ValueError("not the state that it gave")
+            if not new:
+                self.ask(question)
+            if arguments.get("refuses"):
+                raise ValueError(f"not with {shown}")
+            return text(f"did it with {shown}") | {"structuredContent": {"with": [{"key": shown}]}}
         if name == "ask":
             question = {
                 "mode": "form",

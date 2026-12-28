@@ -271,6 +271,22 @@ pub(crate) async fn acting_for<T>(
     ACTING.scope(acting, answer).await
 }
 
+tokio::task_local! {
+    /// Whether the app proved the request being answered to be its own.
+    static PROVEN: bool;
+}
+
+/// Answer a request that the app `proved` to be its own, or not.
+pub(crate) async fn with_proof<T>(proved: bool, answer: impl Future<Output = T>) -> T {
+    PROVEN.scope(proved, answer).await
+}
+
+/// Whether this is part of a request that the app proved to be its own.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_proven() -> bool {
+    PROVEN.try_with(|proved| *proved).unwrap_or(false)
+}
+
 /// The process `pid` stands for whoever's request this is part of, if it is
 /// part of one, until what this returns is dropped.
 pub(crate) fn started_for_the_caller(pid: u32) -> Option<Registered> {

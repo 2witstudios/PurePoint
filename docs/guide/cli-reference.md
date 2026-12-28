@@ -525,6 +525,7 @@ pu tool add <name> --url <address> [--header NAME]  # a server on the web
 pu tool add <name> [--env NAME] -- <command...>     # a server started here
 pu tool add <name> --program -- <command...>        # any program
 pu tool change <name> [--rename <name>] [...]       # what you don't give stays
+pu tool fetch <name> <SECRET> -- <command...>       # a command prints it at each start; asks first (--yes: not); --stop ends that
 pu tool on|off|remove|try <name>
 pu tool import [<name>...]                          # from Claude Code, Codex and OpenCode
 pu tool sign-in <name> [--no-browser]

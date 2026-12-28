@@ -222,6 +222,10 @@ export function withDraft(tool: OwnTool, draft: ToolDraft, guide: string): OwnTo
   };
 }
 
+/** What `all` has of its own for `name`: a secret can be called `constructor`. */
+export const ownValue = <T>(all: Readonly<Record<string, T>> | undefined, name: string) =>
+  all !== undefined && Object.hasOwn(all, name) ? all[name] : undefined;
+
 /** Each `${NAME}` in what a tool runs: a secret that is part of a longer text. */
 export function referencedSecrets(draft: ToolDraft): string[] {
   const texts = draft.kind === 'web' ? [draft.url] : [draft.command, draft.args, draft.folder];
@@ -234,7 +238,9 @@ export function referencedSecrets(draft: ToolDraft): string[] {
 
 /** The typed values that the tool uses. */
 export function draftSecrets(draft: ToolDraft): Record<string, string> {
-  const parts = referencedSecrets(draft).map((name) => [name, draft.values[name] ?? ''] as const);
+  const parts = referencedSecrets(draft).map(
+    (name) => [name, ownValue(draft.values, name) ?? ''] as const,
+  );
   const named = draft.named.map(({ name, value }) => [name.trim(), value] as const);
   return Object.fromEntries(
     [...parts, ...named].filter(([name, value]) => name !== '' && value !== ''),
@@ -248,6 +254,57 @@ export function hasSecret({ tool, missing = [] }: OwnToolInfo, name: string): bo
     saved.named.some((row) => row.name === name) || referencedSecrets(saved).includes(name);
   return isUsed && !missing.includes(name);
 }
+
+/** `parts` as a line that `splitCommand` reads as the same. */
+export const commandLine = (parts: readonly string[]): string =>
+  parts
+    .map((part) =>
+      /[\s"']|^$/.test(part)
+        ? part
+            .split('"')
+            .map((piece) => `"${piece}"`)
+            .join(`'"'`)
+        : part,
+    )
+    .join(' ');
+
+/** The command that fetches the secret `name` each time the tool starts; null without one. */
+export function fetchCommand({ fetched }: OwnToolInfo, name: string): string | null {
+  const from = ownValue(fetched, name);
+  return from === undefined ? null : commandLine(from.run);
+}
+
+// As `pu_core::roles::hidden` and `pu_tools::ops::role::plain` have them.
+const UNSEEN =
+  /[\p{Cc}\u{ad}\u{61c}\u{115f}\u{1160}\u{180e}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{206f}\u{2800}\u{3164}\u{feff}\u{ffa0}\u{fff0}-\u{fffb}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]|\u{34f}|\u{17b4}|\u{17b5}|[\u{180b}-\u{180d}]|\u{180f}|[\u{13440}-\u{1345f}]|[\u{fe00}-\u{fe0f}]/gu;
+
+/** `text` with what nobody would see, or what reorders it, written out: `\u{202e}`. */
+export const writtenOut = (text: string): string =>
+  text.replace(UNSEEN, (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`);
+
+/** What `runs` runs, and in which folder, in one line, for who says yes to it. */
+export function runsLine(runs: Runs): string {
+  if (runs.kind === 'web') return writtenOut(runs.url);
+  const line = commandLine([runs.command, ...runs.args]);
+  const folder = runs.kind === 'server' ? runs.folder : undefined;
+  return writtenOut(folder === undefined ? line : `${line}, in ${folder}`);
+}
+
+/**
+ * Whether `name` can be fetched by a command: a secret that is saved with the tool, which runs what
+ * `draft` says, on this computer. Not one in an address: a sign-in is good for one address.
+ */
+export function canFetch({ place, info }: ListedTool, draft: ToolDraft, name: string): boolean {
+  if (place.machineId !== null) return false;
+  const saved = toolDraft(info.tool);
+  const isNamed = saved.named.some((row) => row.name === name);
+  const isPart = referencedSecrets({ ...saved, named: [] }).includes(name);
+  const isIn = saved.kind === 'web' ? isNamed && !isPart : isNamed || isPart;
+  return isIn && JSON.stringify(draftRuns(draft, info.tool)) === runsKey(info.tool);
+}
+
+/** What `tool` runs, as `draftRuns` writes it. */
+const runsKey = (tool: OwnTool): string => JSON.stringify(draftRuns(toolDraft(tool), tool));
 
 export const isToolComplete = (draft: ToolDraft): boolean =>
   (draft.kind === 'web' ? draft.url : draft.command).trim() !== '';

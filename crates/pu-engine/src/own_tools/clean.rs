@@ -22,16 +22,8 @@ pub(super) const LARGEST_RESULT: usize = 6 * 1024 * 1024;
 /// aside, cut to `most` bytes.
 pub(super) fn text(text: &str, most: usize) -> String {
     let mut clean = String::with_capacity(text.len().min(most));
-    let mut chars = text.chars().peekable();
     let mut left = 0;
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            skip_code(&mut chars);
-            continue;
-        }
-        if hidden(c) {
-            continue;
-        }
+    for (_, c) in shown(text) {
         if left > 0 || clean.len() + c.len_utf8() > most {
             left += c.len_utf8();
         } else {
@@ -44,6 +36,20 @@ pub(super) fn text(text: &str, most: usize) -> String {
     clean
 }
 
+/// What of `text` a reader sees, and where in it each character is.
+pub(super) fn shown(text: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        loop {
+            match chars.next()? {
+                (_, '\u{1b}') => skip_code(&mut chars),
+                (_, c) if hidden(c) => {}
+                it => return Some(it),
+            }
+        }
+    })
+}
+
 /// What a reader wouldn't see: control characters, and those that reorder
 /// text or carry it unseen.
 pub(super) fn hidden(c: char) -> bool {
@@ -52,11 +58,11 @@ pub(super) fn hidden(c: char) -> bool {
 }
 
 /// The rest of a terminal code, after its escape character.
-fn skip_code(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.next() {
+fn skip_code(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) {
+    match chars.next().map(|(_, c)| c) {
         // `ESC [` up to a letter.
         Some('[') => {
-            for c in chars.by_ref() {
+            for (_, c) in chars.by_ref() {
                 if ('\u{40}'..='\u{7e}').contains(&c) {
                     break;
                 }
@@ -64,12 +70,12 @@ fn skip_code(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         }
         // `ESC ]` up to a bell or `ESC \`.
         Some(']') => {
-            while let Some(c) = chars.next() {
+            while let Some((_, c)) = chars.next() {
                 if c == '\u{7}' {
                     break;
                 }
                 if c == '\u{1b}' {
-                    chars.next_if_eq(&'\\');
+                    chars.next_if(|(_, c)| *c == '\\');
                     break;
                 }
             }
@@ -155,13 +161,59 @@ fn strings(value: &mut Value, most: usize) {
             let kind = fields.get("type").and_then(Value::as_str);
             let is_media = matches!(kind, Some("image" | "audio"));
             for (name, it) in fields {
-                if !(is_media && name == "data" || name == "blob") {
+                let is_bytes = is_media && name == "data" || name == "blob";
+                if !(is_bytes && it.is_string()) {
                     strings(it, most);
                 }
             }
         }
         _ => {}
     }
+}
+
+/// Whether every answer or tool can have a field of this name, so that it says
+/// nothing of a secret. A client looks for it: it has to stay. Only those that
+/// are long enough to be one.
+pub(super) fn is_of_protocol(name: &str) -> bool {
+    const NAMES: [&str; 36] = [
+        "_meta",
+        "additionalProperties",
+        "annotations",
+        "audience",
+        "content",
+        "default",
+        "description",
+        "destructiveHint",
+        "elicitationId",
+        "enumNames",
+        "execution",
+        "format",
+        "idempotentHint",
+        "inputRequests",
+        "inputSchema",
+        "isError",
+        "lastModified",
+        "maxLength",
+        "maximum",
+        "message",
+        "method",
+        "mimeType",
+        "minLength",
+        "minimum",
+        "openWorldHint",
+        "outputSchema",
+        "params",
+        "priority",
+        "properties",
+        "readOnlyHint",
+        "requestState",
+        "requestedSchema",
+        "required",
+        "resource",
+        "resultType",
+        "structuredContent",
+    ];
+    NAMES.contains(&name) || name == super::computer::USED
 }
 
 /// What a server asks the person, saying that it is `who` that asks; `None`

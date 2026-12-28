@@ -19,6 +19,8 @@ pub(super) struct Caller {
     /// The request that it still has to prove to be the app's.
     #[cfg(any(target_os = "macos", test))]
     proving: Option<crate::app_proof::Proving>,
+    /// It proved the last one.
+    proven: bool,
 }
 
 /// What a line from the caller comes to.
@@ -43,7 +45,13 @@ impl Caller {
             principal: Principal::Local,
             #[cfg(any(target_os = "macos", test))]
             proving: None,
+            proven: false,
         }
+    }
+
+    /// Whether what it said last was proved to be the app's.
+    pub(super) fn is_proven(&self) -> bool {
+        self.proven
     }
 
     pub(super) fn principal(&self) -> &Principal {
@@ -65,6 +73,7 @@ impl Caller {
     ) -> Said {
         let request = serde_json::from_str::<Request>(line.trim());
         let first = self.process.is_some();
+        self.proven = false;
         // Whoever asks is told at once that this daemon lives. One that can't
         // be told yet, or ever, would take it for dead and start another.
         if first && matches!(request, Ok(Request::Health)) {
@@ -88,9 +97,11 @@ impl Caller {
         #[cfg(any(target_os = "macos", test))]
         if self.principal == Principal::Local
             && let Ok(request) = &request
-            && let Err(refusal) = engine.proven(&mut self.proving, line, request).await
         {
-            return Said::Unreadable(refusal, None);
+            match engine.proven(&mut self.proving, line, request).await {
+                Ok(proven) => self.proven = proven,
+                Err(refusal) => return Said::Unreadable(refusal, None),
+            }
         }
         match request {
             Ok(Request::Identify { .. }) if first => Said::Identified,
