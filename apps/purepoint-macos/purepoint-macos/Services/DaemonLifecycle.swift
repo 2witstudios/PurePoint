@@ -258,6 +258,7 @@ private actor DaemonLauncher {
             switch DaemonStartupPolicy.launchOutcome(of: await probe(timeout: 2.0), launchedPid: launched) {
             case .alive(let ownedPid):
                 launchedPid = ownedPid
+                if ownedPid != nil { CrashWatcher.shared.note(daemon: process.pid) }
                 if DaemonIntroduction.isDue(
                     from: binaryPath, bundled: DaemonLifecycle.bundledBinary(), answers: ownedPid != nil)
                 {

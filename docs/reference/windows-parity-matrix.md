@@ -188,6 +188,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/GitService.swift` | 891 | `src-tauri/src/git/{service,review,pr,patch,runner,model,commands}.rs`, `ui/src/services/git.ts` | WIN-8.1 | ported | — |
 | `Services/HotkeyMonitor+iOS.swift` | 136 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/HotkeyMonitor.swift` | 49 | `ui/src/services/hotkeys.ts` (one window `keydown` handler runs every action, menu commands included; bubble phase, so a control that handled a key keeps it; WebView2 browser keys and zoom off in every build, `src-tauri/src/webview.rs`) | WIN-7.6 | ported | — |
+| `Services/CrashWatcher.swift` | 115 | — | — | excluded | Opens the Mac app again after a crash, with a shell and `open`. Windows has none yet. |
 | `Services/LaunchAtLogin.swift` | 53 | — | — | excluded | macOS's login items. |
 | `Services/LaunchSnapshot.swift` | 185 | — | — | excluded | PERF-LAUNCH-1: macOS-only launch perf path that draws the last session from the local daemon's files before it answers; Windows has its own startup perf work |
 | `Services/MachineConnection.swift` | 220 | `src-tauri/src/daemon/mesh.rs` and `machine.rs` (`health` probe through the mesh), `ui/src/services/machines.ts` (`MachineConnection` supervision) | WIN-8.14 | ported | — |
@@ -491,6 +492,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshEndpointTests.swift` | all | `ui/src/model/projectKey.test.ts`, `src-tauri/src/daemon/mesh.rs` (`#[cfg(test)]`) | WIN-9.5 | ported | MESH-APP (C41): a mesh machine's endpoint is its virtual socket |
 | `MeshDeviceSessionTests.swift` | all | — | — | excluded | Tests `MeshDeviceKeys` and `MeshDeviceSession`, excluded device-session files. |
 | `DeviceMuxTests.swift` | all | — | — | excluded | Tests `DeviceMux`, an excluded device-session file. The Rust side reads the same `docs/reference/fixtures/mux` frames (`crates/pu-transport/src/mux/frame.rs`). |
+| `CrashWatcherTests.swift` | all | — | — | excluded | See `Services/CrashWatcher.swift`. |
 | `HomeReopeningTests.swift` | all | — | — | excluded | The button for what the Mac app paused in Home as it quit. The Windows app pauses only what runs in projects; for an ended terminal it has the button (`PaneCellView.tsx`). |
 | `LaunchAtLoginTests.swift` | all | — | — | excluded | See `Services/LaunchAtLogin.swift`; quitting is the Mac app's too. |
 | `MuxDaemon.swift` | all | — | — | excluded | The scripted daemon and in-memory pipe the device-session tests share. |

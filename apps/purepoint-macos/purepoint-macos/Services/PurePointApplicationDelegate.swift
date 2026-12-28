@@ -73,6 +73,10 @@ import Carbon
         #if DEBUG
         if ChatChromeFixture.current != nil { return }
         #endif
+        #if !DEBUG
+        // First, for a crash as it starts. Xcode ends a debug build as a crash would.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { CrashWatcher.shared.start() }
+        #endif
         // Install before launch-time notification responses, independently of window restoration.
         _ = AgentSignalNotifications.shared
         // Before any window or project can ask for the daemon; every daemon start
