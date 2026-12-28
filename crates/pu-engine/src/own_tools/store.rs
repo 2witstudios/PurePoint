@@ -717,6 +717,11 @@ impl Blank {
         Self(all.into_iter().map(Secret::new).collect())
     }
 
+    /// How long the longest of them is, in bytes.
+    pub fn longest(&self) -> usize {
+        self.0.first().map_or(0, |it| it.expose().len())
+    }
+
     pub fn text(&self, text: &str) -> String {
         let all = self.0.iter().map(Secret::expose);
         all.fold(text.to_owned(), |text, it| match text.contains(it) {

@@ -198,9 +198,9 @@ impl LastWords {
         let mut bytes: Vec<u8> = last.iter().copied().collect();
         drop(last);
         // Its first line may lack its beginning, and with it part of a secret.
-        if bytes.len() == LAST_WORDS
-            && let Some(end) = bytes.iter().position(|it| *it == b'\n')
-        {
+        if bytes.len() == LAST_WORDS {
+            let line = bytes.iter().position(|it| *it == b'\n');
+            let end = line.unwrap_or(blank.longest()).min(bytes.len());
             bytes.drain(..end);
         }
         let said = blank.text(&String::from_utf8_lossy(&bytes));
