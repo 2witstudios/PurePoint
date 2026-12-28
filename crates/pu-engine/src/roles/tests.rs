@@ -568,6 +568,18 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
     assert!(
         matches!(&sent, Request::Within { agent: Some(agent), .. } if agent.agent_id == "ag-1")
     );
+    let queued = json!({"type": "conversation_steer", "agent_id": "ag-2", "queued_id": "q"});
+    let terminal = Principal::Terminal(Default::default());
+    for (who, asked) in [(&any, request(queued)), (&terminal, steer())] {
+        let sent = kept
+            .sent(who, &who.access(), asked, None, Some("m-here"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&sent, Request::Within { agent: Some(_), .. }),
+            "{sent:?}"
+        );
+    }
     let sent = kept
         .sent(&person, &person.access(), steer(), None, Some("m-here"))
         .await

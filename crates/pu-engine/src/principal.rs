@@ -274,6 +274,16 @@ pub struct TerminalCaller {
     pub started_by: Vec<String>,
 }
 
+impl TerminalCaller {
+    /// Itself, for another computer where that is told of agents only.
+    pub(crate) fn as_an_agent(&self) -> pu_core::protocol::AddedBy {
+        pu_core::protocol::AddedBy {
+            agent_id: self.agent_id.clone().unwrap_or(IN_A_TERMINAL.into()),
+            name: "a terminal".into(),
+        }
+    }
+}
+
 /// An agent that called, from its credential or its process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCaller {

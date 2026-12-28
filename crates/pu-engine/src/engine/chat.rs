@@ -1312,9 +1312,7 @@ impl Engine {
         // Only the person cuts off what Claude is doing. Anyone else's steer
         // goes in like an ordinary message, once the running tool ends.
         let mode = match mode {
-            crate::chat::SubmitMode::Steer { expected_turn }
-                if session.steer_cuts_off() && !principal.may_cut_off_to_steer() =>
-            {
+            crate::chat::SubmitMode::Steer { expected_turn } if !may_steer(&session, principal) => {
                 crate::chat::SubmitMode::FollowUp { expected_turn }
             }
             mode => mode,
@@ -1459,8 +1457,10 @@ impl Engine {
         &self,
         agent_id: &str,
         queued_id: &str,
+        principal: &Principal,
     ) -> Response {
         match self.chat_for_activation(agent_id).await {
+            Ok((_, session)) if !may_steer(&session, principal) => not_theirs_to_cut_off(),
             Ok((_activity, session)) => ok_or_error(session.steer(queued_id).await),
             Err(e) => e,
         }
@@ -1471,8 +1471,10 @@ impl Engine {
         agent_id: &str,
         queued_id: &str,
         expected_turn_id: Option<&str>,
+        principal: &Principal,
     ) -> Response {
         match self.chat_for_activation(agent_id).await {
+            Ok((_, session)) if !may_steer(&session, principal) => not_theirs_to_cut_off(),
             Ok((_activity, session)) => match session
                 .steer_queued(queued_id, true, expected_turn_id)
                 .await
@@ -4985,6 +4987,11 @@ done
             });
             let frame: serde_json::Value = serde_json::from_str(&written.await.unwrap()).unwrap();
             assert_eq!(frame["priority"], priority, "{who:?}");
+            let queued = engine
+                .handle_conversation_steer(&agent_id, "none", &who)
+                .await;
+            let refused = matches!(&queued, Response::Error { code, .. } if code == crate::roles::PERSON_ONLY);
+            assert_eq!(refused, priority == "next", "{who:?}: {queued:?}");
         }
     }
 
@@ -6981,6 +6988,20 @@ fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
         Principal::Agent(agent) => Some(agent.agent_id.clone()),
         Principal::Peer(peer) => Some(format!("{}/-", peer.member_id())),
     }
+}
+
+/// Whether a steer of `principal` may go into `chat` as one: only the person
+/// cuts off a turn.
+fn may_steer(chat: &ChatSession, principal: &Principal) -> bool {
+    !chat.steer_cuts_off() || principal.may_cut_off_to_steer()
+}
+
+/// Sending a message that waits already, from where an agent could be asking.
+fn not_theirs_to_cut_off() -> Response {
+    Response::error(
+        crate::roles::PERSON_ONLY,
+        "sending it now would cut off what Claude is doing, which only the person may do: it goes by itself, as soon as Claude can take it",
+    )
 }
 
 /// The agent or the computer (P3 ruling 11) a message is from; `None` for the
