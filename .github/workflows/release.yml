@@ -77,6 +77,17 @@ jobs:
             echo "::notice::$RELEASE_TAG is a candidate; no release is made, but anyone signed in to GitHub can download its DMG from this run"
             RELEASE_TAG="${RELEASE_TAG#candidate-}"
             RELEASE_TAG="v${RELEASE_TAG%-*}"
+            # A second app of a version that is out could pass for it. Without
+            # an answer (2 is "no such tag"), nothing is built.
+            FOUND=0
+            git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$RELEASE_TAG" || FOUND=$?
+            if [ "$FOUND" -eq 0 ]; then
+              echo "::error::$RELEASE_TAG has a release already; a candidate is for a version that has none"
+              exit 1
+            elif [ "$FOUND" -ne 2 ]; then
+              echo "::error::could not tell whether $RELEASE_TAG has a release"
+              exit 1
+            fi
           fi
           TAG="${RELEASE_TAG#v}"
           if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then

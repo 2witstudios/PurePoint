@@ -219,15 +219,38 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(group, "${{ " + TAG_ONLY + " && 'release' || format('unpublished-{0}', github.ref) }}")
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], False)
 
-    def run_version_step(self, tag, event="push"):
+    def run_version_step(self, tag, event="push", answer=2):
+        """`answer`: what `git ls-remote` ends with when it is asked for the version's tag."""
         version = steps(self.jobs["version"])[0]
         with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
+            output, git = Path(directory) / "output", Path(directory) / "git"
+            git.write_text(f'#!/bin/bash\necho "asked: $*"\nexit {answer}\n')
+            git.chmod(0o755)
             result = subprocess.run(
                 ["bash", "-e", "-o", "pipefail", "-c", version["run"]], capture_output=True, text=True,
-                env={**os.environ, "GITHUB_OUTPUT": str(output), "RELEASE_TAG": tag, "EVENT_NAME": event},
+                env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
+                     "RELEASE_TAG": tag, "EVENT_NAME": event,
+                     "GITHUB_SERVER_URL": "https://github.example", "GITHUB_REPOSITORY": "a/b"},
             )
             return result, (output.read_text() if output.exists() else "")
+
+    def test_a_candidate_of_a_version_that_is_out_is_refused(self):
+        asked = "asked: ls-remote --exit-code --tags https://github.example/a/b refs/tags/v0.22.0\n"
+        for answer, why in ((0, "v0.22.0 has a release already"), (128, "could not tell"), (1, "could not tell")):
+            with self.subTest(answer=answer):
+                result, output = self.run_version_step("candidate-0.22.0-3", answer=answer)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(asked, result.stdout)
+                self.assertIn(why, result.stdout)
+                self.assertEqual(output, "")
+        result, _ = self.run_version_step("candidate-0.22.0-3")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(asked, result.stdout)
+        # A release and a dry run don't ask.
+        for tag, event in (("v0.22.0", "push"), ("candidate-0.22.0-3", "workflow_dispatch")):
+            result, _ = self.run_version_step(tag, event, answer=0)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn("asked", result.stdout)
 
     def test_the_version_comes_from_the_tag(self):
         for tag, event, raw, number in (
