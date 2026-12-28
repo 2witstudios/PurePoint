@@ -48,15 +48,15 @@ use crate::principal::Principal;
 pub use computer::Calling;
 use fetch::Without;
 pub(crate) use import::Harness;
-use keys::Keys;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use keys::Memory;
+use keys::{Held, Keys};
 pub use keys::{READ_BACK, read_back};
 pub(crate) use keys::{Vault, store_of_this_computer};
 use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
 pub(crate) use store::RoleApproval;
-use store::{Blank, Fetched, Held, Kept, Offer, Store};
+use store::{Blank, Fetched, Kept, Offer, Store};
 
 /// How far a call is, on its way to whoever made it.
 #[derive(Debug, Clone, PartialEq)]
