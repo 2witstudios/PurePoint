@@ -250,7 +250,72 @@ async fn given_a_mesh_should_show_it_and_change_it() {
     let nobody = json!({"action": "refuse", "member": "m-nobody"});
     let error = mcp.refused("mesh_change", nobody).await;
     assert_eq!(error["code"], "MESH", "{error:#}");
+    // The person's own harness here, which nothing of PurePoint started. A
+    // model calls its tools, so it isn't them.
+    for others in [
+        json!({"action": "join", "code": "PU-CODE"}),
+        json!({"action": "approve", "member": "m-nobody"}),
+        json!({"action": "add_admin", "member": "studio"}),
+    ] {
+        let error = mcp.refused("mesh_change", others).await;
+        assert_eq!(error["code"], "PERSON_ONLY", "{error:#}");
+    }
 
     change(json!({"action": "leave", "forget_key": true})).await;
     assert_eq!(show().await["mesh"], json!(null));
+}
+
+/// Of the role's file that `shown` shows.
+pub fn digest(shown: &serde_json::Value) -> String {
+    let (_, digest) = shown["confirm"].as_str().unwrap().split_once(':').unwrap();
+    digest.into()
+}
+
+/// The person's own harness reads the file, and leaves the rest to them.
+#[tokio::test]
+async fn given_a_role_should_show_its_file_and_leave_it_to_the_person() {
+    let project = Project::new().await;
+    let roles = project.root.join(".pu/roles");
+    std::fs::create_dir_all(&roles).unwrap();
+    let write = |permissions: &str| {
+        let file = format!("description: Fixes\npermissions: [{permissions}]\n");
+        std::fs::write(roles.join("fixer.yaml"), file).unwrap();
+    };
+    write("read");
+    let mcp = project.mcp(NEWEST).await;
+    let look = async || mcp.call("role_approve", json!({"role": "fixer"})).await;
+    let first = look().await;
+    assert_eq!(first["state"], "not_approved_yet", "{first:#}");
+    assert!(first["file"].as_str().unwrap().contains("[read]"));
+
+    write("read, start");
+    let old = json!({"role": "fixer", "confirm": first["confirm"]});
+    let changed = mcp.call("role_approve", old).await;
+    assert_eq!(changed["state"], "changed_since", "{changed:#}");
+    let seen = json!({"role": "fixer", "confirm": changed["confirm"]});
+    let error = mcp.refused("role_approve", seen).await;
+    assert_eq!(error["code"], "ROLE_REFUSED", "{error:#}");
+    assert_eq!(look().await["state"], "not_approved_yet");
+
+    let approve = pu_core::protocol::Request::RoleApprove {
+        project_root: project.root.to_string_lossy().into_owned(),
+        name: "fixer".into(),
+        digest: digest(&changed),
+    };
+    let daemon = pu_tools::Route::here(&project.socket).daemon();
+    daemon.ask(&approve).await.unwrap();
+    let done = look().await;
+    assert_eq!(done["state"], "approved", "{done:#}");
+    assert_eq!(done["from"]["counts_in"], "this project", "{done:#}");
+    let file = done["from"]["file"].as_str().unwrap();
+    assert!(file.ends_with("fixer.yaml"), "{done:#}");
+    assert!(done.get("approved_by_agent").is_none(), "{done:#}");
+
+    write("read");
+    let again = look().await;
+    assert_eq!(
+        again["changed_since_approved"],
+        json!(["- permissions: [read, start]", "+ permissions: [read]"]),
+        "{again:#}"
+    );
 }

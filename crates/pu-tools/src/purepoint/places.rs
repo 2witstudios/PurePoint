@@ -147,8 +147,9 @@ async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Fa
                 if let Some(problem) = &found.problem {
                     row["problem"] = json!(problem);
                 } else if !found.approved {
-                    row["not_approved"] = json!("only the person can approve it, in PurePoint");
+                    row["not_approved"] = json!("the person can approve it in PurePoint");
                 }
+                super::role::by_an_agent(&mut row, found);
                 row
             };
             ("roles", roles.iter().map(row).collect())
