@@ -146,6 +146,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **A chat shows how full its context is after PurePoint restarts.** The line in the header was empty for a reopened Claude chat until its next message was answered. The red mark where Claude compacts could also stay in the wrong place.
 - **On iPhone, every chat and terminal has the same two-row header.** Chats in Home and terminals still had the older, taller one with three rows. The line under the first row now also marks where the agent compacts, as on the desktop.
 - **`pu mesh approve --to` takes a machine's name.** With a name instead of an ID the phone or tablet got in, but could do nothing on that machine. A name that no machine has is now refused, and nobody is let in. If a device you approved that way can't do anything, give it access again in Settings › Machines & devices.
 - **You can make saved prompts, agents, swarms and trigger presets for every project before you have one.** On Windows, **New** in Agents & skills was refused until the first project had loaded, and always for somebody without a project. On a Mac and iPad the menu was greyed out. The page now lists what you saved for every project then, too.
