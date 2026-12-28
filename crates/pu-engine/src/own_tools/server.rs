@@ -136,9 +136,7 @@ impl ClientHandler for Handler {
             let _ = call.progress.try_send(Update {
                 progress: said.progress,
                 total: said.total,
-                message: said
-                    .message
-                    .map(|it| clean::line(&self.0.blank.text(&it), 300)),
+                message: said.message.map(|it| self.0.blank.line(&it, 300)),
             });
         }
     }
@@ -210,7 +208,7 @@ impl LastWords {
             .lines()
             .filter(|line| !line.trim().is_empty())
             .collect();
-        clean::line(&lines[lines.len().saturating_sub(6)..].join(" "), 600)
+        blank.line(&lines[lines.len().saturating_sub(6)..].join(" "), 600)
     }
 }
 
@@ -401,10 +399,10 @@ impl Server {
         match tokio::time::timeout(LIST_WITHIN, list).await {
             Ok(Ok(listed)) => {
                 let all = listed.items.into_iter();
-                Ok(clean::tools(
-                    all.filter_map(|tool| self.shared.blank.said(tool))
-                        .collect(),
-                ))
+                let all = all.filter_map(|tool| self.shared.blank.said(tool));
+                let (tools, left_out) = clean::tools(all.collect());
+                let tools = tools.into_iter().map(|tool| self.public_value(tool));
+                Ok((tools.collect(), left_out))
             }
             Ok(Err(error)) if error.is_authorization_required() => {
                 Err(Failure::SignIn(error.auth_challenge().map(str::to_owned)))
@@ -473,7 +471,7 @@ impl Server {
     fn say(&self, what: &str, error: &ServiceError) -> String {
         let last = self.last_words();
         match last.as_str() {
-            "" => clean::line(&self.public(&format!("{what}: {error}")), 800),
+            "" => self.shared.blank.line(&format!("{what}: {error}"), 800),
             last => format!("{what}: {last}"),
         }
     }
@@ -611,7 +609,8 @@ impl Call {
                         Ok(Err(ServiceError::TransportClosed)) | Err(_) => Next::Lost,
                         Ok(Err(error)) if error.is_authorization_required() => Next::SignIn,
                         Ok(Err(error)) => Next::Refused(ErrorData::internal_error(
-                            clean::line(&error.to_string(), 500),
+                            // Cut once no secret is in it.
+                            clean::line(&error.to_string(), usize::MAX),
                             None,
                         )),
                     };
@@ -735,7 +734,7 @@ impl Process {
                 // What it had to say may come after it closed its output.
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 let why = match last_words.text(&seen.blank).as_str() {
-                    "" => clean::line(&format!("it didn't start: {error}"), 800),
+                    "" => seen.blank.line(&format!("it didn't start: {error}"), 800),
                     last => format!("it didn't start: {last}"),
                 };
                 let on_first = matches!(
@@ -825,7 +824,7 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
         .max_sse_event_size(LONGEST_LINE);
     let client = http_client().map_err(other)?;
     let shared = Shared::of(start);
-    let handler = Handler(Arc::clone(&shared));
+    let (handler, seen) = (Handler(Arc::clone(&shared)), Arc::clone(&shared));
     let served = match start.auth.clone() {
         Some(client) => {
             let transport = StreamableHttpClientTransport::with_client(client, config);
@@ -847,10 +846,10 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
         Err(error) if error.is_authorization_required() => {
             Err(Failure::SignIn(error.auth_challenge().map(str::to_owned)))
         }
-        Err(error) => Err(other(clean::line(
-            &format!("it can't be reached: {}", root_cause(&error)),
-            600,
-        ))),
+        Err(error) => {
+            let why = format!("it can't be reached: {}", root_cause(&error));
+            Err(other(seen.blank.line(&why, 600)))
+        }
     }
 }
 

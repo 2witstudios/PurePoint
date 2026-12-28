@@ -129,7 +129,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
-- **Your tools' answers come without their keys.** If a server you added says one of its values back, agents see `[saved value of API_KEY, not shown]` instead. Folders on the machine, plain web addresses and settings such as `AWS_REGION` stay readable.
+- **Your tools' answers come without their keys.** If a server you added says one of its values back, agents see `[saved value of API_KEY, not shown]` instead. Folders on the machine, plain web addresses and a few plain settings such as `AWS_REGION` stay readable.
 - **A saved key stays with what its tool runs.** To change what a tool runs while it has a saved key, use the app, or give every value again. In a terminal outside PurePoint on Windows and Linux it works as before, and so does every change of a tool without saved keys. If agents can change what a tool runs, its page says so beside the key.
 
 ### Changed
