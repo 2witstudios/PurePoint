@@ -429,7 +429,8 @@ async fn given_a_role_should_save_agents_only_in_roles_that_may_do_no_more() {
         (&["tester"], &[], false),
     ] {
         let roles = |names: &[&str]| names.iter().map(|name| role(name)).collect::<Vec<_>>();
-        let gives = engine.gives_more(&root, roles(gone), roles(instead), &access(LEAD));
+        let lead = access(LEAD);
+        let gives = engine.gives_more(&root, roles(gone), roles(instead), &lead);
         assert_eq!(gives.await, more, "{gone:?} {instead:?}");
     }
     let delete = json!({"type": "delete_agent_def", "project_root": root, "name": "small",
