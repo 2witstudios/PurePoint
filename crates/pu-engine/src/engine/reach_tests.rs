@@ -83,8 +83,8 @@ async fn project(engine: &Engine) -> (tempfile::TempDir, String) {
     };
     engine.handle_request(init).await;
     let entry = |id: &str, more: Value| {
-        let mut entry = json!({"id": id, "name": id, "agent_type": "claude", "status": "streaming",
-            "started_at": "2026-01-01T00:00:00Z", "mode": "chat"});
+        let mut entry = json!({"id": id, "name": id, "agentType": "claude", "status": "streaming",
+            "startedAt": "2026-01-01T00:00:00Z", "mode": "chat"});
         let more = more.as_object().unwrap().clone();
         entry.as_object_mut().unwrap().extend(more);
         serde_json::from_value::<pu_core::types::AgentEntry>(entry).unwrap()
@@ -97,11 +97,11 @@ async fn project(engine: &Engine) -> (tempfile::TempDir, String) {
         // The person's terminal, and one that the lead opened.
         entry(
             "ag-shell",
-            json!({"agent_type": "terminal", "mode": "terminal"}),
+            json!({"agentType": "terminal", "mode": "terminal"}),
         ),
         entry(
             "ag-own-shell",
-            json!({"agent_type": "terminal", "mode": "terminal", "started_by": ["ag-lead"], "role": "tester"}),
+            json!({"agentType": "terminal", "mode": "terminal", "startedBy": ["ag-lead"], "role": "tester"}),
         ),
         entry("ag-gone", json!({"role": "tester"})),
     ];
