@@ -282,7 +282,7 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
 async fn given_an_agent_that_uses_a_tool_should_still_stand_in_for_the_person() {
     let daemon = Daemon::start().await;
     let engine = &daemon.engine;
-    give_the_computer(engine);
+    give_the_computer(engine).await;
     known(engine).await;
     daemon.ask(&set(Trust::Full)).await;
     engine.own_tools().set_never_ask(true, None);

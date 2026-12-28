@@ -622,11 +622,6 @@ impl Keys {
 
     /// Forget what has these IDs. Those that it couldn't, or that are written
     /// still.
-    #[cfg(test)]
-    pub async fn remove(&self, ids: Vec<String>) -> Vec<String> {
-        self.remove_from(&self.vault(), ids).await
-    }
-
     async fn remove_from(&self, vault: &Arc<dyn Vault>, ids: Vec<String>) -> Vec<String> {
         let mut stay = Vec::new();
         let mut ids = ids.into_iter();

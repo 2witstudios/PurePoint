@@ -206,7 +206,8 @@ async fn given_a_new_tool_should_not_get_what_waited_for_another_of_its_name() {
 /// what waits in `secrets.json`, nor what is in the store.
 #[tokio::test]
 async fn given_a_list_without_a_tool_for_a_while_should_keep_every_key() {
-    let lists: [(&str, fn(&World)); 4] = [
+    type Breaks = fn(&World);
+    let lists: [(&str, Breaks); 4] = [
         ("gone", |it| {
             std::fs::remove_file(it.file("tools.json")).unwrap()
         }),
