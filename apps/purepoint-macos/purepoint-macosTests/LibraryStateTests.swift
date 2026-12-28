@@ -388,6 +388,25 @@ struct LibraryStateTests {
         #expect((daemon.requests("save_trigger_preset").last?["triggers"] as? [Any])?.count == 1)
     }
 
+    @Test func givenNoProjectShouldListMakeAndDeleteItemsOfEveryProject() async throws {
+        daemon.prompt("fix", root: nil, body: "Fix it.")
+        let library = library()
+        await library.load(projectRoots: [])
+        #expect(library.section(.prompts).rows.count == 1)
+        let everyone = LibraryState.Reach(root: DefinitionsState.noProject, isGlobal: true)
+        for kind in [LibraryKind.prompts, .agents, .swarms, .presets] {
+            let item = try #require(LibraryState.new(kind, name: "mine", reach: everyone))
+            try await library.create(item, projectRoots: [])
+            #expect(library.selection == item.id)
+            #expect(library.isTaken("mine", kind: kind, reach: everyone))
+        }
+        let taken = try #require(LibraryState.new(.prompts, name: "Fix", reach: everyone))
+        await #expect(throws: (any Error).self) { try await library.create(taken, projectRoots: []) }
+        try await library.delete(.prompt("global:fix"), projectRoots: [])
+        #expect(daemon.fields("template", "fix", root: nil) == nil)
+        #expect(daemon.fields("template", "mine", root: nil) != nil)
+    }
+
     @Test func givenADuplicateShouldCopyWhatIsSavedForWhoeverItIsFor() async throws {
         daemon.agent("reviewer", root: "/p/app", ["icon": "shield", "inline_prompt": "Review it."])
         let library = library()

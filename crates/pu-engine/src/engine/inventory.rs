@@ -848,6 +848,7 @@ impl Engine {
             } => Some(id.clone()),
             _ => None,
         };
+        let for_every_project = is_for_every_project(request);
         let legacy_root_use = allowed_on_too_broad_root(request);
         let home_operation = matches!(
             request,
@@ -869,9 +870,12 @@ impl Engine {
         if let Some(root) = request.project_root_mut() {
             if root.is_empty() {
                 let Some(id) = targeted.as_deref() else {
+                    if for_every_project {
+                        return Ok(());
+                    }
                     return Err(Self::inventory_error(
                         "PROJECT_REQUIRED",
-                        "bulk and project operations require a project root".into(),
+                        "this is done in a project, and none was given: open one first".into(),
                     ));
                 };
                 *root = self.resolve_agent(id, None).await?.0.unwrap_or_default();
@@ -1467,6 +1471,31 @@ impl Engine {
     }
 }
 
+/// Whether the request is for the saved prompts, agents, swarms and trigger
+/// presets of every project, so that it needs none. Without a project the
+/// lists hold only those.
+fn is_for_every_project(request: &Request) -> bool {
+    match request {
+        Request::ListTemplates { .. }
+        | Request::ListAgentDefs { .. }
+        | Request::ListSwarmDefs { .. }
+        | Request::ListTriggerPresets { .. } => true,
+        Request::GetTemplate { scope, .. }
+        | Request::GetAgentDef { scope, .. }
+        | Request::GetSwarmDef { scope, .. }
+        | Request::GetTriggerPreset { scope, .. } => scope.as_deref() != Some("local"),
+        Request::SaveTemplate { scope, .. }
+        | Request::DeleteTemplate { scope, .. }
+        | Request::SaveAgentDef { scope, .. }
+        | Request::DeleteAgentDef { scope, .. }
+        | Request::SaveSwarmDef { scope, .. }
+        | Request::DeleteSwarmDef { scope, .. }
+        | Request::SaveTriggerPreset { scope, .. }
+        | Request::DeleteTriggerPreset { scope, .. } => scope == "global",
+        _ => false,
+    }
+}
+
 /// Requests that may still name a root too broad to be a project (`/`,
 /// `$HOME` or an ancestor). An older version could record agents under
 /// `$HOME` through `~/.pu`; these let users see, read and stop
@@ -1560,6 +1589,37 @@ fn write_registry(path: &Path, projects: &impl serde::Serialize) -> std::io::Res
 mod tests {
     use super::*;
     use pu_core::types::{Manifest, WorktreeEntry, WorktreeStatus};
+
+    /// Somebody without a project has the same page of saved items as anybody.
+    #[tokio::test]
+    async fn given_no_project_should_answer_only_what_is_for_every_project() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::with_project_registry(tmp.path().join("registry.json")).unwrap();
+        let takes = async |kind: &str, scope: Option<&str>| {
+            let mut request = serde_json::json!({"type": kind, "project_root": "", "name": "x", "swarm_name": "x",
+                "description": "", "agent": "", "body": "", "agent_type": "claude", "triggers": []});
+            if let Some(scope) = scope {
+                request["scope"] = scope.into();
+            }
+            let mut request = serde_json::from_value(request).unwrap();
+            engine.prepare_request(&mut request).await.is_ok()
+        };
+        for (list, one) in [
+            ("list_templates", "template"),
+            ("list_agent_defs", "agent_def"),
+            ("list_swarm_defs", "swarm_def"),
+            ("list_trigger_presets", "trigger_preset"),
+        ] {
+            assert!(takes(list, None).await, "{list}");
+            assert!(takes(&format!("get_{one}"), None).await, "{one}");
+            for doing in ["get", "save", "delete"] {
+                let kind = format!("{doing}_{one}");
+                assert!(takes(&kind, Some("global")).await, "{kind}");
+                assert!(!takes(&kind, Some("local")).await, "{kind}");
+            }
+        }
+        assert!(!takes("run_swarm", None).await);
+    }
 
     /// MESH-ISSUE.52: a root's canonical form is looked up once per window,
     /// not per request; a root that cannot be canonicalized is not cached.

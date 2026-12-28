@@ -53,8 +53,7 @@ pub fn list_agent_defs(project_root: &Path) -> Vec<AgentDef> {
     let mut result = Vec::new();
 
     // Local first
-    let local_dir = paths::agents_dir(project_root);
-    if local_dir.is_dir() {
+    if let Some(local_dir) = paths::of_project(project_root, paths::agents_dir) {
         for def in definition_file::list::<AgentDef>(&local_dir, "local") {
             seen.insert(def.name.clone(), result.len());
             result.push(def);
@@ -88,8 +87,8 @@ pub fn find_agent_def(project_root: &Path, name: &str) -> Option<AgentDef> {
 /// As [`find_agent_def`], or only the one kept in `scope`: `local` or `global`.
 pub fn find_agent_def_in(project_root: &Path, name: &str, scope: Option<&str>) -> Option<AgentDef> {
     let global = paths::global_agents_dir().ok();
-    let local = paths::agents_dir(project_root);
-    definition_file::find_in(&local, global.as_deref(), name, scope)
+    let local = paths::of_project(project_root, paths::agents_dir);
+    definition_file::find_in(local.as_deref(), global.as_deref(), name, scope)
 }
 
 /// Save an agent definition as a YAML file. Creates the directory if needed.

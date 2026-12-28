@@ -98,8 +98,7 @@ pub fn list_templates(project_root: &Path) -> Vec<Template> {
     let mut result = Vec::new();
 
     // Local first
-    let local_dir = paths::templates_dir(project_root);
-    if local_dir.is_dir() {
+    if let Some(local_dir) = paths::of_project(project_root, paths::templates_dir) {
         for tpl in definition_file::list::<Template>(&local_dir, "local") {
             seen.insert(tpl.name.clone(), result.len());
             result.push(tpl);
@@ -128,8 +127,8 @@ pub fn find_template(project_root: &Path, name: &str) -> Option<Template> {
 /// As [`find_template`], or only the one kept in `scope`: `local` or `global`.
 pub fn find_template_in(project_root: &Path, name: &str, scope: Option<&str>) -> Option<Template> {
     let global = paths::global_templates_dir().ok();
-    let local = paths::templates_dir(project_root);
-    definition_file::find_in(&local, global.as_deref(), name, scope)
+    let local = paths::of_project(project_root, paths::templates_dir);
+    definition_file::find_in(local.as_deref(), global.as_deref(), name, scope)
 }
 
 /// Replace `{{VAR}}` placeholders in `text` using the provided variable map.
@@ -231,6 +230,21 @@ mod tests {
     /// Override HOME so global_pu_dir() points to an empty temp dir.
     fn isolate_home(tmp: &TempDir) {
         paths::set_home_override(Some(tmp.path().to_path_buf()));
+    }
+
+    #[test]
+    fn given_no_project_should_list_and_find_those_of_every_project() {
+        let home = TempDir::new().unwrap();
+        isolate_home(&home);
+        let dir = paths::global_templates_dir().unwrap();
+        save_template(&dir, "mine", "", "", "Mine.").unwrap();
+        let none = Path::new("");
+        let listed = list_templates(none);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].source, "global");
+        assert!(find_template(none, "mine").is_some());
+        assert!(find_template_in(none, "mine", Some("global")).is_some());
+        assert!(find_template_in(none, "mine", Some("local")).is_none());
     }
 
     #[test]

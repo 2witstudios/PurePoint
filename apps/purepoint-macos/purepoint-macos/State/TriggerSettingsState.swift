@@ -49,13 +49,13 @@ final class TriggerSettingsState {
         }
         var found: [SavedPreset] = []
         var failure: String?
-        for project in projects {
+        for root in DefinitionsState.asked(projectRoots) {
             let listed: [SavedPreset]
             do {
-                listed = try await list(project.root)
+                listed = try await list(root)
             } catch {
                 failure = error.localizedDescription
-                listed = presets.filter { $0.root == project.root }
+                listed = presets.filter { $0.root == root }
             }
             for saved in listed where !found.contains(where: { $0.id == saved.id }) { found.append(saved) }
         }
