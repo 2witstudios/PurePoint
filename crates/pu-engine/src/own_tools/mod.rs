@@ -1802,8 +1802,9 @@ fn may_use(caller: &Principal, entry: &str, tool: &str) -> bool {
     caller.access().has_tool(entry, tool)
 }
 
-/// The chat a call belongs to: an agent's own, whatever it says. What another
-/// computer names is kept apart from the chats here and on others.
+/// The chat a call belongs to: an agent's own, whatever it says. What anybody
+/// else names is kept apart from the agents here, and by computer: an agent can
+/// type in a terminal, and a yes for another's job counts for its connection.
 fn chat_of(caller: &Principal, named: &str) -> String {
     match caller {
         Principal::Agent(agent) => agent.agent_id.clone(),
@@ -1814,7 +1815,8 @@ fn chat_of(caller: &Principal, named: &str) -> String {
             let named = agent.map_or(format!("/{named}"), |it| it.agent_id.clone());
             format!("{}/{named}", peer.member_id())
         }
-        Principal::Local | Principal::Terminal(_) => named.to_owned(),
+        Principal::Local => format!("local//{named}"),
+        Principal::Terminal(_) => format!("terminal//{named}"),
     }
 }
 

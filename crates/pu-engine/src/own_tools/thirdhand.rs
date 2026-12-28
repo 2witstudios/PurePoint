@@ -263,10 +263,11 @@ mod mac {
                 Ok(Some(status)) if status.success() => return Ok(()),
                 Ok(Some(status)) => {
                     // It says what the person can do about it.
-                    let mut said = String::new();
+                    let mut said = Vec::new();
                     if let Some(errors) = child.stderr.take() {
-                        let _ = errors.take(LONGEST_ANSWER as u64).read_to_string(&mut said);
+                        let _ = errors.take(LONGEST_ANSWER as u64).read_to_end(&mut said);
                     }
+                    let said = String::from_utf8_lossy(&said);
                     let said = clean::line(said.trim().trim_start_matches("thirdhand: "), 300);
                     let why = if said.is_empty() {
                         status.to_string()
