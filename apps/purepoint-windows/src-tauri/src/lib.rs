@@ -12,6 +12,7 @@ pub mod daemon;
 pub mod files;
 pub mod git;
 pub mod installer;
+pub mod launch_at_login;
 pub mod navigation;
 mod point_guard_cleanup;
 pub mod remote_update;
@@ -179,6 +180,9 @@ pub fn run() {
             daemon::machine::machine_set_reachable,
             installer::installer_status,
             installer::installer_run,
+            launch_at_login::launch_at_login,
+            launch_at_login::launch_at_login_set,
+            launch_at_login::launch_at_login_open_settings,
             updater::updater_status,
             updater::updater_check,
             updater::updater_download,

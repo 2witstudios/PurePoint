@@ -3,6 +3,7 @@
 // Settings › Agents reaches the daemon's ~/.pu/agent-settings.yaml in the temp HOME. Nothing here
 // launches a real AI tool or opens a URL.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
@@ -37,6 +38,25 @@ async function fontSizes(): Promise<(number | null)[]> {
   return rows.map((row) => row.fontSize);
 }
 
+const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+
+/** What Windows runs for PurePoint when the person logs in, by its own `reg.exe`. */
+function runsAtLogin(): string | null {
+  const { status, stdout } = spawnSync('reg', ['query', RUN_KEY, '/v', 'PurePoint'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return status === 0 ? (/REG_SZ\s+(.+)/.exec(stdout)?.[1]?.trim() ?? null) : null;
+}
+
+function setRunsAtLogin(command: string | null): void {
+  const args =
+    command === null
+      ? ['delete', RUN_KEY, '/v', 'PurePoint', '/f']
+      : ['add', RUN_KEY, '/v', 'PurePoint', '/d', command.replaceAll('"', '\\"'), '/f'];
+  spawnSync('reg', args, { windowsHide: true });
+}
+
 describe('Settings', () => {
   before(async () => {
     // Show the fixture's terminal agent, so the font size has a terminal to apply to.
@@ -67,6 +87,31 @@ describe('Settings', () => {
     });
     expect(covered).toBe(0);
     await closeSettings();
+  });
+
+  it('has Windows open the app at login, and shows what Windows has', async () => {
+    const before = runsAtLogin();
+    setRunsAtLogin(null);
+    const toggle = () => $('[data-testid="settings-general"]').$('aria/Launch at login');
+    try {
+      await openSettings();
+      await section('general');
+      await expect(toggle()).toBeEnabled();
+      await expect(toggle()).not.toBeSelected();
+      await toggle().click();
+      await expect(toggle()).toBeSelected();
+      expect(runsAtLogin()).toMatch(/^".+\\purepoint-windows\.exe"$/i);
+      await closeSettings();
+
+      setRunsAtLogin(null);
+      await openSettings();
+      await section('general');
+      await expect(toggle()).toBeEnabled();
+      await expect(toggle()).not.toBeSelected();
+      await closeSettings();
+    } finally {
+      setRunsAtLogin(before);
+    }
   });
 
   it('changes the appearance and the terminal font size live', async () => {

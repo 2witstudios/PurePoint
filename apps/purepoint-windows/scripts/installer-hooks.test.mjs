@@ -134,6 +134,28 @@ test('an update deletes the removed phone bridge, only from our own install', ()
   assert.equal(NSH.match(/^\s*RMDir/gm).length, 1);
 });
 
+test('an uninstall leaves nothing that starts at login, and an update leaves it all', () => {
+  const [before, after] = macro('NSIS_HOOK_PREUNINSTALL').split('${If} $UpdateMode <> 1');
+  assert.doesNotMatch(before, /DeleteRegValue/);
+  const deleted = [...after.matchAll(/DeleteRegValue HKCU "\$\{(\w+)\}" "(.+)"/g)].map((match) =>
+    match.slice(1).join(' '),
+  );
+  // Tauri's template deletes the Run value `${PRODUCTNAME}`.
+  assert.deepEqual(deleted, [
+    'PUREPOINT_RUN_KEY PurePoint Engine',
+    'PUREPOINT_RUN_KEY PurePoint Point Guard',
+    'PUREPOINT_STARTUP_APPROVED_KEY ${PRODUCTNAME}',
+    'PUREPOINT_STARTUP_APPROVED_KEY PurePoint Engine',
+    'PUREPOINT_STARTUP_APPROVED_KEY PurePoint Point Guard',
+  ]);
+  const conf = fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8');
+  const source = fs.readFileSync(
+    new URL('../src-tauri/src/launch_at_login.rs', import.meta.url),
+    'utf8',
+  );
+  assert.ok(source.includes(`const VALUE: &str = "${JSON.parse(conf).productName}";`));
+});
+
 test('the per-user install never elevates', () => {
   assert.doesNotMatch(NSH.replace(/^;.*$/gm, ''), /netsh|advfirewall|NetFirewallRule/i);
   const conf = JSON.parse(
