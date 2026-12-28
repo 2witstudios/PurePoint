@@ -440,6 +440,19 @@ async fn given_a_role_should_save_agents_only_in_roles_that_may_do_no_more() {
     let mut global = delete;
     global["scope"] = "global".into();
     assert_eq!(super::uncovers(&asks(&global)), None);
+    // Nor in the other order. Its own takes nobody's place, so it may go, and
+    // then a freer one can't take its place by this agent either.
+    assert_eq!(save(&by, &agent("passing", Some("less"))).await, ok);
+    let gone = json!({"type": "delete_agent_def", "project_root": root, "name": "passing",
+        "scope": "local"});
+    assert_eq!(save(&by, &gone).await, ok);
+    for role in [None, Some("other"), Some("full")] {
+        let mut later = agent("passing", role);
+        later["scope"] = "global".into();
+        let (code, says) = save(&by, &later).await;
+        assert_eq!(code, ROLE_REFUSED, "{role:?}");
+        assert!(says.contains("for every project"), "{says}");
+    }
     // An agent without a role saves what it likes.
     let free = lead(&root, Arc::default());
     assert_eq!(save(&free, &agent("persons", Some("full"))).await, ok);
