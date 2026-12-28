@@ -28,7 +28,7 @@ pu gate off before-commit "cargo fmt --check"
 
 One exception: a check PurePoint was already enforcing before an update stays on. See [From older versions](#from-older-versions).
 
-The switch is for that exact command. If the command changes, it is off again until you turn it on.
+The switch is for that exact command. If the command changes, it is off again until you turn it on. An agent with a [role](../roles.md) can't turn one on or off: it asks you to.
 
 ## Where they run
 

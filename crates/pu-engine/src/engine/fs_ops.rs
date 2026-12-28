@@ -286,6 +286,34 @@ pub(crate) fn in_persons_skills(path: &str, skills: &Path, removes: bool) -> boo
             && (is_inside(&real, &path) || link().is_some_and(|link| is_inside(&link, &path)))
 }
 
+/// Whether writing the file at `path` changes a skill in the person's folder
+/// `skills`, by whatever path: the folder may only link to the skill or to its
+/// `SKILL.md`, and to a folder that becomes a skill with this file.
+pub(crate) fn changes_persons_skill(path: &str, skills: &Path) -> bool {
+    if in_persons_skills(path, skills, false) {
+        return true;
+    }
+    let (Some(path), Ok(entries)) = (resolve_addressed(path, true), std::fs::read_dir(skills))
+    else {
+        return false;
+    };
+    let is = |file: &Path| file.canonical().is_ok_and(|file| is_inside(&path, &file));
+    entries.flatten().any(|entry| {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            return false;
+        }
+        let dir = entry.path();
+        let names_it = (path.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"));
+        is(&dir.join("SKILL.md"))
+            || pu_core::skills::is_skill_dir(&dir) && is(&dir)
+            || names_it
+                && dir.canonical().is_ok_and(|dir| {
+                    let parent = path.parent();
+                    parent.is_some_and(|at| is_inside(at, &dir) && is_inside(&dir, at))
+                })
+    })
+}
+
 /// Where the person's skills folder `skills` (`~/.agents/skills`) is for
 /// another member of the mesh, or `None` when it is not theirs to reach. The
 /// person may keep it elsewhere through a link, but as for a project

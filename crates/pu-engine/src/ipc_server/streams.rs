@@ -262,8 +262,7 @@ impl<'a> FrameGate<'a> {
                 if self.engine.callers().still(&self.principal).is_err() {
                     return false;
                 }
-                let checked = self.engine.authorize_request(&self.principal, request);
-                let checked = checked.await;
+                let checked = self.check(request).await;
                 let answer = checked
                     .as_ref()
                     .err()
@@ -284,11 +283,7 @@ impl<'a> FrameGate<'a> {
             }
             crate::principal::Principal::Peer(_) => {}
         }
-        let Err(refusal) = self
-            .engine
-            .authorize_request(&self.principal, request)
-            .await
-        else {
+        let Err(refusal) = self.check(request).await else {
             return true;
         };
         if !self.answered {
@@ -303,6 +298,13 @@ impl<'a> FrameGate<'a> {
             let _ = write_response(writer, &refusal).await;
         }
         false
+    }
+
+    /// Whether they may send `request`, and to this agent.
+    async fn check(&self, request: &Request) -> Result<(), crate::callers::Refusal> {
+        let (engine, by) = (self.engine, &self.principal);
+        engine.authorize_request(by, request).await?;
+        engine.may_act_through(by, request).await
     }
 
     /// Whether it is noted that whoever types had a say in the agent, where
