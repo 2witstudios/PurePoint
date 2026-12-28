@@ -1237,6 +1237,11 @@ impl Store {
         self.put(Some(kept), Some(name))
     }
 
+    /// Whether the list on disk may be another than the one in use.
+    pub fn may_differ(&self) -> bool {
+        self.may_differ
+    }
+
     /// Have `tools.json` name what is in use, if it may not. Whether it does.
     pub fn settle_list(&mut self) -> bool {
         if self.may_differ {

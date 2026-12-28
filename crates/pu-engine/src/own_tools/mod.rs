@@ -279,7 +279,13 @@ impl OwnTools {
             None => open(self.dir.as_deref(), &self.keys)
                 .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
-        Ok(work(kept.insert(store)))
+        let store = kept.insert(store);
+        let done = work(store);
+        if store.may_differ() {
+            // Whatever failed, the list is written again without anybody's doing.
+            self.unsettled.notify_one();
+        }
+        Ok(done)
     }
 
     fn get(&self, name: &str) -> Result<Kept, Refusal> {

@@ -722,6 +722,23 @@ async fn given_a_list_that_cannot_be_kept_should_lose_no_key() {
     }
 }
 
+/// Or the next start would do what the person was told had failed.
+#[tokio::test]
+async fn given_a_change_that_failed_should_write_the_list_again_by_itself() {
+    let world = World::new();
+    world.save(world.tool("new")).await;
+    let list = world.read(TOOLS);
+    world.tools.settle_keys();
+    // It has nothing to do, and waits to be told.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    FAILS.set([(TOOLS, true), (TOOLS, false)].into());
+    let off = world.tools.switch("fake", false).await;
+    assert!(matches!(off, Response::Error { .. }), "{off:?}");
+    assert!(FAILS.take().is_empty());
+    assert_ne!(world.read(TOOLS), list);
+    until("it is as before", || world.read(TOOLS) == list).await;
+}
+
 // A Linux computer without a keyring.
 
 const NO_KEYRING: &str = "This computer has no keyring, so keys are kept in a file only your account can read. Any program you run can read it too.";
