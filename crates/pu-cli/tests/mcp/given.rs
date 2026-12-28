@@ -27,6 +27,20 @@ fn told(root: &Path, agent: &str) -> Value {
     panic!("{agent} was told of no server:\n{log}");
 }
 
+/// `server` as the harness of an agent starts it.
+async fn start(project: &Project, server: &Value) -> Mcp {
+    let mut command = pu();
+    command.current_dir(&project.root);
+    for argument in server["args"].as_array().unwrap() {
+        command.arg(argument.as_str().unwrap());
+    }
+    for variable in server["env"].as_array().unwrap() {
+        let text = |key: &str| variable[key].as_str().unwrap();
+        command.env(text("name"), text("value"));
+    }
+    Mcp::open(command, NEWEST).await
+}
+
 /// Ask the daemon, as the apps do.
 async fn ask(project: &Project, request: Value) -> Value {
     let endpoint = pu_transport::Endpoint::for_socket(&project.socket).unwrap();
@@ -67,17 +81,7 @@ async fn given_a_new_chat_should_have_this_daemons_tools_as_itself() {
         Path::new(server["command"].as_str().unwrap()),
         PathBuf::from(env!("CARGO_BIN_EXE_pu"))
     );
-    // As the harness starts it.
-    let mut command = pu();
-    command.current_dir(&project.root);
-    for argument in server["args"].as_array().unwrap() {
-        command.arg(argument.as_str().unwrap());
-    }
-    for variable in server["env"].as_array().unwrap() {
-        let text = |key: &str| variable[key].as_str().unwrap();
-        command.env(text("name"), text("value"));
-    }
-    let own = Mcp::open(command, NEWEST).await;
+    let own = start(&project, &server).await;
     let list = own.call("agent_list", json!({})).await;
     assert_eq!(list["agents"][0]["id"], agent);
     assert_eq!(list["agents"][0]["you"], true, "{list:#}");
@@ -425,4 +429,173 @@ async fn given_two_opencode_terminals_should_each_act_as_itself() {
     let resumed = std::fs::read_to_string(at(&agents[0]).join("shows")).unwrap();
     assert_eq!(resumed, session);
     assert_ne!(server(&agents[0]), first);
+}
+
+/// A phone that waits to join the mesh of `project`: the code it shows.
+fn a_phone_waits(project: &Project) -> String {
+    use pu_core::mesh::join::{MeshJoinRequest, fingerprint};
+    use pu_core::mesh::root::MemberKind;
+    use pu_core::mesh::store::{MeshStore, PendingJoin};
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+
+    let random = SystemRandom::new();
+    let way = &ECDSA_P256_SHA256_ASN1_SIGNING;
+    let key = EcdsaKeyPair::generate_pkcs8(way, &random).unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(way, key.as_ref(), &random).unwrap();
+    let public = pu_core::identity::p256_spki(key.public_key().as_ref()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let request = MeshJoinRequest::new(MemberKind::Device, "phone", &public, now).unwrap();
+    let request = request
+        .sign(|bytes| {
+            let signed = key.sign(&random, bytes);
+            signed.map(|it| it.as_ref().to_vec()).map_err(|_| "sign")
+        })
+        .unwrap();
+    let text = pu_core::mesh::jcs::canonicalize(&json!(request)).unwrap();
+    let store = MeshStore::new(&project.root.parent().unwrap().join("home"));
+    let text = String::from_utf8(text).unwrap();
+    let entry = PendingJoin::new(text, &request, "m-here", now);
+    store.pending_add(&entry, now).unwrap().unwrap();
+    fingerprint(&request.request.member_id)
+}
+
+/// MCP-16: what an agent may do for a person who chose never to be asked, with
+/// the tools it was given, and what it hears while they didn't.
+#[tokio::test]
+async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
+    let _setting = SETTING.lock().await;
+    let project = Project::with_agent_tools().await;
+    configure(&project.root);
+    let person = project.mcp(NEWEST).await;
+    // Started by the person. A model outside PurePoint can start one too,
+    // which must not get further than that model itself.
+    let hello = json!({"type": "spawn", "project_root": project.root, "agent": "scripted",
+        "name": "helper", "prompt": "say hello"});
+    let started = ask(&project, hello).await;
+    let agent = started["agent_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started:#}"));
+    wait(&person, agent).await;
+    let server = told(&project.root, agent);
+    let own = start(&project, &server).await;
+
+    let made = ask(&project, json!({"type": "mesh_create", "name": "home"})).await;
+    assert_ne!(made["type"], "error", "{made:#}");
+    let roles = project.root.join(".pu/roles");
+    std::fs::create_dir_all(&roles).unwrap();
+    let role = "description: Fixes\npermissions: [read]\n";
+    std::fs::write(roles.join("fixer.yaml"), role).unwrap();
+    let phone = a_phone_waits(&project);
+    let mesh = own.call("mesh_show", json!({})).await;
+    assert_eq!(mesh["waiting_to_join"][0]["code"], phone, "{mesh:#}");
+    let here = mesh["members"][0]["name"].clone();
+    let let_in = json!({"action": "approve", "member": phone, "level": "view", "to": here});
+    let seen = own.call("role_approve", json!({"role": "fixer"})).await;
+    let approve = json!({"role": "fixer", "confirm": seen["confirm"]});
+
+    let never_ask = async |on: bool| {
+        let set = ask(&project, json!({"type": "never_ask_set", "on": on})).await;
+        assert_ne!(set["type"], "error", "{set:#}");
+    };
+    let refused_to = async |who: &Mcp| {
+        for (tool, arguments) in [("mesh_change", &let_in), ("role_approve", &approve)] {
+            let error = who.refused(tool, arguments.clone()).await;
+            let next = error["next"].as_str().unwrap();
+            assert!(next.contains("tell the person"), "{error:#}");
+        }
+        let mesh = own.call("mesh_show", json!({})).await;
+        assert_eq!(mesh["members"].as_array().unwrap().len(), 1, "{mesh:#}");
+    };
+    refused_to(&own).await;
+    never_ask(true).await;
+    never_ask(false).await;
+    refused_to(&own).await;
+
+    never_ask(true).await;
+    // One that the person started outside PurePoint, one that such a one
+    // started here, and one with a role.
+    refused_to(&person).await;
+    let hello = json!({"name": "second hand", "prompt": "say hello"});
+    let started = person.call("agent_spawn", hello).await;
+    let second = id(&started);
+    wait(&person, second).await;
+    let second = start(&project, &told(&project.root, second)).await;
+    refused_to(&second).await;
+    let role = "description: Looks after it\npermissions: [read, configure, approve, admin]\n";
+    std::fs::write(roles.join("looker.yaml"), role).unwrap();
+    let looker = person.call("role_approve", json!({"role": "looker"})).await;
+    let by_the_person = json!({"type": "role_approve", "project_root": project.root,
+        "name": "looker", "digest": crate::change::digest(&looker)});
+    let answer = ask(&project, by_the_person).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    let hello = json!({"name": "looker", "prompt": "say hello", "role": "looker"});
+    let started = person.call("agent_spawn", hello).await;
+    let looker = id(&started);
+    wait(&person, looker).await;
+    let looker = start(&project, &told(&project.root, looker)).await;
+    refused_to(&looker).await;
+
+    let done = own.call("mesh_change", let_in.clone()).await;
+    let member = &done["member"];
+    assert_eq!([&member["name"], &member["is"]], ["phone", "device"]);
+    assert_eq!(member["let_in_by_agent"]["id"], agent, "{done:#}");
+    assert!(member["not_confirmed_here"].is_string(), "{done:#}");
+    let done = own.call("role_approve", approve.clone()).await;
+    assert_eq!(done["state"], "approved", "{done:#}");
+    assert_eq!(done["approved_by_agent"]["id"], agent, "{done:#}");
+
+    // The person sees both, also once they want to be asked again.
+    never_ask(false).await;
+    let mesh = person.call("mesh_show", json!({})).await;
+    let members = mesh["members"].as_array().unwrap();
+    let phone = members.iter().find(|one| one["name"] == "phone").unwrap();
+    assert_eq!(phone["let_in_by_agent"]["id"], agent, "{mesh:#}");
+    assert_eq!(phone["not_confirmed_here"], true, "{mesh:#}");
+    let mut grants = mesh["grants"].as_array().unwrap().iter();
+    assert!(
+        grants.any(|one| one["from"] == "phone" && one["to"] == here),
+        "{mesh:#}"
+    );
+    // No tool does it, and only they can.
+    let confirm = json!({"type": "mesh_confirm", "members": [phone["id"]]});
+    let answer = ask(&project, confirm).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    let mesh = own.call("mesh_show", json!({})).await;
+    let mut members = mesh["members"].as_array().unwrap().iter();
+    assert!(
+        members.all(|one| one.get("not_confirmed_here").is_none()),
+        "{mesh:#}"
+    );
+
+    let fixer = json!({"kind": "roles", "name": "fixer"});
+    let fixer = person.call("definition_list", fixer).await;
+    assert_eq!(fixer["approved_by_agent"]["id"], agent, "{fixer:#}");
+}
+
+/// Everything a tool call does is written down as that call's, also what goes
+/// on without it.
+#[tokio::test]
+async fn given_an_agent_that_starts_another_should_record_which_tool_did_each_step() {
+    let _setting = SETTING.lock().await;
+    let project = Project::with_agent_tools().await;
+    configure(&project.root);
+    let person = project.mcp(NEWEST).await;
+    let hello = json!({"name": "helper", "prompt": "say hello"});
+    let started = person.call("agent_spawn", hello).await;
+    let agent = id(&started);
+    wait(&person, agent).await;
+    let own = start(&project, &told(&project.root, agent)).await;
+    let hello = json!({"name": "second", "prompt": "say hello"});
+    let second = own.call("agent_spawn", hello).await;
+    wait(&person, id(&second)).await;
+
+    let did = person.call("audit_read", json!({"about": agent})).await;
+    let rows = did["newest_first"].as_array().unwrap();
+    let mut spawns = rows.iter().filter(|one| one["op"] == "spawn").peekable();
+    assert!(spawns.peek().is_some(), "{did:#}");
+    for one in spawns {
+        assert_eq!(one["by"], agent, "{did:#}");
+        assert_eq!(one["tool"], "agent_spawn", "{did:#}");
+    }
 }

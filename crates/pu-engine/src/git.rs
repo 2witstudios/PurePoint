@@ -3149,15 +3149,27 @@ mod tests {
         write_hooks(&hooks, &pu.to_string_lossy(), tmp.path())
             .await
             .unwrap();
-        let commit = || {
-            let commit = pu_core::git_env::git()
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c"])
+        let git = || {
+            let mut git = pu_core::git_env::git();
+            git.args(["-c", "user.name=t", "-c", "user.email=t@t", "-c"])
                 .arg(format!("core.hooksPath={}", hooks.display()))
                 .args(["commit", "--allow-empty", "-m", "x"])
-                .current_dir(tmp.path())
-                .output()
-                .unwrap();
+                .current_dir(tmp.path());
+            let commit = git.output().unwrap();
             let stderr = String::from_utf8_lossy(&commit.stderr).into_owned();
+            (commit, stderr)
+        };
+        let commit = || {
+            let (mut commit, mut stderr) = git();
+            // Linux runs no file that is open for writing, and a process that
+            // another test starts at that moment has it open until it runs.
+            for _ in 0..100 {
+                if !stderr.contains("Text file busy") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                (commit, stderr) = git();
+            }
             assert!(commit.status.success(), "{stderr}");
             assert!(stderr.contains("Commit checks were skipped"), "{stderr}");
         };

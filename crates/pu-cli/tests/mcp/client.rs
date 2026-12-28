@@ -67,6 +67,7 @@ impl Project {
         let key = pu_core::identity::BackendChoice::File;
         engine.init_machine_identity(&base.join("home"), Some(key));
         engine.init_mesh(&base.join("home"));
+        engine.init_agents_audit(&base.join("home"));
         let server = IpcServer::bind(&socket, engine).unwrap();
         let server = tokio::spawn(async move { server.run().await.unwrap() });
         let project = Self {

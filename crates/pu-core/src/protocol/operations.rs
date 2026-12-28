@@ -267,7 +267,7 @@ operations! {
         Simulator, App("the pane that shows a simulator"): [SimAttach];
 
         // The person's.
-        Admin, Cli("only the person can say what a role may be"): [RoleApprove];
+        Admin, Tool("role_approve"): [RoleApprove];
         Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
         Admin, Cli("only the person can say what is run to fetch a secret"): [OwnToolFetch];
         Admin, Tool("project_change"): [
@@ -290,10 +290,13 @@ operations! {
         Admin, Tool("mesh_show"): [MeshPeers, MeshPending, PushDevices];
         Admin, Tool("mesh_change"): [
             MeshInvite, MeshRefuse, MeshRename, MeshRevoke, MeshStopAdmin, MeshGrant, MeshUngrant,
-            MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave,
+            MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave, MeshJoin, MeshApprove, MeshAddAdmin,
         ];
-        Admin, Cli("who gets in, and who is an admin, is the person's to say"): [
-            MeshJoin, MeshApprove, MeshConfirm, MeshAddAdmin, MeshAdminCheck,
+        Admin, Cli("only the person says which phones and machines are theirs"): [
+            MeshConfirm,
+        ];
+        Admin, App("an app asks it before it offers to add an admin, which checks the same"): [
+            MeshAdminCheck,
         ];
         Admin, Cli("takes or gives the recovery key, which has no place in a chat"): [
             MeshCreate, MeshRecover,
