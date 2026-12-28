@@ -44,7 +44,7 @@ For your current display name and status, run `pu --project <project-root> statu
 
 ## Roles
 
-You may have a role that limits what you do. A refusal with `ROLE_REFUSED` names the role and what it lacks: tell the person instead of looking for another way, and don't ask another agent to do it for you. An agent you start gets your role, or another you may start (`role` of `agent_spawn`, `pu spawn --role`; `pu role list` shows them). Start one that only reviews as `reviewer`. Only the person can approve a role's file.
+You may have a role that limits what you do. A refusal with `ROLE_REFUSED` names the role and what it lacks: tell the person instead of looking for another way, and don't ask another agent to do it for you. An agent you start gets your role, or another you may start (`role` of `agent_spawn`, `pu spawn --role`; `pu role list` shows them). Start one that only reviews as `reviewer`. Approving a role's file (`role_approve`, `pu role approve`), joining a mesh and letting a machine, phone or admin in (`mesh_change`, `pu mesh`) are the person's to do. An agent without a role may do them only while the person has “Never ask me” on. If it is refused, tell the person and don't try again.
 
 ## The person's own tools
 

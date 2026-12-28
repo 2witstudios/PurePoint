@@ -10,7 +10,7 @@ struct Session(Child);
 impl Session {
     fn sh(script: &str) -> Self {
         let mut command = Command::new("sh");
-        command.args(["-c", script]).stdin(Stdio::null());
+        command.args(["-c", script]).stdin(Stdio::piped());
         // SAFETY: `setsid` may be called between fork and exec.
         unsafe {
             command.pre_exec(|| {
@@ -79,11 +79,13 @@ fn given_the_id_of_a_member_that_is_gone_should_not_take_its_next_owner_for_one(
 
 #[test]
 fn given_a_root_that_is_gone_should_tell_once_the_rest_is_too() {
-    let mut run = Session::sh("sleep 30 & exit");
+    // It reads until its input is closed. The process table leaves out one
+    // that has ended, so it may not end before it was looked up.
+    let mut run = Session::sh("sleep 30 & read -r _; exit");
     let root = run.member();
     track("r-left", root);
-    // The root can be gone before the first look.
     wait_for("the child", || seen("r-left").iter().any(|m| *m != root));
+    // This closes its input.
     let _ = run.0.wait();
     let (told, gone) = std::sync::mpsc::channel();
     until_gone("r-left", move || told.send(()).unwrap());

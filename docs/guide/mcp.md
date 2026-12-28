@@ -81,10 +81,11 @@ Codex passes a server only the variables it is told to. Without `env_vars`, Pure
 | `project_change` | Add, clone, publish or remove a project, and choose where its new worktrees go |
 | `definition_list` | Saved roles, prompt templates, agents and swarms, and your skills |
 | `definition_change` | Save or delete a template, agent, swarm or trigger preset, and settle two skills with one name |
+| `role_approve` | Approve a role, while [Never ask me](your-tools.md#never-be-asked) is on |
 | `checks_list`, `checks_change` | The project's commit checks, and turning one on or off here |
 | `trigger_list`, `trigger_change`, `trigger_report` | [Triggers](concepts.md#trigger) |
 | `mesh_show` | Your [mesh](cli-reference.md#mesh): its machines and phones, what each may do, and who waits to join |
-| `mesh_change` | Get an invite, turn away, rename or remove a member, end an admin's role, change access, the hub or an address, or leave |
+| `mesh_change` | Get an invite, join a mesh, let in, turn away, rename or remove a member, make a machine an admin or end that, change access, the hub or an address, or leave |
 | `machine_change` | Restart, update or wake a machine, and test or stop a phone's notifications |
 | `audit_read` | What agents and your other machines did, and what they were refused |
 
@@ -124,7 +125,9 @@ A few things differ from the commands of the same name:
 - **What takes longer than 45 seconds goes on without the call**: a simulator that boots, an app that installs, a swarm. The answer says how to check on it.
 - **Cancelling a call** stops the waiting. It doesn't stop an agent that started or take back a message.
 
-Some things have no tool. Making a mesh or getting it back, joining one, and letting in a machine, a phone or an admin are yours to do, in the app or with `pu mesh`, and so is approving a role. The Git hooks' own commands, stopping the daemon and following an agent's terminal live stay in `pu` too.
+**Who gets in is yours to say.** Joining a mesh, letting in a machine, a phone or an admin, and approving a role are refused to an agent, and it is told to leave them to you. While [Never ask me](your-tools.md#never-be-asked) is on, an agent that PurePoint started without a role may do them. The answer then says who was let in, and `mesh_show` which agent did it, as Settings › Machines & devices does. Both also say whom you haven't confirmed on this machine yet: until you do, a phone or machine that an agent let in can't answer for you here. Confirming has no tool. The tools never do them for an agent that you started yourself outside PurePoint, with `pu mcp` added to it: PurePoint can't tell what it may do. Nor for one that it, or something typed in a PurePoint terminal, started here. Approving a role takes two calls: the first shows the file and what changed since you approved it.
+
+Some things have no tool. Making a mesh and getting it back show or take the recovery key, so they are yours to do, in the app or with `pu mesh`, and so is choosing how much agents may do. The Git hooks' own commands, stopping the daemon and following an agent's terminal live stay in `pu` too.
 
 If the daemon isn't running, the first call starts it, and the server outlives a daemon restart.
 

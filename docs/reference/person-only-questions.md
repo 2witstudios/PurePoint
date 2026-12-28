@@ -146,6 +146,7 @@ The person: in the PurePoint app here, on their phone, or on another of their ma
 
 - an agent, through `agent_respond`, `pu approve` or the socket, for itself or another agent, here or on another machine;
 - anything the daemon started, also a terminal of the person's, because agents can type there;
+- PurePoint's tools (`pu mcp`) in a harness that the person started themselves, outside PurePoint: a model calls them, not the person. Everything else they ask for counts as the person's;
 - another machine, unless its daemon says that its person is asking. That daemon is taken at its word, so a machine with the grant `conversation_respond` that is confirmed here can answer these questions too: confirm only machines you trust that far.
 
 Each refusal is a line in `pu audit`. `pu approve`, `pu deny` and `pu answer` don't answer these questions for anybody.
@@ -182,7 +183,7 @@ Turning it on also answers a marked question that is open. Any other that is ope
 
 ### What an agent may do then
 
-While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). It has to have no role, and neither may any agent above it. An agent on another machine can't, nor one that was started from another machine, nor can anything typed into a PurePoint terminal.
+While it is on, an agent on this machine may also do for the person what lets others in: have the machine join a mesh (`mesh_join`), approve who asks to join (`mesh_approve`, also as an admin), make a machine an admin (`mesh_add_admin`) and approve a role (`role_approve`). The tools for it are `mesh_change` and `role_approve`. It has to have no role, and neither may any agent above it. An agent on another machine can't, nor one that was started from another machine, nor can anything typed into a PurePoint terminal, nor `pu mcp` in a harness that PurePoint didn't start, nor an agent that either of these started.
 
 Nor may anybody be behind it who [isn't confirmed on this machine](#whose-phones-and-machines). So the daemon notes, by agent and by terminal, which phones and machines had a say in it (`had-a-say.json` in the mesh's folder): who sent it a message or a steer, typed into its terminal, answered it, approved its plan, changed its mode, a setting or its name, or added or changed a trigger of its. Who started it is noted there too: the project's own list of agents says it as well, but an agent can change that file, so it isn't asked. Only once, at the first start after the update that brought this, the daemon takes over from those lists who started the agents that were there. An agent it has no note of, such as one that somebody wrote into the list, counts as one that nobody knows who is behind (`PERSON_ONLY`).
 
