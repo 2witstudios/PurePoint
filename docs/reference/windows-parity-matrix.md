@@ -491,7 +491,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshEndpointTests.swift` | all | `ui/src/model/projectKey.test.ts`, `src-tauri/src/daemon/mesh.rs` (`#[cfg(test)]`) | WIN-9.5 | ported | MESH-APP (C41): a mesh machine's endpoint is its virtual socket |
 | `MeshDeviceSessionTests.swift` | all | — | — | excluded | Tests `MeshDeviceKeys` and `MeshDeviceSession`, excluded device-session files. |
 | `DeviceMuxTests.swift` | all | — | — | excluded | Tests `DeviceMux`, an excluded device-session file. The Rust side reads the same `docs/reference/fixtures/mux` frames (`crates/pu-transport/src/mux/frame.rs`). |
-| `HomeReopeningTests.swift` | all | — | — | excluded | The button for what the Mac app paused in Home as it quit. The Windows app pauses nothing. |
+| `HomeReopeningTests.swift` | all | — | — | excluded | The button for what the Mac app paused in Home as it quit. The Windows app pauses only what runs in projects; for an ended terminal it has the button (`PaneCellView.tsx`). |
 | `LaunchAtLoginTests.swift` | all | — | — | excluded | See `Services/LaunchAtLogin.swift`; quitting is the Mac app's too. |
 | `MuxDaemon.swift` | all | — | — | excluded | The scripted daemon and in-memory pipe the device-session tests share. |
 | `MeshFleet.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
