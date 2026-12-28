@@ -139,12 +139,21 @@ impl World {
 }
 
 fn open(dir: &Path, callers: &Arc<Callers>) -> Arc<OwnTools> {
+    open_with(dir, callers, None)
+}
+
+fn open_with(
+    dir: &Path,
+    callers: &Arc<Callers>,
+    thirdhand: Option<thirdhand::Thirdhand>,
+) -> Arc<OwnTools> {
     let env = Arc::new(tokio::sync::OnceCell::new());
     let path = std::env::var("PATH").unwrap();
     let ours = [("PATH", path.as_str()), ("PU_AGENT_ID", "ag-daemon")];
     env.set(ours.map(|(k, v)| (k.to_owned(), v.to_owned())).to_vec())
         .unwrap();
-    OwnTools::new(Some(dir.join("kept")), callers.clone(), env, dir.to_owned())
+    let kept = Some(dir.join("kept"));
+    OwnTools::joining(kept, callers.clone(), env, dir.to_owned(), thirdhand)
 }
 
 fn secrets() -> Secrets {
@@ -181,7 +190,7 @@ fn said(result: &Value) -> &str {
 }
 
 fn echoed(result: &Value) -> Value {
-    serde_json::from_str(said(result)).unwrap()
+    serde_json::from_str(said(result)).unwrap_or_else(|_| panic!("{result}"))
 }
 
 /// The token that a server has, which its answer has only spelled out.
@@ -3681,4 +3690,240 @@ async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
     // One for each level at the most.
     let lowered = |store: &mut Store| store.computer().lowered.clone();
     assert_eq!(world.tools.store(lowered).unwrap().len(), 1);
+}
+
+/// thirdhand's process that stays, on a socket of its own.
+struct Stays {
+    world: World,
+    /// What each connection wanted.
+    wanted: Arc<Mutex<Vec<String>>>,
+    runs: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Stays {
+    /// One that nobody has started yet. `is_it` looks at who answers.
+    fn new(is_it: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let callers = Arc::<Callers>::default();
+        let at = dir.path().join("hand.sock");
+        let wanted = Arc::<Mutex<Vec<String>>>::default();
+        let runs = Arc::<Mutex<Option<tokio::task::JoinHandle<()>>>>::default();
+        let starts = {
+            let runtime = tokio::runtime::Handle::current();
+            let (at, log) = (at.clone(), dir.path().join("log"));
+            let (wanted, runs) = (wanted.clone(), runs.clone());
+            move || {
+                // As launchd does it: one that runs isn't started again.
+                let mut runs = lock(&runs);
+                if runs.is_some() {
+                    return Ok(());
+                }
+                let _entered = runtime.enter();
+                let listener = tokio::net::UnixListener::bind(&at).unwrap();
+                let serves = serves(listener, log.clone(), wanted.clone());
+                *runs = Some(runtime.spawn(serves));
+                Ok(())
+            }
+        };
+        let hand = thirdhand::Thirdhand::at(&at, starts, move |_| is_it());
+        let tools = open_with(dir.path(), &callers, Some(hand));
+        let world = World {
+            tools,
+            callers,
+            dir,
+        };
+        world.tools.set_computer(Trust::Full);
+        let runs_it = Runs::Server {
+            // Were it started, it would fail.
+            command: "/nowhere/thirdhand".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            folder: None,
+        };
+        let hand = OwnTool::new("fake", runs_it);
+        let saved = world.tools.save(hand, Secrets::new(), None, None, true);
+        assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+        Self {
+            world,
+            wanted,
+            runs,
+        }
+    }
+
+    /// Its process ends, and every connection with it.
+    async fn ends(&self) {
+        let _ = std::fs::remove_file(self.world.dir.path().join("hand.sock"));
+        let runs = lock(&self.runs).take().unwrap();
+        runs.abort();
+        let _ = runs.await;
+    }
+}
+
+async fn serves(listener: tokio::net::UnixListener, log: PathBuf, wanted: Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    // Dropped with this, they end.
+    let mut connections = tokio::task::JoinSet::new();
+    while let Ok((mut socket, _)) = listener.accept().await {
+        let (log, wanted) = (log.clone(), wanted.clone());
+        connections.spawn(async move {
+            let mut line = Vec::new();
+            while let Ok(byte) = socket.read_u8().await
+                && byte != b'\n'
+            {
+                line.push(byte);
+            }
+            if line.is_empty() {
+                return;
+            }
+            let hello: Value = serde_json::from_slice(&line).unwrap();
+            assert_eq!(hello["thirdhand"], 1);
+            let want = hello["want"].as_str().unwrap().to_owned();
+            assert_eq!(want, "mcp");
+            lock(&wanted).push(want);
+            let answer = b"{\"ok\":true,\"text\":\"\"}\n";
+            socket.write_all(answer).await.unwrap();
+            let mut serves = tokio::process::Command::new("python3")
+                .args(["-u", FAKE, "--speaks", "new", "--computer", "--log"])
+                .arg(log)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let (mut input, mut output) =
+                (serves.stdin.take().unwrap(), serves.stdout.take().unwrap());
+            let (mut from, mut to) = socket.split();
+            tokio::select! {
+                _ = tokio::io::copy(&mut from, &mut input) => {}
+                _ = tokio::io::copy(&mut output, &mut to) => {}
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn given_thirdhand_should_join_its_process_and_start_it_when_none_answers() {
+    let hand = Stays::new(|| Ok(()));
+    let (got, result, asked) = with_the_person(&hand.world, json!({}), &[PersonAnswer::Once]).await;
+    assert_eq!(got[0]["action"], "accept", "{result}");
+    assert_eq!(asked[0].says, "Send it?");
+    // It is told whose rules count.
+    let told = echoed(&hand.world.call("echo", json!({})).await);
+    assert_eq!(told["caller"]["layers"][0]["level"], "full", "{told}");
+    let same = echoed(&hand.world.call("echo", json!({})).await);
+    assert_eq!(same["pid"], told["pid"]);
+    // The look at what it offers, that saving began, may still be under way.
+    until("nothing starts", || {
+        let copies = lock(&hand.world.tools.copies);
+        copies
+            .values()
+            .all(|copy| !matches!(&*lock(&copy.now), Now::Starts))
+    })
+    .await;
+    // One that began again is joined by the next call.
+    hand.ends().await;
+    until("the daemon knows that it ended", || {
+        let copies = lock(&hand.world.tools.copies);
+        copies.values().all(|copy| match &*lock(&copy.now) {
+            Now::Runs(server) => server.upgrade().is_none_or(|it| it.has_ended()),
+            _ => true,
+        })
+    })
+    .await;
+    let again = echoed(&hand.world.call("echo", json!({})).await);
+    assert_ne!(again["pid"], told["pid"]);
+}
+
+/// It may keep a yes for as long as a connection lasts.
+#[tokio::test]
+async fn given_two_agents_should_join_thirdhand_once_for_each() {
+    let hand = Stays::new(|| Ok(()));
+    let echo = |chat: &str| OwnToolCall {
+        chat: chat.into(),
+        ..call("echo", json!({}))
+    };
+    let mut pids = Vec::new();
+    for id in ["ag-1", "ag-2", "ag-1"] {
+        let result = hand.world.call_as(&agent(id), echo(id)).await;
+        pids.push(echoed(&result)["pid"].as_i64().unwrap());
+    }
+    assert_eq!(pids[0], pids[2]);
+    assert_ne!(pids[0], pids[1]);
+}
+
+#[tokio::test]
+async fn given_another_program_in_its_place_should_tell_it_nothing() {
+    let hand = Stays::new(|| Err("it has another signature".into()));
+    let result = hand.world.call("echo", json!({})).await;
+    assert_eq!(result["isError"], true);
+    assert!(said(&result).contains("another signature"), "{result}");
+    assert!(lock(&hand.wanted).is_empty());
+}
+
+#[tokio::test]
+async fn given_a_thirdhand_that_ends_while_the_person_is_asked_should_withdraw_the_question() {
+    let hand = Stays::new(|| Ok(()));
+    let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+    let agent = agent("ag-1");
+    let ask = call("only_the_person", json!({}));
+    let calls = hand.world.call_with(&agent, ask, &person);
+    let ends = async {
+        let mut ask = asked.recv().await.unwrap();
+        hand.ends().await;
+        ask.answer.closed().await;
+    };
+    let both = async { tokio::join!(calls, ends).0 };
+    let result = tokio::time::timeout(Duration::from_secs(20), both).await;
+    assert_eq!(result.unwrap()["isError"], true);
+    assert!(!hand.world.log().iter().any(|it| it.starts_with("got ")));
+}
+
+#[test]
+fn given_an_entry_should_join_thirdhand_only_where_it_is_the_one_here() {
+    let runs = |command: &str, args: &[&str]| {
+        let args = args.iter().map(|it| it.to_string()).collect();
+        let (env, folder) = Default::default();
+        thirdhand::is_it(&OwnTool::new(
+            "hand",
+            Runs::Server {
+                command: command.into(),
+                args,
+                env,
+                folder,
+            },
+        ))
+    };
+    let app = "/Applications/thirdhand.app/Contents/MacOS/thirdhand";
+    assert!(runs(app, &["mcp"]));
+    assert!(runs("thirdhand", &["mcp"]));
+    // On another computer.
+    assert!(!runs("ssh", &["laptop", "thirdhand", "mcp"]));
+    assert!(!runs("fourthhand", &["mcp"]));
+}
+
+/// Only a tool that uses the apps has a window that the chat tells of.
+#[tokio::test]
+async fn given_a_tool_that_asks_in_its_own_window_should_say_why_at_once() {
+    let window = Window {
+        why: "PurePoint's app hasn't introduced it yet".into(),
+        seconds: 60,
+    };
+    for speaks in ["new", "old"] {
+        for shown in [Some(window.clone()), None] {
+            let world = World::new();
+            world.tools.set_computer(Trust::Full);
+            world.save(match shown {
+                Some(_) => uses_the_computer(&world, speaks),
+                None => world.tool(speaks),
+            });
+            let mut heard = Vec::new();
+            let mut report = |update: Update| heard.push(update.window);
+            let (caller, nobody) = (agent("ag-1"), nobody());
+            let here = Calling::default();
+            let asks = call("in_its_window", json!({}));
+            let done = world.tools.call(&caller, asks, &mut report, &nobody, &here);
+            assert!(matches!(done.await, Response::OwnToolResult { .. }));
+            assert_eq!(heard, [shown], "{speaks}");
+        }
+    }
 }

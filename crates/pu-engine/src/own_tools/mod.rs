@@ -19,6 +19,9 @@ mod program;
 mod server;
 mod sign_in;
 mod store;
+#[cfg(unix)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+mod thirdhand;
 mod using;
 
 use std::collections::{BTreeMap, HashMap};
@@ -57,6 +60,18 @@ pub struct Update {
     pub progress: f64,
     pub total: Option<f64>,
     pub message: Option<String>,
+    /// It asks the person in a window of its own now.
+    pub window: Option<Window>,
+}
+
+/// A question that a tool puts to the person on the screen of its computer,
+/// since it can't have PurePoint ask in the chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// Why not in the chat, in the tool's words.
+    pub why: String,
+    /// How long it stays open.
+    pub seconds: u32,
 }
 
 pub type Report<'a> = &'a mut (dyn FnMut(Update) + Send);
@@ -109,6 +124,9 @@ pub struct OwnTools {
     callers: Arc<Callers>,
     login_env: Arc<LoginEnvironment>,
     home: PathBuf,
+    /// How to join thirdhand, where that has a socket.
+    #[cfg(unix)]
+    thirdhand: Option<thirdhand::Thirdhand>,
     looks: OnceLock<()>,
     tasks: Tasks,
     me: Weak<Self>,
@@ -196,6 +214,11 @@ pub(crate) fn ended_by_the_person() -> Response {
     }
 }
 
+/// What another program says, as one line that hides nothing.
+pub(crate) fn one_line(said: &str) -> String {
+    clean::line(said, 300)
+}
+
 fn refused(code: &str, why: impl Into<String>) -> Response {
     Response::error(code, why.into())
 }
@@ -219,6 +242,25 @@ impl OwnTools {
         login_env: Arc<LoginEnvironment>,
         home: PathBuf,
     ) -> Arc<Self> {
+        #[cfg(unix)]
+        let thirdhand = thirdhand::Thirdhand::here(&home);
+        Self::joining(
+            dir,
+            callers,
+            login_env,
+            home,
+            #[cfg(unix)]
+            thirdhand,
+        )
+    }
+
+    fn joining(
+        dir: Option<PathBuf>,
+        callers: Arc<Callers>,
+        login_env: Arc<LoginEnvironment>,
+        home: PathBuf,
+        #[cfg(unix)] thirdhand: Option<thirdhand::Thirdhand>,
+    ) -> Arc<Self> {
         let store = open(dir.as_deref())
             .inspect_err(|error| tracing::error!(%error, "the person's tools can't be read"));
         Arc::new_cyclic(|me| Self {
@@ -233,6 +275,8 @@ impl OwnTools {
             changed: watch::channel(0).0,
             callers,
             login_env,
+            #[cfg(unix)]
+            thirdhand,
             home,
             looks: OnceLock::new(),
             tasks: Tasks::default(),
@@ -696,7 +740,13 @@ impl OwnTools {
         chat: Option<(&str, &Principal)>,
     ) -> Result<Arc<Server>, Failure> {
         let of = key(&tool.name);
-        let chat = chat.filter(|_| tool.per_chat);
+        // One that doesn't trust this daemon takes a connection for the agent:
+        // a yes for this job would count for all who share it.
+        #[cfg(unix)]
+        let joins = self.thirdhand.is_some() && thirdhand::is_it(tool);
+        #[cfg(not(unix))]
+        let joins = false;
+        let chat = chat.filter(|_| tool.per_chat || joins);
         let whose = (of.clone(), chat.map(|(chat, _)| chat.to_owned()));
         let copy = Arc::clone(lock(&self.copies).entry(whose).or_insert_with(|| {
             Arc::new(Copy {
@@ -810,6 +860,8 @@ impl OwnTools {
             secrets,
             env: Vec::new(),
             home: &self.home,
+            #[cfg(unix)]
+            thirdhand: self.thirdhand.as_ref().filter(|_| thirdhand::is_it(tool)),
             old,
             auth: auth.clone(),
             register: &register,

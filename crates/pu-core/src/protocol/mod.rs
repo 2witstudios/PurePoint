@@ -2835,6 +2835,14 @@ pub enum Response {
     OwnToolUses {
         app: String,
     },
+    /// The tool asks the person on the screen of its computer now, and not in
+    /// the chat, which says so. Sent to a daemon that `asks`.
+    OwnToolWindow {
+        /// Why, in the tool's words.
+        why: String,
+        /// How long the window stays open.
+        seconds: u32,
+    },
     /// MCP's own result, or its question for the person.
     OwnToolResult {
         #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]

@@ -414,6 +414,24 @@ impl MeshComputer {
         admin
     }
 
+    /// A phone that this computer lets into the mesh. A computer that joins
+    /// after it knows it too.
+    pub(crate) fn phone(&self, name: &str) -> crate::principal::Principal {
+        use pu_core::identity::MachineIdentity as _;
+        use pu_core::mesh::join::MeshJoinRequest;
+        use pu_core::mesh::root::{MemberKind, from_pem, mesh_id_of_root, verify_member};
+        let (key, now) = (TestKey::generate(), unix_now());
+        let request =
+            MeshJoinRequest::new(MemberKind::Device, name, key.public_key_spki(), now).unwrap();
+        let request = request.sign(|bytes| key.sign(bytes)).unwrap();
+        let approved = self.store.approve_member(&request, Vec::new(), now);
+        let (bundle, _) = approved.unwrap();
+        let root = from_pem("CERTIFICATE", &bundle.root_cert_pem).unwrap();
+        let cert = from_pem("CERTIFICATE", &bundle.member_cert_pem).unwrap();
+        let cert = verify_member(&root, &cert, &mesh_id_of_root(&root).unwrap(), now).unwrap();
+        crate::principal::Principal::Peer(crate::principal::PeerContext::new(cert))
+    }
+
     /// A computer that joins `admin`'s mesh as `name`.
     pub(crate) fn join(admin: &MeshComputer, name: &str) -> Self {
         Self::new(|store, key| {

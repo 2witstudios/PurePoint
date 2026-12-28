@@ -737,6 +737,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     use crate::mesh::edge::{Limits, ListenConfig, Listener};
 
     let there = MeshComputer::create();
+    let (phone, tablet) = (there.phone("phone"), there.phone("tablet"));
     let here = MeshComputer::join(&there, "here");
     let listener = Listener::start(
         there.engine.clone(),
@@ -808,10 +809,68 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         guesses += &(serde_json::to_string(&forged).unwrap() + "\n");
     }
     calling.write.write_all(guesses.as_bytes()).await.unwrap();
-    let answer = answers(&mine, &asked.id, "once");
-    let said = here.engine.handle_request(answer).await;
+    // The person has only their phone. It has to be confirmed where the agent
+    // is, as that computer is where the tool is.
+    let once = Decision {
+        option_id: Some("once".into()),
+        ..Decision::default()
+    };
+    let engine = &here.engine;
+    let refused = engine
+        .handle_conversation_respond(&phone, &mine, &asked.id, &once)
+        .await;
+    assert_eq!(code(&refused), "NOT_CONFIRMED", "{refused:?}");
+    assert_eq!(question(engine, &mine).await.id, asked.id);
+    let ids = [&phone, &tablet].map(|it| it.peer_member_id().unwrap());
+    crate::test_helpers::confirm(engine, &ids).await;
+    let said = engine
+        .handle_conversation_respond(&phone, &mine, &asked.id, &once)
+        .await;
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(got(&mut calling).await, yes());
+    // The first answer counts. Everywhere else the question is gone, and a
+    // late answer is told so.
+    assert!(open(&engine.chat(&mine).await.unwrap().snapshot().await).is_none());
+    let late = engine
+        .handle_conversation_respond(&tablet, &mine, &asked.id, &once)
+        .await;
+    assert_eq!(code(&late), "NOT_FOUND", "{late:?}");
+
+    // One that asks on its own screen there: the chat here says so.
+    there
+        .engine
+        .own_tools()
+        .set_computer(pu_core::roles::Trust::Full);
+    let args = ["-u", FAKE, "--speaks", "new", "--computer"];
+    let runs = Runs::Server {
+        command: "python3".into(),
+        args: args.map(String::from).into(),
+        env: Default::default(),
+        folder: None,
+    };
+    let tool = OwnTool::new("apps", runs);
+    let tools = there.engine.own_tools();
+    let saved = tools.save(tool, Secrets::new(), None, None, true);
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    let Request::OwnToolCall { mut call } = asks() else {
+        unreachable!()
+    };
+    call.entry = "apps".into();
+    call.tool = "in_its_window".into();
+    let mut calling = Client::dial(&path).await;
+    calling.say(&with_credential(credential.clone())).await;
+    calling.say(&Request::OwnToolCall { call }).await;
+    let mut result = calling.next().await;
+    while let Some(Response::OwnToolProgress { .. }) = result {
+        result = calling.next().await;
+    }
+    assert!(
+        matches!(result, Some(Response::OwnToolResult { .. })),
+        "{result:?}"
+    );
+    let told = format!("`apps` asks you on the screen of {named} now, for 60 s.");
+    let after = until(engine, &mine, |it| says(it, &told)).await;
+    assert!(says(&after, "hasn't introduced it yet"));
 
     // The person there never wants to be asked: the card here goes, while the
     // call goes on.

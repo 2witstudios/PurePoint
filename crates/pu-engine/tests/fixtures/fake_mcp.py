@@ -114,6 +114,14 @@ class Chat:
                 "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
             return text(json.dumps(said)) | used(arguments)
+        if name == "in_its_window":
+            why = {"why": "PurePoint's app hasn't introduced it yet", "seconds": 60}
+            of = params.get("_meta", {}).get("progressToken")
+            meta = {"dev.purepoint/asked-in-window": why}
+            self.notify("notifications/progress", {"progressToken": of, "progress": 0, "_meta": meta})
+            # As long as nobody answers there.
+            time.sleep(0.5)
+            return text("no")
         if name == "leak":
             token = os.environ["TOKEN"]
             # As a program shows a match in colour.

@@ -1287,6 +1287,9 @@ fn counts(engine: &Engine, principal: &Principal, calling: &crate::own_tools::Ca
     false
 }
 
+/// The most windows of a tool that wait to be told of.
+const MOST_WINDOWS: usize = 4;
+
 /// `OwnToolCall`: every `OwnToolProgress` as it happens, then the final reply.
 /// A client that hangs up cancels the call. The connection is the call's
 /// alone. A question that only the person can answer is asked in the chat of
@@ -1301,7 +1304,11 @@ pub(super) async fn handle_tool_call(
     call: pu_core::protocol::OwnToolCall,
 ) -> bool {
     let (send, mut updates) = tokio::sync::mpsc::channel(16);
+    let (shows, mut windows) = tokio::sync::mpsc::channel(MOST_WINDOWS);
     let mut report = move |update: crate::own_tools::Update| {
+        if let Some(window) = update.window {
+            let _ = shows.try_send(window);
+        }
         // What comes faster than it is read is left out.
         let _ = send.try_send(Response::OwnToolProgress {
             progress: update.progress,
@@ -1310,6 +1317,7 @@ pub(super) async fn handle_tool_call(
         });
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
+    let entry = call.entry.clone();
     let calling = engine.calling(principal).await;
     // For the chat of the agent that called, here or there.
     let app = engine.own_tools().app_of(&principal.access(), &call);
@@ -1341,6 +1349,20 @@ pub(super) async fn handle_tool_call(
                         break None;
                     }
                 }
+                Some(window) = windows.recv() => match principal {
+                    Principal::Agent(agent) => {
+                        let machine = engine.machine_name(None);
+                        engine.say_window(&agent.agent_id, &entry, &machine, &window).await;
+                    }
+                    Principal::Peer(peer) if peer.within.asks => {
+                        let crate::own_tools::Window { why, seconds } = window;
+                        let window = Response::OwnToolWindow { why, seconds };
+                        if write_response(writer, &window).await.is_err() {
+                            break None;
+                        }
+                    }
+                    _ => {}
+                },
                 result = &mut call => break Some(result),
                 Some(ask) = asked.recv() => match principal {
                     Principal::Agent(agent) => {
