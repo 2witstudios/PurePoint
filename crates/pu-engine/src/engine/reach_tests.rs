@@ -258,6 +258,8 @@ async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
         json!({"type": "update_agent_config", "project_root": root, "agent_name": "claude",
             "launch_args": null}),
         json!({"type": "update_global_agent_settings", "agent_tools": true}),
+        json!({"type": "mesh_grant", "grant": {"from": "*devices", "to": "*computers",
+            "ops": ["spawn"]}}),
     ];
     let in_purepoints_place = [
         json!({"type": "register_app", "path": "/x/PurePoint.app", "version": "1.0.0",
@@ -273,6 +275,7 @@ async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
         json!({"type": "delete_template", "project_root": root, "name": "x", "scope": "local"}),
         json!({"type": "delete_agent_def", "project_root": root, "name": "x", "scope": "local"}),
         json!({"type": "commit_checks_get", "project_root": root}),
+        json!({"type": "mesh_ungrant", "from": "*devices", "to": "*computers"}),
         json!({"type": "daemon_update"}),
         json!({"type": "mesh_update", "member": "m-1"}),
     ];
@@ -409,6 +412,33 @@ async fn given_a_role_should_save_agents_only_in_roles_that_may_do_no_more() {
     let (code, says) = save(&by, &everywhere).await;
     assert_eq!(code, ROLE_REFUSED);
     assert!(says.contains("for every project"), "{says}");
+    // Nor may it uncover one for every project that may do more. Only asked
+    // here: such a one would be saved in the home of whoever runs this.
+    let role = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+    for (gone, instead, more) in [
+        (&["tester"][..], &[""][..], true),
+        (&["less"], &["other"], true),
+        (&["less", "tester"], &["less", ""], true),
+        // It doesn't start, so it gave nothing.
+        (&["new"], &[""], true),
+        // No more than its own role may, than what was there, or none.
+        (&["less"], &["tester"], false),
+        (&[""], &[""], false),
+        (&["other"], &["other"], false),
+        (&["tester"], &["new"], false),
+        (&["tester"], &[], false),
+    ] {
+        let roles = |names: &[&str]| names.iter().map(|name| role(name)).collect::<Vec<_>>();
+        let gives = engine.gives_more(&root, roles(gone), roles(instead), &access(LEAD));
+        assert_eq!(gives.await, more, "{gone:?} {instead:?}");
+    }
+    let delete = json!({"type": "delete_agent_def", "project_root": root, "name": "small",
+        "scope": "local"});
+    let found = uncovers(&asks(&delete)).unwrap();
+    assert_eq!(found[0], [role("less")]);
+    let mut global = delete;
+    global["scope"] = "global".into();
+    assert_eq!(uncovers(&asks(&global)), None);
     // An agent without a role saves what it likes.
     let free = lead(&root, Arc::default());
     assert_eq!(save(&free, &agent("persons", Some("full"))).await, ok);

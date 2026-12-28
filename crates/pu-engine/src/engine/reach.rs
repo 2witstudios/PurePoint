@@ -19,7 +19,7 @@ use pu_core::agent_def::find_agent_def_in;
 use pu_core::conversation::ConversationAction as Action;
 use pu_core::protocol::{Request, Response};
 use pu_core::roles::Access;
-use pu_core::swarm_def::find_swarm_def;
+use pu_core::swarm_def::{SwarmDef, find_swarm_def, find_swarm_def_in};
 use pu_core::types::AgentLocation;
 
 use super::Engine;
@@ -102,6 +102,37 @@ fn in_purepoints_place(request: &Request) -> Option<&'static str> {
     }
 }
 
+/// The roles of the saved agents that `request` takes away from a project, and
+/// of those for every project that have the same name and take their place.
+fn uncovers(request: &Request) -> Option<[Vec<Option<String>>; 2]> {
+    let (Request::DeleteAgentDef {
+        project_root,
+        name,
+        scope,
+    }
+    | Request::DeleteSwarmDef {
+        project_root,
+        name,
+        scope,
+    }) = request
+    else {
+        return None;
+    };
+    if scope != "local" {
+        return None;
+    }
+    let root = Path::new(project_root);
+    let role = |name: &str| find_agent_def_in(root, name, None).and_then(|def| def.role);
+    let of_a_swarm = |def: SwarmDef| def.roster.iter().map(|it| role(&it.agent_def)).collect();
+    let both = ["local", "global"].map(|scope| match request {
+        Request::DeleteSwarmDef { .. } => {
+            find_swarm_def_in(root, name, Some(scope)).map(of_a_swarm)
+        }
+        _ => find_agent_def_in(root, name, Some(scope)).map(|def| vec![def.role]),
+    });
+    Some(both.map(Option::unwrap_or_default))
+}
+
 /// The names of the agents that `request` saves or has in what it replaces,
 /// each with its role. What a project uses in its place counts as replaced.
 fn saves(request: &Request) -> Vec<(String, Option<String>)> {
@@ -164,6 +195,16 @@ impl Engine {
         if let Some(what) = in_purepoints_place(request) {
             return refuse(what.to_owned());
         }
+        if matches!(request, Request::MeshGrant { .. }) {
+            return refuse(
+                "give a phone or a machine more access: who may do more in this mesh is the person's to say, or an agent's without a role. Taking access away you can. Ask the person to do it, in the app under Settings › Machines & devices, or with `pu mesh grant`".into(),
+            );
+        }
+        if self.uncovers_more(request, &mine).await? {
+            return refuse(
+                "delete this: the one of the same name for every project would take its place, and it may do more than you. Ask the person to do it, in the app under Agents & skills".into(),
+            );
+        }
         let what = match request {
             // Off, it no longer holds others back.
             Request::CommitCheckSet { .. } => ForOthers::Check,
@@ -217,6 +258,58 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Whether what takes the place of what `request` deletes may do more than
+    /// `mine`, and more than that did.
+    async fn uncovers_more(&self, request: &Request, mine: &Access) -> Result<bool, Refusal> {
+        if !matches!(
+            request,
+            Request::DeleteAgentDef { .. } | Request::DeleteSwarmDef { .. }
+        ) {
+            return Ok(false);
+        }
+        let asked = request.clone();
+        let found = tokio::task::spawn_blocking(move || uncovers(&asked)).await;
+        let found = found
+            .map_err(|error| Box::new(Response::error("INTERNAL_ERROR", error.to_string())))?;
+        let (Some([gone, instead]), Some(root)) = (found, request.project_root()) else {
+            return Ok(false);
+        };
+        Ok(self.gives_more(root, gone, instead, mine).await)
+    }
+
+    /// Whether one of the roles `instead` may do more than `mine`, and more
+    /// than each of those that are `gone`.
+    async fn gives_more(
+        &self,
+        root: &str,
+        gone: Vec<Option<String>>,
+        instead: Vec<Option<String>>,
+        mine: &Access,
+    ) -> bool {
+        let mut gave = Vec::new();
+        for role in gone {
+            gave.extend(self.saved_role_gives(root, role).await);
+        }
+        for role in instead {
+            if let Some(theirs) = self.saved_role_gives(root, role).await
+                && !theirs.is_within(mine)
+                && !gave.iter().any(|gave| theirs.is_within(gave))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What a saved agent in `role` may do: all without one, and nothing in
+    /// one that isn't there or isn't approved, since it doesn't start.
+    async fn saved_role_gives(&self, root: &str, role: Option<String>) -> Option<Access> {
+        match role {
+            None => Some(Access::default()),
+            Some(role) => self.roles().uncut(root, &role).await.ok(),
+        }
     }
 
     /// Whether `principal` may do no less than the agent that `request` acts
