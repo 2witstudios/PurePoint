@@ -127,11 +127,14 @@ export function FetchSecretSheet({
   library,
   tool: opened,
   secret,
+  onUse,
   onDismiss,
 }: {
   library: LibraryState;
   tool: ListedTool;
   secret: string;
+  /** The command fetches it from now on. */
+  onUse: () => void;
   onDismiss: () => void;
 }) {
   // As the person saw it when they opened this: an agent may change it meanwhile, and the command is
@@ -145,10 +148,16 @@ export function FetchSecretSheet({
   const save = (command: string | null) => {
     setSaving(true);
     setError(null);
-    library.tools.fetch(tool, secret, command).then(onDismiss, (reason: unknown) => {
-      setSaving(false);
-      setError(describeRequestError(reason));
-    });
+    library.tools.fetch(tool, secret, command).then(
+      () => {
+        if (command !== null) onUse();
+        onDismiss();
+      },
+      (reason: unknown) => {
+        setSaving(false);
+        setError(describeRequestError(reason));
+      },
+    );
   };
   return (
     <Sheet
