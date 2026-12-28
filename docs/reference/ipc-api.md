@@ -226,6 +226,14 @@ Changing it is local. Reading it is too, but for a phone or tablet that may answ
 
 `{"type": "mesh_confirm", "members": ["d-1a2b3c"]}`: these phones and machines, by member ID, [may answer for the person here](person-only-questions.md#whose-phones-and-machines). Local, and the person's alone: `PERSON_ONLY` for an agent and in PurePoint's terminals, also while **Never ask me** is on. Answers like `mesh_status`, whose `known` lists everyone who may, and `tried` who wanted to and isn't confirmed; the `admins` frame of `subscribe_mesh` has both too, on each change. Errors: `MESH_MEMBER_NOT_FOUND` for an ID that isn't another member's, `INVALID_ARGUMENT` for none, and `CONFIRM_SINGLY` for several of which an agent let one in, or when whom agents let in can't be read.
 
+### MeshNotMine
+
+`{"type": "mesh_not_mine", "member": "d-1a2b3c"}`: this phone or machine may not answer for the person here, or not any more. It stays in the mesh, leaves `known` and `tried`, and isn't offered beside a question again; `mesh_confirm` still takes it. Guarded and answered as `mesh_confirm` is.
+
+### MeshAskedWhose
+
+`{"type": "mesh_asked_whose"}`: the person was asked once which phones and machines are theirs, and isn't asked again on this computer. `ask_whose` in `mesh_status`, and in the `admins` frame of `subscribe_mesh`, says that this is still to be done: there are some, and the person said nothing of any yet. Only the computer itself asks, never a phone. Guarded and answered as `mesh_confirm` is.
+
 ### Within
 
 `{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "agent": {"agent_id": "ag-1", "name": "Build"}, "approved": ["<digest>"], "request": {…}}`

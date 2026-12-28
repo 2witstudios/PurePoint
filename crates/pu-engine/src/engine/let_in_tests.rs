@@ -108,6 +108,8 @@ async fn given_a_person_who_is_never_asked_should_let_only_an_agent_without_a_ro
         json!({"type": "computer_trust_set", "trust": "full"}),
         json!({"type": "never_ask_set", "on": false}),
         json!({"type": "mesh_confirm", "members": ["d-abc123"]}),
+        json!({"type": "mesh_not_mine", "member": "d-abc123"}),
+        json!({"type": "mesh_asked_whose"}),
         json!({"type": "computer_rule_remove", "id": "cr-1"}),
     ]
     .map(ask);

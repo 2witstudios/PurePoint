@@ -281,3 +281,86 @@ async fn given_anybody_but_the_person_here_should_not_confirm() {
     }
     assert_eq!(listed(&engine).await.0, [""; 0]);
 }
+
+fn not_mine(member: &Principal) -> Request {
+    Request::MeshNotMine {
+        member: id(member).to_owned(),
+    }
+}
+
+/// Taking it back leaves it in the mesh. It isn't offered again, and the
+/// person can still say that it is theirs.
+#[tokio::test]
+async fn given_a_phone_that_is_not_theirs_any_more_should_answer_nothing_and_not_be_offered() {
+    let mesh = TestMesh::new();
+    let phone = mesh.member(MemberKind::Device, "phone", &["conversation_respond"]);
+    let engine = here(&mesh);
+    let mine = vec![id(&phone).to_owned()];
+    confirm(&engine, &[id(&phone)]).await;
+    let on = engine.handle_request_as(&phone, never_ask(true)).await;
+    assert!(matches!(on, Response::ComputerTrust { .. }), "{on:?}");
+
+    let taken = engine.handle_request(not_mine(&phone)).await;
+    assert!(
+        matches!(&taken, Response::MeshResult { known: Some(known), policy: Some(policy), .. }
+            if known.is_empty() && policy.member(id(&phone)).is_some()),
+        "{taken:?}"
+    );
+    let refused = engine.handle_request_as(&phone, never_ask(true)).await;
+    assert_eq!(code(&refused), NOT_CONFIRMED);
+    assert_eq!(listed(&engine).await, (vec![], vec![]));
+    // Nor after a restart.
+    assert_eq!(listed(&here(&mesh)).await, (vec![], vec![]));
+
+    confirm(&engine, &[id(&phone)]).await;
+    assert_eq!(listed(&engine).await, (mine, vec![]));
+}
+
+/// Before anybody confirmed it.
+#[tokio::test]
+async fn given_a_phone_the_person_does_not_know_should_not_be_offered_again() {
+    let mesh = TestMesh::new();
+    let phone = mesh.member(MemberKind::Device, "phone", &["conversation_respond"]);
+    let engine = here(&mesh);
+    let refused = engine.handle_request_as(&phone, never_ask(true)).await;
+    assert_eq!(code(&refused), NOT_CONFIRMED);
+    assert_eq!(listed(&engine).await.1, [id(&phone)]);
+    engine.handle_request(not_mine(&phone)).await;
+    assert_eq!(listed(&engine).await, (vec![], vec![]));
+
+    let nobody = Request::MeshNotMine {
+        member: "d-nobody".into(),
+    };
+    let refused = engine.handle_request(nobody).await;
+    assert_eq!(code(&refused), "MESH_MEMBER_NOT_FOUND");
+}
+
+/// The person is asked once, and only while they said nothing of anybody.
+#[tokio::test]
+async fn given_a_mesh_nobody_was_asked_about_should_ask_once_whose_it_is() {
+    let asks = async |engine: &Engine| match engine.handle_request(Request::MeshStatus).await {
+        Response::MeshResult { ask_whose, .. } => ask_whose,
+        other => panic!("{other:?}"),
+    };
+    // Nobody else is in it.
+    let alone = here(&TestMesh::new());
+    assert!(!asks(&alone).await);
+
+    let mesh = TestMesh::new();
+    let phone = mesh.member(MemberKind::Device, "phone", &["status"]);
+    let engine = here(&mesh);
+    assert!(asks(&engine).await);
+    assert!(engine.subscribe_mesh().admins.ask_whose);
+    // "Later" is for good.
+    let later = engine.handle_request(Request::MeshAskedWhose).await;
+    assert!(matches!(later, Response::MeshResult { .. }), "{later:?}");
+    assert!(!asks(&engine).await);
+    assert!(!asks(&here(&mesh)).await);
+
+    // What they said of one says enough.
+    for said in [not_mine(&phone), confirms(&[id(&phone)])] {
+        std::fs::remove_file(mesh.store.dir().join(super::ASKED)).unwrap_or_default();
+        engine.handle_request(said).await;
+        assert!(!asks(&engine).await);
+    }
+}

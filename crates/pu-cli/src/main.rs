@@ -1335,6 +1335,10 @@ async fn async_main() {
         std::process::exit(1);
     }
 
+    // PurePoint has no app for Linux, which would ask it itself.
+    let says_whose = cfg!(target_os = "linux")
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
+        && !matches!(&cli.command, Commands::Mesh { action } if action.says_whose());
     // A command's own exit status (`pu wait`), applied at the end.
     let mut exit_code = 0;
     let result = match cli.command {
@@ -1795,6 +1799,13 @@ async fn async_main() {
             }
         }
         std::process::exit(1);
+    }
+    if says_whose {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            commands::mesh::ask_whose_once(&socket),
+        )
+        .await;
     }
     if exit_code != 0 {
         std::process::exit(exit_code);

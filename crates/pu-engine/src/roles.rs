@@ -789,7 +789,9 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
         Request::MeshJoin { .. } | Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
             Some(not_theirs_to_let_in())
         }
-        Request::MeshConfirm { .. } => Some(not_theirs_to_confirm()),
+        Request::MeshConfirm { .. } | Request::MeshNotMine { .. } | Request::MeshAskedWhose => {
+            Some(not_theirs_to_confirm())
+        }
         // Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }
         | Request::MeshRecover { .. }

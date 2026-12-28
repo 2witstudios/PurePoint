@@ -292,7 +292,8 @@ operations! {
             MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave,
         ];
         Admin, Cli("who gets in, and who is an admin, is the person's to say"): [
-            MeshJoin, MeshApprove, MeshConfirm, MeshAddAdmin, MeshAdminCheck,
+            MeshJoin, MeshApprove, MeshConfirm, MeshNotMine, MeshAskedWhose, MeshAddAdmin,
+            MeshAdminCheck,
         ];
         Admin, Cli("takes or gives the recovery key, which has no place in a chat"): [
             MeshCreate, MeshRecover,

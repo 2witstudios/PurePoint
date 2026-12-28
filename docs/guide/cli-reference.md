@@ -372,6 +372,7 @@ pu mesh approve <code shown|member> [--admin [--anyway]] [--json]
                                          # a phone or tablet also takes [--preset view|control|manage | --ops <list>] [--to <member>]
 pu mesh refuse <code shown|member> [--json]
 pu mesh confirm [<member ID>…] [--all] [--json]   # these may answer for you on this machine; without any: who can't yet
+pu mesh unconfirm <member ID>… [--json]  # they may not, or not any more; they stay in the mesh
 pu mesh leave [--forget-root]            # also cancels a join that is waiting
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
 pu mesh revoke <member> [--reason <text>] [--keep <members>] [--drop <members>] [--json]
@@ -393,7 +394,7 @@ To add back a machine you removed with `pu mesh revoke`, use a new code. A remov
 
 **These are yours alone.** `pu mesh create`, `join`, `approve`, `admin add` and `recover` are refused to agents, and in PurePoint's own terminals, where an agent could type them too. A phone you let in can answer for you. Use the app, or a terminal outside PurePoint. While [Never ask me](your-tools.md#never-be-asked) is on, an agent without a role may do `join`, `approve` and `admin add` for you, though not from one of those terminals. `pu mesh status` and Settings › Machines & devices then show whom it let in, on the machine where it did.
 
-**Say which are yours.** A phone or machine that you didn't let in on this machine can't answer the questions here that only you can answer, or turn on Never ask me. `pu mesh confirm` lists those, and `pu mesh confirm <ID>` confirms one. Nor can it add or change your tools and skills here. Confirming a machine covers its agents, and whatever others tell them there. `--all` shows the list and asks once for all of them; it leaves out those that an agent let in. After `pu mesh join` it asks by itself. It is yours alone too: agents and PurePoint's terminals are refused, also while Never ask me is on.
+**Say which are yours.** A phone or machine that you didn't let in on this machine can't answer the questions here that only you can answer, or turn on Never ask me. `pu mesh confirm` lists those, and `pu mesh confirm <ID>` confirms one. Nor can it add or change your tools and skills here. Confirming a machine covers its agents, and whatever others tell them there. `--all` shows the list and asks once for all of them; it leaves out those that an agent let in. After `pu mesh join` it asks by itself. On a machine without the app, `pu` reminds you once, in a terminal of your own. `pu mesh unconfirm <ID>` takes it back, for a phone you gave away, say, and leaves it in the mesh; it isn't offered beside a question then either. Both are yours alone too: agents and PurePoint's terminals are refused, also while Never ask me is on.
 
 **Make a machine an admin.** On the machine that made the mesh, or one where you used the recovery key, run `pu mesh admin add <member>`, or `pu mesh approve <code> --admin` when it joins. The new admin can approve, change and remove machines and devices, but can't make another admin. `pu mesh status` shows how each admin became one. It can approve joins once it has got a key from another admin, which happens by itself when one is in reach.
 

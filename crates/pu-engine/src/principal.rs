@@ -761,6 +761,8 @@ request_classes! {
         MeshPending,
         MeshApprove,
         MeshConfirm,
+        MeshNotMine,
+        MeshAskedWhose,
         MeshRefuse,
         // A grant check, answered only on a device's own connection (C45).
         CheckGrant,

@@ -165,6 +165,15 @@ pub enum MeshAction {
         #[arg(long)]
         json: bool,
     },
+    /// Say that a phone or computer isn't yours, or not any more: it may not
+    /// answer for you on this machine. It stays in the mesh
+    Unconfirm {
+        /// Member IDs. For a name you are asked first
+        #[arg(required = true)]
+        members: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Which machines are admins: make one, or stop one
     Admin {
         #[command(subcommand)]
@@ -730,6 +739,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             print_policy(&send(socket, request, json).await?, json)
         }
         MeshAction::Confirm { members, all, json } => confirm(socket, members, all, json).await,
+        MeshAction::Unconfirm { members, json } => unconfirm(socket, members, json).await,
         MeshAction::Admin { action } => {
             let (member, json) = match &action {
                 AdminAction::Add { member, json, .. } | AdminAction::Remove { member, json } => {
@@ -1194,16 +1204,9 @@ async fn confirm(
         return Ok(());
     }
     for named in &members {
-        let entry = policy
-            .resolve_member(named, "name")
-            .map_err(|error| CliError::Other(error.to_string()))?;
-        // Anybody can have a name.
-        if entry.id != *named {
-            show(entry).iter().for_each(|line| eprintln!("{line}"));
-            if !asked("Is this yours?")? {
-                return Ok(());
-            }
-        }
+        let Some(entry) = meant(policy, named, show, "Is this yours?")? else {
+            return Ok(());
+        };
         wanted.push(entry.id.clone());
     }
     // One by one unless they were shown together: the daemon takes one that an
@@ -1228,6 +1231,90 @@ async fn confirm(
     match json {
         true => print_json(&reply),
         false => Ok(()),
+    }
+}
+
+impl MeshAction {
+    /// Whether it is about which phones and machines are the person's itself.
+    pub fn says_whose(&self) -> bool {
+        matches!(
+            self,
+            Self::Confirm { .. } | Self::Unconfirm { .. } | Self::Join { .. }
+        )
+    }
+}
+
+/// The member that `named` means. By a name, which anybody can have, only if
+/// the person says yes to `question` with what they are shown.
+fn meant<'a>(
+    policy: &'a pu_core::mesh::policy::Policy,
+    named: &str,
+    show: impl Fn(&RosterEntry) -> Vec<String>,
+    question: &str,
+) -> Result<Option<&'a RosterEntry>, CliError> {
+    let entry = policy
+        .resolve_member(named, "name")
+        .map_err(|error| CliError::Other(error.to_string()))?;
+    if entry.id != *named {
+        show(entry).iter().for_each(|line| eprintln!("{line}"));
+        if !asked(question)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(entry))
+}
+
+/// `pu mesh unconfirm`: `members` may not answer for the person here.
+async fn unconfirm(socket: &Path, members: Vec<String>, json: bool) -> Result<(), CliError> {
+    let mut reply = send(socket, Request::MeshStatus, json).await?;
+    let Response::MeshResult {
+        policy: Some(policy),
+        ..
+    } = &reply
+    else {
+        return Err(CliError::Other("this machine is not in a mesh".into()));
+    };
+    let mut wanted = Vec::new();
+    for named in &members {
+        let show = |member: &RosterEntry| vec![shown(member)];
+        let question = "Should this one not answer for you here?";
+        let Some(entry) = meant(policy, named, show, question)? else {
+            return Ok(());
+        };
+        wanted.push((entry.id.clone(), shown(entry)));
+    }
+    for (member, name) in wanted {
+        reply = send(socket, Request::MeshNotMine { member }, json).await?;
+        if !json {
+            println!("May not answer for you on this machine:");
+            println!("{name}");
+        }
+    }
+    match json {
+        true => print_json(&reply),
+        false => Ok(()),
+    }
+}
+
+/// On a machine without PurePoint's app: tells the person once, in a terminal
+/// of their own, to say which of the mesh are theirs. The app asks it itself.
+pub async fn ask_whose_once(socket: &Path) {
+    let asks = client::send_local_request(socket, &Request::MeshStatus).await;
+    if !matches!(
+        asks,
+        Ok(Response::MeshResult {
+            ask_whose: true,
+            ..
+        })
+    ) {
+        return;
+    }
+    // The daemon takes it from the person alone, so an agent isn't told.
+    let told = client::send_local_request(socket, &Request::MeshAskedWhose).await;
+    if matches!(told, Ok(Response::MeshResult { .. })) {
+        eprintln!(
+            "Which phones and machines are yours? None can answer for you here until you say so: pu mesh confirm"
+        );
     }
 }
 

@@ -898,6 +898,8 @@ async fn given_an_agent_that_lets_a_phone_in_should_be_refused() {
         json!({"type": "mesh_approve", "member": "d-abc123"}),
         json!({"type": "mesh_add_admin", "member": "m-abc123"}),
         json!({"type": "mesh_confirm", "members": ["d-abc123"]}),
+        json!({"type": "mesh_not_mine", "member": "d-abc123"}),
+        json!({"type": "mesh_asked_whose"}),
         json!({"type": "mesh_recover", "recovery_key": "x"}),
         json!({"type": "mesh_revoke", "member": "m-abc123", "recovery_key": "x"}),
     ] {

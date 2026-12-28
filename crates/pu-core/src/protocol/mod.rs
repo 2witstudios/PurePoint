@@ -1416,6 +1416,17 @@ pub enum Request {
     MeshConfirm {
         members: Vec<String>,
     },
+    /// The person says that `member`, by its ID, may not answer for them on
+    /// this computer: a confirmation is taken back, and it isn't offered
+    /// again beside a question. It stays in the mesh, and `MeshConfirm` still
+    /// takes it. Guarded and answered as that is.
+    MeshNotMine {
+        member: String,
+    },
+    /// The person was asked which phones and computers are theirs
+    /// (`ask_whose`), and is not to be asked again on this computer. Guarded
+    /// and answered as `MeshConfirm` is.
+    MeshAskedWhose,
     /// On an admin: refuse a pending member. `MeshPendingResult`.
     MeshRefuse {
         member: String,
@@ -1872,6 +1883,9 @@ pub struct MeshAdmins {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub tried: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub ask_whose: bool,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).
@@ -2961,6 +2975,12 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         tried: Vec<String>,
+        /// The person is to be asked once which phones and computers are
+        /// theirs: there are some, they confirmed none here, and nobody asked
+        /// them yet (`MeshStatus` only, HAND-5.15).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        ask_whose: bool,
     },
     /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
     /// compact JSON.

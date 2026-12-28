@@ -401,6 +401,7 @@ impl Engine {
                 root_key: self.mesh_store_if_any().is_some_and(MeshStore::holds_root),
                 added_admins: policy.names_added_admins(),
                 tried: self.tried_to_answer(&known),
+                ask_whose: self.asks_whose(&known),
                 known,
             },
             _ => MeshAdmins::default(),

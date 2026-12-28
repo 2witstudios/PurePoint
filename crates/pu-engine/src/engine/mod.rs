@@ -1407,6 +1407,8 @@ impl Engine {
             Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
             Request::MeshJoin { code } => self.mesh_join(principal, code).await,
             Request::MeshConfirm { members } => self.mesh_confirm(members).await,
+            Request::MeshNotMine { member } => self.mesh_not_mine(member).await,
+            Request::MeshAskedWhose => self.mesh_asked_whose().await,
             request @ (Request::MeshCreate { .. }
             | Request::MeshStatus
             | Request::MeshLeave { .. }
