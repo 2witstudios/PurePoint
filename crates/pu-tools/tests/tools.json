@@ -870,7 +870,7 @@
   {
     "name": "role_approve",
     "title": "Approve a role",
-    "description": "Let agents start in a role as its file is now. Refused to you unless the person chose never to be asked. The first call only shows the file and returns `confirm` for the second.",
+    "description": "Let agents start in a role as its file is now. Refused to you, unless PurePoint started you without a role and the person chose never to be asked. The first call only shows the file and returns `confirm` for the second.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1107,7 +1107,7 @@
   {
     "name": "mesh_change",
     "title": "Change the mesh",
-    "description": "Change which machines and phones belong together and what they may do. Do it when the person wants that. `join`, `approve` and `add_admin` are refused to you unless they chose never to be asked.",
+    "description": "Change which machines and phones belong together and what they may do. Do it when the person wants that. `join`, `approve` and `add_admin` are refused to you, unless PurePoint started you without a role and they chose never to be asked.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

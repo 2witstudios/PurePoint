@@ -1594,6 +1594,8 @@ async fn given_a_person_who_is_never_asked_should_let_in_and_say_whom() {
     assert_eq!(machine["state"], "done", "{machine:#}");
     let problem = machine["problem"].as_str().unwrap();
     assert!(problem.contains("try again"), "{machine:#}");
+    let next = machine["next"].as_str().unwrap();
+    assert!(next.contains("add_admin"), "{machine:#}");
 
     // One that was an admin is one again, so that has to be meant.
     let mesh = fake.call("mesh_show", json!({})).await;

@@ -547,3 +547,30 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
     let fixer = person.call("definition_list", fixer).await;
     assert_eq!(fixer["approved_by_agent"]["id"], agent, "{fixer:#}");
 }
+
+/// Everything a tool call does is written down as that call's, also what goes
+/// on without it.
+#[tokio::test]
+async fn given_an_agent_that_starts_another_should_record_which_tool_did_each_step() {
+    let _setting = SETTING.lock().await;
+    let project = Project::with_agent_tools().await;
+    configure(&project.root);
+    let person = project.mcp(NEWEST).await;
+    let hello = json!({"name": "helper", "prompt": "say hello"});
+    let started = person.call("agent_spawn", hello).await;
+    let agent = id(&started);
+    wait(&person, agent).await;
+    let own = start(&project, &told(&project.root, agent)).await;
+    let hello = json!({"name": "second", "prompt": "say hello"});
+    let second = own.call("agent_spawn", hello).await;
+    wait(&person, id(&second)).await;
+
+    let did = person.call("audit_read", json!({"about": agent})).await;
+    let rows = did["newest_first"].as_array().unwrap();
+    let mut spawns = rows.iter().filter(|one| one["op"] == "spawn").peekable();
+    assert!(spawns.peek().is_some(), "{did:#}");
+    for one in spawns {
+        assert_eq!(one["by"], agent, "{did:#}");
+        assert_eq!(one["tool"], "agent_spawn", "{did:#}");
+    }
+}

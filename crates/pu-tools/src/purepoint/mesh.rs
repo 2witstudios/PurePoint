@@ -370,7 +370,7 @@ async fn now_in(daemon: &Daemon, named: &str) -> Value {
 
 /// Let one in that waits, or make a member an admin: what `request` asks for
 /// `member`.
-async fn let_in(daemon: &Daemon, member: &str, request: Request) -> Outcome {
+async fn let_in(daemon: &Daemon, member: &str, request: Request, as_admin: bool) -> Outcome {
     let answer = daemon.ask(&request).await.map_err(failed)?;
     let Response::MeshPolicyResult { admin_error, .. } = answer else {
         return Err(unexpected("letting it in", &answer).into());
@@ -378,7 +378,14 @@ async fn let_in(daemon: &Daemon, member: &str, request: Request) -> Outcome {
     let mut value = json!({"state": "done", "member": now_in(daemon, member).await});
     if let Some(error) = admin_error {
         value["problem"] = json!(format!("It is in, but no admin: {}", error.message));
-        value["next"] = json!(what_next(&error.code).unwrap_or("`add_admin` tries that again."));
+        // It is in, so only the second step is left to do.
+        let again = "`add_admin` tries that again.";
+        let next = Some(&*error.code).filter(|code| *code == PERSON_ONLY);
+        value["next"] = json!(next.and_then(what_next).unwrap_or(again));
+    } else if as_admin && value["member"]["id"].is_string() && value["member"]["admin"] != true {
+        // Its admin role ended while it waited.
+        value["problem"] = json!("It is in, but no admin.");
+        value["next"] = json!("`add_admin` makes it one.");
     }
     Ok(value)
 }
@@ -452,7 +459,7 @@ pub async fn change(session: Session, args: Change) -> Outcome {
                 admin: args.admin && !was_admin,
                 anyway: args.anyway,
             };
-            return let_in(&daemon, &member, approve).await;
+            return let_in(&daemon, &member, approve, args.admin).await;
         }
         Action::AddAdmin => {
             let member = need(member, "member")?;
@@ -460,7 +467,7 @@ pub async fn change(session: Session, args: Change) -> Outcome {
                 member: member.clone(),
                 anyway: args.anyway,
             };
-            return let_in(&daemon, &member, add).await;
+            return let_in(&daemon, &member, add, true).await;
         }
         Action::Refuse => vec![Request::MeshRefuse {
             member: waits(&daemon, member).await?.0,

@@ -360,7 +360,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Admin,
             "role_approve",
             "Approve a role",
-            "Let agents start in a role as its file is now. Refused to you unless the person chose never to be asked. The first call only shows the file and returns `confirm` for the second.",
+            "Let agents start in a role as its file is now. Refused to you, unless PurePoint started you without a role and the person chose never to be asked. The first call only shows the file and returns `confirm` for the second.",
             acts().idempotent(true),
         ),
         tool::<places::Checks>(
@@ -416,7 +416,7 @@ static TOOLS: LazyLock<Vec<(Permission, Tool)>> = LazyLock::new(|| {
             Permission::Admin,
             "mesh_change",
             "Change the mesh",
-            "Change which machines and phones belong together and what they may do. Do it when the person wants that. `join`, `approve` and `add_admin` are refused to you unless they chose never to be asked.",
+            "Change which machines and phones belong together and what they may do. Do it when the person wants that. `join`, `approve` and `add_admin` are refused to you, unless PurePoint started you without a role and they chose never to be asked.",
             acts().destructive(true),
         ),
         tool::<mesh::Machine>(
@@ -800,7 +800,7 @@ fn next(code: &str) -> &'static str {
             "Only the person can switch it on. Say what you would have done, and don't look for another way."
         }
         "ROLE_NOT_APPROVED" => {
-            "Ask the person to approve it, and tell them its name. If they chose never to be asked, role_approve does it. Until then leave out `role`, or use a built-in one."
+            "Ask the person to approve it, and tell them its name. If they chose never to be asked, role_approve may do it. Until then leave out `role`, or use a built-in one."
         }
         "RECOVERY_KEY_NEEDED" => {
             "Only the person has the recovery key, which has no place in a chat. Ask them to do this themselves, with `pu mesh revoke` in a terminal."
