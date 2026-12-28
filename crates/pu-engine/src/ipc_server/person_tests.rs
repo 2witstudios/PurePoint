@@ -857,6 +857,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     };
     call.entry = "apps".into();
     call.tool = "in_its_window".into();
+    call.arguments = json!({"windows": 20}).as_object().unwrap().clone();
     let mut calling = Client::dial(&path).await;
     calling.say(&with_credential(credential.clone())).await;
     calling.say(&Request::OwnToolCall { call }).await;
@@ -871,6 +872,8 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     let told = format!("`apps` has a question on {named}'s screen, because ");
     let after = until(engine, &mine, |it| says(it, &told)).await;
     assert!(says(&after, "hasn't introduced it yet"));
+    let told = serde_json::to_string(&after).unwrap();
+    assert!(told.matches("hasn't introduced it yet").count() <= 16);
 
     // The person there never wants to be asked: the card here goes, while the
     // call goes on.

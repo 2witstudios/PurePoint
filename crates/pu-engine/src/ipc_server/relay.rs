@@ -388,6 +388,7 @@ impl Questions<'_> {
         let mut asked = String::new();
         // Until the call ends.
         let mut _in_use = None;
+        let mut windows = 0;
         loop {
             tokio::select! {
                 read = read_part(&mut from, &mut line, super::SHORT_LINE) => {
@@ -413,8 +414,11 @@ impl Questions<'_> {
                             _in_use = tools.uses(self.agent, &app, Some(self.machine));
                         }
                         Some(ForThisDaemon::Window(window)) => {
-                            let (engine, machine) = (self.engine, self.machine);
-                            engine.say_window(self.agent, self.entry, machine, &window).await;
+                            windows += 1;
+                            if windows <= crate::own_tools::MOST_WINDOWS {
+                                let (engine, machine) = (self.engine, self.machine);
+                                engine.say_window(self.agent, self.entry, machine, &window).await;
+                            }
                         }
                         None => {
                             to.write_all(&line).await?;
@@ -472,10 +476,8 @@ fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
         }
         Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
         Ok(Response::OwnToolWindow { why, seconds }) => {
-            Some(ForThisDaemon::Window(crate::own_tools::Window {
-                why,
-                seconds,
-            }))
+            let window = crate::own_tools::Window::new(why, seconds.into());
+            Some(ForThisDaemon::Window(window))
         }
         _ => None,
     }

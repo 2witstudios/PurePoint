@@ -116,12 +116,14 @@ class Chat:
             }
             return text(json.dumps(said)) | used(arguments)
         if name == "in_its_window":
-            why = {"why": "PurePoint's app hasn't introduced it yet", "seconds": 60}
+            why = {"why": "PurePoint's app hasn't introduced it yet", "seconds": arguments.get("seconds", 60)}
             of = params.get("_meta", {}).get("progressToken")
             meta = {"dev.purepoint/asked-in-window": why}
-            self.notify("notifications/progress", {"progressToken": of, "progress": 1, "_meta": meta})
+            for window in range(arguments.get("windows", 1)):
+                self.notify("notifications/progress", {"progressToken": of, "progress": window + 1, "_meta": meta})
+                time.sleep(0.01)
             # As long as nobody answers there.
-            time.sleep(0.5)
+            time.sleep(arguments.get("waits", 0.5))
             return text("no")
         if name == "leak":
             token = os.environ["TOKEN"]

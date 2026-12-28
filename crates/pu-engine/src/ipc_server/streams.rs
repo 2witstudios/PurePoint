@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
+use crate::own_tools::MOST_WINDOWS;
 use crate::principal::Principal;
 use pu_core::protocol::{PersonAnswer, PersonAnswered, Request, Response};
 use pu_transport::budget::{Charge, Opening};
@@ -1289,9 +1290,6 @@ fn counts(engine: &Engine, principal: &Principal, calling: &crate::own_tools::Ca
     false
 }
 
-/// The most windows of a tool that wait to be told of.
-const MOST_WINDOWS: usize = 4;
-
 /// `OwnToolCall`: every `OwnToolProgress` as it happens, then the final reply.
 /// A client that hangs up cancels the call. The connection is the call's
 /// alone. A question that only the person can answer is asked in the chat of
@@ -1307,8 +1305,11 @@ pub(super) async fn handle_tool_call(
 ) -> bool {
     let (send, mut updates) = tokio::sync::mpsc::channel(16);
     let (shows, mut windows) = tokio::sync::mpsc::channel(MOST_WINDOWS);
+    // A call can take several requests, each with windows of its own.
+    let mut told = 0;
     let mut report = move |update: crate::own_tools::Update| {
-        if let Some(window) = update.window {
+        if let Some(window) = update.window.filter(|_| told < MOST_WINDOWS) {
+            told += 1;
             let _ = shows.try_send(window);
         }
         // What comes faster than it is read is left out.

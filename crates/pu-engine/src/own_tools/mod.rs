@@ -74,6 +74,20 @@ pub struct Window {
     pub seconds: u32,
 }
 
+/// One call tells the chat of this many windows, whoever counts them: the
+/// daemon there may be another version, and a tool says what it likes.
+pub(crate) const MOST_WINDOWS: usize = 16;
+
+impl Window {
+    /// None stays longer without an answer.
+    const LONGEST: u64 = 10 * 60;
+
+    pub(crate) fn new(why: String, seconds: u64) -> Self {
+        let seconds = seconds.clamp(1, Self::LONGEST) as u32;
+        Self { why, seconds }
+    }
+}
+
 pub type Report<'a> = &'a mut (dyn FnMut(Update) + Send);
 
 /// The code of an entry that isn't there.

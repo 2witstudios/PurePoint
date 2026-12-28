@@ -38,7 +38,7 @@ mod signature;
 #[cfg(target_os = "macos")]
 pub(crate) use mach::{Token, token_of};
 #[cfg(target_os = "macos")]
-pub(crate) use signature::is_delivered_as;
+pub(crate) use signature::{app_is_delivered_as, is_delivered_as};
 
 /// The error code of a request that needs the app's proof.
 pub const APP_ONLY: &str = "APP_ONLY";

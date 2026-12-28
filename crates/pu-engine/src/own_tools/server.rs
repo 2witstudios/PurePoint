@@ -36,7 +36,7 @@ use tokio::time::Instant;
 use super::store::{Blank, Lacks, without};
 #[cfg(unix)]
 use super::thirdhand::Thirdhand;
-use super::{Tasks, Update, Window, clean};
+use super::{MOST_WINDOWS, Tasks, Update, Window, clean};
 use crate::callers::Registered;
 use crate::chat::{AgentStream, end_with_descendants};
 
@@ -51,6 +51,9 @@ const LISTEN_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else 
 const LISTEN_AGAIN_MOST: Duration = Duration::from_secs(5 * 60);
 /// The longest message taken from a server.
 const LONGEST_LINE: usize = 16 * 1024 * 1024;
+/// How long the person has at a window of the tool's own: five minutes while
+/// they are at it, and some for what is left to do then.
+const AT_THE_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 6 * 60 });
 /// In the `_meta` of a call's progress: its server asks the person in a window
 /// of its own, and why not in the chat.
 const ASKED_IN_WINDOW: &str = "dev.purepoint/asked-in-window";
@@ -123,10 +126,8 @@ impl Handler {
     /// The window that `meta` says is open.
     fn window(&self, meta: &Value) -> Option<Window> {
         let said = &meta[ASKED_IN_WINDOW];
-        Some(Window {
-            why: self.0.blank.line(said["why"].as_str()?, 300),
-            seconds: u32::try_from(said["seconds"].as_u64()?).ok()?,
-        })
+        let why = self.0.blank.line(said["why"].as_str()?, 300);
+        Some(Window::new(why, said["seconds"].as_u64()?))
     }
 }
 
@@ -529,6 +530,7 @@ impl Server {
             updates,
             asked,
             left: limit,
+            windows: 0,
         })
     }
 
@@ -615,6 +617,8 @@ pub(super) struct Call {
     asked: mpsc::Receiver<Question>,
     /// How long it may still take. The person's time doesn't count.
     left: Duration,
+    /// How many windows it asked in.
+    windows: usize,
     end: End,
 }
 
@@ -688,7 +692,6 @@ impl Drop for End {
 impl Call {
     /// Wait for what comes next, telling `report` how far it is.
     pub async fn next(&mut self, report: &mut (dyn FnMut(Update) + Send)) -> Next {
-        let since = Instant::now();
         let due = tokio::time::sleep(self.left);
         tokio::pin!(due);
         let next = loop {
@@ -696,7 +699,14 @@ impl Call {
                 biased;
                 Some(mut update) = self.updates.recv() => {
                     // Of no other tool the chat says that.
-                    update.window.take_if(|_| !self.end.server.uses_computer());
+                    let told = self.windows < MOST_WINDOWS && self.end.server.uses_computer();
+                    update.window = update.window.filter(|_| told);
+                    if update.window.is_some() {
+                        self.windows += 1;
+                        let answered = Instant::now() + AT_THE_WINDOW;
+                        let until = answered.max(due.deadline());
+                        due.as_mut().reset(until);
+                    }
                     report(update);
                 }
                 answer = &mut self.handle.rx => {
@@ -717,7 +727,7 @@ impl Call {
                 () = &mut due => break Next::TooSlow,
             }
         };
-        self.left = self.left.saturating_sub(since.elapsed());
+        self.left = due.deadline().saturating_duration_since(Instant::now());
         next
     }
 

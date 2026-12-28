@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pu_core::protocol::own_tools::Secrets;
@@ -3703,6 +3704,15 @@ struct Stays {
 impl Stays {
     /// One that nobody has started yet. `is_it` looks at who answers.
     fn new(is_it: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self::known(is_it, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// One that is started only while launchd knows it.
+    fn known(
+        is_it: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+        known: Arc<AtomicBool>,
+    ) -> Self {
+        let registers = known.clone();
         let dir = tempfile::tempdir().unwrap();
         let callers = Arc::<Callers>::default();
         let at = dir.path().join("hand.sock");
@@ -3713,6 +3723,9 @@ impl Stays {
             let (at, log) = (at.clone(), dir.path().join("log"));
             let (wanted, runs) = (wanted.clone(), runs.clone());
             move || {
+                if !known.load(Ordering::Relaxed) {
+                    return Err("launchd doesn't know it".into());
+                }
                 // As launchd does it: one that runs isn't started again.
                 let mut runs = lock(&runs);
                 if runs.is_some() {
@@ -3725,7 +3738,15 @@ impl Stays {
                 Ok(())
             }
         };
-        let hand = thirdhand::Thirdhand::at(&at, starts, move |_| is_it());
+        let hand = thirdhand::Thirdhand::at(
+            &at,
+            starts,
+            move || {
+                registers.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+            move |_| is_it(),
+        );
         let tools = open_with(dir.path(), &callers, Some(hand));
         let world = World {
             tools,
@@ -3902,6 +3923,76 @@ fn given_an_entry_should_join_thirdhand_only_where_it_is_the_one_here() {
     assert!(!runs("thirdhand", &["mcp"]));
     // On another computer.
     assert!(!runs("ssh", &["laptop", "thirdhand", "mcp"]));
+}
+
+/// As after an update that was cut off, with nobody at the computer.
+#[tokio::test]
+async fn given_a_thirdhand_that_launchd_does_not_know_should_have_it_registered() {
+    let known = Arc::new(AtomicBool::new(false));
+    let hand = Stays::known(|| Ok(()), known.clone());
+    let told = echoed(&hand.world.call("echo", json!({})).await);
+    assert!(told["pid"].is_i64(), "{told}");
+    assert!(known.load(Ordering::Relaxed));
+}
+
+/// What people have today: nothing of the new way touches it.
+#[tokio::test]
+async fn given_a_thirdhand_from_elsewhere_should_run_it_as_any_tool() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let hand = Stays::new(|| panic!("nobody was joined"));
+    let world = &hand.world;
+    let program = world.dir.path().join("thirdhand");
+    let log = world.dir.path().join("log");
+    let runs = format!(
+        "#!/bin/sh\n[ \"$1\" = mcp ] && exec python3 -u '{FAKE}' --speaks old --log '{}'\n",
+        log.display()
+    );
+    std::fs::write(&program, runs).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = Runs::Server {
+        command: program.display().to_string(),
+        args: vec!["mcp".into()],
+        env: Default::default(),
+        folder: None,
+    };
+    let saved = OwnTool::new("mine", runs);
+    let saved = world.tools.save(saved, Secrets::new(), None, None, true);
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
+    world.tools.try_out("mine").await;
+    let mut pids = Vec::new();
+    for id in ["ag-1", "ag-2"] {
+        let echo = OwnToolCall {
+            chat: id.into(),
+            entry: "mine".into(),
+            ..call("echo", json!({}))
+        };
+        pids.push(echoed(&world.call_as(&agent(id), echo).await)["pid"].clone());
+    }
+    // One for all, as it was.
+    assert_eq!(pids[0], pids[1]);
+    assert!(lock(&hand.wanted).is_empty());
+}
+
+/// The person may still be at it, and a chat isn't filled with it.
+#[tokio::test]
+async fn given_windows_should_give_them_time_and_tell_of_so_many() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    let mut tool = uses_the_computer(&world, "new");
+    tool.time_limit = Some(1);
+    world.save(tool);
+    let mut heard = Vec::new();
+    let mut report = |update: Update| heard.extend(update.window);
+    let (caller, nobody, here) = (agent("ag-1"), nobody(), Calling::default());
+    let arguments = json!({"windows": 20, "waits": 2, "seconds": 4_000_000_000_u32});
+    let asks = call("in_its_window", arguments);
+    let done = world.tools.call(&caller, asks, &mut report, &nobody, &here);
+    let Response::OwnToolResult { result } = done.await else {
+        panic!("no result");
+    };
+    assert_eq!(said(&result), "no");
+    assert!((1..=16).contains(&heard.len()), "{}", heard.len());
+    assert!(heard.iter().all(|it| it.seconds == 600));
 }
 
 /// Its answer has the question, so the request itself is over by then.
