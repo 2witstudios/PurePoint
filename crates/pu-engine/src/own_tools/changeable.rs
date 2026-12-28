@@ -21,11 +21,12 @@ const SHELLS: [&str; 10] = [
     "pwsh",
 ];
 /// So do these, unless the entry says what. Without the version in the name,
-/// and with those of their options that the next word belongs to.
-const RUNNERS: [(&str, &[&str]); 12] = [
-    ("python", &["-W", "-X", "--check-hash-based-pycs"]),
-    ("uvx", &["--from", "--with", "-p", "--python"]),
-    ("bunx", &["-p", "--package"]),
+/// with those of their options that the next word belongs to, and those that
+/// are followed by what to run.
+const RUNNERS: [(&str, &[&str], &[&str]); 12] = [
+    ("python", &["-W", "-X", "--check-hash-based-pycs"], &["-c"]),
+    ("uvx", &["--from", "--with", "-p", "--python"], &[]),
+    ("bunx", &["-p", "--package"], &[]),
     (
         "node",
         &[
@@ -37,26 +38,27 @@ const RUNNERS: [(&str, &[&str]); 12] = [
             "--conditions",
             "--env-file",
         ],
+        &["-e", "--eval", "-p", "--print"],
     ),
-    ("deno", &["-c", "--config", "--import-map"]),
-    ("bun", &["-r", "--preload", "-c", "--config", "--cwd"]),
-    ("ruby", &["-r", "-I", "-C", "-E"]),
-    ("perl", &["-I"]),
-    ("php", &["-d", "-c"]),
-    ("osascript", &["-l", "-s"]),
-    ("env", &["-u", "--unset", "-C", "--chdir"]),
-    ("npx", &["-p", "--package"]),
+    ("deno", &["-c", "--config", "--import-map"], &[]),
+    (
+        "bun",
+        &["-r", "--preload", "-c", "--config", "--cwd"],
+        &["-e", "--eval", "-p", "--print"],
+    ),
+    ("ruby", &["-r", "-I", "-C", "-E"], &["-e"]),
+    ("perl", &["-I"], &["-e", "-E"]),
+    ("php", &["-d", "-c"], &["-r"]),
+    ("osascript", &["-l", "-s"], &["-e"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"], &[]),
+    ("npx", &["-p", "--package"], &["-c", "--call"]),
 ];
-/// Of these, the first other word is a package or a program, not a file.
-const NOT_FILES: [&str; 4] = ["uvx", "bunx", "npx", "env"];
-/// These say what to run themselves, or are followed by it.
-const CODE: [&str; 6] = ["-c", "-e", "-E", "--eval", "-p", "--print"];
 
 /// Whether a caller chooses what the runner `file` runs with `args`, or can
 /// change it: it begins in the folder they work in.
 fn runs_theirs(file: &str, args: &[String]) -> bool {
     let runner = file.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    let Some((_, with_value)) = RUNNERS.iter().find(|(name, _)| *name == runner) else {
+    let Some((_, with_value, code)) = RUNNERS.iter().find(|(name, ..)| *name == runner) else {
         return false;
     };
     // With `-i` they read on from what they are given.
@@ -70,7 +72,7 @@ fn runs_theirs(file: &str, args: &[String]) -> bool {
         } else if runner == "python" && word == "-m" {
             // It looks for a module there first.
             return true;
-        } else if CODE.contains(&word.as_str()) {
+        } else if code.contains(&word.as_str()) {
             return at + 1 == args.len();
         } else if word.starts_with('-')
             || runner == "env" && word.contains('=')
@@ -83,7 +85,8 @@ fn runs_theirs(file: &str, args: &[String]) -> bool {
         } else {
             let is_address = word.split_once(':').is_some_and(|(kind, _)| kind.len() > 1);
             let is_whole = word.starts_with('~') || Path::new(word).has_root() || is_address;
-            return !NOT_FILES.contains(&runner) && !is_whole;
+            // `npx` and `bunx` look in that folder's packages first.
+            return runner != "uvx" && !is_whole;
         }
     }
     true
@@ -204,7 +207,12 @@ mod tests {
             ("env A=1 python3 /opt/send.py", false),
             ("env -u A sh", true),
             ("env mail", false),
-            ("npx -y send-mail", false),
+            ("npx -y send-mail", true),
+            ("python3 -E send.py", true),
+            ("perl -p send.pl", true),
+            ("perl -e 1", false),
+            ("ruby -c send.rb", true),
+            ("php -r 1;", false),
             ("npx -p send-mail", true),
             ("uvx", true),
             ("uvx send-mail", false),

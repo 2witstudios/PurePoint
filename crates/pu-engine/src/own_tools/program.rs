@@ -162,26 +162,27 @@ pub(super) async fn run(
         tokio::pin!(printed);
         let mut exit = std::pin::pin!(exit);
         tokio::select! {
-            _ = &mut printed => exit.await,
+            _ = &mut printed => (exit.await, true),
             status = &mut exit => {
                 // Something it left running may hold its output open.
-                let _ = tokio::time::timeout(Duration::from_millis(500), printed).await;
-                status
+                let rest = tokio::time::timeout(Duration::from_millis(500), printed).await;
+                (status, rest.is_ok())
             }
         }
     };
     let done = tokio::time::timeout(limit, work).await;
     drop(ask_to_end);
+    let is_whole = matches!(done, Ok((_, true)));
     let end = match done {
         Err(_) => End::TooLong(limit),
-        Ok(Ok(Ok(status))) => status.code().map_or(End::Signal, End::Code),
+        Ok((Ok(Ok(status)), _)) => status.code().map_or(End::Signal, End::Code),
         Ok(_) => End::Signal,
     };
     let (output, errors) = (
         std::mem::take(&mut *lock(&out)),
         std::mem::take(&mut *lock(&err)),
     );
-    said(&output, &errors, end, &run.blank)
+    said(&output, &errors, end, is_whole, &run.blank)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -210,9 +211,16 @@ async fn all(mut from: impl AsyncRead + Unpin, printed: &Mutex<Printed>) {
     }
 }
 
-pub(super) fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
+/// `is_whole`: all that it printed was read, to the end.
+pub(super) fn said(
+    output: &Printed,
+    errors: &Printed,
+    end: End,
+    is_whole: bool,
+    blank: &Blank,
+) -> Value {
     let mut content = Vec::new();
-    let is_whole = matches!(end, End::Code(_));
+    let is_whole = is_whole && matches!(end, End::Code(_));
     match picture(&output.bytes) {
         // Half of one is no picture.
         Some(_) if matches!(end, End::TooLong(_)) => {}
@@ -249,7 +257,6 @@ fn text(said: String) -> Value {
     json!({"type": "text", "text": said})
 }
 
-/// `is_whole`: nothing stopped the program while it printed.
 fn readable(printed: &Printed, before: &str, blank: &Blank, is_whole: bool) -> Option<Value> {
     if printed.bytes.is_empty() {
         return None;
@@ -341,7 +348,7 @@ mod tests {
 
     #[test]
     fn given_what_was_printed_should_show_it_as_it_is() {
-        let said = |out: &Printed, err: &Printed, end| said(out, err, end, &Blank::default());
+        let said = |out: &Printed, err: &Printed, end| said(out, err, end, true, &Blank::default());
         let printed = |bytes: &[u8]| Printed {
             bytes: bytes.to_vec(),
             more: 0,
@@ -409,7 +416,7 @@ mod tests {
         ] {
             let bytes = format!("found {printed}").into_bytes();
             let printed = Printed { bytes, more: 0 };
-            let told = said(&printed, &none, End::Code(0), &Blank::of(&secrets));
+            let told = said(&printed, &none, End::Code(0), true, &Blank::of(&secrets));
             let told = told["content"][0]["text"].as_str().unwrap();
             assert_eq!(told, "found [saved value of K, not shown]");
         }

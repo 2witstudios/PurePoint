@@ -205,15 +205,17 @@ async fn given_saved_values_anywhere_should_let_no_piece_of_one_out() {
                 let end = dice.below(bytes.len() + 1);
                 let more = bytes.len() - end;
                 let bytes = bytes[..end].to_vec();
-                let (more, end) = match dice.below(2) {
-                    0 => (more, End::Code(0)),
-                    _ => (0, End::Signal),
+                let (more, is_read, end) = match dice.below(3) {
+                    0 => (more, true, End::Code(0)),
+                    // Something it left running held its output open.
+                    1 => (0, false, End::Code(0)),
+                    _ => (0, true, End::Signal),
                 };
-                let is_whole = more == 0 && matches!(end, End::Code(_));
+                let is_whole = more == 0 && is_read && matches!(end, End::Code(_));
                 let printed = Printed { bytes, more };
                 match is_whole {
-                    true => said(&printed, &none, end, &blank),
-                    false => said(&none, &printed, end, &blank),
+                    true => said(&printed, &none, end, is_read, &blank),
+                    false => said(&none, &printed, end, is_read, &blank),
                 }
             }
             // The last that a server printed as errors, of about as much as is
