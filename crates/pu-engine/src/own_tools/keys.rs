@@ -807,7 +807,9 @@ impl OwnTools {
                     tools.move_in().await;
                     tools.sweep().await;
                 }
-                let rest = tools.store(|store| store.has_old() || !store.left().is_empty());
+                let rest = tools.store(|store| {
+                    !store.settle_list() || store.has_old() || !store.left().is_empty()
+                });
                 let rest = rest.unwrap_or(true)
                     || !lock(&tools.unsaved).is_empty()
                     || tools.keys.uses_file.load(Relaxed);
@@ -842,12 +844,13 @@ impl OwnTools {
         }
     }
 
-    /// The same in `vault`. Whether nothing is left there.
+    /// The same in `vault`. Whether nothing is left there, for all that is
+    /// known.
     async fn sweep_in(&self, vault: &Arc<dyn Vault>) -> bool {
-        let left = self.store(|store| store.left_in(vault.name()));
-        let mut left = left.unwrap_or_default();
+        let left = self.store(|store| (store.settle_list(), store.left_in(vault.name())));
+        let (is_sure, mut left) = left.unwrap_or_default();
         if left.is_empty() {
-            return true;
+            return is_sure;
         }
         let stays = self.keys.remove_from(vault, left.clone()).await;
         left.retain(|id| !stays.contains(id));

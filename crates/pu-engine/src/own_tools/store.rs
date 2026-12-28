@@ -300,6 +300,9 @@ pub(super) struct Store {
     /// Of `left`, what an earlier run began to write for a tool that isn't in
     /// the list now, or has lost its keys there: it may come back with them.
     unsure: BTreeSet<String>,
+    /// A write of `tools.json` failed, and that can be after the file was the
+    /// new one already. Until one succeeds, it may name other keys than `kept`.
+    may_differ: bool,
     offers: BTreeMap<String, Offer>,
     computer: Computer,
     /// How many requests under way have each rule that counts down, by its ID.
@@ -335,6 +338,7 @@ impl Store {
             leaves_old: false,
             left: Left::new(),
             unsure: BTreeSet::new(),
+            may_differ: false,
             offers: BTreeMap::new(),
             computer: Computer::default(),
             lent: BTreeMap::new(),
@@ -382,6 +386,7 @@ impl Store {
             leaves_old: !takes_over,
             left,
             unsure: BTreeSet::new(),
+            may_differ: false,
             offers,
             computer,
             lent: BTreeMap::new(),
@@ -646,7 +651,7 @@ impl Store {
             left.entry(to.to_owned()).or_default().extend(older);
         }
         self.write_left(left)?;
-        self.write_kept(kept)?;
+        self.replace_kept(kept)?;
         self.settle_left(&let_go);
         Ok(())
     }
@@ -820,6 +825,10 @@ impl Store {
     }
 
     pub fn left_in(&self, vault: &str) -> Vec<String> {
+        // The next start would look for what is deleted now.
+        if self.may_differ {
+            return Vec::new();
+        }
         // What was to be let go may be in use still, when that failed.
         let kept = self.kept.values().filter_map(|it| it.keys.get(vault));
         let used: BTreeSet<_> = kept.flat_map(Held::ids).collect();
@@ -888,7 +897,8 @@ impl Store {
     }
 
     /// Find again what 0.21 dropped from the entries as it changed one, for
-    /// those that run the same. What the person typed there is newer.
+    /// those that run the same. What the person typed there is newer. Store by
+    /// store: another build may have kept a key in its own since.
     fn find_again(&mut self) -> io::Result<()> {
         // What 0.21 kept since is in `secrets.json`: only who may read that can
         // tell what is newer.
@@ -901,13 +911,15 @@ impl Store {
             let Some(kept) = all.get_mut(&of) else {
                 continue;
             };
-            let knows = !kept.keys.is_empty() || !kept.fetched.is_empty();
-            if knows || kept.tool.runs != was.tool.runs || kept.added_at != was.added_at {
+            if kept.tool.runs != was.tool.runs || kept.added_at != was.added_at {
                 continue;
             }
             let old = self.old.as_ref().and_then(|all| all.get(&of));
             let is_newer = |name: &String| old.is_some_and(|it| it.names.contains(name));
             for (vault, mut held) in was.keys {
+                if kept.keys.contains_key(&vault) {
+                    continue;
+                }
                 let left = left.entry(vault.clone()).or_default();
                 held.values.retain(|name, id| {
                     let newer = is_newer(name);
@@ -922,14 +934,18 @@ impl Store {
                     kept.keys.insert(vault, held);
                 }
             }
-            kept.fetched = was.fetched;
-            kept.fetched.retain(|name, _| !is_newer(name));
+            for (name, command) in was.fetched {
+                if !is_newer(&name) {
+                    kept.fetched.entry(name).or_insert(command);
+                }
+            }
         }
+        // First: nothing else names those that something newer replaced.
+        self.write_left(left)?;
         if all == self.kept {
             return Ok(());
         }
-        self.write_kept(all)?;
-        self.write_left(left)
+        self.write_kept(all)
     }
 
     /// Have each tool find in `secrets.json` only what was given to it: what
@@ -989,8 +1005,7 @@ impl Store {
         };
         // What it had is for nothing soon. Noted before it is let go; until
         // then it is its tool's, unless the person removes that.
-        let was = self.left.clone();
-        let mut left = was.clone();
+        let mut left = self.left.clone();
         let of = kept.as_ref().and(change).map(key);
         let mut let_go = Vec::new();
         for (vault, held) in before.iter().flat_map(|it| &it.keys) {
@@ -1002,17 +1017,7 @@ impl Store {
         if let Some(kept) = &kept {
             all.insert(key(kept.name()), kept.clone());
         }
-        if let Err(error) = self.write_kept(all) {
-            // Nothing is let go. It can have failed once its file was the new
-            // one already, which may not name a key any more.
-            if let Err(error) = self.write_kept(self.kept.clone()) {
-                tracing::warn!(%error, "the list of tools may be the one that couldn't be kept");
-            }
-            if let Err(error) = self.write_left(was) {
-                tracing::warn!(%error, "keys in use are noted as left");
-            }
-            return Err(error);
-        }
+        self.replace_kept(all)?;
         if let Some(before) = &before {
             self.hand_on_left(key(before.name()), kept.as_ref());
         }
@@ -1161,7 +1166,7 @@ impl Store {
         let older = let_go.iter().map(|(_, id)| (id.clone(), Some(key(name))));
         left.entry(self.vault.to_owned()).or_default().extend(older);
         self.write_left(left)?;
-        self.write_kept(all)?;
+        self.replace_kept(all)?;
         self.settle_left(&let_go);
         Ok(())
     }
@@ -1231,8 +1236,31 @@ impl Store {
         self.put(Some(kept), Some(name))
     }
 
+    /// Have `tools.json` name what is in use, if it may not. Whether it does.
+    pub fn settle_list(&mut self) -> bool {
+        if self.may_differ {
+            match self.write_kept(self.kept.clone()) {
+                // What a failed change was to let go is in use.
+                Ok(()) => self.settle_left(&[]),
+                Err(error) => {
+                    tracing::warn!(%error, "the list of tools may be one that couldn't be kept");
+                }
+            }
+        }
+        !self.may_differ
+    }
+
+    /// Have `kept` in place of the list there is, or leave that as it was.
+    fn replace_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
+        self.write_kept(kept).inspect_err(|_| {
+            self.settle_list();
+        })
+    }
+
     fn write_kept(&mut self, kept: BTreeMap<String, Kept>) -> io::Result<()> {
+        self.may_differ = true;
         self.write("tools.json", &kept.values().collect::<Vec<_>>())?;
+        self.may_differ = false;
         self.kept = kept;
         if self.others_wait() {
             // [`Self::find_again`] is that build's to do.
@@ -1277,7 +1305,7 @@ impl Store {
 thread_local! {
     /// The files whose next writes say that they failed, and whether they are
     /// done by then, as when the folder can't be synced.
-    static FAILS: std::cell::RefCell<std::collections::VecDeque<(&'static str, bool)>> =
+    pub(super) static FAILS: std::cell::RefCell<std::collections::VecDeque<(&'static str, bool)>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
@@ -1869,6 +1897,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The list on disk is the new one, and the old one can't be written back.
+    #[test]
+    fn given_a_list_that_may_be_another_on_disk_should_let_no_key_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Store::open(dir.path().to_owned(), "memory", true).unwrap();
+        let with = |id: &str| {
+            let mut kept = mailer(&[]);
+            let held = Held {
+                values: [("KEY".to_owned(), id.to_owned())].into(),
+                sign_in: None,
+            };
+            kept.keys.insert("memory".into(), held);
+            kept
+        };
+        let mut store = open();
+        store.put(Some(with("id-1")), None).unwrap();
+        store.will_write("mail", ["id-2".to_owned()]).unwrap();
+        FAILS.set([("tools.json", true), ("tools.json", false)].into());
+        assert!(store.put(Some(with("id-2")), Some("mail")).is_err());
+        assert!(FAILS.take().is_empty());
+        assert!(store.left().is_empty());
+        // Whichever the next start has, it lets go only the other.
+        let next = open();
+        assert_eq!(next.held("mail").values["KEY"], "id-2");
+        assert_eq!(next.left(), ["id-1"]);
+
+        assert!(store.settle_list());
+        assert_eq!(store.left(), ["id-2"]);
+        let next = open();
+        assert_eq!(next.held("mail").values["KEY"], "id-1");
+        assert_eq!(next.left(), ["id-2"]);
     }
 
     #[test]

@@ -171,7 +171,7 @@ impl World {
             return all.as_object().unwrap().keys().cloned().collect();
         }
         // Without their values.
-        let mut dump = std::process::Command::new("security");
+        let mut dump = test_isolation::program("security", self.home.path());
         let dump = dump.arg("dump-keychain").output().unwrap();
         let dump = String::from_utf8_lossy(&dump.stdout).into_owned();
         let of_ours = |entry: &&str| entry.contains(r#""svce"<blob>="PurePoint""#);

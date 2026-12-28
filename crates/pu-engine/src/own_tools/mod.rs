@@ -412,6 +412,7 @@ impl OwnTools {
             }
             None => self.keys.vault().about(&keeps).map(str::to_owned),
         };
+        let about_keys = about_keys.filter(|about| problem.as_ref() != Some(about));
         OwnToolInfo {
             tool: tool.clone(),
             added_by: kept.added_by.clone(),

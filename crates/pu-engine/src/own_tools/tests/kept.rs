@@ -3,7 +3,24 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
+use super::store::FAILS;
 use super::*;
+
+const TOOLS: &str = "tools.json";
+
+/// How writing the list can fail: before or after its file is the new one,
+/// and then as it is written back, once or for as long as this daemon runs.
+fn failures() -> [Vec<(&'static str, bool)>; 5] {
+    let after = (TOOLS, true);
+    let not_back = |times| [vec![after], vec![(TOOLS, false); times]].concat();
+    [
+        vec![(TOOLS, false)],
+        vec![after],
+        not_back(1),
+        not_back(2),
+        not_back(20),
+    ]
+}
 
 fn keys(names: &[&str]) -> Secrets {
     let of = |name: &&str| ((*name).to_owned(), Secret::new(format!("value-of-{name}")));
@@ -353,7 +370,16 @@ async fn given_a_way_back_to_an_older_version_should_find_every_key_again() {
     world.vault.is_development.store(true, Relaxed);
     world.again();
     world.moves().await;
+    // It has keys of its own.
+    let own = [("TOKEN".to_owned(), Secret::new("of-development"))];
+    let saved = world.change(world.tool("new"), own.into()).await;
+    assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
     world.vault.is_development.store(false, Relaxed);
+    // The first try fails once the list is written.
+    FAILS.set([(TOOLS, true)].into());
+    world.again();
+    world.moves().await;
+    assert!(FAILS.take().is_empty());
     for _ in 0..2 {
         world.again();
         world.moves().await;
@@ -364,7 +390,7 @@ async fn given_a_way_back_to_an_older_version_should_find_every_key_again() {
         let given = given.unwrap_or_else(|_| panic!());
         assert_eq!(given["TOKEN"].expose(), "typed-there");
         assert_eq!(given["KEY"].expose(), "key-value");
-        assert_eq!(world.values(), 4);
+        assert_eq!(world.values(), 5);
         assert!(!world.file("secrets.json").exists());
     }
 
@@ -471,11 +497,11 @@ async fn given_a_sign_in_that_waits_should_say_so_and_go_on_by_itself() {
         world.again();
         let info = world.info().await;
         assert_eq!(info.state, OwnToolState::Failed);
-        for says in [info.problem.unwrap(), info.about_keys.unwrap()] {
-            assert!(says.contains("the sign-in"), "{says}");
-            // No command fetches one.
-            assert!(!says.contains("command"), "{says}");
-        }
+        let says = info.problem.unwrap();
+        assert!(says.contains("the sign-in"), "{says}");
+        // No command fetches one.
+        assert!(!says.contains("command"), "{says}");
+        assert_eq!(info.about_keys, None, "once is enough");
         let begun = world.tools.begin_sign_in("fake", "http://127.0.0.1:9/x");
         assert!(problem(&begun.await).contains("the sign-in"));
     }
@@ -638,6 +664,55 @@ async fn given_a_half_written_file_should_delete_it() {
     std::fs::write(&half, "{ \"sesame").unwrap();
     world.again();
     assert!(!half.exists());
+}
+
+/// The next daemon goes by the list on disk, which may be the one that this
+/// one couldn't keep.
+#[tokio::test]
+async fn given_a_list_that_cannot_be_kept_should_lose_no_key() {
+    for what in ["from the old file", "from a file to a keyring", "changed"] {
+        for fails in failures() {
+            for goes_on in [false, true] {
+                let mut world = match what {
+                    "from a file to a keyring" => World::without_a_keyring(),
+                    _ => World::new(),
+                };
+                if what == "from the old file" {
+                    world.tools = world.as_before();
+                } else {
+                    world.save(world.tool("new")).await;
+                }
+                world.shut(None);
+                FAILS.set(fails.clone().into());
+                if what == "changed" {
+                    let failed = world.change(world.tool("new"), secrets()).await;
+                    assert!(matches!(failed, Response::Error { .. }), "{failed:?}");
+                } else {
+                    world.moves().await;
+                }
+                world.sweeps().await;
+                let case = format!("{what}, {fails:?}, {goes_on}");
+                if goes_on {
+                    // The folder takes files again.
+                    FAILS.take();
+                    world.sweeps().await;
+                    world.moves().await;
+                    assert_eq!(world.token().await, "sesame-open", "{case}");
+                }
+                FAILS.take();
+                world.again();
+                world.moves().await;
+                world.sweeps().await;
+                assert_eq!(world.token().await, "sesame-open", "{case}");
+                assert_eq!(world.missing(), 0, "{case}");
+                // Once each, and nowhere else.
+                assert_eq!(world.values(), 2, "{case}");
+                assert_eq!(world.read("left.json"), json!({}), "{case}");
+                assert!(!world.file("secrets.json").exists(), "{case}");
+                assert!(!world.file("keys.json").exists(), "{case}");
+            }
+        }
+    }
 }
 
 // A Linux computer without a keyring.
