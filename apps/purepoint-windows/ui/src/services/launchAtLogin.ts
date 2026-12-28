@@ -14,6 +14,8 @@ interface LaunchAtLoginStore {
   /** Null until Windows answered. */
   readonly state: LaunchAtLogin | null;
   readonly failure: string | null;
+  /** The failure is that Windows couldn't be asked, which the next answer settles. */
+  readonly unread: boolean;
 }
 
 /** In older versions the switch only wrote this down, and nothing read it. */
@@ -22,23 +24,33 @@ const OLD_KEY = 'PP_launchAtLogin';
 export const launchAtLoginStore = createStore<LaunchAtLoginStore>(() => ({
   state: null,
   failure: null,
+  unread: false,
 }));
 
-function failed(error: unknown): void {
-  launchAtLoginStore.setState({ failure: error instanceof Error ? error.message : String(error) });
+function failed(error: unknown, unread = false): void {
+  const failure = error instanceof Error ? error.message : String(error);
+  launchAtLoginStore.setState({ failure, unread });
 }
 
 /** Asks Windows again. */
 export async function refreshLaunchAtLogin(): Promise<void> {
   try {
-    launchAtLoginStore.setState({ state: await invoke<LaunchAtLogin>('launch_at_login') });
+    const state = await invoke<LaunchAtLogin>('launch_at_login');
+    // Why a choice was refused stays readable.
+    launchAtLoginStore.setState(({ failure, unread }) => ({
+      state,
+      failure: unread ? null : failure,
+      unread: false,
+    }));
   } catch (error) {
-    failed(error);
+    // A refused choice says more than that Windows couldn't be asked again.
+    const { failure, unread } = launchAtLoginStore.getState();
+    if (failure === null || unread) failed(error, true);
   }
 }
 
 export async function chooseLaunchAtLogin(on: boolean): Promise<void> {
-  launchAtLoginStore.setState({ failure: null });
+  launchAtLoginStore.setState({ failure: null, unread: false });
   try {
     const state = await invoke<LaunchAtLogin>('launch_at_login_set', { on });
     launchAtLoginStore.setState({ state });
@@ -48,7 +60,9 @@ export async function chooseLaunchAtLogin(on: boolean): Promise<void> {
 }
 
 export function openStartupApps(): void {
-  invoke('launch_at_login_open_settings').catch(failed);
+  invoke('launch_at_login_open_settings').catch((error: unknown) => {
+    failed(error);
+  });
 }
 
 /** Does once what somebody chose while the switch did nothing. */

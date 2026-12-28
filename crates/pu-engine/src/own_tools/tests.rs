@@ -1769,14 +1769,11 @@ async fn given_a_tool_that_ends_while_the_person_is_asked_should_withdraw_the_qu
         let result = tokio::time::timeout(within, both).await.unwrap();
         assert_eq!(result["isError"], true, "{speaks}: {result}");
         // One that asks in the middle of its call may still hear, before it ends,
-        // that nobody answers. None hears a yes.
-        let log = world.log();
-        let mut got = log.iter().filter(|line| line.starts_with("got "));
-        let nobody = r#"got [{"action": "cancel"}]"#;
-        assert!(
-            got.all(|line| speaks == "old" && line == nobody),
-            "{speaks}: {log:?}"
-        );
+        // once, that nobody answers. None hears a yes.
+        let mut got = world.log();
+        got.retain(|line| line.starts_with("got "));
+        let nobody = speaks == "old" && got == [r#"got [{"action": "cancel"}]"#];
+        assert!(got.is_empty() || nobody, "{speaks}: {got:?}");
     }
 }
 
