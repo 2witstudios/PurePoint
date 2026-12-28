@@ -17,7 +17,8 @@
 ; it starts, but may never have started since). %USERPROFILE%\.pu (the installed CLI, projects) is
 ; never touched; Tauri's template already deletes the app's own Run value ("Launch at login"), and
 ; what Windows keeps beside each is deleted here.
-; scripts/installer-hooks.test.mjs checks these rules (the installer itself is never run there).
+; scripts/installer-hooks.test.mjs checks these rules as text; scripts/installer-smoke.ps1 runs the
+; finished installer on a hosted runner.
 
 !define PUREPOINT_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define PUREPOINT_STARTUP_APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
