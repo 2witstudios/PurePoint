@@ -182,6 +182,21 @@ describe('making items', () => {
     },
   );
 
+  it('given no project, should list, make and change the items of every project', async () => {
+    const fix = storedPrompt('fix', { source: 'global' });
+    const { daemon, library } = await open({ prompts: { global: [fix] } }, []);
+    expect(library.listed('prompt').map(({ name }) => name)).toEqual(['fix']);
+    for (const kind of ['prompt', 'agent', 'swarm', 'preset'] as const) {
+      expect(await library.create(kind, { name: 'mine', ...newItem })).toBeNull();
+      expect(library.selected()).toMatchObject({ kind });
+      expect(library.listed(kind).some(({ name }) => name === 'mine')).toBe(true);
+    }
+    expect(await library.create('prompt', { name: 'Fix', ...newItem })).toBe('Fix already exists.');
+    expect(daemon.prompts['global']).toHaveLength(2);
+    await library.delete(itemNamed(library, 'fix'));
+    expect(library.listed('prompt').map(({ name }) => name)).toEqual(['mine']);
+  });
+
   it("given another project's list cannot be read, should still make one for this project", async () => {
     const { daemon, library } = await open();
     daemon.intercept = (request) =>

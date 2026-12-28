@@ -34,6 +34,9 @@ import {
 
 export type DefinitionLists = { readonly [K in DefinitionKind]: readonly Definitions[K][] };
 
+/** Asked for in place of a project where there is none: the items of every project. */
+export const NO_PROJECT = '';
+
 export interface DefinitionsFields {
   readonly items: DefinitionLists;
   /** Whether each list has been read, or tried, once. */
@@ -152,8 +155,12 @@ export class DefinitionsState {
     return listedItems(await send(this.client, listRequest(kind, root)), root);
   }
 
-  /** An item of every project is listed from each: the first to list it wins. */
-  async load(kind: DefinitionKind, roots: readonly string[]): Promise<void> {
+  /**
+   * An item of every project is listed from each: the first to list it wins. With no project, those
+   * are asked for alone.
+   */
+  async load(kind: DefinitionKind, projectRoots: readonly string[]): Promise<void> {
+    const roots = projectRoots.length === 0 ? [NO_PROJECT] : projectRoots;
     const load = ++this.loads[kind];
     let failure: string | null = null;
     const lists = await Promise.all(

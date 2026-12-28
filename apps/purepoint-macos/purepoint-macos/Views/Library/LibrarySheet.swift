@@ -42,9 +42,9 @@ struct LibrarySheet: View {
 
     private var isSkill: Bool { kind == .skills }
 
-    /// The project one for every project is saved through.
+    /// The project one for every project is saved through, if there is any.
     private var saveRoot: String {
-        appState.activeLocalProjectRoot ?? projectRoots.first ?? ""
+        appState.activeLocalProjectRoot ?? projectRoots.first ?? DefinitionsState.noProject
     }
 
     var body: some View {
