@@ -100,7 +100,7 @@ gh api repos/2witstudios/PurePoint/actions/runs/<run>/artifacts --jq '.artifacts
 gh api -X DELETE repos/2witstudios/PurePoint/actions/artifacts/<id>
 ```
 
-Before you choose X.Y.Z, read DIST-010 in `docs/architecture/distribution.md`: a candidate counts as that version for good.
+Before you choose X.Y.Z, read DIST-010 in `docs/architecture/distribution.md`: a candidate counts as that version for good. So it is never higher than the next release, and its commit is reviewed as a release's is.
 
 Run by hand (`gh workflow run release.yml --ref <branch>`), the workflow is a Windows dry run instead: it builds and checks the Windows zips and installers as version `0.0.0`, signs nothing, skips the macOS and Linux jobs and publishes nothing (`apps/purepoint-windows/README.md`, Releases).
 
