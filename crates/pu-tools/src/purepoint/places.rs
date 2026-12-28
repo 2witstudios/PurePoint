@@ -140,6 +140,9 @@ async fn all(place: &Place, kind: Kind) -> Result<(&'static str, Vec<Value>), Fa
                         let commands = commands.iter().map(ToString::to_string);
                         row["commands"] = commands.collect();
                     }
+                    if let Some(computer) = &role.computer {
+                        row["computer"] = json!(computer);
+                    }
                 }
                 if let Some(problem) = &found.problem {
                     row["problem"] = json!(problem);

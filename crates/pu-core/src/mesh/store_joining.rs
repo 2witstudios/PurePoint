@@ -34,6 +34,18 @@ pub struct Joining {
     /// Set once it ended without a membership.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<JoinEnded>,
+    /// The agent that started it for the person (HAND-5.12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_agent: Option<ByAgent>,
+}
+
+/// An agent that does something for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByAgent {
+    pub agent: String,
+    /// What it is called now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
 }
 
 /// Why a join ended without a membership.
@@ -58,6 +70,7 @@ impl Joining {
             request,
             expires_at: now + PENDING_TTL,
             ended: None,
+            by_agent: None,
         })
     }
 

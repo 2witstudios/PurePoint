@@ -8,6 +8,7 @@ mod chat;
 mod chat_actions;
 mod commit_checks;
 pub use chat_actions::{ActionContext, ActionFuture, ActionRoute};
+mod confirmed;
 #[cfg(all(test, windows))]
 mod conpty_tests;
 mod control;
@@ -16,9 +17,11 @@ mod finished_output;
 mod fs_ops;
 mod git_identity;
 mod guardian_link;
+mod had_a_say;
 mod helpers;
 mod inventory;
 mod launch_runs;
+mod let_in;
 pub use control::{ControlError, ControlView, InputAck, SequencedInput};
 mod machine_home;
 mod machine_identity;
@@ -41,6 +44,7 @@ mod project_settings;
 mod projects_push;
 mod pty_operations;
 mod push;
+pub(crate) use push::agent_name;
 mod ssh_removal;
 pub(crate) mod workspace_context;
 pub(crate) use launch_runs::RunLauncher;
@@ -180,6 +184,14 @@ pub struct Engine {
     mesh_audit_writer: std::sync::OnceLock<crate::audit::AuditWriter>,
     /// What this machine's agents did.
     agents_audit: Arc<crate::audit::AgentsAudit>,
+    /// Set once the app has to prove what only the person may ask.
+    #[cfg(any(target_os = "macos", test))]
+    app_proofs: std::sync::OnceLock<Arc<crate::app_proof::AppProofs>>,
+    /// Whom agents let into the mesh.
+    let_in_notes: let_in::Notes,
+    /// Who may answer for the person here.
+    confirming: confirmed::Confirming,
+    had_a_say: had_a_say::HadASay,
     /// What each agent may do.
     roles: crate::roles::Roles,
     /// Revoked mesh members' principal keys (C20).
@@ -492,12 +504,14 @@ fn is_long_read(request: &Request) -> bool {
             | Request::ListTriggerPresets { .. }
             | Request::GetTriggerPreset { .. }
             | Request::ConversationReviewSources { .. }
+            | Request::ConversationComputer { .. }
             | Request::ConversationDelivery { .. }
             | Request::MeshProjectSettingsGet
             | Request::SkillsList { .. }
             | Request::SkillRead { .. }
             | Request::OwnToolList { .. }
             | Request::OwnToolCatalog { .. }
+            | Request::ComputerTrust
     )
 }
 
@@ -654,6 +668,11 @@ impl Engine {
             mesh: std::sync::OnceLock::new(),
             mesh_audit_writer: std::sync::OnceLock::new(),
             agents_audit: Arc::default(),
+            #[cfg(any(target_os = "macos", test))]
+            app_proofs: std::sync::OnceLock::new(),
+            let_in_notes: Default::default(),
+            confirming: Default::default(),
+            had_a_say: Default::default(),
             roles: Default::default(),
             mesh_wake: Default::default(),
             restart: Default::default(),
@@ -1112,6 +1131,12 @@ impl Engine {
         if let Some(refusal) = self.refuse_unregistered_root(principal, &request) {
             return refusal;
         }
+        if let Err(refusal) = self.may_change_for_others(principal, &request).await {
+            return *refusal;
+        }
+        if let Err(refusal) = self.note_a_say(principal, &request).await {
+            return *refusal;
+        }
         if let Some((kind, op_id)) = launch::take_op_id(&mut request) {
             let launch = Box::pin(self.launch_once(principal, kind, op_id, request, parts));
             return parts.cover(launch.await);
@@ -1241,6 +1266,9 @@ impl Engine {
                 health
             }
             Request::WhoAmI => self.who_am_i(principal),
+            // Its proof, where one is needed, was taken before this.
+            Request::AppProof if principal.is_the_person() => Response::Ok,
+            Request::AppProof => crate::roles::not_the_persons_app(),
             Request::Audit {
                 about,
                 since,
@@ -1377,7 +1405,8 @@ impl Engine {
                     .await
             }
             Request::CancelClone { request_id } => self.cancel_clone(principal, &request_id),
-            Request::MeshJoin { code } => self.mesh_join(code).await,
+            Request::MeshJoin { code } => self.mesh_join(principal, code).await,
+            Request::MeshConfirm { members } => self.mesh_confirm(members).await,
             request @ (Request::MeshCreate { .. }
             | Request::MeshStatus
             | Request::MeshLeave { .. }
@@ -1676,6 +1705,13 @@ impl Engine {
                 )
                 .await
             }
+            Request::ConversationPlan {
+                agent_id,
+                request_id,
+            } => {
+                self.handle_conversation_plan(principal, &agent_id, &request_id)
+                    .await
+            }
             Request::ConversationSetModel { agent_id, model } => {
                 self.handle_conversation_set_model(&agent_id, &model).await
             }
@@ -1954,6 +1990,45 @@ impl Engine {
             Request::OwnToolCall { .. } => {
                 Response::error("INVALID_REQUEST", "a call takes a connection of its own")
             }
+            Request::ComputerTrust => {
+                let mut answer = self.own_tools().computer();
+                if let Response::ComputerTrust { confirm_first, .. } = &mut answer {
+                    *confirm_first = self.confirm_first(principal);
+                }
+                answer
+            }
+            Request::ConversationComputer { agent_id, after } => {
+                let access = || self.live_chat(&agent_id).map(|chat| chat.access());
+                let tools = self.own_tools();
+                let first = || self.confirm_to_answer(principal);
+                tools
+                    .in_chat(&agent_id, access, first, after.as_deref())
+                    .await
+            }
+            Request::ComputerTrustSet { trust } => match principal.is_the_person() {
+                true => self.own_tools().set_computer(trust),
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::NeverAskSet { on } => match principal.is_the_person() {
+                true => {
+                    // Off again only takes away.
+                    if on && let Err(refused) = self.may_answer_for_the_person(principal) {
+                        return *refused;
+                    }
+                    let device = principal.peer_member_id();
+                    let device = device.map(|id| self.machine_name(Some(id)));
+                    self.own_tools().set_never_ask(on, device)
+                }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::ComputerRuleAdd { rule } => match principal.is_the_person() {
+                true => self.own_tools().add_computer_rule(rule),
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::ComputerRuleRemove { id } => match principal.is_the_person() {
+                true => self.own_tools().remove_computer_rule(&id),
+                false => crate::roles::not_the_persons_choice(),
+            },
             Request::RoleApprove {
                 project_root,
                 name,
@@ -1961,6 +2036,15 @@ impl Engine {
             } => {
                 self.handle_role_approve(principal, &project_root, &name, &digest)
                     .await
+            }
+            Request::RoleTrustSet {
+                project_root,
+                name,
+                digest,
+                trust,
+            } => {
+                let role = (project_root.as_str(), name.as_str(), digest.as_str());
+                self.handle_role_trust_set(principal, role, trust).await
             }
             Request::DeleteAgentDef {
                 project_root,

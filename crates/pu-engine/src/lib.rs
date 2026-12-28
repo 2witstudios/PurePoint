@@ -14,6 +14,8 @@ pub const WORKER_STACK: usize = 8 * 1024 * 1024;
 
 pub mod agent_monitor;
 pub mod agent_tools;
+#[cfg(any(target_os = "macos", test))]
+mod app_proof;
 mod audit;
 pub mod browser;
 pub mod build_cache;

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use pu_core::conversation::{ItemBody, RuntimeRequest, Snapshot};
+use pu_core::conversation::{ItemBody, RuntimeRequest, Snapshot, is_person_only};
 use pu_core::protocol::{Request, Response};
 use pu_core::read::{ReadRecord, RecordKind, SourceKind};
 use rmcp::schemars::JsonSchema;
@@ -375,6 +375,9 @@ pub fn waiting_on(requests: &[RuntimeRequest]) -> Value {
         if !request.options.is_empty() {
             let labels: Vec<_> = request.options.iter().map(|option| &option.label).collect();
             value["options"] = json!(labels);
+        }
+        if is_person_only(&request.id) {
+            value["only"] = json!("the person can answer this, in PurePoint: no agent can");
         }
         if !request.questions.is_empty() {
             value["questions"] = json!(request.questions);

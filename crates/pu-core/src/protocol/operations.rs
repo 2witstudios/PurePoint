@@ -170,7 +170,7 @@ operations! {
             Input { submit } => if *submit { SUBMIT } else { KEYS };
         }
 
-        Anyone, App("a client says and learns who it is"): [Identify, WhoAmI, CheckGrant];
+        Anyone, App("a client says and learns who it is"): [Identify, WhoAmI, AppProof, CheckGrant];
         Anyone, Tool("machine_list"): [Health];
         Anyone, Cli("Git calls these as it commits and pushes"): [EvaluateGate, EvaluateHookGate];
 
@@ -179,7 +179,7 @@ operations! {
             Status, SubscribeStatus, Inventory, ResolveAgent, AgentHealth, MeshStatus,
         ];
         Read, Tool("agent_read"): [
-            Read, ConversationGet, ConversationPoll, ConversationAttachmentRead,
+            Read, ConversationGet, ConversationPoll, ConversationAttachmentRead, ConversationPlan,
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
         Read, Tool("worktree_diff"): [WorktreeChanges];
@@ -205,6 +205,7 @@ operations! {
         Read, App("the apps show settings"): [GetGlobalAgentSettings, GetConfig];
         Read, App("agents read files themselves"): [FsList, FsStat, FsRead, SubscribeFs];
         Read, App("the apps' review sheet"): [ConversationReviewSources];
+        Read, App("the header of a chat"): [ConversationComputer];
 
         // Working with agents.
         Message, Tool("agent_send"): [
@@ -234,6 +235,7 @@ operations! {
         Anyone, Tool("tool_list"): [OwnToolCatalog];
         Anyone, Cli("each is a tool of its own"): [OwnToolCall];
         Read, Tool("tool_list"): [OwnToolList];
+        Read, Cli("the person's setting, which tool_list says beside each tool"): [ComputerTrust];
         Configure, Tool("tool_change"): [
             OwnToolSave, OwnToolSwitch, OwnToolRemove, OwnToolTry, OwnToolsFind, OwnToolsBringIn,
             OwnToolSignIn, OwnToolSignedIn, OwnToolSignOut,
@@ -266,6 +268,7 @@ operations! {
 
         // The person's.
         Admin, Cli("only the person can say what a role may be"): [RoleApprove];
+        Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
         Admin, Tool("project_change"): [
             ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,
         ];
@@ -289,7 +292,7 @@ operations! {
             MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave,
         ];
         Admin, Cli("who gets in, and who is an admin, is the person's to say"): [
-            MeshJoin, MeshApprove, MeshAddAdmin, MeshAdminCheck,
+            MeshJoin, MeshApprove, MeshConfirm, MeshAddAdmin, MeshAdminCheck,
         ];
         Admin, Cli("takes or gives the recovery key, which has no place in a chat"): [
             MeshCreate, MeshRecover,
@@ -476,6 +479,7 @@ mod tests {
         let expected = [
             "Identify",
             "WhoAmI",
+            "AppProof",
             "CheckGrant",
             "Health",
             "EvaluateGate",

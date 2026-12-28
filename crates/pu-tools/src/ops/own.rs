@@ -382,6 +382,11 @@ pub fn needs(info: &OwnToolInfo) -> Option<String> {
     if info.state == OwnToolState::NeedsSignIn {
         return Some("the person to sign in".into());
     }
+    if info.computer == Some(pu_core::roles::Trust::Off) {
+        return Some(
+            "the person to let agents use apps on that computer (in PurePoint's Settings › Computer use there)".into(),
+        );
+    }
     None
 }
 

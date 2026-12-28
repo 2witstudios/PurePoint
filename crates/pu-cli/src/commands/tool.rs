@@ -361,6 +361,9 @@ fn show(machine: &Machine, info: &OwnToolInfo) {
     if tool.bound {
         println!("  bound to its machine");
     }
+    if let Some(trust) = info.computer {
+        println!("  uses the apps there: agents at most `{trust}` (`pu computer`)");
+    }
     if let Some(by) = &info.added_by {
         println!("  added by {} ({})", plain(&by.name), by.agent_id);
     }

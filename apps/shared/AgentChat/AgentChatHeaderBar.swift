@@ -21,6 +21,10 @@ struct AgentChatHeaderBar: View {
     var project: String? = nil
 
     @Environment(\.agentChatRole) private var role
+    @Environment(\.agentChatComputer) private var computer
+    @State private var showsLevel = false
+    /// The level from the ⋯ menu: presented from the title, since the chip is not in the row.
+    @State private var showsLevelFromMenu = false
     @State private var showsUsage = false
     @State private var showsPlan = false
     @State private var showsTriggers = false
@@ -39,6 +43,13 @@ struct AgentChatHeaderBar: View {
     #endif
 
     var body: some View {
+        VStack(spacing: 0) {
+            bar
+            if let computer { AgentChatInUseLine(computer: computer) }
+        }
+    }
+
+    private var bar: some View {
         VStack(alignment: .trailing, spacing: AgentChatTheme.space8) {
             headerRow
             if isCompact, let plan { planButton(plan) }
@@ -67,8 +78,10 @@ struct AgentChatHeaderBar: View {
             .frame(minWidth: 48, maxWidth: .infinity, alignment: .leading)
             .modifier(planFromMenu)
             .modifier(triggersFromMenu)
+            .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsLevelFromMenu) { levelPanel })
             // Sized to their words on one line: the title gives way, never these.
             HStack(spacing: AgentChatTheme.space8) {
+                if tier.showsSecondaryChips || isCompact, let headline = computer?.headline { levelButton(headline) }
                 AgentChatStatusPill(
                     turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0,
                     activity: snapshot?.session.activity,
@@ -95,6 +108,7 @@ struct AgentChatHeaderBar: View {
                         actions: actions, isSheet: isCompact, overflow: overflow(snapshot).items,
                         onOverflow: { kind in
                             switch kind {
+                            case .computer: showsLevelFromMenu = true
                             case .usage, .shells: showsUsage = true
                             case .triggers: showsTriggersFromMenu = true
                             case .plan: showsPlanFromMenu = true
@@ -110,7 +124,25 @@ struct AgentChatHeaderBar: View {
         AgentChatHeaderOverflow(
             tier: isCompact ? .full : tier, context: AgentChatContextUsage(usage: snapshot.session.usage),
             cost: AgentChatUsageSummary.cost(snapshot), plan: plan,
-            shells: AgentChatShells(snapshot: snapshot, nowMs: ConversationSnapshot.nowMs()), triggers: triggersChip)
+            shells: AgentChatShells(snapshot: snapshot, nowMs: ConversationSnapshot.nowMs()), triggers: triggersChip,
+            computer: computer.flatMap { computer in computer.headline.map { (computer.name, $0) } })
+    }
+
+    /// "Ask me first": how much the agent may do with the apps on its computer, and whether anything
+    /// there asks the person.
+    private func levelButton(_ headline: String) -> some View {
+        Button(headline) { showsLevel = true }
+            .buttonStyle(AgentChatChipButtonStyle())
+            .lineLimit(1)
+            .accessibilityLabel("Apps on \(computer?.name ?? ""): \(headline)")
+            .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsLevel) { levelPanel })
+    }
+
+    @ViewBuilder
+    private var levelPanel: some View {
+        if let computer {
+            AgentChatLevelPanel(computer: computer, close: { (showsLevel, showsLevelFromMenu) = (false, false) })
+        }
     }
 
     private var triggersChip: TriggersChip? { actions?.triggers?.summary.map(TriggersChip.init) }
@@ -256,6 +288,71 @@ struct AgentChatRoleBadge: View {
             .outline(AgentChatTheme.border, in: .capsule)
             .help(Roles.enforcement(role))
             .accessibilityLabel("Role: \(role)")
+    }
+}
+
+/// What the level in the header means, and why the agent has it.
+struct AgentChatLevelPanel: View {
+    let computer: AgentChatComputer
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let headline = computer.headline {
+                Text(headline).font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if let level = computer.shownLevel {
+                    // "Agents ask you" isn't so while nothing does.
+                    if !computer.neverAsks || level.trust != .ask {
+                        Text(level.trust.sentence(on: computer.name)).foregroundStyle(AgentChatTheme.textSecondary)
+                    }
+                    Text(level.why(on: computer.name))
+                }
+                if computer.neverAsks {
+                    Text(NeverAsk.means).fontWeight(.medium)
+                    Text(NeverAsk.details(on: computer.name)).foregroundStyle(AgentChatTheme.textSecondary)
+                    if let place = computer.changedIn { Text("You can turn it off in \(place).") }
+                }
+                if let openSettings = computer.openSettings {
+                    Button("Computer use settings…") {
+                        close()
+                        openSettings()
+                    }
+                }
+            } else {
+                // It changed while this was open.
+                Text("The agent can’t use the apps on \(computer.name) now.").foregroundStyle(AgentChatTheme.textSecondary)
+            }
+        }
+        .font(AgentChatTheme.smallFont).lineSpacing(2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .frame(maxWidth: 310, alignment: .leading)
+        .background(AgentChatTheme.raised)
+    }
+}
+
+/// "Using Safari on this Mac", under the header while an agent uses an app.
+struct AgentChatInUseLine: View {
+    let computer: AgentChatComputer
+
+    var body: some View {
+        let apps = computer.appsInUse
+        Group {
+            if let apps {
+                HStack(spacing: 10) {
+                    Circle().fill(AgentChatTheme.accent).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text("Using \(apps)").font(AgentChatTheme.smallFont).foregroundStyle(AgentChatTheme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, AgentChatTheme.space20).padding(.vertical, AgentChatTheme.space8)
+                .background(AgentChatTheme.accent.opacity(0.12))
+                .overlay(alignment: .bottom) { Rectangle().fill(AgentChatTheme.border).frame(height: 1) }
+                .accessibilityIdentifier("agent-chat-in-use")
+            }
+        }
+        .onChange(of: apps) { _, apps in
+            if let apps { AccessibilityNotification.Announcement("Using \(apps)").post() }
+        }
     }
 }
 

@@ -46,7 +46,7 @@ impl Engine {
             machine_home: self.is_machine_home(project),
             tools: Arc::default(),
             callers: Arc::clone(&self.callers),
-            access: self.roles().of(id, None).unwrap_or_default(),
+            access: self.roles().of(id, None, &[]).unwrap_or_default(),
         }
     }
 
@@ -682,8 +682,9 @@ mod tests {
         let engine = Engine::new();
         let note = |yaml: Option<&str>| {
             let role = yaml.map(|yaml| pu_core::roles::Role::parse(yaml).unwrap());
-            let access =
-                role.map_or_else(Access::full, |role| role.within("tester", &Access::full()));
+            let access = role.map_or_else(Access::full, |role| {
+                role.within(pu_core::roles::Who::role_here("tester"), &Access::full())
+            });
             let context = engine.workspace_context("/p", "ag-1", "River", None, "/p");
             context.with_access(Arc::new(access)).render()
         };

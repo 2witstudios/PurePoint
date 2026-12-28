@@ -371,6 +371,7 @@ pu mesh pending [--json]                 # the machines, phones and tablets wait
 pu mesh approve <code shown|member> [--admin [--anyway]] [--json]
                                          # a phone or tablet also takes [--preset view|control|manage | --ops <list>] [--to <member>]
 pu mesh refuse <code shown|member> [--json]
+pu mesh confirm [<member ID>…] [--all] [--json]   # these may answer for you on this machine; without any: who can't yet
 pu mesh leave [--forget-root]            # also cancels a join that is waiting
 pu mesh grant --from <member|*computers|*devices> --to <member|*computers> --ops spawn,kill [--projects p-…] [--expires-at <unix seconds>]
 pu mesh revoke <member> [--reason <text>] [--keep <members>] [--drop <members>] [--json]
@@ -389,6 +390,10 @@ pu mesh wake <member> [--via <member>] [--json]
 The two machines need to reach each other: on one network, or through the mesh's hub. A machine is a full member: it can use every machine in the mesh, and they can use it. `--preset`, `--ops` and `--to` are for phones and tablets, and `pu mesh approve` refuses them for a machine. A refused join says why, for example that the code expired, was used already, or was replaced by a newer one.
 
 To add back a machine you removed with `pu mesh revoke`, use a new code. A removed machine's key is refused for good, so it makes a new one by itself and joins as a new member. If it never heard it was removed, `pu mesh join` says it is already in a mesh: run `pu mesh leave` on it first, then join with the code. A machine that only left keeps its key and its member ID, and comes back as what it was: `pu mesh pending` says so, and says when that is an admin.
+
+**These are yours alone.** `pu mesh create`, `join`, `approve`, `admin add` and `recover` are refused to agents, and in PurePoint's own terminals, where an agent could type them too. A phone you let in can answer for you. Use the app, or a terminal outside PurePoint. While [Never ask me](your-tools.md#never-be-asked) is on, an agent without a role may do `join`, `approve` and `admin add` for you, though not from one of those terminals. `pu mesh status` and Settings › Machines & devices then show whom it let in, on the machine where it did.
+
+**Say which are yours.** A phone or machine that you didn't let in on this machine can't answer the questions here that only you can answer, or turn on Never ask me. `pu mesh confirm` lists those, and `pu mesh confirm <ID>` confirms one. Nor can it add or change your tools and skills here. Confirming a machine covers its agents, and whatever others tell them there. `--all` shows the list and asks once for all of them; it leaves out those that an agent let in. After `pu mesh join` it asks by itself. It is yours alone too: agents and PurePoint's terminals are refused, also while Never ask me is on.
 
 **Make a machine an admin.** On the machine that made the mesh, or one where you used the recovery key, run `pu mesh admin add <member>`, or `pu mesh approve <code> --admin` when it joins. The new admin can approve, change and remove machines and devices, but can't make another admin. `pu mesh status` shows how each admin became one. It can approve joins once it has got a key from another admin, which happens by itself when one is in reach.
 
@@ -497,10 +502,17 @@ Limit what an agent may do. See [Roles](roles.md).
 pu role list                # built in, the project's and this machine's
 pu role show reviewer       # what it allows
 pu role approve fixer       # allow it as its file is now; shows what changed
+pu computer                 # what agents may do with the apps on this computer
+pu computer ask             # or: off, full; only outside PurePoint, and not on a Mac
+pu computer never-ask on    # agents send, pay, publish and submit without asking you; or: off
+pu computer rule never delete       # a rule for every agent; also with --app or --site
+pu computer remove cr-7k2m9x1a      # take a rule back, also an Always or a Never
 pu spawn "review PR 42" --role reviewer
 ```
 
 Each change to a role's file has to be approved again. Only you can do that: `approve` is refused from an agent, another machine, and a terminal inside PurePoint.
+
+**On a Mac, use the app** to approve a role or change `pu computer`: a terminal is refused, because an agent can start a program that looks as if you had. Looking works everywhere, and so does `pu computer rule never …` without `--until`, which only takes away.
 
 ## tool
 

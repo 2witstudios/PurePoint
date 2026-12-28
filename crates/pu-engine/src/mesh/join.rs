@@ -25,7 +25,7 @@ use pu_core::mesh::invite::REDIAL_ALPN_PREFIX;
 use pu_core::mesh::join::{JoinBundle, MeshJoinRequest, SignedJoinRequest};
 use pu_core::mesh::join_code::{CodeRefusal, JoinCode};
 use pu_core::mesh::root::{MemberKind, hex, mesh_id_of_root};
-use pu_core::mesh::store::{JoinEnded, Joining};
+use pu_core::mesh::store::{ByAgent, JoinEnded, Joining};
 use pu_core::protocol::{JoiningState, MeshJoining, Response};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -436,9 +436,13 @@ fn signed_request(key: &dyn MachineIdentity) -> Result<SignedJoinRequest, Failur
 
 /// `MeshJoin`: from a pasted code to a join that is held, or why not. It
 /// runs to its end even when the client that asked goes away.
-pub(crate) async fn start(engine: Arc<Engine>, code: String) -> Result<MeshJoining, Failure> {
+pub(crate) async fn start(
+    engine: Arc<Engine>,
+    code: String,
+    by_agent: Option<ByAgent>,
+) -> Result<MeshJoining, Failure> {
     tokio::spawn(async move {
-        let joined = begin(&engine, &code).await;
+        let joined = begin(&engine, &code, by_agent).await;
         engine.mesh_joining_changed();
         joined
     })
@@ -446,7 +450,11 @@ pub(crate) async fn start(engine: Arc<Engine>, code: String) -> Result<MeshJoini
     .map_err(Failure::internal)?
 }
 
-async fn begin(engine: &Arc<Engine>, code: &str) -> Result<MeshJoining, Failure> {
+async fn begin(
+    engine: &Arc<Engine>,
+    code: &str,
+    by_agent: Option<ByAgent>,
+) -> Result<MeshJoining, Failure> {
     let wait = engine.mesh_join_wait();
     let _starting = wait.starting.lock().await;
     let code = JoinCode::parse(code, super::unix_now())?;
@@ -456,6 +464,7 @@ async fn begin(engine: &Arc<Engine>, code: &str) -> Result<MeshJoining, Failure>
     let key = engine.identity_to_join().await?;
     let mut joining = Joining::new(&code, signed_request(key.as_ref())?, super::unix_now())
         .ok_or(CodeRefusal::NotACode)?;
+    joining.by_agent = by_agent;
     // The code again while its join waits: that join.
     if let Some(waiting) = store
         .joining()

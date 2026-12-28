@@ -91,9 +91,16 @@ fn row(machine: &Machine, info: &OwnToolInfo, offers: &[Offer]) -> Value {
         row["has_guide"] = json!(true);
     }
     if let Some(needs) = own::needs(info) {
-        row["needs"] = json!(format!(
-            "{needs}, in PurePoint under Agents & skills › Tools"
-        ));
+        let off = info.computer == Some(pu_core::roles::Trust::Off);
+        row["needs"] = match off {
+            true => json!(needs),
+            false => json!(format!(
+                "{needs}, in PurePoint under Agents & skills › Tools"
+            )),
+        };
+    }
+    if let Some(trust) = info.computer {
+        row["computer"] = json!(trust);
     }
     if let Some(problem) = &info.problem {
         row["problem"] = json!(problem);

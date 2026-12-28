@@ -391,14 +391,19 @@ async fn as_device(
     device: &str,
     request: Request,
 ) -> Response {
-    let (ours, theirs) = conn::channel().await;
-    let served = tokio::spawn(IpcServer::serve_peer_channel(ours, engine.clone(), relay));
-    let (read, mut write) = tokio::io::split(theirs);
-    let mut line = serde_json::to_vec(&Request::AsDevice {
+    let request = Request::AsDevice {
         device: device.into(),
         request: Box::new(request),
-    })
-    .unwrap();
+    };
+    on_peer_channel(engine, relay, request).await
+}
+
+/// The first line that `peer` gets for `request` on a channel of its own.
+async fn on_peer_channel(engine: &Arc<Engine>, peer: Principal, request: Request) -> Response {
+    let (ours, theirs) = conn::channel().await;
+    let served = tokio::spawn(IpcServer::serve_peer_channel(ours, engine.clone(), peer));
+    let (read, mut write) = tokio::io::split(theirs);
+    let mut line = serde_json::to_vec(&request).unwrap();
     line.push(b'\n');
     write.write_all(&line).await.unwrap();
     let mut reply = String::new();
@@ -454,6 +459,157 @@ async fn given_a_relay_without_the_grant_should_refuse_the_device() {
     let response = as_device(&engine, studio, &member_id(&phone), kill()).await;
 
     assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+}
+
+/// The level and rules for the apps of a computer: only to look, only for a
+/// device that may answer questions here, and only on its own connection.
+#[tokio::test(flavor = "current_thread")]
+async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_that_answers() {
+    use pu_core::roles::Trust;
+    let ask = async |ops: &[&str], projects: Option<Vec<String>>, kind, request: &Request| {
+        let mesh = crate::test_helpers::TestMesh::read_only();
+        let engine = Arc::new(Engine::new());
+        let member = mesh.member(kind, "phone", &[]);
+        mesh.grant(&member, ops, projects);
+        mesh.install(&engine);
+        crate::test_helpers::confirm(&engine, &[&member_id(&member)]).await;
+        super::principal_tests::dispatch_on(engine, member, request)
+            .await
+            .1
+    };
+    let (device, computer) = (MemberKind::Device, MemberKind::Computer);
+    let look = Request::ComputerTrust;
+
+    let seen = ask(&["conversation_respond"], None, device, &look).await;
+    assert!(
+        matches!(
+            &seen,
+            Response::ComputerTrust {
+                trust: Trust::Off,
+                ..
+            }
+        ),
+        "{seen:?}"
+    );
+    let everything = pu_core::mesh::policy::presets::ops("view").unwrap();
+    let mut everything: Vec<&str> = everything.iter().map(String::as_str).collect();
+    // Its own name allows nothing.
+    everything.extend(["computer_trust", "conversation_computer"]);
+    for (why, ops, projects, kind) in [
+        ("only looks", everything.as_slice(), None, device),
+        (
+            "one project",
+            &["conversation_respond"],
+            Some(vec!["p-a".into()]),
+            device,
+        ),
+        ("a computer", &["conversation_respond"], None, computer),
+    ] {
+        let level = Request::ConversationComputer {
+            agent_id: "ag-1".into(),
+            after: None,
+        };
+        for look in [&look, &level] {
+            let refused = ask(ops, projects.clone(), kind, look).await;
+            assert_eq!(code(&refused), Some(NOT_GRANTED), "{why}: {refused:?}");
+        }
+    }
+
+    // Who may answer each question may say yes to all of them.
+    let all = Request::NeverAskSet { on: true };
+    let set = ask(&["conversation_respond"], None, device, &all).await;
+    let Response::ComputerTrust {
+        never_ask: true,
+        never_ask_since: Some(since),
+        ..
+    } = set
+    else {
+        panic!("{set:?}")
+    };
+    // The computer says when that was, and from where.
+    assert_eq!(since.device.as_deref(), Some("phone"));
+    assert!((chrono::Utc::now().timestamp() - since.at).abs() < 60);
+    for (ops, projects, kind) in [
+        (everything.as_slice(), None, device),
+        (&["conversation_respond"], Some(vec!["p-a".into()]), device),
+        (&["conversation_respond"], None, computer),
+    ] {
+        let refused = ask(ops, projects, kind, &all).await;
+        assert_eq!(code(&refused), Some(NOT_GRANTED), "{refused:?}");
+    }
+
+    let rule = serde_json::from_value(serde_json::json!({
+        "answer": "allow", "about": {"what": "pay"}
+    }));
+    for change in [
+        Request::ComputerTrustSet { trust: Trust::Full },
+        Request::ComputerRuleAdd {
+            rule: rule.unwrap(),
+        },
+        Request::ComputerRuleRemove { id: "cr-1".into() },
+    ] {
+        let refused = ask(&["conversation_respond"], None, device, &change).await;
+        assert_eq!(code(&refused), Some(NOT_GRANTED), "{change:?}: {refused:?}");
+    }
+}
+
+/// Both may answer questions here, and still the computer between them would
+/// read the rules.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_computer_that_relays_should_not_show_the_rules_for_the_apps_here() {
+    let mesh = crate::test_helpers::TestMesh::read_only();
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    let phone = mesh.member(MemberKind::Device, "phone", &["conversation_respond"]);
+    let studio = mesh.peer("studio", &["conversation_respond"]);
+    let id = member_id(&phone);
+
+    let response = as_device(&engine, studio.clone(), &id, Request::ComputerTrust).await;
+    assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+
+    let as_the_person = Request::Within {
+        access: pu_core::roles::Access::full(),
+        agent: None,
+        approved: Vec::new(),
+        person: true,
+        asks: false,
+        plans: false,
+        job: None,
+        request: Box::new(Request::ComputerTrust),
+    };
+    let response = on_peer_channel(&engine, studio, as_the_person).await;
+    assert_eq!(code(&response), Some(NOT_GRANTED), "{response:?}");
+}
+
+/// Over a real session of the device, and as this computer's own denies
+/// change: one for some projects counts, as the rules are about all of them.
+#[tokio::test(flavor = "current_thread")]
+async fn given_a_deny_here_should_not_show_the_rules_for_the_apps_to_the_device() {
+    let (mesh, engine, open, _close) = device_session(&["conversation_respond"]);
+    let mut client = channel(&engine, &open.id).await;
+    let seen = client.call(&Request::ComputerTrust).await;
+    assert!(matches!(seen, Response::ComputerTrust { .. }), "{seen:?}");
+
+    let from = &open_member(&engine, &open.id);
+    for deny in [
+        serde_json::json!({"from": from, "ops": ["conversation_respond"], "projects": ["p-a"]}),
+        serde_json::json!({"from": from, "projects": ["p-a"]}),
+        serde_json::json!({"from": from, "ops": ["conversation_respond"]}),
+        serde_json::json!({"from": from, "ops": ["computer_trust"]}),
+    ] {
+        pu_core::private_fs::write_private_file(
+            &pu_core::mesh::store::mesh_dir(&mesh.home).join("local.json"),
+            serde_json::json!({"deny": [deny]}).to_string().as_bytes(),
+        )
+        .unwrap();
+        let refused = client.call(&Request::ComputerTrust).await;
+        assert_eq!(code(&refused), Some(NOT_GRANTED), "{deny}: {refused:?}");
+    }
+}
+
+fn open_member(engine: &Engine, session: &str) -> String {
+    let sessions = engine.mesh_device_sessions();
+    sessions.get(session).unwrap().cert.member_id
 }
 
 /// MESH-AGG: the computer gets no more by naming a device than the device
@@ -1235,6 +1391,10 @@ async fn given_a_device_that_speaks_for_an_agent_should_refuse_it() {
         access: pu_core::roles::Access::default(),
         agent: None,
         approved: vec!["anything".into()],
+        person: true,
+        asks: true,
+        plans: true,
+        job: None,
         request: Box::new(inner.clone()),
     };
     let refused = client.call(&within).await;

@@ -13,8 +13,9 @@ use pu_core::protocol::{OwnTool, Runs};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
     ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation, ProgressNotificationParam, ProgressToken,
-    ProtocolVersion, RequestId, ServerResult, SubscriptionFilter,
+    ElicitationCapability, Implementation, MetaObject, ProgressNotificationParam, ProgressToken,
+    ProtocolVersion, RequestId, RequestMetaObject, RequestParamsMeta as _, ServerResult,
+    SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
@@ -107,6 +108,9 @@ impl ClientHandler for Handler {
                 .with_form(Default::default())
                 .with_url(Default::default()),
         );
+        let can = [super::person::MARK, super::person::PLANS];
+        let can = can.map(|name| (name.to_owned(), Default::default()));
+        capabilities.extensions = Some(can.into());
         let me = Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint");
         ClientConfig::new(capabilities, me)
     }
@@ -130,9 +134,12 @@ impl ClientHandler for Handler {
     /// doesn't say of which.
     async fn create_elicitation(
         &self,
-        asks: ElicitRequestParams,
+        mut asks: ElicitRequestParams,
         context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, ErrorData> {
+        // rmcp takes it out, and with it whom the question is for.
+        let meta = asks.meta_mut().get_or_insert_default();
+        meta.extend(context.meta.clone());
         let (answer, answered) = oneshot::channel();
         let only = {
             let calls = self.0.calls.lock().await;
@@ -227,6 +234,8 @@ impl Server {
                 command,
                 args,
                 folder,
+                #[cfg(target_os = "macos")]
+                env,
                 ..
             } => {
                 let process = Process {
@@ -239,6 +248,12 @@ impl Server {
                         .as_ref()
                         .map(|folder| filled(folder, start.secrets))
                         .transpose()?,
+                    #[cfg(target_os = "macos")]
+                    secrets: super::takes_a_pipe(&start.tool.runs).then(|| {
+                        let its = env.iter().filter_map(|it| start.secrets.get_key_value(it));
+                        let its = its.map(|(name, value)| (name.clone(), value.expose().into()));
+                        serde_json::Value::Object(its.collect()).to_string()
+                    }),
                 };
                 let first = process.serve(start, start.old).await;
                 match first {
@@ -308,6 +323,11 @@ impl Server {
         self.peer.is_transport_closed()
     }
 
+    /// Completes once it has ended.
+    pub async fn gone(&self) {
+        let _ = self.ended.clone().wait_for(|ended| *ended).await;
+    }
+
     /// End it, with every call it still has.
     pub fn stop(&self) {
         self.stop.notify_one();
@@ -328,6 +348,13 @@ impl Server {
 
     pub fn calls(&self) -> usize {
         self.used().calls
+    }
+
+    /// Whether it says that it uses the apps here.
+    pub fn uses_computer(&self) -> bool {
+        let info = self.peer.peer_info();
+        let extensions = info.and_then(|info| info.capabilities.extensions.clone());
+        extensions.is_some_and(|all| all.contains_key(super::computer::USES))
     }
 
     /// Its tools, and how many can't be used.
@@ -366,22 +393,22 @@ impl Server {
         changes
     }
 
-    /// Call a tool. What this returns is followed with [`Call::next`], and
+    /// Call a tool, with `meta` beside what is always there. What this returns is followed with [`Call::next`], and
     /// cancels the call when dropped.
     pub async fn call(
         self: &Arc<Self>,
         params: CallToolRequestParams,
+        meta: Option<serde_json::Map<String, Value>>,
         limit: Duration,
     ) -> Result<Call, ServiceError> {
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        let mut options = PeerRequestOptions::no_options();
+        options.meta = meta.map(|meta| RequestMetaObject(MetaObject(meta)));
         let (progress, updates) = mpsc::channel(PROGRESS_ROOM);
         let (questions, asked) = mpsc::channel(1);
         // Held until the call is known: its first progress waits for that.
         let mut calls = self.shared.calls.lock().await;
-        let handle = self
-            .peer
-            .send_cancellable_request(request, PeerRequestOptions::no_options())
-            .await?;
+        let handle = self.peer.send_cancellable_request(request, options).await?;
         let follower = Follower {
             progress,
             questions,
@@ -558,7 +585,7 @@ impl Call {
         next
     }
 
-    pub fn server(&self) -> &Server {
+    pub fn server(&self) -> &Arc<Server> {
         &self.end.server
     }
 }
@@ -581,6 +608,9 @@ struct Process {
     command: String,
     args: Vec<String>,
     folder: Option<String>,
+    /// What goes into a pipe, for one that takes its secrets there.
+    #[cfg(target_os = "macos")]
+    secrets: Option<String>,
 }
 
 /// A server's process that didn't come to answer.
@@ -600,14 +630,25 @@ impl Process {
             Some(folder) => super::expand(folder, start.home),
             None => start.home.to_owned(),
         };
-        let started = super::spawn(
-            &self.command,
-            &self.args,
-            &start.env,
-            &folder,
-            AgentStream::Piped,
-        );
-        let (mut child, containment) = started.map_err(died)?;
+        let spawn = || {
+            super::spawn(
+                &self.command,
+                &self.args,
+                &start.env,
+                &folder,
+                AgentStream::Piped,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let (started, secretly) = match &self.secrets {
+            Some(secrets) => super::app_store::spawn(&self.args, &start.env, &folder)
+                .map(|(started, pipe)| (started, Some((pipe, secrets.clone())))),
+            None => spawn().map(|started| (started, None)),
+        }
+        .map_err(died)?;
+        #[cfg(not(target_os = "macos"))]
+        let started = spawn().map_err(died)?;
+        let (mut child, containment) = started;
         let pid = child.id().unwrap_or(0);
         let registered = (start.register)(pid);
         let last_words = LastWords::default();
@@ -627,6 +668,19 @@ impl Process {
             listening.abort();
         });
         let end = Ending(Some(ends), start.tasks.clone());
+        #[cfg(target_os = "macos")]
+        if let Some((pipe, secrets)) = secretly
+            && let Err(why) = pipe.give(pid, secrets).await
+        {
+            // What it had to say may come after it ended.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let last = last_words.text();
+            end.now().await;
+            return Err(died(match last.as_str() {
+                "" => format!("it was given no secrets: {why}"),
+                last => format!("it didn't start: {last}"),
+            }));
+        }
         let served =
             serve_client_with_lifecycle(Handler(Arc::clone(&shared)), transport, mode(old)).await;
         match served {

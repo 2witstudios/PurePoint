@@ -339,6 +339,17 @@ impl TestMesh {
     }
 }
 
+/// The person at `engine`'s computer confirms `members` there.
+pub(crate) async fn confirm(engine: &Engine, members: &[&str]) {
+    let members = members.iter().map(|it| (*it).to_owned()).collect();
+    let request = pu_core::protocol::Request::MeshConfirm { members };
+    let done = engine.handle_request(request).await;
+    assert!(
+        matches!(done, pu_core::protocol::Response::MeshResult { .. }),
+        "{done:?}"
+    );
+}
+
 /// A computer in a test mesh: its own home, machine key and engine.
 pub(crate) struct MeshComputer {
     _dir: TempDir,
@@ -504,6 +515,7 @@ pub(crate) fn agent_caller(id: &str, project_root: &str) -> crate::principal::Pr
         started_by: Vec::new(),
         access: Default::default(),
         call: None,
+        by_a_tool: false,
     })
 }
 

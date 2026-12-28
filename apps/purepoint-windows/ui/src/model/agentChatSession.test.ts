@@ -471,6 +471,53 @@ describe('approvalCard', () => {
     ]);
   });
 
+  it('given a question that only the person can answer should show its own answers', () => {
+    const card = approvalCard(
+      request({
+        id: 'person:rq-1',
+        kind: 'tool',
+        title: 'Send “Offer” to Ana',
+        detail: 'App: Mail\nMachine: studio\nAsked by: hand',
+        options: [
+          { id: 'once', label: 'Allow once', kind: 'allow_once' },
+          { id: 'job', label: 'Allow for this job', kind: 'allow_session' },
+          { id: 'no', label: "Don't allow", kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.title).toBe('Send “Offer” to Ana?');
+    expect(card.buttons.map((b) => [b.label, b.role])).toEqual([
+      ['Allow once', 'primary'],
+      ['Allow for this job', 'secondary'],
+      ["Don't allow", 'deny'],
+    ]);
+  });
+
+  it('given a question that can be answered for good should show Always and Never too', () => {
+    const card = approvalCard(
+      request({
+        id: 'person:rq-2',
+        kind: 'tool',
+        title: 'Press “Send” in Mail',
+        detail: 'App: Mail',
+        options: [
+          { id: 'once', label: 'Allow once', kind: 'allow_once' },
+          { id: 'job', label: 'Allow for this job', kind: 'allow_session' },
+          { id: 'always', label: 'Always', kind: 'allow_always' },
+          { id: 'no', label: "Don't allow", kind: 'deny' },
+          { id: 'never', label: 'Never', kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.buttons.map((b) => [b.option.id, b.label, b.role])).toEqual([
+      ['once', 'Allow once', 'primary'],
+      ['job', 'Allow for this job', 'secondary'],
+      ['always', 'Always', 'secondary'],
+      ['no', "Don't allow", 'deny'],
+      ['never', 'Never', 'deny'],
+    ]);
+  });
+
   it('given an edit approval should offer Apply, Apply all edits this session and Deny', () => {
     const card = approvalCard(
       request({

@@ -1542,3 +1542,79 @@ describe('SettingsView', () => {
     expect(app.store.getState().showSettings).toBe(false);
   });
 });
+
+describe('whom an agent let in', () => {
+  const at = 1_790_000_000;
+  const day = meshDay(at);
+
+  it('should say so in the list and on that page only', async () => {
+    const by = { agent: 'ag-1', agent_name: 'Build', at };
+    const letIn = [
+      { member: 'm-studio', how: 'member' as const, ...by },
+      { member: 'm-studio', how: 'admin' as const, agent: 'ag-2', at },
+      { member: 'd-phone', how: 'member' as const, ...by },
+      { member: 'm-this', how: 'here' as const, ...by },
+    ];
+    renderPage({ mesh: meshFollower(rosterReply({ letIn })).follower });
+    const notes = (detail: HTMLElement) =>
+      within(detail)
+        .queryAllByTestId('machines-let-in')
+        .map((note) => note.textContent);
+
+    expect(notes(await openDetail('m-studio'))).toEqual([
+      `By an agent. The agent “Build” let studio in on ${day}, while “Never ask me” was on. If you don't want it there, remove it from the mesh.`,
+      `By an agent. An agent made studio an admin on ${day}, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh.`,
+    ]);
+    expect(notes(await openDetail('d-phone'))).toHaveLength(1);
+    fireEvent.click(row('m-this'));
+    expect(notes(screen.getByTestId('machines-this-pc'))).toEqual([
+      `By an agent. The agent “Build” had this PC join this mesh on ${day}, while “Never ask me” was on. If you don't want that, leave the mesh.`,
+    ]);
+    expect(notes(await openDetail('m-attic'))).toEqual([]);
+    expect(row('m-studio').textContent).toContain('By an agent');
+    expect(row('d-phone').textContent).toContain('By an agent');
+    expect(row('m-attic').textContent).not.toContain('By an agent');
+  });
+});
+
+describe('who may answer for the person on this PC', () => {
+  const known = (known: string[], letIn: { member: string; how: 'member'; agent: string }[] = []) =>
+    rosterReply({ known, letIn: letIn.map((entry) => ({ ...entry, at: 1 })) });
+  const boxes = (card: HTMLElement) => within(card).queryAllByRole('checkbox');
+
+  it('should confirm all that are shown but for one left out and one an agent let in', async () => {
+    let now = known([], [{ member: 'd-phone', how: 'member', agent: 'ag-1' }]);
+    const mesh = meshFollower(now, () => Promise.resolve(now));
+    renderPage({ mesh: mesh.follower });
+    fireEvent.click(await screen.findByTestId('machines-row-m-this'));
+    const card = within(screen.getByTestId('machines-this-pc')).getByTestId('machines-confirm');
+    expect(card).toHaveTextContent('Phones and machines that may answer for you on laptop');
+    // By ID: anybody can have a name.
+    expect(boxes(card).map((box) => box.closest('label')?.textContent)).toEqual([
+      'studioMachine · m-studio',
+      'atticMachine · m-attic',
+    ]);
+    expect(card).toHaveTextContent('An agent let phone in on');
+    expect(within(card).getByRole('button', { name: 'These Are All Mine' })).toBeEnabled();
+    fireEvent.click(within(card).getByRole('checkbox', { name: /attic/ }));
+    now = known(['m-studio']);
+    mesh.status.mockImplementation(() => Promise.resolve(now));
+    fireEvent.click(within(card).getByRole('button', { name: 'The Chosen Ones Are Mine' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({ type: 'mesh_confirm', members: ['m-studio'] });
+      expect(card).not.toHaveTextContent('m-studio');
+    });
+    mesh.request.mockResolvedValueOnce({ type: 'error', code: 'X', message: 'The disk is full.' });
+    fireEvent.click(
+      within(await openDetail('d-phone')).getByRole('button', { name: /^It's Mine/ }),
+    );
+    expect(await screen.findByText('The disk is full.')).toBeVisible();
+    expect(mesh.request).toHaveBeenLastCalledWith({ type: 'mesh_confirm', members: ['d-phone'] });
+  });
+
+  it('should say nothing where all are confirmed', async () => {
+    renderPage({ mesh: meshFollower(rosterReply()).follower });
+    await openDetail('d-phone');
+    expect(screen.queryByTestId('machines-confirm')).toBeNull();
+  });
+});

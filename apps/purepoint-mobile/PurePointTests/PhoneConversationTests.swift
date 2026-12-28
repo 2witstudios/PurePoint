@@ -589,6 +589,17 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(machine.requests.map { $0["offset"] as? Int }, [0])
     }
 
+    func testGivenAQuestionWithAPlanShouldAskForAllOfIt() async throws {
+        let machine = machine()
+        machine.next(
+            "conversation_plan",
+            #"{"type":"conversation_plan","plan":["One","Two"],"request":{"id":"person:plan:rq-1","kind":"tool","title":"Go?","status":"pending"}}"#)
+        let asked = await conversation(machine, access: .read).fetchPlan(requestId: "person:plan:rq-1")
+        XCTAssertEqual(asked?.plan, ["One", "Two"])
+        XCTAssertEqual(asked?.request.title, "Go?")
+        XCTAssertEqual(machine.requests.map { $0["request_id"] as? String }, ["person:plan:rq-1"])
+    }
+
     func testGivenTheAgentsFolderShouldListItsFilesOnceAndHideTheMenuWhenItCannot() async throws {
         let machine = machine()
         func entry(_ path: String) -> String {

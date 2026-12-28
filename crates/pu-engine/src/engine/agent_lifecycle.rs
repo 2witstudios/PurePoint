@@ -511,7 +511,13 @@ impl Engine {
         }
 
         // 5. Spawn PTY process
-        let access = match self.roles.of(agent_id, agent_entry.role.as_deref()) {
+        // A terminal is whoever's opened it.
+        let above = match &agent_entry.started_by[..] {
+            [by, above @ ..] if launch_type == "terminal" && by.starts_with("ag-") => above,
+            _ if launch_type == "terminal" => &[],
+            all => all,
+        };
+        let access = match self.roles.of(agent_id, agent_entry.role.as_deref(), above) {
             Ok(access) => access,
             Err(error) => return *error,
         };

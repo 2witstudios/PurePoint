@@ -7,10 +7,11 @@ use std::sync::Arc;
 use pu_core::mesh::join::JoinBundle;
 use pu_core::mesh::policy::{ALL_COMPUTERS, Envelope, Grant, presets};
 use pu_core::mesh::root::{MemberKind, MeshError, verify_member};
-use pu_core::mesh::store::{PendingOutcome, spki_of};
-use pu_core::protocol::{PendingMember, PendingReturn, Request, Response};
+use pu_core::mesh::store::{ByAgent, PendingOutcome, spki_of};
+use pu_core::protocol::{LetInAs, PendingMember, PendingReturn, Request, Response};
 
 use super::Engine;
+use super::let_in::by_agent;
 use super::mesh::{Refusal, mesh_error, policy_result};
 use crate::engine_state::codes::OP_CONFLICT;
 use crate::mesh::enroll;
@@ -224,10 +225,17 @@ impl Engine {
             } => {
                 let grants = Self::joiner_grants(&member, preset, ops, to)?;
                 let check = self.check_joining_admin(&member, admin, anyway).await?;
-                let (envelope, key) = self.join_approve(&store, &member, grants, admin).await?;
+                let by = by_agent(principal);
+                let by = by.as_ref();
+                let (envelope, key) = self
+                    .join_approve(&store, &member, grants, admin, by)
+                    .await?;
                 match check {
                     None => policy_result(envelope, Vec::new()),
-                    Some(check) => self.joined_as_admin(envelope, &check, &member, &key).await,
+                    Some(check) => {
+                        self.joined_as_admin(envelope, &check, &member, &key, by)
+                            .await
+                    }
                 }
             }
             Request::MeshRefuse { member } => {
@@ -450,6 +458,7 @@ impl Engine {
         member: &str,
         grants: Vec<Grant>,
         admin: bool,
+        by: Option<&ByAgent>,
     ) -> Result<(Envelope, Vec<u8>), Refusal> {
         // Before another machine is asked for the join: an admin still
         // waiting for the root key would only hold it up.
@@ -479,9 +488,11 @@ impl Engine {
                 if !open {
                     return Err(refusal(OP_CONFLICT, "the join was decided already"));
                 }
-                store
-                    .approve_member(&request, grants, now)
-                    .map_err(|e| Box::new(mesh_error(e)))?
+                self.letting_in(by, member, LetInAs::Member, || {
+                    store
+                        .approve_member(&request, grants, now)
+                        .map_err(|e| Box::new(mesh_error(e)))
+                })?
             };
             self.invalidate_mesh_edge();
             let envelope = bundle.policy_envelope.clone();
@@ -547,9 +558,11 @@ impl Engine {
                 ));
             }
             let before = store.policy().map_err(|e| Box::new(mesh_error(e)))?;
-            let (bundle, entry) = store
-                .approve_member(&request, grants, now)
-                .map_err(|e| Box::new(mesh_error(e)))?;
+            let (bundle, entry) = self.letting_in(by, member, LetInAs::Member, || {
+                store
+                    .approve_member(&request, grants, now)
+                    .map_err(|e| Box::new(mesh_error(e)))
+            })?;
             (before, bundle, entry)
         };
         self.invalidate_mesh_edge();

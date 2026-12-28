@@ -2,7 +2,7 @@
 // command, "Edit" with the diff preview, "{Tool}?", the agent's questions (and an MCP server's
 // form) one per page, and a plan with "Start building" / "Keep planning". The buttons are the agent's own
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   QUESTION_ADVANCE_DELAY_MS,
   advancesOnPick,
@@ -24,10 +24,14 @@ import {
   type ApprovalButton,
   approvalCard,
   approvalFileChange,
+  bringsPlan,
+  isPersonOnly,
   planSteps,
 } from '../../model/agentChatSession.ts';
 import { diffRowCounts, diffRows, relativeToRoot } from '../../model/agentChatTranscript.ts';
 import type { Decision, Item, RuntimeRequest } from '../../protocol';
+import type { PlanQuestion } from '../../services/conversationPlan.ts';
+import { plainText } from '../../model/roles.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { DiffCounts, DiffLines } from './AgentChatCards.tsx';
 import { ChatIcon } from './agentChatParts.tsx';
@@ -37,10 +41,13 @@ import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 function Buttons({
   buttons,
   disabled,
+  locked = null,
   onDecide,
 }: {
   buttons: readonly ApprovalButton[];
   disabled: boolean;
+  /** The ID of the text that says why nothing can be allowed yet. */
+  locked?: string | null;
   onDecide: (decision: Decision) => void;
 }) {
   const allow = buttons.filter((button) => button.role !== 'deny');
@@ -51,7 +58,8 @@ function Buttons({
       type="button"
       className="agent-chat-approval-button"
       data-role={button.role}
-      disabled={disabled}
+      disabled={disabled || (locked !== null && button.role !== 'deny')}
+      aria-describedby={button.role === 'deny' ? undefined : (locked ?? undefined)}
       onClick={() => {
         onDecide({ option_id: button.option.id });
       }}
@@ -491,19 +499,243 @@ function SignInCard({
   );
 }
 
-/** An approval, question or plan the agent is waiting on, answered with its own options. */
+/** Calls `onSeen` once the last line of the list has been in view, inside every scroller. */
+function PlanEnd({ onSeen }: { onSeen: () => void }) {
+  const end = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (end.current === null) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      onSeen();
+    });
+    observer.observe(end.current);
+    return () => {
+      observer.disconnect();
+    };
+  }, [onSeen]);
+  return <span ref={end} className="agent-chat-plan-end" aria-hidden="true" />;
+}
+
+/**
+ * The whole text of the line `line` of a plan, in a frame of its own: it is somebody's text, not
+ * what will be done.
+ */
+function WholeText({ line, text }: { line: number; text: string }) {
+  const [shown, setShown] = useState(false);
+  const label = shown ? 'Hide the whole text' : 'Show the whole text';
+  return (
+    <>
+      <button
+        type="button"
+        className="agent-chat-plan-unfold"
+        aria-expanded={shown}
+        aria-label={`${label} of line ${String(line)}`}
+        onClick={() => {
+          setShown(!shown);
+        }}
+      >
+        {label}
+      </button>
+      {shown && <div className="agent-chat-plan-whole">{text}</div>}
+    </>
+  );
+}
+
+/**
+ * PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
+ * "Allow once" only once the last of them has been in view (a screen reader scrolls to what it
+ * reads). The ways to say no work at once, also before the plan is here. A line with a longer text
+ * behind it can be unfolded, which the yes doesn't wait for.
+ */
+function PlanQuestionCard({
+  request,
+  disabled,
+  onDecide,
+  loadPlan,
+}: {
+  request: RuntimeRequest;
+  disabled: boolean;
+  onDecide: (decision: Decision) => void;
+  loadPlan: (requestId: string) => Promise<PlanQuestion | null>;
+}) {
+  const hintId = useId();
+  const headingId = useId();
+  // Undefined while it loads; null when it can't be had.
+  const [asked, setAsked] = useState<PlanQuestion | null>();
+  const [attempt, setAttempt] = useState(0);
+  const [sawEnd, setSawEnd] = useState(false);
+  const onSeen = useCallback(() => {
+    setSawEnd(true);
+  }, []);
+  const has = asked != null;
+  useEffect(() => {
+    if (has) return;
+    let over = false;
+    const got = (question: PlanQuestion | null) => {
+      if (!over) setAsked(question);
+    };
+    loadPlan(request.id).then(got, () => {
+      got(null);
+    });
+    return () => {
+      over = true;
+    };
+  }, [attempt, has, loadPlan, request.id]);
+
+  // Until it is here, only the ways to say no: the request's own words are for apps that can't
+  // show a plan.
+  const card = approvalCard(asked?.request ?? request);
+  const hint =
+    asked === undefined
+      ? 'Loading…'
+      : asked === null
+        ? 'The question couldn’t be loaded.'
+        : sawEnd
+          ? null
+          : 'There is more below. Scroll to the end to allow this.';
+  return (
+    <div className="agent-chat-approval" data-testid="agent-chat-request">
+      <div className="agent-chat-approval-title">
+        <PurePointLogo size={22} />
+        <span>{card.title}</span>
+      </div>
+      {has && (
+        <>
+          <div className="agent-chat-approval-detail">{(asked.request.detail ?? '').trim()}</div>
+          <div id={headingId} className="agent-chat-plan-heading" role="heading" aria-level={3}>
+            {`What it will do, in the tool's words (${String(asked.plan.length)})`}
+          </div>
+          <div
+            className="agent-chat-plan-lines"
+            role="region"
+            aria-labelledby={headingId}
+            tabIndex={0}
+          >
+            <QuietScrollLayer axis="y" />
+            <ol>
+              {asked.plan.map((line, index) => {
+                const whole = asked.texts.find((text) => text.line === index + 1);
+                return (
+                  <li key={index}>
+                    {line}
+                    {whole && <WholeText line={whole.line} text={whole.text} />}
+                  </li>
+                );
+              })}
+            </ol>
+            <PlanEnd onSeen={onSeen} />
+          </div>
+        </>
+      )}
+      {hint !== null && (
+        <div id={hintId} className="agent-chat-plan-hint" role="status">
+          {hint}
+          {asked === null && (
+            <button
+              type="button"
+              className="agent-chat-approval-button"
+              onClick={() => {
+                setAsked(undefined);
+                setAttempt((current) => current + 1);
+              }}
+            >
+              Try again
+            </button>
+          )}
+        </div>
+      )}
+      <Buttons
+        buttons={card.buttons}
+        disabled={disabled}
+        locked={has && sawEnd ? null : hintId}
+        onDecide={onDecide}
+      />
+    </div>
+  );
+}
+
+/** A phone or machine that couldn't answer a question here, for the person to confirm (HAND-5.12). */
+export interface ConfirmOffer {
+  readonly id: string;
+  readonly name: string;
+  /** "Phone or tablet" or "Machine". */
+  readonly kind: string;
+  /** What agents did so that it is in, a sentence for each. */
+  readonly notes: readonly string[];
+}
+
+export interface Confirming {
+  readonly offers: readonly ConfirmOffer[];
+  /** By ID; null when it is confirmed, else why not. */
+  readonly confirm: (id: string) => Promise<string | null>;
+}
+
+/** Whom the person can confirm right here, to answer from there. */
+function ConfirmOffers({ offers, confirm }: Confirming) {
+  const [working, setWorking] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (offers.length === 0) return null;
+  return (
+    <div className="agent-chat-approval agent-chat-confirm" data-testid="agent-chat-confirm">
+      {offers.map(({ id, name, kind, notes }) => (
+        <div key={id}>
+          <p>{`“${plainText(name)}” can’t answer this for you until you confirm it here.`}</p>
+          <small>{`${kind} · ${id}`}</small>
+          {notes.map((note) => (
+            <ReasonLine key={note} reason={note} />
+          ))}
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            aria-label={`It’s mine: ${plainText(name)}`}
+            disabled={working}
+            onClick={() => {
+              setWorking(true);
+              void confirm(id).then((refused) => {
+                setFailure(refused);
+                setWorking(false);
+              });
+            }}
+          >
+            It’s Mine
+          </button>
+        </div>
+      ))}
+      <ReasonLine reason={failure} />
+    </div>
+  );
+}
 
 /** The safety check's reason under the heading: warning colour, wrapped, selectable. */
 function ReasonLine({ reason }: { reason: string | null }) {
   return reason === null ? null : <p className="agent-chat-approval-reason">{reason}</p>;
 }
+
+/** An approval, question or plan the agent is waiting on, answered with its own options. */
 export function AgentChatRequestCard({
+  confirming,
+  ...props
+}: Parameters<typeof RequestCard>[0] & {
+  /** Absent where the chat isn't this PC's. */
+  confirming?: Confirming | undefined;
+}) {
+  return (
+    <>
+      <RequestCard {...props} />
+      {confirming !== undefined && isPersonOnly(props.request) && <ConfirmOffers {...confirming} />}
+    </>
+  );
+}
+
+function RequestCard({
   request,
   items,
   root,
   isAnswering,
   onDecide,
   openUrl,
+  loadPlan,
 }: {
   request: RuntimeRequest;
   items: readonly Item[];
@@ -512,7 +744,19 @@ export function AgentChatRequestCard({
   onDecide: (decision: Decision) => void;
   /** Open an MCP server's sign-in page in the browser. */
   openUrl: (url: string) => void;
+  /** Ask for the question with a plan that a request stands in for. */
+  loadPlan: (requestId: string) => Promise<PlanQuestion | null>;
 }) {
+  if (bringsPlan(request)) {
+    return (
+      <PlanQuestionCard
+        request={request}
+        disabled={isAnswering}
+        onDecide={onDecide}
+        loadPlan={loadPlan}
+      />
+    );
+  }
   const mcp = mcpQuestion(request);
   if (mcp?.kind === 'url') {
     return (

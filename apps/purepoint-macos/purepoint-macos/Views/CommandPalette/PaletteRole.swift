@@ -129,8 +129,8 @@ struct PaletteRoleView: View {
     }
 }
 
-/// A role's file, or what changed in it.
-private struct RoleReviewView: View {
+/// A role's file, or what changed in it. Settings › Computer use shows it too.
+struct RoleReviewView: View {
     let lines: [Roles.Line]
     let isChange: Bool
 

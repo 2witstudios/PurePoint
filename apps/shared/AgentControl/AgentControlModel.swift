@@ -403,6 +403,9 @@ import UserNotifications
         try await read(machine, "workspace tabs") { try await $0.layout(machine: machine, project: project, workspace: workspaceId) }
     }
 
+    /// Whether the open session is to `machine` itself, and not through another one.
+    func isConnected(to machine: String) -> Bool { connected && service?.sessionMachine == machine }
+
     /// A machine's daemon, for a simulator's own stream; the daemon says what this device may do.
     /// Good for this connection: a new `contextToken` needs a new one.
     func daemon(for machine: String) -> DaemonClient? { connected ? service?.client(for: machine) : nil }

@@ -455,6 +455,15 @@ enum Commands {
         #[command(subcommand)]
         action: commands::role::Action,
     },
+    /// How much agents may do with the apps on this computer: show it, or
+    /// choose it. Only you can choose, never an agent
+    Computer {
+        #[command(subcommand)]
+        asked: Option<commands::computer::Computer>,
+        /// Output as JSON
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Your own tools for every agent: MCP servers and programs
     Tool {
         #[command(subcommand)]
@@ -1602,6 +1611,7 @@ async fn async_main() {
         } => commands::recover::run(&socket, &agent_id, mark_interrupted, json).await,
         Commands::Health { json } => commands::health::run(&socket, json).await,
         Commands::Role { action } => commands::role::run(&socket, action).await,
+        Commands::Computer { asked, json } => commands::computer::run(&socket, asked, json).await,
         Commands::Tool { action } => commands::tool::run(&socket, action).await,
         Commands::Audit(command) => commands::audit::run(&socket, command).await,
         Commands::Push { action } => commands::push::run(&socket, action).await,

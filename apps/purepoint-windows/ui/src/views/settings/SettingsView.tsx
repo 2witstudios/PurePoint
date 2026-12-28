@@ -16,6 +16,7 @@ import {
 import { SettingsAboutView, useAppVersion } from './SettingsAboutView.tsx';
 import { SettingsAgentsView } from './SettingsAgentsView.tsx';
 import { MachinesView } from './MachinesView.tsx';
+import { SettingsComputerUseView } from './SettingsComputerUseView.tsx';
 import { SettingsCommitChecksView } from './SettingsCommitChecksView.tsx';
 import { SettingsDisplayView } from './SettingsDisplayView.tsx';
 import { SettingsGeneralView } from './SettingsGeneralView.tsx';
@@ -78,6 +79,7 @@ export function SettingsView({
   }, [app, requested]);
   const version = useAppVersion(loadVersion);
   const config = agentConfigStateFor(app);
+  const projects = useStore(app.store, (state) => state.projects);
 
   return (
     <div
@@ -135,6 +137,9 @@ export function SettingsView({
               <QuietScrollLayer axis="y" />
               {section === 'general' && <SettingsGeneralView app={app} />}
               {section === 'agents' && <SettingsAgentsView app={app} config={config} />}
+              {section === 'computerUse' && (
+                <SettingsComputerUseView projects={projects} mesh={mesh} />
+              )}
               {section === 'commitChecks' && <SettingsCommitChecksView app={app} />}
               {section === 'hotkeys' && <SettingsHotkeysView />}
               {section === 'display' && <SettingsDisplayView />}

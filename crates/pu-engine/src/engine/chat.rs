@@ -330,7 +330,7 @@ impl Engine {
         let agent_type = entry.agent_type.as_str();
         let access = self
             .roles
-            .of(&entry.id, entry.role.as_deref())
+            .of(&entry.id, entry.role.as_deref(), &entry.started_by)
             .map_err(|refused| *refused)?;
         let ChatCommand {
             kind,
@@ -1002,6 +1002,7 @@ impl Engine {
         for id in agent_ids {
             self.roles.forget(id).await;
         }
+        self.forget_said(agent_ids);
         for session in sessions {
             // Forgotten first, so nothing the stop saves can outlive the kill.
             session.forget();
@@ -1562,13 +1563,53 @@ impl Engine {
         }
     }
 
-    pub(super) async fn handle_conversation_respond(
+    /// The question with a plan that `request_id` stands in for.
+    pub(super) async fn handle_conversation_plan(
+        &self,
+        principal: &Principal,
+        agent_id: &str,
+        request_id: &str,
+    ) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(e) => return e,
+        };
+        match session.plan(request_id).await {
+            Ok((mut request, plan, texts)) => {
+                if principal.is_a_computer() {
+                    crate::chat::person::shown_elsewhere(&mut request);
+                }
+                Response::ConversationPlan {
+                    request,
+                    plan,
+                    texts,
+                }
+            }
+            Err(e) => chat_error(e),
+        }
+    }
+
+    pub(crate) async fn handle_conversation_respond(
         &self,
         principal: &Principal,
         agent_id: &str,
         request_id: &str,
         decision: &Decision,
     ) -> Response {
+        if pu_core::conversation::is_person_only(request_id) && !principal.is_the_person() {
+            return crate::roles::person_only();
+        }
+        if pu_core::conversation::is_person_only(request_id)
+            && let Err(refused) = self.may_answer_for_the_person(principal)
+        {
+            return *refused;
+        }
+        if principal.is_a_computer() && crate::chat::person::is_for_good(request_id, decision) {
+            return Response::error(
+                crate::roles::PERSON_ONLY,
+                "“Always” and “Never” are said at the computer whose apps they are about, or on a phone",
+            );
+        }
         match self.chat(agent_id).await {
             Ok(session)
                 if !session
@@ -6808,7 +6849,7 @@ mod windows_probe_tests {
 /// peer its computer, so the same request from two of them is two submissions.
 fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
     match principal {
-        Principal::Local => None,
+        Principal::Local | Principal::Terminal(_) => None,
         Principal::Agent(agent) => Some(agent.agent_id.clone()),
         Principal::Peer(peer) => Some(format!("{}/-", peer.member_id())),
     }
@@ -6819,7 +6860,7 @@ fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
 pub(super) async fn proven_sender(principal: &Principal) -> Option<pu_core::conversation::Sender> {
     use pu_core::conversation::{Sender, SenderSource};
     match principal {
-        Principal::Local => None,
+        Principal::Local | Principal::Terminal(_) => None,
         Principal::Peer(peer) => Some(peer_sender(peer.member_id())),
         Principal::Agent(agent) => {
             // Its own project, which need not be the chat's.

@@ -604,11 +604,11 @@ impl Engine {
     }
 
     /// `MeshJoin` (V8): the join once another machine holds it, or why not.
-    pub(super) async fn mesh_join(&self, code: String) -> Response {
+    pub(super) async fn mesh_join(&self, principal: &Principal, code: String) -> Response {
         let Some(engine) = self.mesh_arc() else {
             return Response::error("MESH", "the mesh edge is not running");
         };
-        match crate::mesh::join::start(engine, code).await {
+        match crate::mesh::join::start(engine, code, super::let_in::by_agent(principal)).await {
             Ok(joining) => Response::MeshJoinResult { joining },
             Err(failure) => failure.into(),
         }
@@ -691,12 +691,12 @@ impl Engine {
                 ));
             }
             let (_, spki) = joining.request.verify_key()?;
-            store.join(
-                bundle,
-                &spki,
-                Some((&joining.via, &joining.endpoints)),
-                now(),
-            )?;
+            let mesh = pu_core::mesh::root::mesh_id_of_root(&root)?;
+            let me = &joining.request.request.member_id;
+            self.joining_by(joining.by_agent.as_ref(), &mesh, me, || {
+                let inviter = (&*joining.via, &*joining.endpoints);
+                store.join(bundle, &spki, Some(inviter), now())
+            })?;
             if let Ok(Some(policy)) = store.policy() {
                 self.refuse_members(&revoked_members(&policy.revoked, Some(&policy), None));
             }
@@ -1731,7 +1731,8 @@ impl Engine {
     ) -> Result<(), Refusal> {
         let Principal::Peer(peer) = principal else {
             if let Principal::Agent(agent) = principal {
-                crate::roles::check(agent, request)?;
+                let stands_in = crate::roles::is_let_do(request) && self.stands_in(agent)?;
+                crate::roles::check(agent, request, stands_in)?;
             }
             let none = pu_core::mesh::policy::ProjectScope::None;
             return principal
@@ -2130,6 +2131,9 @@ impl Engine {
                     joining: None,
                     policy_conflict: None,
                     admins: None,
+                    let_in: Vec::new(),
+                    known: None,
+                    tried: Vec::new(),
                 }
             }
             Request::MeshStatus => {
@@ -2140,9 +2144,13 @@ impl Engine {
                     })
                     .map_err(mesh_error)?;
                 let policy = store.policy().map_err(mesh_error)?;
+                let known = self.confirmed_here();
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
+                    let_in: self.whom_agents_let_in(),
+                    tried: self.tried_to_answer(&known),
+                    known: Some(known),
                     admins: policy.as_ref().map(pu_core::mesh::store::MeshAdmin::all),
                     policy: policy.map(Box::new),
                     sessions: Some(self.mesh_session_list()),
@@ -2223,6 +2231,9 @@ impl Engine {
                     joining: None,
                     policy_conflict: None,
                     admins: None,
+                    let_in: Vec::new(),
+                    known: None,
+                    tried: Vec::new(),
                 }
             }
             Request::MeshRename { member, name } => {
@@ -2343,6 +2354,9 @@ impl Engine {
                     joining: None,
                     policy_conflict: None,
                     admins: None,
+                    let_in: Vec::new(),
+                    known: None,
+                    tried: Vec::new(),
                 }
             }
             // The CLI reads the mesh store only through these, so it never
@@ -2637,12 +2651,14 @@ pub(crate) fn addressed_agent(request: &Request) -> Option<&str> {
         | Request::ConversationSubmitSteered { agent_id, .. }
         | Request::ConversationDelivery { agent_id, .. }
         | Request::ConversationAttachmentRead { agent_id, .. }
+        | Request::ConversationPlan { agent_id, .. }
         | Request::ConversationSetModel { agent_id, .. }
         | Request::ConversationSetMode { agent_id, .. }
         | Request::ConversationSetEffort { agent_id, .. }
         | Request::ConversationSetSetting { agent_id, .. }
         | Request::ConversationAction { agent_id, .. }
         | Request::ConversationReviewSources { agent_id, .. }
+        | Request::ConversationComputer { agent_id, .. }
         | Request::ConversationSteer { agent_id, .. }
         | Request::ConversationSteerTracked { agent_id, .. }
         | Request::ConversationUnqueue { agent_id, .. }

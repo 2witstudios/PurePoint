@@ -44,6 +44,37 @@ pub struct AgentDefInfo {
     pub role: Option<String>,
 }
 
+/// When the person last chose never to be asked, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NeverAskSince {
+    /// Unix seconds.
+    pub at: i64,
+    /// What the phone or tablet was called then that it was done on. Nothing:
+    /// on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub device: Option<String>,
+}
+
+/// An agent that approved a role for a person who chose never to be asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RoleApprover {
+    pub agent: String,
+    /// What it was called then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_name: Option<String>,
+    /// Unix seconds.
+    pub at: i64,
+    /// The level for the apps on a computer that the person had approved,
+    /// when the role allows more now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub raised_from: Option<crate::roles::Trust>,
+}
+
 /// A role as its file is now, for choosing and approving it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -63,10 +94,25 @@ pub struct RoleInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub approved_before: Option<String>,
+    /// The agent that approved this, if the person didn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_by: Option<RoleApprover>,
     /// Names these contents, for `RoleApprove`.
     pub digest: String,
     /// The file.
     pub content: String,
+    /// Where it is, unless it is built in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub path: Option<String>,
+    /// Its rules for the apps on a computer, in words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<Vec<crate::roles::ShownRoleRule>>", optional)
+    )]
+    pub rules: Vec<crate::roles::ShownRoleRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +170,33 @@ pub struct AgentStatusReport {
     /// Durable run and control state (C11); every field absent when unknown.
     #[serde(flatten, default)]
     pub run: AgentRunState,
+}
+
+/// How much a chat's agent may do with the apps on the computer it runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerLevel {
+    /// What comes out: the strictest of the computer, the agent's role and the
+    /// roles above it.
+    pub trust: crate::roles::Trust,
+    /// What the computer allows.
+    pub computer: crate::roles::Trust,
+    /// The role that allows less than the computer, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<String>,
+}
+
+/// An app that an agent is using through a tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AppInUse {
+    /// As the agent named it.
+    pub app: String,
+    /// The machine it is on, by name. `None`: the one the agent runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<String>,
 }
 
 /// An agent's current run and control state from the engine database (C11).

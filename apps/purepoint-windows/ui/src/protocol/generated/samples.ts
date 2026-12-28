@@ -37,6 +37,7 @@ export const requestInputs: Request[] = [
     attachment_index: 0,
     offset: 0,
   },
+  { type: 'conversation_plan', agent_id: 'ag-abc', request_id: 'person:plan:rq-1' },
   {
     type: 'conversation_send',
     agent_id: 'ag-abc',
@@ -502,6 +503,7 @@ export const requestOutputs: Request[] = [
     attachment_index: 0,
     offset: 0,
   },
+  { type: 'conversation_plan', agent_id: 'ag-abc', request_id: 'person:plan:rq-1' },
   {
     type: 'conversation_send',
     agent_id: 'ag-abc',
@@ -1628,6 +1630,22 @@ export const responseOutputs: Response[] = [
   { type: 'app_update_requested', id: 'up-1' },
   { type: 'data_chunk', part: 'stdout', data_base64: 'QUJD' },
   { type: 'conversation_attachment_data', data_base64: 'QUJD' },
+  {
+    type: 'conversation_plan',
+    request: {
+      id: 'person:plan:rq-1',
+      kind: 'tool',
+      title: 'Replace the page?',
+      detail: 'Machine: studio',
+      options: [
+        { id: 'once', label: 'Allow once', kind: 'allow_once' },
+        { id: 'no', label: "Don't allow", kind: 'deny' },
+      ],
+      status: 'pending',
+    },
+    plan: ['Replace the description, en-US'],
+    texts: [{ line: 1, text: 'A page\nfor everyone' }],
+  },
   {
     type: 'conversation_items',
     agent_id: 'ag-1',

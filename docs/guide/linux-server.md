@@ -59,6 +59,8 @@ Machines talk to each other on TCP port 47950. If the server is behind a firewal
 
 Phones and iPads join your mesh as devices: show an invite with `pu mesh invite --phone`, then approve the join with `pu mesh approve` on an admin. They reach this server through the mesh, talking to the daemon itself, so nothing else needs installing. What each device may do is its mesh grant: set it when approving (`--preset view|control|manage`) or change it with `pu mesh grant` / `pu mesh ungrant`, and remove a device with `pu mesh revoke`.
 
+To answer the questions that only you can answer on this server, or to turn on Never ask me there, from your phone or another machine, confirm it once on the server: `pu mesh confirm`.
+
 ## Upgrading
 
 Re-run the installer, then restart the daemon so it uses the new binary. Restarting suspends running agents, and they resume when the daemon comes back:

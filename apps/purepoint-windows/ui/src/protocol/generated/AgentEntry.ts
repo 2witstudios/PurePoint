@@ -37,7 +37,8 @@ export type AgentEntry = {
   /**
    * Who is between this agent and the person: the agent that started it,
    * the one that started that, and so on, ending with the machine or phone
-   * that asked, if one did. Empty when the person started it here.
+   * that asked, if one did, or `terminal`, if it was asked for in one of the
+   * person's terminals here. Empty when the person started it here.
    * Written once, whole, so it outlives any of them.
    */
   startedBy?: Array<string>;

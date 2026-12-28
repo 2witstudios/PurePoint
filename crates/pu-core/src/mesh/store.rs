@@ -42,7 +42,7 @@ use crate::private_fs::{
 
 #[path = "store_joining.rs"]
 mod joining;
-pub use joining::{JoinEnded, Joining};
+pub use joining::{ByAgent, JoinEnded, Joining};
 #[path = "store_pending.rs"]
 mod pending;
 pub use pending::{

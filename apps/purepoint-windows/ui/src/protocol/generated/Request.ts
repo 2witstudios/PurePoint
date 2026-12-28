@@ -7,6 +7,8 @@ import type { AgreedLoss } from './AgreedLoss';
 import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { CommitCheckPhase } from './CommitCheckPhase';
+import type { ComputerRule } from './ComputerRule';
+import type { ComputerTrust } from './ComputerTrust';
 import type { ConversationAction } from './ConversationAction';
 import type { Credential } from './Credential';
 import type { Decision } from './Decision';
@@ -54,6 +56,7 @@ export type Request =
       call?: ToolCall;
     }
   | { type: 'who_am_i' }
+  | { type: 'app_proof' }
   | {
       type: 'audit';
       /**
@@ -243,6 +246,7 @@ export type Request =
       limit?: number | null;
       queue_preview?: boolean;
     }
+  | { type: 'conversation_computer'; agent_id: string; after?: string }
   | { type: 'agent_health'; project_root: string }
   | {
       type: 'conversation_subscribe';
@@ -310,6 +314,7 @@ export type Request =
       attachment_index: number;
       offset: number;
     }
+  | { type: 'conversation_plan'; agent_id: string; request_id: string }
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }
   | { type: 'conversation_set_effort'; agent_id: string; effort: string }
@@ -531,6 +536,18 @@ export type Request =
     }
   | { type: 'role_list'; project_root: string }
   | { type: 'role_approve'; project_root: string; name: string; digest: string }
+  | {
+      type: 'role_trust_set';
+      project_root: string;
+      name: string;
+      digest: string;
+      trust?: ComputerTrust;
+    }
+  | { type: 'computer_trust' }
+  | { type: 'computer_trust_set'; trust: ComputerTrust }
+  | { type: 'never_ask_set'; on: boolean }
+  | { type: 'computer_rule_add'; rule: ComputerRule }
+  | { type: 'computer_rule_remove'; id: string }
   | { type: 'own_tool_list'; after?: string }
   | { type: 'own_tool_save'; tool: OwnTool; secrets: { [key in string]: Secret }; change?: string }
   | { type: 'own_tool_switch'; name: string; on: boolean }
@@ -729,6 +746,7 @@ export type Request =
       admin?: boolean;
       anyway?: boolean;
     }
+  | { type: 'mesh_confirm'; members: Array<string> }
   | { type: 'mesh_refuse'; member: string }
   | {
       type: 'mesh_join_announce';
@@ -753,7 +771,33 @@ export type Request =
   | { type: 'device_hello'; protocol_version: number }
   | { type: 'device_grants'; subscribe?: boolean }
   | { type: 'as_device'; device: string; request: Request }
-  | { type: 'within'; access: Access; agent?: AddedBy; approved?: Array<string>; request: Request }
+  | {
+      type: 'within';
+      access: Access;
+      agent?: AddedBy;
+      approved?: Array<string>;
+      /**
+       * It is the person there who asks, and nothing an agent could be
+       * behind. Said only where that matters: a question that nobody else
+       * can answer.
+       */
+      person?: boolean | null;
+      /**
+       * The daemon there puts a tool's questions to its person itself
+       * (`OwnToolAsks`), and passes on nothing that the agent sends.
+       */
+      asks?: boolean | null;
+      /**
+       * It can show them a whole plan too.
+       */
+      plans?: boolean | null;
+      /**
+       * What the agent is at there, for a call of a tool: the turn of its
+       * chat.
+       */
+      job?: string;
+      request: Request;
+    }
   | { type: 'subscribe_mesh' }
   | { type: 'mesh_peer_call'; member: string; request: Request }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }

@@ -26,6 +26,8 @@ private struct MachinesPageView: View {
     @State private var updating: (machine: MachineItem, message: String)?
     /// The machine being asked what runs there, for that question.
     @State private var asking: String?
+    /// What the selected machine says of the apps there; nil where it doesn't tell this iPad.
+    @State private var computerUse: ComputerUse?
 
     init(mesh: TabletMesh) {
         self.mesh = mesh
@@ -160,6 +162,7 @@ private struct MachinesPageView: View {
         }
         MachineUpdateCard(item: item, canUpdate: canUpdate) { confirmUpdate(item) }
         MachineConnectionCard(item: item, mayUpdate: mayUpdate)
+            .modifier(MachineComputerUseReader(machine: item.machine, current: $computerUse))
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {
                 SettingsCardSection {
@@ -168,6 +171,19 @@ private struct MachinesPageView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+        if let computerUse, let machine = item.machine {
+            MachineComputerUse(current: computerUse, name: item.name) { on in
+                let use = try await NeverAsk.set(on) { request in
+                    // Only to the machine itself: another one can't say this for the person.
+                    guard MeshMachineSessions.shared.isOpen(to: machine.machine.meshMemberId) else { throw ComputerIsRelayed() }
+                    return try await ReplyDeadline.within(8) { try await machine.endpoint.makeClient().send(request) }
+                }
+                // Another one was opened meanwhile.
+                guard let current = membership.membership, selection(appState.machineItems(), current) == item.id else { return }
+                self.computerUse = use
+            }
+            .id(item.id)
         }
         SettingsCard(title: "About") {
             let roster = appState.meshRoster

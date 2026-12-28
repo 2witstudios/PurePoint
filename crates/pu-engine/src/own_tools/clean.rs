@@ -46,7 +46,7 @@ pub(super) fn text(text: &str, most: usize) -> String {
 
 /// What a reader wouldn't see: control characters, and those that reorder
 /// text or carry it unseen.
-fn hidden(c: char) -> bool {
+pub(super) fn hidden(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}')
 }
@@ -197,6 +197,9 @@ pub(super) fn offered(tools: &[Value]) -> Vec<Offered> {
 
 /// A tool's result as an agent may have it.
 pub(super) fn result(mut result: Value) -> Value {
+    if let Some(meta) = result["_meta"].as_object_mut() {
+        meta.remove(super::computer::USED);
+    }
     if let Some(blocks) = result["content"].as_array_mut() {
         for block in blocks {
             strings(block, LONGEST_TEXT);

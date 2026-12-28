@@ -30,6 +30,10 @@ nonisolated enum MeshErrors {
         var unreachable: [String] = []
         /// Admins, as `mesh_status` lists them.
         var admins: [MeshAdmin] = []
+        /// On `APP_ONLY`: how this app proves that it asks.
+        var prove: ProveApp?
+        /// On `APP_ONLY`: why the proof that this app gave doesn't count.
+        var unproven: String?
 
         init(op: String? = nil, memberId: String? = nil, projectId: String? = nil, grantHint: String? = nil,
              whose: String? = nil, grantable: Bool? = nil, needsUpdate: [String] = [], unreachable: [String] = [],
@@ -46,7 +50,7 @@ nonisolated enum MeshErrors {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case op, whose, grantable, unreachable, admins
+            case op, whose, grantable, unreachable, admins, prove, unproven
             case memberId = "member_id"
             case projectId = "project_id"
             case grantHint = "grant_hint"
@@ -63,7 +67,15 @@ nonisolated enum MeshErrors {
                 op: field(.op), memberId: field(.memberId), projectId: field(.projectId), grantHint: field(.grantHint),
                 whose: field(.whose), grantable: (try? c.decodeIfPresent(Bool.self, forKey: .grantable)) ?? nil,
                 needsUpdate: list(.needsUpdate), unreachable: list(.unreachable), admins: list(.admins))
+            prove = (try? c.decodeIfPresent(ProveApp.self, forKey: .prove)) ?? nil
+            unproven = field(.unproven)
         }
+    }
+
+    /// What a daemon wants with the proof that a request comes from this app (Rust: `ProveApp`).
+    struct ProveApp: Decodable, Equatable, Sendable {
+        let service: String
+        let once: String
     }
 
     /// How a refused computer is tried again.

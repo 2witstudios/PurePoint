@@ -47,7 +47,7 @@ pu mesh pending                                   # on an admin: what is waiting
 pu mesh approve m-abc123                          # or refuse; compare the short code first
 ```
 
-Joining and approving change who can use the person's machines: do either only when they ask for it, and let them compare the short code.
+Only the person can make a mesh, join one, approve a phone or machine, or make an admin: give them the command to run in a terminal outside PurePoint, or point them to Settings › Machines & devices.
 
 ## Status Model
 

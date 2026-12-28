@@ -1322,6 +1322,8 @@ struct AgentScreen: View {
     @State private var usagePresented = false
     @State private var planPresented = false
     @State private var triggersPresented = false
+    @State private var levelPresented = false
+    @State private var computer = AgentChatComputer()
     /// A chat panel from More (Sessions…, Rename…, Stats, Saved permissions), as a sheet.
     @State private var chatPanel: AgentChatMorePanel?
     @Environment(\.dismiss) private var dismiss
@@ -1363,6 +1365,11 @@ struct AgentScreen: View {
         return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
     }
 
+    private struct ComputerFollow: Equatable {
+        let scope: AgentScope?
+        let isShown: Bool
+    }
+
     private struct LayoutLoad: Hashable {
         let scope: AgentScope
         let project: String
@@ -1380,6 +1387,7 @@ struct AgentScreen: View {
         VStack(spacing: 0) {
             if compact, let target {
                 compactHeader(target)
+                if isDisplayingAgent { AgentChatInUseLine(computer: computer) }
             } else if (model.agent?.isChat == false || target?.isMachineHome == true),
                       siblings.count > 1 || target != nil {
                 tabStrip
@@ -1468,6 +1476,21 @@ struct AgentScreen: View {
                 .modifier(AgentChatSheetChrome(dismiss: { chatPanel = nil }))
             }
         }
+        .sheet(isPresented: $levelPresented) {
+            AgentChatLevelPanel(computer: computer, close: { levelPresented = false })
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(AgentChatSheetChrome(dismiss: { levelPresented = false }))
+        }
+        .task(id: ComputerFollow(scope: model.conversation?.scope, isShown: scenePhase != .background)) {
+            guard scenePhase != .background, let conversation = model.conversation else { return }
+            computer.changedIn = "Devices"
+            await computer.follow(
+                conversation.scope, on: machine?.name ?? "this machine",
+                ask: { after in
+                    guard model.isConnected(to: conversation.scope.machine) else { throw ComputerIsRelayed() }
+                    return try await conversation.computer(after: after)
+                })
+        }
         .sheet(isPresented: $triggersPresented) {
             if let conversation = model.conversation, let triggers = conversation.triggers {
                 AgentChatTriggersPanel(
@@ -1515,6 +1538,7 @@ struct AgentScreen: View {
             onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
             openAgent: openSpawnedAgent, showsHeader: !compact, onClose: {})
             .environment(\.agentChatRole, model.agent?.role)
+            .environment(\.agentChatComputer, computer)
             .id(conversation.scope)
     }
 
@@ -1671,6 +1695,18 @@ struct AgentScreen: View {
                     project: target.projectName, branch: target.branch, machine: target.machineName)]).joined(separator: ", "))
                 .accessibilityHint("Shows usage")
                 .accessibilityIdentifier("managed-chat-context")
+                if isDisplayingAgent, model.conversation != nil, let headline = computer.headline {
+                    Button { levelPresented = true } label: {
+                        Text(headline)
+                            .font(.caption.weight(.semibold)).foregroundStyle(Theme.ink)
+                            .lineLimit(1).fixedSize()
+                            .padding(.horizontal, 8).frame(minWidth: 44, minHeight: contextRowHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Apps on \(computer.name): \(headline)")
+                    .accessibilityIdentifier("managed-chat-level")
+                }
                 if isDisplayingAgent, let summary = model.conversation?.triggers?.summary {
                     Button { triggersPresented = true } label: {
                         TriggersChipLabel(chip: TriggersChip(summary: summary), tier: .compact)

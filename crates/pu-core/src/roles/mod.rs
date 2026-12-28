@@ -4,6 +4,8 @@
 //! from every agent above it, fixed when it was created.
 
 mod builtin;
+mod computer;
+mod level;
 pub mod shell;
 
 use std::collections::BTreeSet;
@@ -13,6 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 use crate::protocol::Permission;
+pub use computer::{
+    About, Answer, App, Computer, ComputerTool, EVERY, Every, Ids, KeptRule, Link, Lowered,
+    RoleRule, Rule, SaidOf, ShownRoleRule, ShownRule, Step, System, Trust, Who, forbids, hidden,
+    shows, visible,
+};
+pub use level::with_level;
 
 /// Everything, and what an agent has when nothing else is said.
 pub const FULL: &str = "full";
@@ -39,6 +47,11 @@ pub struct Role {
     /// `server/tool`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// What it may do with the apps on a computer. `None`: what the computer
+    /// allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub computer: Option<Computer>,
     /// The roles it may start agents in. `None`: its own alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -190,6 +203,9 @@ impl Role {
                 return Err(format!("`{tool}` is not a server, or `server/tool`"));
             }
         }
+        if let Some(computer) = &self.computer {
+            computer.check()?;
+        }
         if self.may_start.is_some() && !has(Permission::Start) {
             return Err("`may_start` needs the permission `start`".into());
         }
@@ -199,15 +215,16 @@ impl Role {
         Ok(())
     }
 
-    /// The access of an agent in this role, called `name`, that `parent`
+    /// The access of an agent in this role, which is `who`'s, that `parent`
     /// starts.
-    pub fn within(&self, name: &str, parent: &Access) -> Access {
-        if name == FULL {
-            return parent.clone();
-        }
+    pub fn within(&self, who: Who, parent: &Access) -> Access {
+        let name = match who.role() {
+            None | Some(FULL) => return parent.starts(),
+            Some(name) => name.to_owned(),
+        };
         let own = match &self.may_start {
             Some(roles) => roles.clone(),
-            None => BTreeSet::from([name.to_owned()]),
+            None => BTreeSet::from([name.clone()]),
         };
         let may_start = match &parent.may_start {
             None => Some(own),
@@ -224,7 +241,7 @@ impl Role {
             }
         }
         Access {
-            role: name.to_owned(),
+            role: name,
             permissions: self
                 .permissions
                 .intersection(&parent.permissions)
@@ -232,6 +249,7 @@ impl Role {
                 .collect(),
             may_start,
             confines,
+            chain: computer::chain(Link::new(who, self.computer.as_ref()), &parent.chain),
         }
     }
 }
@@ -268,6 +286,11 @@ pub struct Access {
     /// The lists of its role and of those above it. Each has to allow what it
     /// does. With none it is not confined.
     pub confines: Vec<Confine>,
+    /// Its own role as the apps on a computer go, and those of each agent
+    /// above it, nearest first. Empty for the person alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Link>>", optional))]
+    pub chain: Vec<Link>,
 }
 
 /// One role's lists.
@@ -293,11 +316,97 @@ impl Access {
             permissions: Permission::ALL.into_iter().collect(),
             may_start: None,
             confines: Vec::new(),
+            chain: Vec::new(),
         }
     }
 
+    /// What an agent that this one starts without naming a role may do: the
+    /// same.
+    pub fn starts(&self) -> Self {
+        let own = self
+            .chain
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Link::free(Who::NoRole));
+        Self {
+            chain: computer::chain(own, &self.chain),
+            ..self.clone()
+        }
+    }
+
+    /// The access of an agent that has no role and is kept from nothing. The
+    /// person started it, or else `above`, which has none either.
+    pub fn without_a_role(above: Option<Who>) -> Self {
+        match above {
+            None => Self::full().starts(),
+            Some(who) => Self::full().asked_by(who).starts(),
+        }
+    }
+
+    /// The same, of one that is `who`.
+    pub fn asked_by(self, who: Who) -> Self {
+        Self {
+            chain: vec![Link::free(who)],
+            ..self
+        }
+    }
+
+    /// Note whose role it has, where nobody has yet: a daemon from before kept
+    /// or sent it. Whether that changed anything.
+    pub fn note_who(&mut self) -> bool {
+        let missing = self.chain.is_empty() && !self.is_full();
+        if missing {
+            let name = self.role.clone();
+            self.chain = vec![Link::new(Who::Unknown { name }, None)];
+        }
+        missing
+    }
+
+    /// As the computer `there` tells it to another.
+    pub fn told_by(&mut self, there: &str) {
+        for link in &mut self.chain {
+            link.who = link.who.clone().told_by(there);
+        }
+    }
+
+    /// As the computer `here` reads what the computer `from` told it. `from`
+    /// is always among those it names, also where it left itself out.
+    pub fn read_by(&mut self, here: Option<&str>, from: &str) {
+        self.note_who();
+        for link in &mut self.chain {
+            link.who = link.who.clone().read_by(here, from);
+        }
+        let named = |link: &Link| link.who.machine() == Some(from);
+        if !self.chain.is_empty() && !self.chain.iter().any(named) {
+            let machine = from.to_owned();
+            self.chain.push(Link::free(Who::NoRoleOn { machine }));
+        }
+    }
+
+    /// Whether nothing is kept from it, whoever started it.
     pub fn is_full(&self) -> bool {
-        *self == Self::full()
+        !self.chain.iter().any(Link::limits)
+            && Self {
+                chain: Vec::new(),
+                ..self.clone()
+            } == Self::full()
+    }
+
+    /// The most it may do with the apps on a computer, by its role and those
+    /// above it. The computer's own setting counts too, where it is used.
+    pub fn computer(&self) -> Trust {
+        let levels = self.chain.iter().map(|link| link.level);
+        levels.min().unwrap_or(Trust::Full)
+    }
+
+    /// The same, kept to what the person allows its role, and those above it,
+    /// by now.
+    pub fn held(&self, lowered: &[Lowered]) -> Self {
+        let mut access = self.clone();
+        for link in &mut access.chain {
+            link.hold(lowered);
+        }
+        access
     }
 
     /// The name of its role, unless that keeps nothing from it.
@@ -324,13 +433,15 @@ impl Access {
 
     /// What both allow: for a copy of an agent that another one makes. It
     /// keeps this one's role, or has the other's if this one has everything.
+    /// Those above either are above it, and so is the other. Where nothing was
+    /// kept from this one, only the other counts.
     pub fn within(&self, other: &Self) -> Self {
-        if self.is_full() {
-            return other.clone();
-        }
-        let mut access = self.clone();
+        let mut access = match self.is_full() {
+            true => other.clone(),
+            false => self.clone(),
+        };
         access.permissions.retain(|p| other.allows(*p));
-        access.may_start = match (&self.may_start, &other.may_start) {
+        access.may_start = match (&access.may_start, &other.may_start) {
             (mine, None) => mine.clone(),
             (None, theirs) => theirs.clone(),
             (Some(mine), Some(theirs)) => Some(mine.intersection(theirs).cloned().collect()),
@@ -340,12 +451,31 @@ impl Access {
                 access.confines.push(confine.clone());
             }
         }
+        let own = access.chain.first().cloned();
+        let own = own.unwrap_or_else(|| Link::free(Who::NoRole));
+        let above = match self.is_full() {
+            true => &[],
+            false => self.chain.get(1..).unwrap_or_default(),
+        };
+        let above = above.iter().chain(&other.chain);
+        access.chain = computer::chain(own, above);
         access
     }
 
     /// Whether `other` may do all that this one may.
     pub fn is_within(&self, other: &Self) -> bool {
-        self.within(other) == *self
+        // Whose role a limit is of is no limit.
+        let held = |access: &Self| Self {
+            chain: Vec::new(),
+            ..access.clone()
+        };
+        let has = |rules: &[RoleRule]| self.chain.iter().any(|link| link.rules == rules);
+        held(&held(self).within(&held(other))) == held(self)
+            && self.computer() <= other.computer()
+            && other
+                .chain
+                .iter()
+                .all(|link| link.rules.is_empty() || has(&link.rules))
     }
 
     /// Whether it may run the shell line `line` in `cwd`, which is `home` or
@@ -482,6 +612,14 @@ pub struct Found {
     pub content: String,
 }
 
+impl Found {
+    /// Its file; `None` for a built-in one.
+    pub fn path(&self, project_root: Option<&Path>) -> Option<PathBuf> {
+        let dir = dir(self.place, project_root)?;
+        Some(dir.join(format!("{}.yaml", self.name)))
+    }
+}
+
 fn dir(place: RolePlace, project_root: Option<&Path>) -> Option<PathBuf> {
     match place {
         RolePlace::BuiltIn => None,
@@ -522,10 +660,12 @@ pub fn find(project_root: Option<&Path>, name: &str) -> Result<Option<Found>, St
     Ok(None)
 }
 
-fn read(path: &Path) -> std::io::Result<String> {
+/// What the role's file `path` says. A pipe is refused: nobody may ever write
+/// to it.
+pub fn read(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut content = String::new();
-    let file = std::fs::File::open(path)?;
+    let file = crate::private_fs::open_regular(path)?;
     if file.metadata()?.len() > LONGEST {
         return Err(std::io::Error::other("it is larger than 64 KB"));
     }

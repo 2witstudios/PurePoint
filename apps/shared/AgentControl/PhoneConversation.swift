@@ -407,6 +407,16 @@ final class PhoneConversation: AgentConversationControls {
         return data
     }
 
+    /// The question with a whole plan that the request `requestId` stands in for.
+    func fetchPlan(requestId: String) async -> AgentChatPlanQuestion? {
+        guard access != .off,
+            case let .conversationPlan(asked)? = try? await answer(
+                .conversationPlan(agentId: scope.agent, requestId: requestId)),
+            access != .off
+        else { return nil }
+        return asked
+    }
+
     func interrupt() { perform(.conversationInterrupt(agentId: scope.agent)) }
 
     func respond(to request: ConversationRequest, decision: ConversationDecision) {
@@ -465,6 +475,14 @@ final class PhoneConversation: AgentConversationControls {
                 return reply
             },
             fallback: { nil })
+    }
+
+    /// What the agent may do with the apps on its machine, and which it uses now; nil when the
+    /// machine doesn't tell this phone.
+    func computer(after: String?) async throws -> ChatComputerAnswer? {
+        guard case let .conversationComputer(reply) = try await answer(
+            .conversationComputer(agentId: scope.agent, after: after)) else { return nil }
+        return reply
     }
 
     /// The files in the agent's folder, read once. Empty when they can't be, which hides the `@` menu.

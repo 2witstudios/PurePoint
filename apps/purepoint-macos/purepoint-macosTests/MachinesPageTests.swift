@@ -167,8 +167,12 @@ struct MachinesPageTests {
 
     @Test func settingsShouldNameThePageAndOpenAtIt() {
         #expect(SettingsSection.devices.title == "Machines & devices")
-        #expect(SettingsSection.allCases.map(\.title)
-            == ["General", "Machines & devices", "Agents", "Commit checks", "Hotkeys", "Display", "About"])
+        var pages = ["General", "Machines & devices", "Agents", "Commit checks", "Hotkeys", "Display", "About"]
+        #if os(macOS)
+        // The daemon tells it only to its own computer.
+        pages.insert("Computer use", at: 3)
+        #endif
+        #expect(SettingsSection.allCases.map(\.title) == pages)
         let app = app()
         app.openSettings(.devices)
         #expect(app.showSettings && app.settingsSection == .devices)

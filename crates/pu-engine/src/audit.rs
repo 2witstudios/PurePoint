@@ -4,8 +4,10 @@
 //! An agent's request is one line, written once it is answered:
 //! `by=<agent> run=<run> role=<role> from=<who started it, up to the person>
 //! via=<cli|tool> tool=<name> call=<the harness's ID> op=<operation>
-//! project=<ID> agent=<target> … outcome=<…> ms=<n>`. Never its text, paths,
-//! arguments or output. `via`, `tool` and `call` are the caller's own word;
+//! project=<ID> agent=<target> … outcome=<…> ms=<n>`, and `trust=<off|ask|full>`
+//! and `used=<rule>:<times>,…` for a tool that uses the apps here. Never its text, paths,
+//! arguments or output, but for a question that the person's "Never ask me"
+//! answered ([`Answers`]). `via`, `tool` and `call` are the caller's own word;
 //! the rest the daemon established.
 
 use std::collections::{HashMap, HashSet};
@@ -16,9 +18,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use pu_core::audit::{AuditLog, field};
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{PersonAnswer, PersonQuestion, Request, Response};
+use pu_core::roles::Trust;
 
-use crate::principal::AgentCaller;
+use crate::principal::{AgentCaller, IN_A_TERMINAL, Principal};
 
 /// How many lines may wait for the writer; past it a line is counted and
 /// dropped, never waited for (A3), and the writer records how many.
@@ -133,9 +136,15 @@ pub(crate) struct AgentsAudit {
 struct Window {
     opened: Instant,
     lines: u32,
+    /// Those of calls that use the apps here. They have a share of their
+    /// own: nothing else a run does can push them out.
+    app_lines: u32,
+    /// Those of questions that the person's setting answered: the same.
+    answer_lines: u32,
     /// The reads written, each once.
     read: HashSet<String>,
-    /// Who, and how often each operation and outcome was left out.
+    /// Who, and how often each operation and outcome was left out, and of
+    /// the apps here with what.
     who: String,
     left_out: HashMap<(String, String), u32>,
 }
@@ -159,6 +168,7 @@ impl AgentsAudit {
             via: via(caller),
             call: call(caller),
             asked,
+            used: String::new(),
             started: Instant::now(),
             written: false,
         }
@@ -173,54 +183,52 @@ impl AgentsAudit {
             reads,
             quiet,
             target,
+            tool: _,
+            apps,
+            lets_in,
         } = &entry.asked;
         if *quiet && matches!(outcome, "ok" | "unanswered") {
             return;
         }
         let mut runs = self.runs();
-        let window = match runs.get_mut(&entry.run) {
-            Some(window) if window.opened.elapsed() < WINDOW => window,
-            _ => {
-                // Also of the runs that have ended.
-                runs.retain(|_, window| {
-                    let open = window.opened.elapsed() < WINDOW;
-                    if !open {
-                        window.close(writer);
-                    }
-                    open
-                });
-                runs.entry(entry.run.clone()).or_insert_with(|| Window {
-                    opened: Instant::now(),
-                    lines: 0,
-                    read: HashSet::new(),
-                    who: entry.who.clone(),
-                    left_out: HashMap::new(),
-                })
-            }
-        };
+        let window = window(&mut runs, &entry.run, &entry.who, writer);
         let Entry { who, via, call, .. } = entry;
         // Another tool that asks the same is another line, another call isn't.
         let read = reads.then(|| format!("{via} {op} {target} {outcome}"));
         if read.as_ref().is_some_and(|read| window.read.contains(read)) {
             return;
         }
-        if window.lines == LINES {
-            if window.left_out.is_empty() {
-                self.close_later();
-            }
-            let key = (op.clone(), outcome.to_owned());
-            *window.left_out.entry(key).or_default() += 1;
+        let lines = match apps {
+            Some(_) => &mut window.app_lines,
+            None => &mut window.lines,
+        };
+        if *lines == LINES {
+            let named = Some(&**target).filter(|_| *lets_in && outcome == "ok");
+            let what = format!("{op}{}", apps.as_deref().or(named).unwrap_or_default());
+            self.leave_out(window, what, outcome);
             return;
         }
-        window.lines += 1;
+        *lines += 1;
         window.read.extend(read);
         let mut line = format!("{who}{via}{call} op={op}{target}");
         if let Some(made) = made {
             let _ = write!(line, " made={}", field(made));
         }
+        if !entry.used.is_empty() {
+            let _ = write!(line, " used={}", field(&entry.used));
+        }
         let ms = entry.started.elapsed().as_millis();
         let _ = write!(line, " outcome={} ms={ms}", short(outcome));
         writer.push(now(), line);
+    }
+
+    /// Count a line of `what` that `window` has no room for.
+    fn leave_out(self: &Arc<Self>, window: &mut Window, what: String, outcome: &str) {
+        if window.left_out.is_empty() {
+            self.close_later();
+        }
+        let key = (what, outcome.to_owned());
+        *window.left_out.entry(key).or_default() += 1;
     }
 
     /// Write what was left out once its window is over, also when nothing
@@ -268,6 +276,34 @@ impl AgentsAudit {
     }
 }
 
+/// The window of `run` that is open now, or a new one of `who`.
+fn window<'a>(
+    runs: &'a mut HashMap<String, Window>,
+    run: &str,
+    who: &str,
+    writer: &AuditWriter,
+) -> &'a mut Window {
+    if runs.get(run).is_none_or(|it| it.opened.elapsed() >= WINDOW) {
+        // Also of the runs that have ended.
+        runs.retain(|_, window| {
+            let open = window.opened.elapsed() < WINDOW;
+            if !open {
+                window.close(writer);
+            }
+            open
+        });
+    }
+    runs.entry(run.to_owned()).or_insert_with(|| Window {
+        opened: Instant::now(),
+        lines: 0,
+        app_lines: 0,
+        answer_lines: 0,
+        read: HashSet::new(),
+        who: who.to_owned(),
+        left_out: HashMap::new(),
+    })
+}
+
 impl Window {
     fn close(&mut self, writer: &AuditWriter) {
         for ((op, outcome), count) in self.left_out.drain() {
@@ -288,7 +324,7 @@ fn who(caller: Option<&AgentCaller>) -> String {
     };
     // A chain that no other machine started ends with the person here.
     let from = caller.started_by.last();
-    let person = from.is_none_or(|first| first.starts_with("ag-"));
+    let person = from.is_none_or(|first| first.starts_with("ag-") || first == IN_A_TERMINAL);
     let above = caller.started_by.iter().map(String::as_str);
     let above: Vec<_> = above.chain(person.then_some("person")).collect();
     format!(
@@ -332,6 +368,14 @@ pub(crate) struct Asked {
     quiet: bool,
     /// ` project=… agent=…`, and what else it names.
     target: String,
+    /// The entry it calls a tool of.
+    tool: Option<String>,
+    /// ` on=… trust=…`, for one that uses the apps here: what is still said
+    /// of it where it has no line of its own.
+    apps: Option<String>,
+    /// It let somebody in or approved a role, once it went through: no line
+    /// is left out then without saying whom or which.
+    lets_in: bool,
 }
 
 impl Asked {
@@ -355,7 +399,23 @@ impl Asked {
             reads: crate::principal::only_reads(request),
             quiet: is_followed(request),
             target,
+            tool: match request {
+                Request::OwnToolCall { call } => Some(call.entry.clone()),
+                _ => None,
+            },
+            apps: None,
+            lets_in: crate::roles::is_let_do(request),
         }
+    }
+
+    /// It is about the apps here, with which the caller has `trust`.
+    pub(crate) fn trusted(mut self, trust: Option<Trust>) -> Self {
+        if let Some(trust) = trust {
+            let _ = write!(self.target, " trust={trust}");
+            let tool = short(self.tool.as_deref().unwrap_or_default());
+            self.apps = Some(format!(" on={tool} trust={trust}"));
+        }
+        self
     }
 
     /// A line that is no request.
@@ -365,6 +425,9 @@ impl Asked {
             reads: false,
             quiet: false,
             target: String::new(),
+            tool: None,
+            apps: None,
+            lets_in: false,
         }
     }
 }
@@ -374,7 +437,9 @@ impl Asked {
 pub(crate) fn is_followed(request: &Request) -> bool {
     matches!(
         request,
-        Request::OwnToolCatalog { .. } | Request::OwnToolList { after: Some(_) }
+        Request::OwnToolCatalog { .. }
+            | Request::OwnToolList { after: Some(_) }
+            | Request::ConversationComputer { after: Some(_), .. }
     )
 }
 
@@ -385,7 +450,7 @@ pub(crate) fn kind_of(request: &Request) -> String {
 }
 
 /// What a request works on that is no agent, or what it does there.
-fn named(request: &Request) -> Option<String> {
+pub(crate) fn named(request: &Request) -> Option<String> {
     use pu_core::protocol::own_tools::SEPARATOR;
     use pu_core::protocol::{KillTarget, SuspendTarget};
     fn action(op: &impl serde::Serialize) -> Option<String> {
@@ -418,10 +483,100 @@ fn named(request: &Request) -> Option<String> {
         | Request::OwnToolTry { name }
         | Request::OwnToolSignIn { name, .. }
         | Request::OwnToolSignedIn { name, .. }
-        | Request::OwnToolSignOut { name } => Some(name.as_str()),
+        | Request::OwnToolSignOut { name }
+        | Request::RoleApprove { name, .. } => Some(name.as_str()),
+        Request::MeshApprove { member, .. }
+        | Request::MeshAddAdmin { member, .. }
+        | Request::MeshRevoke { member, .. } => Some(member.as_str()),
+        Request::MeshConfirm { members } => members.first().map(String::as_str),
         _ => None,
     };
     name.map(str::to_owned)
+}
+
+/// Writes what the person's setting said yes to in their place, with all that
+/// they would have been shown. Past [`LINES`] of one run in a [`WINDOW`] they
+/// are counted, so one that never stops can't push out what is written.
+#[derive(Debug, Clone, Default)]
+pub struct Answers(Option<By>);
+
+#[derive(Debug, Clone)]
+struct By {
+    audit: Arc<AgentsAudit>,
+    /// Whose window its lines count in.
+    run: String,
+    who: String,
+}
+
+impl Answers {
+    /// Those to questions of tools that `principal` calls.
+    pub(crate) fn of(audit: &Arc<AgentsAudit>, principal: &Principal) -> Self {
+        let mut by = who(principal.agent());
+        let mut run = principal
+            .agent()
+            .map_or_else(|| "-".to_owned(), |agent| agent.run_id.clone());
+        if let Principal::Peer(peer) = principal {
+            by = match &peer.within.agent {
+                Some(agent) => format!("by={}", field(&agent.agent_id)),
+                None => by,
+            };
+            let _ = write!(by, " peer={}", field(peer.member_id()));
+            run.clone_from(&by);
+        }
+        Self(Some(By {
+            audit: Arc::clone(audit),
+            run,
+            who: by,
+        }))
+    }
+
+    /// `question` got `answer`, right before its tool hears it.
+    pub(crate) fn write(&self, question: &PersonQuestion, answer: PersonAnswer) {
+        let outcome = match answer {
+            PersonAnswer::Never => "never",
+            _ => "allowed",
+        };
+        let (plan, texts) = (&question.plan, question.texts.len());
+        self.wrote(&question.entry, &question.says, plan, texts, outcome);
+    }
+
+    /// `tool` asked what `says` says, with the lines of `plan` and as many
+    /// `texts` behind them, which are too long to keep.
+    pub(crate) fn wrote(
+        &self,
+        tool: &str,
+        says: &str,
+        plan: &[String],
+        texts: usize,
+        outcome: &str,
+    ) {
+        let Some(By { audit, run, who }) = &self.0 else {
+            return;
+        };
+        let Some(writer) = audit.writer.get() else {
+            return;
+        };
+        let mut runs = audit.runs();
+        let window = window(&mut runs, run, who, writer);
+        if window.answer_lines == LINES {
+            audit.leave_out(window, format!("never_ask on={}", field(tool)), outcome);
+            return;
+        }
+        window.answer_lines += 1;
+        let mut line = format!(
+            "{who} op=never_ask on={} asked={}",
+            field(tool),
+            field(says)
+        );
+        if !plan.is_empty() {
+            let _ = write!(line, " plan={}", field(&plan.join("\n")));
+        }
+        if texts > 0 {
+            let _ = write!(line, " texts={texts}");
+        }
+        let _ = write!(line, " outcome={}", field(outcome));
+        writer.push(now(), line);
+    }
 }
 
 /// The line of one request, until it is answered.
@@ -433,17 +588,30 @@ pub(crate) struct Entry {
     via: String,
     call: String,
     asked: Asked,
+    /// Which rules for the apps here it went by.
+    used: String,
     started: Instant,
     written: bool,
 }
 
 impl Entry {
+    /// It went by the rules `used` for the apps here.
+    pub(crate) fn went_by(&mut self, used: String) {
+        self.used = used;
+    }
+
     /// It was answered with `line`, or as much of it as was kept.
     pub(crate) fn answered(self, line: &[u8]) {
         match serde_json::from_slice::<Response>(line) {
             Ok(response) => self.answered_with(&response),
             Err(_) => self.answered_with(&beginning_of(line)),
         }
+    }
+
+    /// It comes to nothing that the audit keeps.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn not_written(mut self) {
+        self.written = true;
     }
 
     pub(crate) fn answered_with(mut self, response: &Response) {

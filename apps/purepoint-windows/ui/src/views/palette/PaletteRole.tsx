@@ -91,14 +91,14 @@ function Note({ note }: { note: RoleNote }) {
   );
 }
 
-/** A role's file, or what changed in it, and the button that approves it. */
-function Approval({
+/** A role's file, or what changed in it, and the button that approves it. Settings shows it too. */
+export function Approval({
   role,
   source,
   onApproved,
 }: {
   role: RoleInfo;
-  source: RoleSource;
+  source: Pick<RoleSource, 'approve'>;
   onApproved: () => void;
 }) {
   const [busy, setBusy] = useState(false);

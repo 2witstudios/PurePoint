@@ -239,6 +239,8 @@ async fn daemon_run() {
     engine.init_updates(&socket);
     // Revocations in force finish their side effects before any request.
     engine.replay_mesh_revocations().await;
+    #[cfg(target_os = "macos")]
+    engine.want_proof_of_the_app();
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {

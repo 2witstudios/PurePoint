@@ -20,6 +20,8 @@ final class AppState {
     var machines: [MachineState] = []
     /// This computer's mesh roster (`mesh_status`), the last one the daemon answered (C41).
     var meshRoster: MeshRoster = .none
+    /// Whom the person can confirm beside a question in this computer's chats (HAND-5.12).
+    let chatConfirming = AgentChatConfirming()
     /// Every mesh member's roster name by its ID, this device's own included, for the chats' sender
     /// labels. From this machine's own roster: a daemon refuses `mesh_status` to another member.
     var meshMemberNames: [String: String] = [:]
@@ -196,6 +198,7 @@ final class AppState {
     var definitionsState = DefinitionsState()
     var skillsState = SkillsState()
     var agentConfigState = AgentConfigState()
+    let computerUseState = ComputerUseState()
     var triggerSettingsState = TriggerSettingsState()
     /// What the Agents & skills page shows: its selected item and unsaved edits.
     @ObservationIgnored private(set) lazy var libraryState = LibraryState(
@@ -271,6 +274,10 @@ final class AppState {
             guard let self, revision == self.localDaemonRevision else { return }
             if case .healthReport(_, _, let version, _)? = response { self.noteLocalDaemonProtocol(version) }
         }
+        #if os(macOS)
+        AgentChatAppProof.shared.check = AppProof.check
+        Task { await AgentChatAppProof.shared.tryAgain() }
+        #endif
     }
 
     /// Records the protocol this computer's daemon reported.

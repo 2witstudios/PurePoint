@@ -177,7 +177,7 @@ impl Engine {
 }
 
 /// An agent's name from its project's manifest.
-fn agent_name(agent_id: &str, project_root: &str) -> Option<String> {
+pub(crate) fn agent_name(agent_id: &str, project_root: &str) -> Option<String> {
     let manifest = pu_core::manifest::read_manifest(Path::new(project_root)).ok()?;
     let name = match manifest.find_agent(agent_id)? {
         pu_core::types::AgentLocation::Root(agent) => agent.name.clone(),

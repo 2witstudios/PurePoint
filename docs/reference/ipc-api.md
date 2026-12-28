@@ -138,6 +138,12 @@ All three are optional. `credential` is what the daemon gave the chat's own `pu 
 
 **Response**: `{"type": "caller", "agent": {"agent_id": "ag-…", "run_id": "r-…", "project_root": "/path", "started_by": ["ag-…"], "has_tools": true}}`, with `agent` null for the person. `started_by` has the nearest first.
 
+### AppProof
+
+**Request**: `{"type": "app_proof"}`
+
+**Response**: `{"type": "ok"}`, once PurePoint's app has [proved](../architecture/daemon-engine.md) to the daemon of its Mac that it is the one that asks. Refused with `APP_ONLY` like everything that only the app may do there: with `detail.prove`, which says how to prove it, and after a proof that doesn't count with `detail.unproven`, which says why. `PERSON_ONLY`: an agent could be behind whoever asks, so its answers don't count. A daemon that asks for no proof answers `ok` to everyone else.
+
 ### Audit
 
 What agents and other machines did here.
@@ -146,17 +152,36 @@ What agents and other machines did here.
 
 **Response**: `{"type": "audit", "entries": [{"at": 1766000000, "fields": {"by": "ag-…", "op": "kill", "outcome": "ok"}}], "more": false}`, oldest first. `more` says older ones were left out.
 
-### RoleList, RoleApprove
+### ConversationComputer
+
+How much a chat's agent may do with [the apps on this computer](computer-trust.md), and which it is using now, for the chat's header.
+
+**Request**: `{"type": "conversation_computer", "agent_id": "ag-1", "after": "…"}`
+
+**Response**: `{"type": "conversation_computer", "revision": "…", "level": {"trust": "ask", "computer": "full", "role": "app-release"}, "using": [{"app": "Safari", "machine": "studio"}], "never_ask": false}`
+
+- `level.trust` is what comes out, and `computer` what this computer allows. `role` is the one that allows less, if one does. Without `level`, none can be promised: there is no tool that uses the apps, or [one can't be held to a level](computer-trust.md#2-which-tools-it-is-about), or the agent isn't running.
+- `using` has the apps of the calls that run now, the newest first, as the agent named them. `machine` is another one of the mesh whose app it is.
+- `never_ask`: nothing that a tool asks on this computer reaches the person. It is told whatever the level.
+- With `after`, the `revision` of an earlier answer, it answers once that has changed, or after 20 seconds.
+
+Who may read it is the same as for `computer_trust`: this computer, and a phone or tablet that may answer questions in every project, on a connection of its own.
+
+### RoleList, RoleApprove, RoleTrustSet
 
 The [roles](../guide/roles.md) an agent can be started in.
 
 **Request**: `{"type": "role_list", "project_root": "/path"}`
 
-**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this.
+**Response**: `{"type": "role_list", "roles": [{"name": "fixer", "place": "project", "role": {…}, "approved": false, "approved_before": "…", "digest": "…", "content": "…"}]}`. `place` is `built_in`, `machine` or `project`. `role` is the parsed file, or `problem` says why it can't be used. `approved_before` is what the person approved of this name earlier, when it isn't this. `approved_by` is there when an [agent approved it](person-only-questions.md#what-an-agent-may-do-then) as it is: `agent`, `agent_name`, `at` and perhaps `raised_from`. A role that isn't built in has the `path` of its file. `rules` are its rules for the apps on a computer in words, each with `answer`, `about` ("pay anywhere") and perhaps `until`.
 
 **Request**: `{"type": "role_approve", "project_root": "/path", "name": "fixer", "digest": "…"}`
 
 `digest` names the contents the person saw; if the file is another by now, the answer is `ROLE_CHANGED`. It is for the person alone, on this machine: not for an agent, a peer, or anything the daemon started.
+
+**Request**: `{"type": "role_trust_set", "project_root": "/path", "name": "fixer", "digest": "…", "trust": "ask"}`
+
+Writes how much agents in the role may do with [the apps on a computer](computer-trust.md) into its file and approves that change. Without `trust`, the role has the computer's level. A lower level counts at once for agents that run. The answer is the `role_list`. It is for the person alone too (`PERSON_ONLY`). `ROLE_CHANGED`: the file isn't what `digest` names. `ROLE_NOT_APPROVED`: the person hasn't approved it as it is, so they do that first. `ROLE_INVALID`: it is built in, or has a mistake.
 
 ### Own tools
 
@@ -173,15 +198,44 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 | `own_tool_sign_in` (`name`, `return_to`) | `{"type": "own_tool_sign_in_at", "url": "…"}`. `return_to` is where the person's browser goes afterwards |
 | `own_tool_signed_in` (`name`, `address`), `own_tool_sign_out` (`name`) | `own_tool`. `address` is the whole address the browser went to |
 | `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
-| `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
+| `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. A question that [only the person can answer](person-only-questions.md) isn't sent to the caller: the daemon asks it in the chat. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
 
 `state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID`, `SIGN_IN_FAILED` and, for an agent that would change where a kept secret goes, `SECRET_KEPT`. An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
+
+An entry that uses the apps on the computer has `computer`, the most agents may do with them. An agent's call at `off` is refused with `COMPUTER_OFF`.
+
+### ComputerTrust / ComputerTrustSet / NeverAskSet / ComputerRuleAdd / ComputerRuleRemove
+
+What agents may do with [the apps on this computer](computer-trust.md): the level (`off`, `ask` or `full`), and the rules kept here.
+
+| Request | Response |
+|---|---|
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}], "never_ask": false}`. While `never_ask` is on, `never_ask_since` says when it was turned on (`at`, Unix seconds) and the `device` it was turned on from, if it wasn't this computer. `confirm_first` tells a phone that [isn't confirmed here](person-only-questions.md#whose-phones-and-machines) what the person has to do before it can turn that on |
+| `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
+| `{"type": "never_ask_set", "on": true}` | the same. [What it does](person-only-questions.md#a-person-who-doesnt-want-to-be-asked) |
+| `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
+| `{"type": "computer_rule_remove", "id": "cr-7k2m9x1a"}` | the same. `NOT_FOUND` if there is none |
+
+Each of `rules` has the rule as it is `kept`, and in words for people: what it is `about` ("delete anywhere") and `whose` it is ("every agent"). `kept` has `id`, `rule` (`answer`, `about`, `until`, `times`) and, for an "Always" or a "Never", `said_of`: the role it was said for (`who`) and those above it (`above`).
+
+`tools` are the person's tools that use the apps here, but for those switched off. `held` says whether one [can be held to the level](computer-trust.md#2-which-tools-it-is-about); it is left out until the tool has been started once. While one can't be held, an app must not offer Ask me first or Full: they would promise what nothing keeps.
+
+Changing it is local. Reading it is too, but for a phone or tablet that may answer questions (`conversation_respond`, in every project) on a connection of its own, which may also send `never_ask_set` (`on`: only once it is confirmed here, else `NOT_CONFIRMED`); anyone else gets `not_granted`. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+
+### MeshConfirm
+
+`{"type": "mesh_confirm", "members": ["d-1a2b3c"]}`: these phones and machines, by member ID, [may answer for the person here](person-only-questions.md#whose-phones-and-machines). Local, and the person's alone: `PERSON_ONLY` for an agent and in PurePoint's terminals, also while **Never ask me** is on. Answers like `mesh_status`, whose `known` lists everyone who may, and `tried` who wanted to and isn't confirmed; the `admins` frame of `subscribe_mesh` has both too, on each change. Errors: `MESH_MEMBER_NOT_FOUND` for an ID that isn't another member's, `INVALID_ARGUMENT` for none, and `CONFIRM_SINGLY` for several of which an agent let one in, or when whom agents let in can't be read.
 
 ### Within
 
 `{"type": "within", "access": {"role": "reviewer", "permissions": ["message", "read"], "may_start": ["reviewer"], "confines": [{"commands": [], "tools": []}]}, "agent": {"agent_id": "ag-1", "name": "Build"}, "approved": ["<digest>"], "request": {…}}`
 
-How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
+How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes or calls the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `job` comes with a call: the turn of its chat. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
+
+Two more say what only that daemon can know, and are left out when false:
+
+- `"person": true`: the person there sends this themselves. It comes with an answer to a question that only they can answer (`conversation_respond` with a `request_id` that begins with `person:`), which is refused without it (`PERSON_ONLY`).
+- `"asks": true`: with every `own_tool_call` of an agent. When the tool asks what only the person can answer, the answer to the call streams `{"type": "own_tool_asks", "question": {"id": "pq-…", "entry": "…", "says": "…", "app": "…", "for_job": true}}`. The daemon there asks its person and sends one line back on the same channel: `{"person_question": "pq-…", "answer": "once"}`, or `job`, `no`, `timeout`, `withdrawn` or `nobody`. If the question no longer waits for an answer, because the person has chosen never to be asked, `{"type": "own_tool_asked", "person_question": "pq-…"}` withdraws it, and the call goes on. It passes on nothing that the agent sends after its call. The answer to a call that names an app also streams `{"type": "own_tool_uses", "app": "Safari"}`, for the chat's header there; the agent doesn't see that line.
 
 ### MachineStats / SubscribeMachineStats
 

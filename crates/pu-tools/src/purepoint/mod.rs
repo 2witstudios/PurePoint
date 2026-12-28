@@ -782,6 +782,12 @@ fn next(code: &str) -> &'static str {
         ROLE_REFUSED => {
             "Your role keeps you from this, and no other way round it is meant to work. Ask the agent or person who gave you the task to do it."
         }
+        "PERSON_ONLY" | "APP_ONLY" => {
+            "Leave it to the person: they see it in PurePoint. Don't look for another way."
+        }
+        "COMPUTER_OFF" => {
+            "Only the person can switch it on. Say what you would have done, and don't look for another way."
+        }
         "ROLE_NOT_APPROVED" => {
             "Only the person can approve a role. Ask them to, and tell them its name. Until then leave out `role`, or use a built-in one."
         }
@@ -872,6 +878,7 @@ fn next(code: &str) -> &'static str {
         "TOOL_NOT_FOUND" | "TOOL_EXISTS" => "tool_list shows the tools there are.",
         "SEVERAL_MACHINES" => "Call again with `machine` set to one of these.",
         "TOOL_OFF" => "The person turned it off. Ask them before you turn it on with tool_change.",
+        "TOOL_CHANGED" => "Call again.",
         "TOOL_INVALID" => "Correct what the message says and call again.",
         "SECRET_KEPT" => {
             "Ask the person to make this change, in PurePoint under Agents & skills › Tools."

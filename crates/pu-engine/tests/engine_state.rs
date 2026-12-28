@@ -475,9 +475,16 @@ async fn given_a_sidecar_shutting_down_should_keep_its_record_until_it_is_gone()
 #[cfg(target_os = "macos")]
 #[test]
 fn given_responsible_exec_should_become_the_program_in_place_responsible_for_itself() {
+    becomes_the_program(&["responsible-exec", "--"]);
+    becomes_the_program(&["responsible-exec", "--or-nothing", "--"]);
+}
+
+#[cfg(target_os = "macos")]
+fn becomes_the_program(how: &[&str]) {
     let mut child =
         test_isolation::program(env!("CARGO_BIN_EXE_pu-engine"), test_isolation::home())
-            .args(["responsible-exec", "--", "sleep", "30"])
+            .args(how)
+            .args(["sleep", "30"])
             .stdin(Stdio::null())
             .spawn()
             .unwrap();

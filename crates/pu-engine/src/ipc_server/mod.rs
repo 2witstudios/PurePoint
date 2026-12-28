@@ -199,6 +199,11 @@ pub(crate) struct PeerExchange {
     /// The device a relaying computer made the request for (MESH-AGG).
     pub device: Option<String>,
     pub response: Option<Vec<u8>>,
+    /// What an agent there may do with the apps here, for a call of a tool
+    /// that uses them.
+    pub trust: Option<pu_core::roles::Trust>,
+    /// Which rules that call went by there.
+    pub used: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -463,18 +468,34 @@ impl IpcServer {
         {
             request = match request {
                 Some(Request::Within {
-                    access,
+                    mut access,
                     agent,
                     approved,
+                    person,
+                    asks,
+                    plans,
+                    job,
                     request: inner,
                 }) => {
                     let Ok(inner_line) = serde_json::to_string(&inner) else {
                         return PeerExchange::default();
                     };
+                    access.read_by(engine.own_member_id().as_deref(), &peer.cert.member_id);
+                    let first = match approved.is_empty() {
+                        true => None,
+                        false => engine.confirm_first(&Principal::Peer(peer.clone())),
+                    };
                     peer.within = crate::principal::Within {
                         access: Arc::new(access),
-                        approved: approved.into(),
+                        approved: crate::principal::ApprovedThere {
+                            digests: approved.into(),
+                            confirm_first: first.map(Into::into),
+                        },
                         agent,
+                        person,
+                        asks,
+                        plans,
+                        job,
                     };
                     line = inner_line;
                     Some(*inner)
@@ -576,10 +597,23 @@ impl IpcServer {
                         project,
                         device: device_id,
                         response: writer.first_line().map(<[u8]>::to_vec),
+                        trust: None,
+                        used: String::new(),
                     };
                 }
                 device
             }
+        };
+        let access = principal.access();
+        let trust = request.as_ref();
+        let trust = trust.and_then(|request| engine.trust_of(&access, request));
+        // A call names no agent of its own.
+        let agent_id = match (&principal, &request) {
+            (Principal::Peer(peer), Some(Request::OwnToolCall { .. })) => {
+                let agent = peer.within.agent.as_ref();
+                agent.map(|agent| agent.agent_id.clone())
+            }
+            _ => agent_id,
         };
         Self::dispatch_request_as(
             &line,
@@ -598,6 +632,8 @@ impl IpcServer {
             project,
             device: device_id,
             response: writer.first_line().map(<[u8]>::to_vec),
+            trust,
+            used: writer.used(),
         }
     }
 
@@ -915,7 +951,7 @@ impl IpcServer {
                     return write_response(writer, &response).await.is_ok();
                 }
                 return Box::pin(streams::handle_conversation_stream(
-                    reader, pending, writer, engine, &agent_id, limit,
+                    reader, pending, writer, engine, &agent_id, limit, principal,
                 ))
                 .await;
             }
