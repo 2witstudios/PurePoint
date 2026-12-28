@@ -77,12 +77,17 @@ pub fn track(run_id: &str, root: Member) {
 /// it left in its session or group is the run's all the same. An ID that a
 /// group or session still has is given to nobody else, so if a process has
 /// `pid` now, the root left nothing there and the ID is that one's. From here
-/// on each is named by its own ID and start time, never by `pid`.
+/// on each is named by its own ID and start time, never by `pid`: what one of
+/// them starts just before it ends itself is missed.
 pub fn track_left_by(run_id: &str, pid: u32) {
-    let table = table::snapshot();
-    if table.iter().any(|entry| entry.pid == pid && !entry.zombie) {
+    // The table leaves out other users' processes on macOS, and this doesn't.
+    // SAFETY: signal 0 only asks.
+    let taken = unsafe { libc::kill(pid.cast_signed(), 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    if taken && !crate::os::is_zombie(pid.cast_signed()) {
         return;
     }
+    let table = table::snapshot();
     let led = RunTree {
         root: Some((pid, 0)),
         pgid: Some(pid),
