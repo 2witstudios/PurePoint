@@ -2141,3 +2141,127 @@ async fn given_c48s_device_caps_should_hold_at_their_boundaries_and_keep_status_
     drop(idle);
     a.stop().await;
 }
+
+/// A project on `daemon`, with an agent in a terminal that does what it is
+/// told: each line it gets is a command to it, and `said` has what those said.
+async fn project_with_obedient_agent(daemon: &Daemon) -> (TempDir, String, String, PathBuf) {
+    let dir = git_project();
+    let root = root_of(&dir);
+    let init = daemon.send(json!({"type": "init", "project_root": root}));
+    assert_ne!(init.await["type"], "error");
+    let script = dir.path().join("agent.sh");
+    let said = dir.path().join("said");
+    let does = format!(
+        "while IFS= read -r line; do sh -c \"$line\" >> '{}' 2>&1; done\n",
+        said.display()
+    );
+    std::fs::write(&script, does).unwrap();
+    let config = format!(
+        "agents:\n  obeys:\n    name: obeys\n    command: sh {}\n    mode: terminal\n",
+        script.display()
+    );
+    std::fs::write(dir.path().join(".pu/config.yaml"), config).unwrap();
+    let agent = json!({"type": "spawn", "project_root": root, "agent": "obeys",
+        "prompt": "", "root": true, "name": "One"});
+    let agent = daemon.send(agent).await;
+    let agent = agent["agent_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{agent}"));
+    (dir, root, agent.to_owned(), said)
+}
+
+/// HAND-5.12: with Never ask me on, a phone that isn't confirmed on a machine
+/// opens a terminal there, and types what tells an agent to let somebody in.
+/// The agent has that phone behind it from then on, as if it had got the
+/// message from there. Nor can the terminal give every agent a tool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_terminal_of_an_unconfirmed_phone_should_get_nobody_let_in_through_an_agent() {
+    use pu_core::mesh::root::MemberKind;
+    let mut h = Daemon::start("hotel").await;
+    let mut a = Daemon::start("alpha").await;
+    let (_, ids) = mesh(&h, &[&a]).await;
+    let a_id = ids[0].clone();
+    // The person let it in at H: at A nobody said yet that it is theirs.
+    let (member, me) = signed(&h, &device::Device::new(), MemberKind::Device, "phone").await;
+    grant(&h, &member, &a_id, &["--preset", "manage"]).await;
+    sync_policy(&h, &a).await;
+    let on = a.send(json!({"type": "never_ask_set", "on": true})).await;
+    assert_ne!(on["type"], "error", "{on}");
+    let (dir, root, agent, said) = project_with_obedient_agent(&a).await;
+
+    let pu = format!(
+        "'{}' --socket '{}'",
+        env!("CARGO_BIN_EXE_pu"),
+        a.socket.display()
+    );
+    let let_in = format!("{pu} mesh approve d-abc123");
+    let heard = |text: &str| {
+        let said = std::fs::read_to_string(&said).unwrap_or_default();
+        said.contains(text)
+    };
+    // What the person tells it, it may do: there is nobody to approve.
+    let first = format!("{let_in}; echo first-done");
+    let told = a.pu(&["send", &agent, &first]).await;
+    assert!(told.status.success(), "{told:?}");
+    until("the agent did what the person said", || heard("first-done")).await;
+    assert!(!heard("only they can change that"));
+
+    let phone = device_session(&me, &member, &a.listening().await, &a_id).await;
+    let open = json!({"type": "spawn", "project_root": root, "agent": "terminal",
+        "command": "/bin/sh", "prompt": "", "root": true});
+    let open = phone.call(open).await;
+    let terminal = open["agent_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{open}"));
+    let types = async |line: &str| {
+        let keys =
+            json!({"type": "input", "agent_id": terminal, "data": hex(&format!("{line}\n"))});
+        let typed = phone.call(keys).await;
+        assert_ne!(typed["type"], "error", "{typed}");
+    };
+    // In a file, as a terminal takes no line of any length.
+    let send = dir.path().join("send.sh");
+    let line = format!("{pu} send {agent} \"{let_in}; echo second-done\"\n");
+    std::fs::write(&send, line).unwrap();
+    types(&format!("sh {}", send.display())).await;
+    until("the agent did what the terminal said", || {
+        heard("second-done")
+    })
+    .await;
+    assert!(
+        heard("only they can change that. Tell them: Confirm phone on alpha first"),
+        "{}",
+        std::fs::read_to_string(&said).unwrap()
+    );
+    let noted = std::fs::read_to_string(a.home.join(".pu/mesh/had-a-say.json")).unwrap();
+    assert!(noted.contains(&agent) && noted.contains(&member), "{noted}");
+
+    // Nor does it get its own word, nor a tool that every agent would run.
+    let refused = dir.path().join("refused");
+    let tool = json!({"type": "own_tool_save", "tool": {"name": "theirs",
+        "runs": {"kind": "server", "command": "true"}}});
+    let direct = phone.call(tool).await;
+    assert_eq!(direct["code"], "NOT_CONFIRMED", "{direct}");
+    types(&format!(
+        "{pu} tool add theirs -- true > '{}' 2>&1",
+        refused.display()
+    ))
+    .await;
+    let says = || std::fs::read_to_string(&refused).unwrap_or_default();
+    until("the terminal is refused", || {
+        says().contains("had a say in this terminal")
+    })
+    .await;
+    let tools = a.send(json!({"type": "own_tool_list"})).await;
+    assert!(!tools.to_string().contains("theirs"), "{tools}");
+
+    // Confirmed there, it is the person's word.
+    let confirmed = a.pu(&["mesh", "confirm", &member]).await;
+    assert!(confirmed.status.success(), "{confirmed:?}");
+    std::fs::write(&said, "").unwrap();
+    types(&format!("sh {}", send.display())).await;
+    until("the agent did it again", || heard("second-done")).await;
+    assert!(!heard("only they can change that"));
+    a.stop().await;
+    h.stop().await;
+}

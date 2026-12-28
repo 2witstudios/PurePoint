@@ -26,9 +26,12 @@ struct SettingsComputerUseView: View {
             if let current = state.current {
                 if let tool = current.unheld { unheld(tool, state) }
                 levels(current, state)
-                NeverAskCard(isOn: current.neverAsk, computer: "this Mac", isChanging: state.isChanging) {
+                NeverAskCard(
+                    isOn: current.neverAsk, since: current.neverAskSince, computer: "this Mac", isChanging: state.isChanging
+                ) {
                     await state.neverAsk($0)
                 }
+                ConfirmMembersCard()
                 rules(current, state)
                 if current.unheld == nil { ComputerRolesCard(state: state.roles, trust: current.trust) }
             } else if state.failure == nil {
@@ -36,6 +39,7 @@ struct SettingsComputerUseView: View {
             }
         }
         .task(id: ObjectIdentifier(state)) { await state.follow() }
+        .task { await appState.refreshMeshRoster() }
         .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
         .sheet(isPresented: $addsRule) { AddComputerRuleSheet { await state.add($0) } }
     }

@@ -51,6 +51,14 @@ nonisolated enum MachinesPage {
             "<agent> made <name> an admin on <time>, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh."
         static let letInHere =
             "<agent> had <here> join this mesh on <time>, while “Never ask me” was on. If you don't want that, leave the mesh."
+        static let confirmTitle = "Phones and machines that may answer for you on <name>"
+        static let confirmText =
+            "They're in your mesh. Until you confirm one here, it can't answer the questions that only you can, or turn “Never ask me” on. An agent on another machine may have let one in, so leave out what you don't know."
+        static let confirmAll = "These Are All Mine"
+        static let confirmChosen = "The Chosen Ones Are Mine"
+        static let confirmOne = "It's Mine"
+        static let kindDevice = "Phone or tablet"
+        static let kindMachine = "Machine"
         static let adminListAdded = "<name> (added by <admin>)"
         static let adminMake = "Make Admin…"
         static let adminMakeTitle = "Make <name> an admin?"

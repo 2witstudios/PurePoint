@@ -1002,6 +1002,7 @@ impl Engine {
         for id in agent_ids {
             self.roles.forget(id).await;
         }
+        self.forget_said(agent_ids);
         for session in sessions {
             // Forgotten first, so nothing the stop saves can outlive the kill.
             session.forget();
@@ -1597,6 +1598,11 @@ impl Engine {
     ) -> Response {
         if pu_core::conversation::is_person_only(request_id) && !principal.is_the_person() {
             return crate::roles::person_only();
+        }
+        if pu_core::conversation::is_person_only(request_id)
+            && let Err(refused) = self.may_answer_for_the_person(principal)
+        {
+            return *refused;
         }
         if principal.is_a_computer() && crate::chat::person::is_for_good(request_id, decision) {
             return Response::error(
@@ -6843,7 +6849,7 @@ mod windows_probe_tests {
 /// peer its computer, so the same request from two of them is two submissions.
 fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
     match principal {
-        Principal::Local | Principal::Terminal => None,
+        Principal::Local | Principal::Terminal(_) => None,
         Principal::Agent(agent) => Some(agent.agent_id.clone()),
         Principal::Peer(peer) => Some(format!("{}/-", peer.member_id())),
     }
@@ -6854,7 +6860,7 @@ fn sender_fingerprint_key(principal: &Principal) -> Option<String> {
 pub(super) async fn proven_sender(principal: &Principal) -> Option<pu_core::conversation::Sender> {
     use pu_core::conversation::{Sender, SenderSource};
     match principal {
-        Principal::Local | Principal::Terminal => None,
+        Principal::Local | Principal::Terminal(_) => None,
         Principal::Peer(peer) => Some(peer_sender(peer.member_id())),
         Principal::Agent(agent) => {
             // Its own project, which need not be the chat's.

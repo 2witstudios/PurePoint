@@ -1731,7 +1731,8 @@ impl Engine {
     ) -> Result<(), Refusal> {
         let Principal::Peer(peer) = principal else {
             if let Principal::Agent(agent) = principal {
-                crate::roles::check(agent, request, self.own_tools().never_asks())?;
+                let stands_in = crate::roles::is_let_do(request) && self.stands_in(agent)?;
+                crate::roles::check(agent, request, stands_in)?;
             }
             let none = pu_core::mesh::policy::ProjectScope::None;
             return principal
@@ -2131,6 +2132,8 @@ impl Engine {
                     policy_conflict: None,
                     admins: None,
                     let_in: Vec::new(),
+                    known: None,
+                    tried: Vec::new(),
                 }
             }
             Request::MeshStatus => {
@@ -2141,10 +2144,13 @@ impl Engine {
                     })
                     .map_err(mesh_error)?;
                 let policy = store.policy().map_err(mesh_error)?;
+                let known = self.confirmed_here();
                 Response::MeshResult {
                     mesh,
                     recovery_key: None,
                     let_in: self.whom_agents_let_in(),
+                    tried: self.tried_to_answer(&known),
+                    known: Some(known),
                     admins: policy.as_ref().map(pu_core::mesh::store::MeshAdmin::all),
                     policy: policy.map(Box::new),
                     sessions: Some(self.mesh_session_list()),
@@ -2226,6 +2232,8 @@ impl Engine {
                     policy_conflict: None,
                     admins: None,
                     let_in: Vec::new(),
+                    known: None,
+                    tried: Vec::new(),
                 }
             }
             Request::MeshRename { member, name } => {
@@ -2347,6 +2355,8 @@ impl Engine {
                     policy_conflict: None,
                     admins: None,
                     let_in: Vec::new(),
+                    known: None,
+                    tried: Vec::new(),
                 }
             }
             // The CLI reads the mesh store only through these, so it never

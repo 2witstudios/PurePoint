@@ -22,4 +22,9 @@ export type MeshAdmins = {
    * a machine too old to read that misses the mesh's changes.
    */
   added_admins: boolean;
+  /**
+   * As in [`Response::MeshResult`].
+   */
+  known?: Array<string>;
+  tried?: Array<string>;
 };

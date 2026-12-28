@@ -36,8 +36,11 @@ struct AgentChatRequestCard: View {
     var canAct = true
     /// Asks for the question that this one stands in for, by its ID.
     var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
+    /// Whom the person can confirm beside a question of this computer's chat.
+    var confirming: AgentChatConfirming? = nil
     let onDecide: (ConversationDecision) -> Void
 
+    @Environment(\.agentChatComputer) private var computer
     @State private var showsAllLines = false
     /// The sign-in page was opened: the card waits for the browser.
     @State private var openedSignIn = false
@@ -47,14 +50,17 @@ struct AgentChatRequestCard: View {
     private var enabled: Bool { mayAnswer && !isAnswering }
     /// Why this app's answer wouldn't count.
     private var unproven: String? { canAct && request.isPersonOnly ? AgentChatAppProof.shared.failure : nil }
-    private var mayAnswer: Bool { canAct && unproven == nil }
+    /// What the person has to do before this device's answer counts there.
+    private var confirmFirst: String? { canAct && request.isPersonOnly ? computer?.confirmFirst : nil }
+    private var mayAnswer: Bool { canAct && unproven == nil && confirmFirst == nil }
 
     static let previewLines = 12
 
     var body: some View {
         if request.bringsPlan {
             AgentChatPlanQuestionCard(
-                request: request, enabled: enabled, canAct: mayAnswer, unproven: unproven, fetch: fetchPlan, onDecide: onDecide)
+                request: request, enabled: enabled, canAct: mayAnswer, unproven: unproven, confirmFirst: confirmFirst,
+                confirming: confirming, fetch: fetchPlan, onDecide: onDecide)
         } else {
             card
         }
@@ -109,6 +115,8 @@ struct AgentChatRequestCard: View {
                 if mayAnswer { signInButtons(model.buttons, url: url) }
             }
             if let unproven { AgentChatUnprovenNotice(failure: unproven) }
+            if let confirmFirst { AgentChatConfirmFirst(says: confirmFirst) }
+            if request.isPersonOnly, let confirming { AgentChatConfirmOffers(confirming: confirming) }
         }
         .padding(drawsOwnPadding(model) ? 0 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -712,6 +720,51 @@ private struct AgentChatUnprovenNotice: View {
     }
 }
 
+/// Why the card has no buttons on this device: the person hasn't confirmed it on that computer.
+private struct AgentChatConfirmFirst: View {
+    let says: String
+
+    var body: some View {
+        Text(verbatim: says)
+            .font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("chat-confirm-first")
+    }
+}
+
+/// Which phones and machines the person can confirm right here, to answer from them.
+private struct AgentChatConfirmOffers: View {
+    let confirming: AgentChatConfirming
+
+    var body: some View {
+        ForEach(confirming.offers) { offer in
+            VStack(alignment: .leading, spacing: 6) {
+                Rectangle().fill(AgentChatControlsStyle.cardBorder).frame(height: 1).accessibilityHidden(true)
+                Text(verbatim: AgentChatConfirming.says(offer)).font(.system(size: 13))
+                Text(verbatim: "\(offer.kind) · \(offer.id)")
+                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary).textSelection(.enabled)
+                ForEach(offer.notes, id: \.self) {
+                    Text(verbatim: $0).font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+                }
+                Button("It’s Mine") { Task { await confirming.confirm(offer) } }
+                    .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
+                    .disabled(confirming.isWorking)
+                    .accessibilityLabel("It’s mine: \(Roles.plainText(offer.name))")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-confirm-\(offer.id)")
+        }
+        if !confirming.offers.isEmpty, let failure = confirming.failure {
+            Text(verbatim: failure).font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
 /// "Allow once" only once the last of them has been in view, or VoiceOver has reached it. The
 /// ways to say no work at once. A line with a longer text behind it can be unfolded, which the yes
@@ -721,6 +774,8 @@ struct AgentChatPlanQuestionCard: View {
     let enabled: Bool
     let canAct: Bool
     let unproven: String?
+    let confirmFirst: String?
+    let confirming: AgentChatConfirming?
     let fetch: ((String) async -> AgentChatPlanQuestion?)?
     let onDecide: (ConversationDecision) -> Void
 
@@ -763,6 +818,8 @@ struct AgentChatPlanQuestionCard: View {
             }
             if canAct { buttons(model.buttons) }
             if let unproven { AgentChatUnprovenNotice(failure: unproven) }
+            if let confirmFirst { AgentChatConfirmFirst(says: confirmFirst) }
+            if let confirming { AgentChatConfirmOffers(confirming: confirming) }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -879,6 +936,7 @@ struct AgentChatRequestList: View {
     var answering: Set<String> = []
     var canAct = true
     var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
+    var confirming: AgentChatConfirming? = nil
     let onDecide: (ConversationRequest, ConversationDecision) -> Void
 
     var body: some View {
@@ -886,7 +944,7 @@ struct AgentChatRequestList: View {
             ForEach(snapshot.requests.filter { $0.status == "pending" }) { request in
                 AgentChatRequestCard(
                     request: request, items: snapshot.items, isAnswering: answering.contains(request.id), canAct: canAct,
-                    fetchPlan: fetchPlan, onDecide: { onDecide(request, $0) })
+                    fetchPlan: fetchPlan, confirming: confirming, onDecide: { onDecide(request, $0) })
             }
         }
     }

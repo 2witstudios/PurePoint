@@ -72,7 +72,9 @@ pub enum Action {
     /// anything in the terminal. No shell reads it, but `~/` at the start of an
     /// argument is your home folder. Only on the machine that runs the tool, and on
     /// a Mac only in the app. It keeps the value out of PurePoint's files. An
-    /// agent that may run commands there can run this one too.
+    /// agent that may run commands there can run this one too, and agents can read
+    /// the command: don't write a key in it. Shows what the tool runs and asks
+    /// first.
     #[command(verbatim_doc_comment)]
     Fetch {
         name: String,
@@ -81,6 +83,9 @@ pub enum Action {
         /// No longer: it needs a value again
         #[arg(long, conflicts_with = "command", required_unless_present = "command")]
         stop: bool,
+        /// Don't ask first
+        #[arg(long)]
+        yes: bool,
         /// The command, after `--`. No shell reads it
         #[arg(last = true)]
         command: Vec<String>,
@@ -254,6 +259,7 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
             name,
             secret,
             stop,
+            yes,
             command,
         } => {
             let (machine, info) = find(&name).await?;
@@ -263,6 +269,22 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
                     info.tool.name, machine.name
                 )));
             }
+            // An agent may have changed it since the person looked.
+            let what = format!("{} runs: {}", info.tool.name, runs(&info.tool.runs));
+            if !stop && !yes {
+                eprintln!("{what}");
+                let question = format!("Give it what the command prints as {}?", plain(&secret));
+                match crate::tty::confirm(&question)? {
+                    Some(true) => {}
+                    Some(false) => return Err(CliError::Other("nothing was changed".into())),
+                    None => {
+                        return Err(CliError::Other(
+                            "nothing was changed: say yes in a terminal, or add --yes if that is what it should run"
+                                .into(),
+                        ));
+                    }
+                }
+            }
             let request = Request::OwnToolFetch {
                 name: info.tool.name,
                 runs: info.tool.runs,
@@ -270,7 +292,6 @@ pub async fn run(socket: &Path, action: Action) -> Result<(), CliError> {
                 from: (!stop).then_some(FetchedFrom::Command { run: command }),
             };
             let info = own::info(machine.daemon.ask(&request).await?)?;
-            // An agent may have changed it since the person looked.
             println!(
                 "Changed {}, which runs: {}",
                 at(&machine, &info),
@@ -394,7 +415,14 @@ fn line(machine: &Machine, info: &OwnToolInfo) -> String {
 fn runs(runs: &Runs) -> String {
     match runs {
         Runs::Server { command, args, .. } | Runs::Program { command, args, .. } => {
-            plain(&shell_words::join(std::iter::once(command).chain(args)))
+            let line = plain(&shell_words::join(std::iter::once(command).chain(args)));
+            match runs {
+                Runs::Server {
+                    folder: Some(folder),
+                    ..
+                } => format!("{line}, in {}", plain(folder)),
+                _ => line,
+            }
         }
         Runs::Web { url, .. } => plain(url),
     }

@@ -489,6 +489,7 @@ pub(crate) fn named(request: &Request) -> Option<String> {
         Request::MeshApprove { member, .. }
         | Request::MeshAddAdmin { member, .. }
         | Request::MeshRevoke { member, .. } => Some(member.as_str()),
+        Request::MeshConfirm { members } => members.first().map(String::as_str),
         _ => None,
     };
     name.map(str::to_owned)

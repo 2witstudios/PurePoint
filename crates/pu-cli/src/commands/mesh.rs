@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use clap::Subcommand;
-use pu_core::mesh::policy::Grant;
+use pu_core::mesh::policy::{Grant, RosterEntry};
 use pu_core::mesh::store::MeshSummary;
 use pu_core::protocol::{LetIn, LetInAs, Request, Response, UpdatePhase, UpdateState};
 
@@ -150,6 +150,18 @@ pub enum MeshAction {
         /// With --admin: go ahead though some machines can't be reached
         #[arg(long, requires = "admin")]
         anyway: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say which phones and computers are yours, so that they may answer for
+    /// you on this machine. Without any, show which aren't confirmed yet
+    Confirm {
+        /// Member IDs. For a name you are asked first
+        members: Vec<String>,
+        /// All that aren't confirmed yet, but for those an agent let in: they
+        /// are shown, and you are asked
+        #[arg(long, conflicts_with = "members")]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -516,6 +528,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                     policy_conflict,
                     admins,
                     let_in,
+                    known,
                     ..
                 } => {
                     print_summary(mesh);
@@ -534,6 +547,15 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
                             by_an_agent(let_in, &member.id)
                                 .iter()
                                 .for_each(|line| println!("{line}"));
+                            let is_open = |known: &Vec<String>| {
+                                member.id != mesh.member_id && !known.contains(&member.id)
+                            };
+                            if known.as_ref().is_some_and(is_open) {
+                                println!(
+                                    "    can't answer for you on this machine: `pu mesh confirm {}` if it is yours",
+                                    member.id
+                                );
+                            }
                         }
                     }
                     match listening.as_deref() {
@@ -707,6 +729,7 @@ pub async fn run(socket: &Path, action: MeshAction) -> Result<(), CliError> {
             };
             print_policy(&send(socket, request, json).await?, json)
         }
+        MeshAction::Confirm { members, all, json } => confirm(socket, members, all, json).await,
         MeshAction::Admin { action } => {
             let (member, json) = match &action {
                 AdminAction::Add { member, json, .. } | AdminAction::Remove { member, json } => {
@@ -1077,6 +1100,12 @@ async fn join_with_code(socket: &Path, code: String, json: bool) -> Result<(), C
             }
             println!("Joined");
             print_summary(mesh);
+            println!();
+            // At once, while the person is here.
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                return confirm(socket, Vec::new(), true, false).await;
+            }
+            println!("Which phones and machines may answer for you here: `pu mesh confirm`");
             return Ok(());
         }
         match joining {
@@ -1089,6 +1118,137 @@ async fn join_with_code(socket: &Path, code: String, json: bool) -> Result<(), C
             }
         }
     }
+}
+
+/// `pu mesh confirm`: `members`, by ID or name, or `all` that no agent let in,
+/// may answer for the person on this machine.
+async fn confirm(
+    socket: &Path,
+    members: Vec<String>,
+    all: bool,
+    json: bool,
+) -> Result<(), CliError> {
+    let status = send(socket, Request::MeshStatus, json).await?;
+    let Response::MeshResult {
+        mesh: Some(mesh),
+        policy: Some(policy),
+        known: Some(known),
+        let_in,
+        ..
+    } = &status
+    else {
+        return Err(CliError::Other("this machine is not in a mesh".into()));
+    };
+    let open: Vec<_> = policy
+        .members
+        .iter()
+        .filter(|member| member.id != mesh.member_id && !known.contains(&member.id))
+        .collect();
+    let show = |member: &RosterEntry| {
+        let mut lines = vec![shown(member)];
+        lines.extend(by_an_agent(let_in, &member.id));
+        lines
+    };
+    let mut wanted = Vec::new();
+    if all {
+        let by_agent = |id: &str| !by_an_agent(let_in, id).is_empty();
+        let (apart, own): (Vec<&RosterEntry>, Vec<&RosterEntry>) =
+            open.iter().partition(|member| by_agent(&member.id));
+        for member in &apart {
+            eprintln!(
+                "An agent let this in. If it is yours: pu mesh confirm {}",
+                member.id
+            );
+            show(member).iter().for_each(|line| eprintln!("{line}"));
+        }
+        if own.is_empty() {
+            if json {
+                return print_json(&status);
+            }
+            if apart.is_empty() {
+                println!("Every phone and computer in this mesh may answer for you here");
+            }
+            return Ok(());
+        }
+        eprintln!("{MAY_ANSWER}");
+        own.iter().for_each(|member| eprintln!("{}", shown(member)));
+        eprintln!(
+            "An agent on another machine may have let one of them in. To confirm only some: pu mesh confirm <ID>…"
+        );
+        if !asked("Are these all yours?")? {
+            return Ok(());
+        }
+        wanted.extend(own.iter().map(|member| member.id.clone()));
+    } else if members.is_empty() {
+        if json {
+            return print_json(&status);
+        }
+        if open.is_empty() {
+            println!("Every phone and computer in this mesh may answer for you here");
+            return Ok(());
+        }
+        println!("These can't answer for you on this machine until you confirm them:");
+        let lines = open.iter().flat_map(|member| show(member));
+        lines.for_each(|line| println!("{line}"));
+        println!("If they are yours: pu mesh confirm <ID>…");
+        return Ok(());
+    }
+    for named in &members {
+        let entry = policy
+            .resolve_member(named, "name")
+            .map_err(|error| CliError::Other(error.to_string()))?;
+        // Anybody can have a name.
+        if entry.id != *named {
+            show(entry).iter().for_each(|line| eprintln!("{line}"));
+            if !asked("Is this yours?")? {
+                return Ok(());
+            }
+        }
+        wanted.push(entry.id.clone());
+    }
+    // One by one unless they were shown together: the daemon takes one that an
+    // agent let in only like that.
+    let groups = match all {
+        true => vec![wanted],
+        false => wanted.into_iter().map(|id| vec![id]).collect(),
+    };
+    let mut reply = status.clone();
+    for members in groups {
+        let names: Vec<_> = members
+            .iter()
+            .filter_map(|id| policy.member(id))
+            .map(shown)
+            .collect();
+        reply = send(socket, Request::MeshConfirm { members }, json).await?;
+        if !json {
+            println!("May answer for you on this machine now:");
+            names.iter().for_each(|line| println!("{line}"));
+        }
+    }
+    match json {
+        true => print_json(&reply),
+        false => Ok(()),
+    }
+}
+
+const MAY_ANSWER: &str = "These could then answer for you on this machine:";
+
+/// The person's yes to `question`, where they can say it.
+fn asked(question: &str) -> Result<bool, CliError> {
+    crate::tty::confirm(question)?.ok_or_else(|| {
+        CliError::Other("nobody can be asked here: confirm each one by its ID".into())
+    })
+}
+
+/// `member` in a list of who may answer for the person.
+fn shown(member: &RosterEntry) -> String {
+    use pu_core::mesh::root::MemberKind;
+    let kind = match member.kind {
+        MemberKind::Computer => "machine",
+        MemberKind::Device => "phone or tablet",
+    };
+    let name = pu_core::mesh::store::printable(&member.name);
+    format!("  {}  {kind}  {name}", member.id)
 }
 
 /// This machine's own join, as `pu mesh status` shows it.

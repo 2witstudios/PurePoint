@@ -758,6 +758,7 @@ export type Request =
       admin?: boolean;
       anyway?: boolean;
     }
+  | { type: 'mesh_confirm'; members: Array<string> }
   | { type: 'mesh_refuse'; member: string }
   | {
       type: 'mesh_join_announce';

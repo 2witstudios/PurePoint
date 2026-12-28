@@ -38,7 +38,7 @@ commands:
 tools: [linear]
 ```
 
-Then approve it with `pu role approve fixer`, or in the app when you choose it. **A role has to be approved again each time its file changes**, and you are shown what changed. Only you can approve one: no agent can, nor another machine or phone. While [Never ask me](your-tools.md#never-be-asked) is on, an agent that has no role itself can do it for you. Settings › Computer use › Roles then says which one and when, and which level you had set if the role allows more now. In the terminal, run it outside PurePoint, because an agent could type into a terminal inside it. On a Mac, only the app can approve one.
+Then approve it with `pu role approve fixer`, or in the app when you choose it. **A role has to be approved again each time its file changes**, and you are shown what changed. Only you can approve one: no agent can, nor another machine or phone. While [Never ask me](your-tools.md#never-be-asked) is on, an agent that has no role itself can do it for you. Settings › Computer use › Roles then says which one and when, and which level you had set if the role allows more now. In the terminal, run it outside PurePoint, because an agent could type into a terminal inside it. On a Mac, only the app can approve one. If that Mac has no screen, open the app there over Screen Sharing.
 
 | Field | What it does |
 |---|---|

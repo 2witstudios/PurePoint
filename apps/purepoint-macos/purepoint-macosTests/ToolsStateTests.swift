@@ -257,6 +257,7 @@ struct ToolsStateTests {
         let tool = try #require(library.tools.tools.first)
         #expect(tool.info.tool.runs.line == "mail")
         #expect(OwnTool.Runs.server(command: "npx", args: ["a b"], env: [], folder: nil).line == #"npx "a b""#)
+        #expect(OwnTool.Runs.server(command: "npx", args: ["a"], env: [], folder: "/opt").line == "npx a, in /opt")
         try await library.tools.fetch("KEY", with: #"pass show "my mail""#, for: tool)
         try await library.tools.fetch("KEY", with: nil, for: tool)
         let sent = here.requests("own_tool_fetch")

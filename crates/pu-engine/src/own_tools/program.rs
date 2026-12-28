@@ -11,6 +11,7 @@ use pu_core::protocol::own_tools::RUN;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::store::Blank;
 use super::{Tasks, clean, lock};
 use crate::callers::Registered;
 use crate::chat::{AgentStream, end_with_descendants};
@@ -73,6 +74,8 @@ pub(super) struct Run {
     pub stdin: Option<String>,
     pub env: Vec<(String, String)>,
     pub folder: PathBuf,
+    /// To take out of what it prints.
+    pub blank: Blank,
 }
 
 /// What a call asks for, or what is wrong with it.
@@ -177,7 +180,7 @@ pub(super) async fn run(
         std::mem::take(&mut *lock(&out)),
         std::mem::take(&mut *lock(&err)),
     );
-    said(&output, &errors, end)
+    said(&output, &errors, end, &run.blank)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,7 +209,7 @@ async fn all(mut from: impl AsyncRead + Unpin, printed: &Mutex<Printed>) {
     }
 }
 
-fn said(output: &Printed, errors: &Printed, end: End) -> Value {
+fn said(output: &Printed, errors: &Printed, end: End, blank: &Blank) -> Value {
     let mut content = Vec::new();
     match picture(&output.bytes) {
         // Half of one is no picture.
@@ -221,9 +224,9 @@ fn said(output: &Printed, errors: &Printed, end: End) -> Value {
             "mimeType": kind,
             "data": base64::engine::general_purpose::STANDARD.encode(&output.bytes),
         })),
-        None => content.extend(readable(output, "")),
+        None => content.extend(readable(output, "", blank)),
     }
-    content.extend(readable(errors, "It printed as errors:\n"));
+    content.extend(readable(errors, "It printed as errors:\n", blank));
     match end {
         End::Code(0) if content.is_empty() => content.push(text("It printed nothing.".into())),
         End::Code(0) => {}
@@ -241,7 +244,7 @@ fn text(said: String) -> Value {
     json!({"type": "text", "text": said})
 }
 
-fn readable(printed: &Printed, before: &str) -> Option<Value> {
+fn readable(printed: &Printed, before: &str, blank: &Blank) -> Option<Value> {
     if printed.bytes.is_empty() {
         return None;
     }
@@ -249,10 +252,9 @@ fn readable(printed: &Printed, before: &str) -> Option<Value> {
         let size = printed.bytes.len() + printed.more;
         return Some(text(format!("{before}[{size} bytes that are not text]")));
     }
-    let mut said = clean::text(
-        &String::from_utf8_lossy(&printed.bytes),
-        clean::LONGEST_TEXT,
-    );
+    // Before it is cut, or part of one could stay.
+    let said = blank.text(&String::from_utf8_lossy(&printed.bytes));
+    let mut said = clean::text(&said, clean::LONGEST_TEXT);
     if printed.more > 0 {
         said.push_str(&format!("\n[and {} bytes after that]", printed.more));
     }
@@ -328,6 +330,7 @@ mod tests {
 
     #[test]
     fn given_what_was_printed_should_show_it_as_it_is() {
+        let said = |out: &Printed, err: &Printed, end| said(out, err, end, &Blank::default());
         let printed = |bytes: &[u8]| Printed {
             bytes: bytes.to_vec(),
             more: 0,
@@ -347,5 +350,15 @@ mod tests {
             said(&none, &none, End::Code(0))["content"][0]["text"],
             "It printed nothing."
         );
+    }
+
+    #[test]
+    fn given_a_secret_where_it_is_cut_should_leave_no_part_of_it() {
+        use pu_core::protocol::Secret;
+        let secrets = [("K".to_owned(), Secret::new("sesame-open"))].into();
+        let bytes = format!("{}sesame-open", "x".repeat(clean::LONGEST_TEXT - 6)).into_bytes();
+        let printed = Printed { bytes, more: 0 };
+        let shown = readable(&printed, "", &Blank::of(&secrets)).unwrap();
+        assert!(!shown.to_string().contains("sesame"));
     }
 }

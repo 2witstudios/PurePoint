@@ -2,9 +2,11 @@
 // (HAND-5.7): how much agents may do with the apps on this PC, and the person's own rules. Only what
 // the daemon answered is ever shown as chosen.
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useStore } from 'zustand';
 import {
   levelChoices,
   NEVER_ASK,
+  neverAskSince,
   type RoleProject,
   ruleWords,
   toolsToAsk,
@@ -18,6 +20,8 @@ import {
   describeRequestError,
   localDaemonClient,
 } from '../../services/daemonConnection.ts';
+import { type MeshFollower, sharedMeshFollower } from '../../services/meshStream.ts';
+import { ConfirmMembersCard } from './ConfirmMembers.tsx';
 import { AddComputerRule } from './SettingsComputerRule.tsx';
 import { ComputerRoles, ConfirmFull } from './SettingsComputerRoles.tsx';
 import { Card, Dialog, DialogButtons } from './settingsParts.tsx';
@@ -64,11 +68,17 @@ function Unheld({ tool, asking }: { tool: ComputerTool; asking: boolean }) {
 export function SettingsComputerUseView({
   client = localDaemonClient,
   projects,
+  mesh = sharedMeshFollower(),
 }: {
   client?: DaemonRequester;
   /** The projects on this PC. */
   projects: readonly RoleProject[];
+  mesh?: MeshFollower;
 }) {
+  const roster = useStore(mesh.store, (state) => state.roster);
+  useEffect(() => {
+    void mesh.refreshRoster();
+  }, [mesh]);
   const [current, setCurrent] = useState<ComputerUse | null>(null);
   const [failure, setFailure] = useState<{ request: ComputerRequest; message: string } | null>(
     null,
@@ -237,10 +247,14 @@ export function SettingsComputerUseView({
                   }}
                 />
                 <small>{NEVER_ASK.means}</small>
+                {current.never_ask && current.never_ask_since !== undefined && (
+                  <small>{neverAskSince(current.never_ask_since, COMPUTER)}</small>
+                )}
               </div>
             </Card>
             <SettingsCaption>{NEVER_ASK.details(COMPUTER)}</SettingsCaption>
           </div>
+          <ConfirmMembersCard roster={roster} confirm={(members) => mesh.confirmMembers(members)} />
           <div className="computer-use-part">
             <Card
               title="Your rules"

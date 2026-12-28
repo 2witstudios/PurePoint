@@ -46,6 +46,10 @@ export interface MeshRoster {
   readonly admins: readonly MeshAdminEntry[];
   /** Whom agents of this computer let in, while the person chose never to be asked (HAND-5.12). */
   readonly letIn: readonly LetIn[];
+  /** The members that may answer for the person on this computer; null from an older daemon. */
+  readonly known: ReadonlySet<string> | null;
+  /** Those of the others that the person may have wanted to answer from. */
+  readonly tried: ReadonlySet<string>;
   /**
    * The policy names an added admin, or one whose role ended: a machine too old to read that misses
    * every change. Only the daemon can tell, not the list of admins.
@@ -109,10 +113,21 @@ export function meshRosterFrom(response: Response): MeshRoster | null {
     rivalAdmins: adminsFrom(response.policy_conflict?.admins),
     admins,
     letIn: response.let_in ?? [],
+    known: response.known === undefined ? null : new Set(response.known),
+    tried: new Set(response.tried),
     addedAdmins: response.mesh.added_admins,
     founding: response.mesh.founding,
     rootKey: response.mesh.root_key,
   };
+}
+
+/** Who can't answer for the person on this computer until they confirm it here (HAND-5.12). */
+export function unconfirmedMembers(roster: MeshRoster | null): readonly MeshRosterMember[] {
+  const known = roster?.known ?? null;
+  if (roster === null || known === null) return [];
+  return roster.members.filter(
+    ({ id }) => id !== roster.thisMember && !roster.revoked.has(id) && !known.has(id),
+  );
 }
 
 /**

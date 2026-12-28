@@ -405,7 +405,7 @@ impl IpcServer {
                 Said::Request(request, entry) => {
                     writer.answers(entry);
                     reader.get_mut().ends_with(caller.over(&engine));
-                    Self::dispatch(
+                    let answer = Self::dispatch(
                         *request,
                         &mut reader,
                         &mut pending,
@@ -413,8 +413,8 @@ impl IpcServer {
                         &engine,
                         &shutdown,
                         caller.principal(),
-                    )
-                    .await
+                    );
+                    crate::callers::with_proof(caller.is_proven(), answer).await
                 }
             };
             // One that ended without a word is recorded as that.
@@ -481,9 +481,16 @@ impl IpcServer {
                         return PeerExchange::default();
                     };
                     access.read_by(engine.own_member_id().as_deref(), &peer.cert.member_id);
+                    let first = match approved.is_empty() {
+                        true => None,
+                        false => engine.confirm_first(&Principal::Peer(peer.clone())),
+                    };
                     peer.within = crate::principal::Within {
                         access: Arc::new(access),
-                        approved: approved.into(),
+                        approved: crate::principal::ApprovedThere {
+                            digests: approved.into(),
+                            confirm_first: first.map(Into::into),
+                        },
                         agent,
                         person,
                         asks,

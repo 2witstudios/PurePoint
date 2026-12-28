@@ -12,7 +12,10 @@ struct MachineComputerUse: View {
     @State private var isChanging = false
 
     var body: some View {
-        NeverAskCard(isOn: current.neverAsk, computer: name, isChanging: isChanging, failure: failure) { on in
+        NeverAskCard(
+            isOn: current.neverAsk, since: current.neverAskSince, computer: name, isChanging: isChanging, failure: failure,
+            confirmFirst: current.confirmFirst
+        ) { on in
             isChanging = true
             do {
                 try await set(on)

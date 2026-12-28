@@ -20,10 +20,11 @@ const SHELLS: [&str; 10] = [
     "powershell",
     "pwsh",
 ];
-/// So do these, unless the entry says what.
-const RUNNERS: [&str; 11] = [
+/// So do these, unless the entry says what. Without the version in the name.
+const RUNNERS: [&str; 12] = [
     "python",
-    "python3",
+    "uvx",
+    "bunx",
     "node",
     "deno",
     "bun",
@@ -53,25 +54,34 @@ pub(super) fn is_changeable(runs: &Runs, home: &Path, theirs: &[PathBuf]) -> boo
         } => {
             // What it loads may be there too.
             let folder = folder.as_deref().map_or_else(|| home.to_owned(), named);
-            let mut words = std::iter::once(command).chain(args);
-            is_theirs(&folder) || words.any(|word| is_theirs(&folder.join(named(word))))
+            let values = args.iter().filter_map(|word| Some(word.split_once('=')?.1));
+            let words = std::iter::once(command).chain(args).map(String::as_str);
+            is_theirs(&folder)
+                || (words.chain(values)).any(|word| is_theirs(&folder.join(named(word))))
         }
         // It runs in the agent's folder, with the agent's arguments.
         Runs::Program { command, args, .. } => {
             let file = command.rsplit(['/', '\\']).next().unwrap_or_default();
             let file = file.to_ascii_lowercase();
             let file = file.strip_suffix(".exe").unwrap_or(&file);
+            let runner = file.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+            // With `-i` they read on from what they are given.
+            let nothing_named = args.iter().all(|word| word.starts_with('-'))
+                || args.iter().any(|word| word == "-i");
+            // `--config=./x` names one too.
+            let values = args.iter().filter_map(|word| Some(word.split_once('=')?.1));
+            let words = || args.iter().map(String::as_str).chain(values.clone());
             let of_folder = |word: &str| {
                 let word = word.replace('\\', "/");
                 word.starts_with("./") || word.starts_with("../")
             };
             let is_path = command.contains('/') || cfg!(windows) && command.contains('\\');
             SHELLS.contains(&file)
-                || args.is_empty() && RUNNERS.contains(&file)
+                || nothing_named && RUNNERS.contains(&runner)
                 || is_path && !named(command).has_root()
-                || args.iter().any(|word| of_folder(word))
-                || std::iter::once(command)
-                    .chain(args)
+                || words().any(of_folder)
+                || std::iter::once(command.as_str())
+                    .chain(words())
                     .any(|word| is_theirs(&named(word)))
         }
     }
@@ -119,6 +129,13 @@ mod tests {
             ("python3", true),
             ("python3 /opt/send.py", false),
             ("python3 ./send.py", true),
+            ("python3.12", true),
+            ("python3 -i /opt/send.py", true),
+            ("uvx", true),
+            ("uvx send-mail", false),
+            ("mail --config=./mail.toml", true),
+            ("mail --config=/home/me/work/site/mail.toml", true),
+            ("mail --config=/etc/mail.toml", false),
             ("./send", true),
             ("scripts/send", true),
             ("~/work/site/send", true),
@@ -146,6 +163,7 @@ mod tests {
             ("node work/site/server.js", None, true),
             ("node server.js", Some("~/work/site/tools"), true),
             ("node server.js", Some("/opt/files"), false),
+            ("node /opt/x.js --config=/home/me/work/site/x", None, true),
         ] {
             let mut words = line.split(' ').map(String::from);
             let runs = Runs::Server {

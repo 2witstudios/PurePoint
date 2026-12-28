@@ -503,7 +503,7 @@ describe('approvalCard', () => {
         options: [
           { id: 'once', label: 'Allow once', kind: 'allow_once' },
           { id: 'job', label: 'Allow for this job', kind: 'allow_session' },
-          { id: 'always', label: 'Always', kind: 'allow_session' },
+          { id: 'always', label: 'Always', kind: 'allow_always' },
           { id: 'no', label: "Don't allow", kind: 'deny' },
           { id: 'never', label: 'Never', kind: 'deny' },
         ],

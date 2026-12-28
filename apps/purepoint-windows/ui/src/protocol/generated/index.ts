@@ -146,6 +146,7 @@ export type * from './ModeOption';
 export type * from './ModelOption';
 export type * from './ModelUsage';
 export type * from './NativeSession';
+export type * from './NeverAskSince';
 export type * from './NoticeLevel';
 export type * from './ObservationState';
 export type * from './Offered';

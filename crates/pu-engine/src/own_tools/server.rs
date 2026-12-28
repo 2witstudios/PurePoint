@@ -33,7 +33,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::signed::SignedClient;
-use super::store::without;
+use super::store::{Blank, without};
 use super::{Tasks, Update, clean};
 use crate::callers::Registered;
 use crate::chat::{AgentStream, end_with_descendants};
@@ -98,6 +98,17 @@ struct Follower {
 struct Shared {
     calls: tokio::sync::Mutex<HashMap<ProgressToken, Follower>>,
     tools_changed: Notify,
+    /// Takes what it started with out of what it says.
+    blank: Blank,
+}
+
+impl Shared {
+    fn of(start: &Start<'_>) -> Arc<Self> {
+        Arc::new(Self {
+            blank: Blank::of(start.secrets),
+            ..Self::default()
+        })
+    }
 }
 
 struct Handler(Arc<Shared>);
@@ -127,7 +138,9 @@ impl ClientHandler for Handler {
             let _ = call.progress.try_send(Update {
                 progress: said.progress,
                 total: said.total,
-                message: said.message.map(|it| clean::line(&it, 300)),
+                message: said
+                    .message
+                    .map(|it| clean::line(&self.0.blank.text(&it), 300)),
             });
         }
     }
@@ -182,10 +195,18 @@ impl LastWords {
         }
     }
 
-    fn text(&self) -> String {
+    fn text(&self, blank: &Blank) -> String {
         let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes: Vec<u8> = last.iter().copied().collect();
-        let said = clean::text(&String::from_utf8_lossy(&bytes), LAST_WORDS);
+        let mut bytes: Vec<u8> = last.iter().copied().collect();
+        drop(last);
+        // Its first line may lack its beginning, and with it part of a secret.
+        if bytes.len() == LAST_WORDS {
+            let line = bytes.iter().position(|it| *it == b'\n');
+            let end = line.unwrap_or(blank.longest()).min(bytes.len());
+            bytes.drain(..end);
+        }
+        let said = blank.text(&String::from_utf8_lossy(&bytes));
+        let said = clean::text(&said, LAST_WORDS);
         // What went wrong comes last.
         let lines: Vec<_> = said
             .lines()
@@ -207,8 +228,6 @@ pub(super) struct Server {
     stop: Arc<Notify>,
     ended: watch::Receiver<bool>,
     last_words: LastWords,
-    /// What it started with, to blank out in what it says.
-    secrets: Secrets,
 }
 
 struct Used {
@@ -227,10 +246,7 @@ impl Server {
             )))
         });
         match server {
-            Ok(mut server) => {
-                server.secrets = start.secrets.clone();
-                Ok(server)
-            }
+            Ok(server) => Ok(server),
             Err(Failure::Other(why)) => Err(Failure::Other(without(start.secrets, &why))),
             Err(failure) => Err(failure),
         }
@@ -324,13 +340,18 @@ impl Server {
             stop,
             ended,
             last_words,
-            secrets: Secrets::new(),
         }
     }
 
     /// `text` without the secrets it was given.
     pub fn public(&self, text: &str) -> String {
-        without(&self.secrets, text)
+        self.shared.blank.text(text)
+    }
+
+    /// `said` without them.
+    pub fn public_value(&self, mut said: Value) -> Value {
+        self.shared.blank.value(&mut said);
+        said
     }
 
     pub fn has_ended(&self) -> bool {
@@ -380,7 +401,13 @@ impl Server {
         }
         let list = self.peer.list_all_tools_with_max_pages(MOST_PAGES);
         match tokio::time::timeout(LIST_WITHIN, list).await {
-            Ok(Ok(listed)) => Ok(clean::tools(listed.items)),
+            Ok(Ok(listed)) => {
+                let all = listed.items.into_iter();
+                Ok(clean::tools(
+                    all.filter_map(|tool| self.shared.blank.said(tool))
+                        .collect(),
+                ))
+            }
             Ok(Err(error)) if error.is_authorization_required() => {
                 Err(Failure::SignIn(error.auth_challenge().map(str::to_owned)))
             }
@@ -446,15 +473,15 @@ impl Server {
 
     /// `what` happened, and why as far as anyone knows.
     fn say(&self, what: &str, error: &ServiceError) -> String {
-        let last = self.last_words.text();
+        let last = self.last_words();
         match last.as_str() {
-            "" => clean::line(&format!("{what}: {error}"), 800),
+            "" => clean::line(&self.public(&format!("{what}: {error}")), 800),
             last => format!("{what}: {last}"),
         }
     }
 
     pub fn last_words(&self) -> String {
-        self.last_words.text()
+        self.last_words.text(&self.shared.blank)
     }
 }
 
@@ -672,7 +699,7 @@ impl Process {
             child.stderr.take().expect("piped"),
         );
         let listening = tokio::spawn(last_words.clone().listen(errors));
-        let shared = Arc::<Shared>::default();
+        let shared = Shared::of(start);
         let transport =
             AsyncRwTransport::new_client(output, input).with_max_line_length(LONGEST_LINE);
         // Ends it wherever this stops, also when the wait for it is given up.
@@ -688,13 +715,14 @@ impl Process {
         {
             // What it had to say may come after it ended.
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let last = last_words.text();
+            let last = last_words.text(&shared.blank);
             end.now().await;
             return Err(died(match last.as_str() {
                 "" => format!("it was given no secrets: {why}"),
                 last => format!("it didn't start: {last}"),
             }));
         }
+        let seen = Arc::clone(&shared);
         let served =
             serve_client_with_lifecycle(Handler(Arc::clone(&shared)), transport, mode(old)).await;
         match served {
@@ -708,7 +736,7 @@ impl Process {
             Err(error) => {
                 // What it had to say may come after it closed its output.
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let why = match last_words.text().as_str() {
+                let why = match last_words.text(&seen.blank).as_str() {
                     "" => clean::line(&format!("it didn't start: {error}"), 800),
                     last => format!("it didn't start: {last}"),
                 };
@@ -798,7 +826,7 @@ async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
         .max_json_response_size(LONGEST_LINE)
         .max_sse_event_size(LONGEST_LINE);
     let client = http_client().map_err(other)?;
-    let shared = Arc::<Shared>::default();
+    let shared = Shared::of(start);
     let handler = Handler(Arc::clone(&shared));
     let served = match start.auth.clone() {
         Some(client) => {

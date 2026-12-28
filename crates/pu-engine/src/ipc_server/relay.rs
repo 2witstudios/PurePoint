@@ -106,6 +106,13 @@ pub(super) async fn relay(
     {
         return write_response(writer, &refusal).await.is_ok();
     }
+    // This machine vouches for whoever says it.
+    if crate::roles::answers_for_the_person(request)
+        && caller.is_the_person()
+        && let Err(refusal) = engine.may_answer_for_the_person(caller)
+    {
+        return write_response(writer, &refusal).await.is_ok();
+    }
     let sent = match device {
         Some(device) => Request::AsDevice {
             device: device.to_string(),
@@ -912,6 +919,8 @@ fn is_operation_name(op: &str) -> bool {
 pub(super) struct Detail {
     pub(super) op: String,
     pub(super) member_id: String,
+    /// What it is called.
+    pub(super) name: String,
     /// This computer's member ID, when it holds the root key (an admin):
     /// only then is a grant hint filled (ruling 7).
     pub(super) admin_me: Option<String>,
@@ -926,6 +935,7 @@ impl Detail {
             .unwrap_or_else(|_| member.to_string());
         Self {
             op: crate::principal::operation_name(request),
+            name: engine.machine_name(Some(&member_id)),
             member_id,
             admin_me: engine.mesh_admin_member_id(),
             needs_roles: false,
@@ -950,8 +960,8 @@ impl Detail {
             return Response::error(
                 crate::roles::ROLE_REFUSED,
                 format!(
-                    "the PurePoint on {} is too old to keep an agent to its role: update it there",
-                    self.member_id
+                    "the PurePoint on {} is too old for this: update it there",
+                    self.name
                 ),
             );
         }

@@ -29,6 +29,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::audit::Entry;
+use crate::roles::IN_THE_APP_ON_A_MAC;
 
 #[cfg(target_os = "macos")]
 mod mach;
@@ -325,7 +326,7 @@ fn refusal(request: &Request, why: Option<&str>) -> Response {
         Request::ComputerRuleAdd { .. } => {
             "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never, for good, can be made here"
         }
-        Request::RoleApprove { .. } => "approve it in the PurePoint app",
+        Request::RoleApprove { .. } => &format!("approve it {IN_THE_APP_ON_A_MAC}"),
         Request::OwnToolFetch { .. } => {
             "choose it in the PurePoint app, under Agents & skills › Tools"
         }
@@ -333,7 +334,7 @@ fn refusal(request: &Request, why: Option<&str>) -> Response {
             "a saved key or its command was given for what the tool runs now. Change it in the PurePoint app, under Agents & skills › Tools, or type every value again"
         }
         Request::AppProof => "it is how the PurePoint app finds out whether it can",
-        _ => "choose it in the PurePoint app, under Settings › Computer use",
+        _ => &format!("choose it under Settings › Computer use {IN_THE_APP_ON_A_MAC}"),
     };
     let told = match why {
         Some(why) => format!(

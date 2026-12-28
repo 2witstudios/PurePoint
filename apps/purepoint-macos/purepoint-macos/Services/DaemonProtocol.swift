@@ -130,6 +130,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// `admin` and `anyway` a machine's: see `meshApproval`.
     case meshApprove(
         member: String, preset: MeshGrants.Preset? = nil, to: String? = nil, admin: Bool = false, anyway: Bool = false)
+    /// The person says that `members`, by ID, may answer for them on this computer (HAND-5.12).
+    /// Answers as `meshStatus`.
+    case meshConfirm(members: [String])
     /// On an admin: refuse a pending member (C46).
     case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
@@ -454,6 +457,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encodeIfPresent(to, forKey: .key("to"))
             if admin { try container.encode(true, forKey: .key("admin")) }
             if anyway { try container.encode(true, forKey: .key("anyway")) }
+        case .meshConfirm(let members):
+            try container.encode("mesh_confirm", forKey: .key("type"))
+            try container.encode(members, forKey: .key("members"))
         case .meshRefuse(let member):
             try container.encode("mesh_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))

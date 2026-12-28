@@ -282,9 +282,13 @@ export function fetchCommand({ fetched }: OwnToolInfo, name: string): string | n
   return from === undefined ? null : commandLine(from.run);
 }
 
-/** What `runs` runs, in one line. */
-export const runsLine = (runs: Runs): string =>
-  runs.kind === 'web' ? runs.url : commandLine([runs.command, ...runs.args]);
+/** What `runs` runs, and in which folder, in one line. */
+export function runsLine(runs: Runs): string {
+  if (runs.kind === 'web') return runs.url;
+  const line = commandLine([runs.command, ...runs.args]);
+  const folder = runs.kind === 'server' ? runs.folder : undefined;
+  return folder === undefined ? line : `${line}, in ${folder}`;
+}
 
 /**
  * Whether `name` can be fetched by a command: a secret that is saved with the tool, which runs what

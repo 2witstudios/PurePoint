@@ -113,7 +113,7 @@ impl Ingress {
     fn principal_id(&self) -> &str {
         match &self.principal {
             Principal::Peer(peer) => peer.member_id(),
-            Principal::Local | Principal::Terminal | Principal::Agent(_) => "local",
+            Principal::Local | Principal::Terminal(_) | Principal::Agent(_) => "local",
         }
     }
 }

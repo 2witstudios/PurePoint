@@ -17,9 +17,17 @@ pub(super) fn daemon(
             let answer = answer.clone();
             tokio::spawn(async move {
                 let (reader, mut writer) = stream.into_split();
-                let mut line = String::new();
-                BufReader::new(reader).read_line(&mut line).await.unwrap();
-                match answer(&serde_json::from_str(&line).unwrap()) {
+                let mut lines = BufReader::new(reader).lines();
+                let mut next = async || -> Value {
+                    serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+                };
+                let mut request = next().await;
+                if request["type"] == "identify" {
+                    let call = request["call"].take();
+                    request = next().await;
+                    request["for_call"] = call;
+                }
+                match answer(&request) {
                     Some(answer) => {
                         let _ = writer.write_all(format!("{answer}\n").as_bytes()).await;
                     }
@@ -279,6 +287,27 @@ async fn given_a_busy_daemon_should_start_when_repeated() {
     *full.lock().unwrap() = false;
     start["start_id"] = error["start_id"].clone();
     let started = call(&tools, "agent_spawn", start).await;
+    assert_eq!(started["id"], "ag-one", "{started:#}");
+}
+
+/// By the call the daemon knows that it comes from tools, and whose they are.
+#[tokio::test]
+async fn given_a_start_should_say_which_call_it_is_for() {
+    let (_dir, tools) = daemon(|request| {
+        if request["type"] == "spawn" {
+            assert_eq!(request["for_call"]["tool"], "agent_spawn", "{request:#}");
+        }
+        Some(
+            json!({"type": "spawn_result", "worktree_id": null, "agent_id": "ag-one",
+                   "status": "running"}),
+        )
+    });
+    let start = json!({"name": "one", "prompt": "go", "worktree": "main_checkout"});
+    let named = pu_core::protocol::ToolCall {
+        tool: "agent_spawn".into(),
+        id: None,
+    };
+    let started = crate::client::for_call(named, call(&tools, "agent_spawn", start)).await;
     assert_eq!(started["id"], "ag-one", "{started:#}");
 }
 

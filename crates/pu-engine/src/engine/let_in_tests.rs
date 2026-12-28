@@ -54,7 +54,7 @@ async fn shown(engine: &Engine) -> Vec<LetIn> {
 }
 
 fn never_ask(engine: &Engine, on: bool) {
-    let set = engine.own_tools().set_never_ask(on);
+    let set = engine.own_tools().set_never_ask(on, None);
     assert_eq!(code(&set), "", "{set:?}");
 }
 
@@ -74,6 +74,14 @@ async fn given_a_person_who_is_never_asked_should_let_only_an_agent_without_a_ro
     );
     let machine = "m-other".to_string();
     let elsewhere = with(under(Who::NoRoleOn { machine }), root);
+    // Nobody knows who typed in the terminal that started the one above it.
+    let Principal::Agent(mut typed) = free.clone() else {
+        unreachable!()
+    };
+    typed.started_by = ["ag-0", crate::principal::IN_A_TERMINAL]
+        .map(String::from)
+        .into();
+    let typed = Principal::Agent(typed);
     let ask = |value| serde_json::from_value::<Request>(value).unwrap();
     let lets_in = [
         json!({"type": "mesh_join", "code": "pu-x"}),
@@ -90,6 +98,7 @@ async fn given_a_person_who_is_never_asked_should_let_only_an_agent_without_a_ro
         json!({"type": "mesh_revoke", "member": "m-abc123", "recovery_key": "x"}),
         json!({"type": "computer_trust_set", "trust": "full"}),
         json!({"type": "never_ask_set", "on": false}),
+        json!({"type": "mesh_confirm", "members": ["d-abc123"]}),
         json!({"type": "computer_rule_remove", "id": "cr-1"}),
     ]
     .map(ask);
@@ -103,7 +112,7 @@ async fn given_a_person_who_is_never_asked_should_let_only_an_agent_without_a_ro
         never_ask(&engine, on);
         for request in lets_in.iter().chain([&approves]) {
             assert_eq!(refused(&free, request).await, !on, "{on}: {request:?}");
-            for who in [&held, &child, &elsewhere] {
+            for who in [&held, &child, &elsewhere, &typed] {
                 assert!(refused(who, request).await, "{on}: {who:?}: {request:?}");
             }
         }
@@ -136,6 +145,13 @@ async fn given_an_agent_that_lets_somebody_in_should_show_it_until_they_are_out(
     };
     assert_eq!((&entry.member, entry.how), (&phone, LetInAs::Member));
     assert_eq!(entry.agent, "ag-1");
+    // Only whom the person let in here may answer for them.
+    let known = |status: Response| match status {
+        Response::MeshResult { known, .. } => known.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let status = engine.handle_request(Request::MeshStatus).await;
+    assert_eq!(known(status), [by_person.as_str()]);
     // It stays there when the person wants to be asked again.
     never_ask(engine, false);
     assert_eq!(shown(engine).await, entries);
@@ -256,4 +272,20 @@ async fn given_a_computer_that_leaves_should_keep_whom_its_agents_let_in() {
     assert_eq!(code(&left), "", "{left:?}");
     assert_eq!(shown(engine).await, []);
     assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+/// Without a policy it can read, nobody could be shown whom an agent let in.
+#[tokio::test]
+async fn given_no_policy_should_let_an_agent_let_nobody_in() {
+    let engine = Engine::new();
+    never_ask(&engine, true);
+    let by = ByAgent {
+        agent: "ag-1".into(),
+        agent_name: None,
+    };
+    let how = LetInAs::Member;
+    let refused: Result<(), _> =
+        engine.letting_in(Some(&by), "d-1", how, || panic!("it was signed"));
+    assert_eq!(code(&refused.unwrap_err()), "MESH");
+    engine.letting_in(None, "d-1", how, || Ok(())).unwrap();
 }

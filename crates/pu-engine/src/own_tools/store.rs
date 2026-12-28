@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, FetchedFrom, OwnTool, Runs, Secret, SignIn};
+use pu_core::protocol::{AddedBy, FetchedFrom, NeverAskSince, OwnTool, Runs, Secret, SignIn};
 use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
@@ -205,6 +205,9 @@ pub(super) struct Computer {
     /// The person said yes to whatever a tool here asks them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub never_ask: bool,
+    /// Since when, and from where, while it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_ask_since: Option<NeverAskSince>,
     /// Oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<KeptRule>,
@@ -273,6 +276,11 @@ impl Computer {
     }
 }
 
+const COMPUTER: &str = "computer.json";
+/// That there was one: without it, agents may do nothing with the apps until
+/// the person says so, as if they had never chosen before.
+const COMPUTER_KEPT: &str = "computer-kept.json";
+
 /// By [`key`], in every map here.
 #[derive(Debug)]
 pub(super) struct Store {
@@ -337,19 +345,30 @@ impl Store {
     /// What `dir` has, for a build whose store is `vault` and `takes_over` what
     /// is in `secrets.json`. Another leaves that file alone.
     pub fn open(dir: PathBuf, vault: &'static str, takes_over: bool) -> io::Result<Self> {
-        let kept: Vec<Kept> = read(&dir.join("tools.json"))?;
+        let or_without = |error| {
+            io::Error::other(format!(
+                "{error}. Mend that file, or move it away to start without it"
+            ))
+        };
+        let kept: Vec<Kept> = read(&dir.join("tools.json")).map_err(or_without)?;
         let hidden: Option<AllHidden> = match takes_over {
             true => {
                 forget_half_written(&dir);
-                read_if_there(&dir.join("secrets.json"))?
+                read_if_there(&dir.join("secrets.json")).map_err(or_without)?
             }
             false => None,
         };
-        let left = read(&dir.join("left.json"))?;
+        let left = read(&dir.join("left.json")).map_err(or_without)?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
-        let computer: Option<Computer> = read_if_there(&dir.join("computer.json"))?;
-        let nobody_chose = computer.is_none();
+        let computer: Option<Computer> = read_if_there(&dir.join(COMPUTER)).map_err(|error| {
+            io::Error::other(format!(
+                "{error}. Mend that file: it says what agents may do with the apps here"
+            ))
+        })?;
+        let is_there = computer.is_some();
+        // The person's limits are gone with a file that was here.
+        let was_there = dir.join(COMPUTER_KEPT).exists();
         let mut computer = computer.unwrap_or_default();
         // The last time of these was lent when the daemon ended.
         computer.rules.retain(|kept| kept.rule.times != Some(0));
@@ -373,14 +392,18 @@ impl Store {
         store.settle_names()?;
         store.settle_left(&[]);
         store.unsure = store.all_unsure();
-        if nobody_chose {
+        if !is_there {
             // Nobody has chosen yet. Where agents use the apps already, they
             // go on, and ask. Kept at once: a tool that comes later is no
             // reason to switch it on.
             let had = store.all().any(|kept| computer::runs_it(&kept.tool));
-            store.set_computer(if had { Trust::Ask } else { Trust::Off })?;
+            let asks = had && !was_there;
+            store.set_computer(if asks { Trust::Ask } else { Trust::Off })?;
         } else if same_id {
             store.change_computer(store.computer.clone(), false)?;
+        }
+        if !was_there {
+            store.write(COMPUTER_KEPT, &true)?;
         }
         Ok(store)
     }
@@ -398,7 +421,7 @@ impl Store {
     /// Keep `computer`, with which agents may do less than before if it
     /// `tightens`.
     fn change_computer(&mut self, computer: Computer, tightens: bool) -> io::Result<()> {
-        self.write("computer.json", &computer)?;
+        self.write(COMPUTER, &computer)?;
         self.computer = computer;
         self.tightened += u64::from(tightens);
         Ok(())
@@ -414,9 +437,21 @@ impl Store {
 
     /// Nothing under way ends with it: what was allowed until then was allowed
     /// once, and the next question is asked again.
-    pub fn set_never_ask(&mut self, on: bool) -> io::Result<()> {
+    /// `device`: what the phone or tablet is called that asks for it.
+    pub fn set_never_ask(&mut self, on: bool, device: Option<String>) -> io::Result<()> {
+        let now = || NeverAskSince {
+            at: chrono::Utc::now().timestamp(),
+            device,
+        };
+        // Turned on once more, it stays as it was.
+        let since = self
+            .computer
+            .never_ask_since
+            .clone()
+            .or_else(|| Some(now()));
         let computer = Computer {
             never_ask: on,
+            never_ask_since: since.filter(|_| on),
             ..self.computer.clone()
         };
         self.change_computer(computer, false)
@@ -681,6 +716,13 @@ impl Store {
         let all = kept.flat_map(|it| it.fetched.clone());
         all.filter(|(it, _)| !held.contains_key(it) && !waits.contains(it))
             .collect()
+    }
+
+    /// Which values `tool` has and where its others are fetched from, to see
+    /// whether that has changed. Nothing once the entry runs something else.
+    pub fn kept_for(&self, tool: &OwnTool) -> Option<(Held, Fetched)> {
+        let kept = self.get(&tool.name)?;
+        (kept.tool.runs == tool.runs).then(|| (self.held(&tool.name), self.fetched(&tool.name)))
     }
 
     /// The names of all secrets of `name` that there is a value or a command
@@ -1254,28 +1296,304 @@ pub(super) fn check(name: &str, value: &Secret) -> Result<(), String> {
 
 /// `text` without any of `secrets`, for what people and agents read.
 pub(super) fn without(secrets: &Secrets, text: &str) -> String {
-    let values = secrets.values().map(Secret::expose);
-    // One this short is in any text.
-    let values = values.filter(|value| value.len() >= 6);
-    values.fold(text.to_owned(), |text, value| {
-        let text = text.replace(value, "[secret]");
-        // As it is written in an address.
-        let query = reqwest::Url::parse_with_params("http://x/", [("x", value)]).ok();
-        let query = query
-            .as_ref()
-            .and_then(|url| url.query()?.strip_prefix("x="));
-        let path = reqwest::Url::parse(&format!("http://x/?{value}")).ok();
-        let path = path.as_ref().and_then(reqwest::Url::query);
-        let written = [query, path].into_iter().flatten();
-        written
-            .filter(|written| written.len() >= 6)
-            .fold(text, |text, written| text.replace(written, "[secret]"))
-    })
+    Blank::of(secrets).text(text)
+}
+
+/// Whether `value` only says where something is: a folder or file here, or an
+/// address with nothing in it but the host. Agents need those in answers.
+fn is_a_place(value: &str) -> bool {
+    let path = Path::new(value);
+    let host_alone = |url: reqwest::Url| {
+        let origin = url.origin().ascii_serialization();
+        matches!(url.scheme(), "http" | "https") && url.as_str().trim_end_matches('/') == origin
+    };
+    path.is_absolute() && path.exists() || reqwest::Url::parse(value).is_ok_and(host_alone)
+}
+
+/// Words in the names of variables that hold a plain setting.
+const SETTINGS: [&str; 27] = [
+    "BRANCH",
+    "DATABASE",
+    "DB",
+    "DOMAIN",
+    "ENV",
+    "ENVIRONMENT",
+    "FORMAT",
+    "HOST",
+    "HOSTNAME",
+    "LANG",
+    "LANGUAGE",
+    "LEVEL",
+    "LOCALE",
+    "LOG",
+    "MODE",
+    "MODEL",
+    "NAMESPACE",
+    "ORG",
+    "PORT",
+    "PROFILE",
+    "PROJECT",
+    "REGION",
+    "STAGE",
+    "TIMEZONE",
+    "TZ",
+    "VERSION",
+    "ZONE",
+];
+/// In others, they mean something else.
+const NO_SETTINGS: [&str; 12] = [
+    "AUTH",
+    "COOKIE",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "KEY",
+    "PASS",
+    "PASSWORD",
+    "PIN",
+    "PWD",
+    "SECRET",
+    "SESSION",
+    "TOKEN",
+];
+
+/// Whether `value` is a plain setting, such as a region, by both its name and
+/// how it looks: words and short numbers. An agent that can't read it is stuck.
+/// Whatever isn't sure to be one is taken for a secret.
+fn is_a_setting(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let has = |words: &[&str]| name.split(['_', '-']).any(|it| words.contains(&it));
+    let mut parts = value.split(['-', '_', '.', ':', '/']);
+    has(&SETTINGS)
+        && !has(&NO_SETTINGS)
+        && value.len() <= 64
+        && parts.all(|part| {
+            let letters = part.bytes().all(|it| it.is_ascii_alphabetic());
+            let mixed = part.bytes().all(|it| it.is_ascii_alphanumeric());
+            letters && part.len() <= 16 || mixed && part.len() <= 5
+        })
+}
+
+/// Takes secrets out of what people and agents read, and says there which
+/// saved value it was. Longest first: one can be part of another.
+#[derive(Debug, Default)]
+pub(super) struct Blank(Vec<(Secret, String)>);
+
+impl Blank {
+    pub fn of(secrets: &Secrets) -> Self {
+        let mut every = BTreeMap::new();
+        for (name, value) in secrets {
+            let value = value.expose();
+            // One this short is in any text.
+            if value.len() < 6 || is_a_place(value) || is_a_setting(name, value) {
+                continue;
+            }
+            let mut all = BTreeSet::new();
+            all.insert(value.to_owned());
+            // As it is written in an address.
+            if let Ok(url) = reqwest::Url::parse_with_params("http://x/", [("x", value)]) {
+                all.extend(
+                    url.query()
+                        .and_then(|it| it.strip_prefix("x="))
+                        .map(String::from),
+                );
+            }
+            if let Ok(url) = reqwest::Url::parse(&format!("http://x/?{value}")) {
+                all.extend(url.query().map(String::from));
+            }
+            // As it is written in JSON, which a text can be.
+            let json = Value::from(value).to_string();
+            all.insert(json[1..json.len() - 1].to_owned());
+            for it in all.into_iter().filter(|it| it.len() >= 6) {
+                every
+                    .entry(it)
+                    .or_insert_with(|| format!("[saved value of {name}, not shown]"));
+            }
+        }
+        let mut all: Vec<_> = every.into_iter().collect();
+        all.sort_by_key(|(it, _)| std::cmp::Reverse(it.len()));
+        let secret = |(it, says): (String, String)| (Secret::new(it), says);
+        Self(all.into_iter().map(secret).collect())
+    }
+
+    /// How long the longest of them is, in bytes.
+    pub fn longest(&self) -> usize {
+        self.0.first().map_or(0, |(it, _)| it.expose().len())
+    }
+
+    pub fn text(&self, text: &str) -> String {
+        let all = self.0.iter().map(|(it, says)| (it.expose(), says));
+        let there: Vec<_> = all.filter(|(it, _)| text.contains(it)).collect();
+        if there.is_empty() {
+            return text.to_owned();
+        }
+        // In one go: what stands in for one could contain another.
+        let (mut told, mut rest) = (String::with_capacity(text.len()), text);
+        while let Some(next) = rest.chars().next() {
+            match there.iter().find(|(it, _)| rest.starts_with(it)) {
+                Some((it, says)) => {
+                    told.push_str(says);
+                    rest = &rest[it.len()..];
+                }
+                None => {
+                    told.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+            }
+        }
+        told
+    }
+
+    /// Every string in `value`, its keys, pictures and sound aside.
+    pub fn value(&self, value: &mut Value) {
+        if !self.0.is_empty() {
+            super::clean::each(value, &mut |said| *said = self.text(said));
+        }
+    }
+
+    /// The same for what is no JSON yet; `None` if it is nothing without them.
+    pub fn said<T: Serialize + DeserializeOwned>(&self, said: T) -> Option<T> {
+        if self.0.is_empty() {
+            return Some(said);
+        }
+        let mut value = serde_json::to_value(said).ok()?;
+        self.value(&mut value);
+        serde_json::from_value(value).ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_value_that_is_only_a_place_should_leave_it_in_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().display().to_string();
+        let shown = |value: &str| {
+            let secrets = Secrets::from([("K".to_owned(), Secret::new(value))]);
+            Blank::of(&secrets).text(value) == value
+        };
+        for place in [&here, "https://github.com", "https://mcp.example.com:8443/"] {
+            assert!(shown(place), "{place}");
+        }
+        for secret in [
+            "/wJalrXUtnFEMI/K7MDENG",
+            "https://hooks.example.com/T0/B0/abc",
+            "https://me:pass@example.com",
+            "https://example.com?key=abc",
+            "sesame-open",
+        ] {
+            assert!(!shown(secret), "{secret}");
+        }
+    }
+
+    #[test]
+    fn given_a_plain_setting_should_leave_it_and_never_what_could_be_a_secret() {
+        let shown = |name: &str, value: &str| {
+            let secrets = Secrets::from([(name.to_owned(), Secret::new(value))]);
+            Blank::of(&secrets).text(value) == value
+        };
+        for (name, value) in [
+            ("AWS_REGION", "eu-west-1"),
+            ("NODE_ENV", "production"),
+            ("DB_HOST", "db.internal:5432"),
+            ("TZ", "Europe/Amsterdam"),
+            ("LOG_LEVEL", "warning"),
+        ] {
+            assert!(shown(name, value), "{name}");
+        }
+        for (name, value) in [
+            // The name says nothing, or something else.
+            ("K", "eu-west-1"),
+            ("PASSWORD", "production"),
+            ("PROJECT_TOKEN", "production"),
+            // It doesn't look like one.
+            ("AWS_REGION", "AKIAIOSFODNN7EXAMPLE"),
+            ("DB_HOST", "db://me:hunter2secret@db"),
+            ("PROJECT", "9f8e7d6c5b4a39281706"),
+        ] {
+            assert!(!shown(name, value), "{name} {value}");
+        }
+    }
+
+    fn mailer(from: &[&str]) -> Kept {
+        let runs = Runs::Program {
+            command: "mail".into(),
+            args: Vec::new(),
+            env: ["KEY".to_owned()].into(),
+        };
+        let mut kept = Kept::new(OwnTool::new("mail", runs), None, 0);
+        if !from.is_empty() {
+            let run = from.iter().map(|it| (*it).to_owned()).collect();
+            let from = FetchedFrom::Command { run };
+            kept.fetched.insert("KEY".into(), from);
+        }
+        kept
+    }
+
+    /// The value waits in `secrets.json`, and the command isn't kept, or this
+    /// ends before the value is taken out: that one counts until they say it
+    /// again.
+    #[test]
+    fn given_a_command_that_is_not_kept_to_the_end_should_lose_no_value() {
+        for blocked in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || Store::open(dir.path().to_owned(), "memory", true).unwrap();
+            open().put(Some(mailer(&[])), None).unwrap();
+            let typed = r#"{"mail":{"values":{"KEY":"typed-in"}}}"#;
+            let old = dir.path().join("secrets.json");
+            std::fs::write(&old, typed).unwrap();
+            let mut store = open();
+            let (file, aside) = (dir.path().join("tools.json"), dir.path().join("aside"));
+            if blocked {
+                std::fs::rename(&file, &aside).unwrap();
+                std::fs::create_dir(&file).unwrap();
+                std::fs::write(file.join("x"), "").unwrap();
+            }
+            let saved = store.put(Some(mailer(&["pass"])), Some("mail"));
+            assert_eq!(saved.is_err(), blocked);
+            if blocked {
+                std::fs::remove_dir_all(&file).unwrap();
+                std::fs::rename(&aside, &file).unwrap();
+            }
+            for store in [&mut store, &mut open()] {
+                assert!(store.fetched("mail").is_empty(), "{blocked}");
+                assert!(store.waits("mail").values.contains("KEY"), "{blocked}");
+            }
+            assert!(std::fs::read_to_string(&old).unwrap().contains("typed-in"));
+
+            store
+                .put(Some(mailer(&["pass"])), Some("mail"))
+                .and_then(|()| store.forget_waiting("mail", "KEY"))
+                .unwrap();
+            assert_eq!(open().fetched("mail").len(), 1);
+            assert!(!old.exists());
+        }
+    }
+
+    #[test]
+    fn given_a_secret_in_json_should_be_gone_wherever_a_reader_could_see_it() {
+        let secrets = Secrets::from([
+            ("K".to_owned(), Secret::new("a\"quoted\\key")),
+            ("L".to_owned(), Secret::new("prefix")),
+            ("M".to_owned(), Secret::new("prefix-and-more")),
+            ("N".to_owned(), Secret::new("short")),
+        ]);
+        let blank = Blank::of(&secrets);
+        let inner = serde_json::json!({"k": "a\"quoted\\key"}).to_string();
+        let mut said = serde_json::json!({
+            "deep": [{"text": inner}, "prefix-and-more", "short"],
+            "picture": {"type": "image", "data": "prefix"},
+        });
+        blank.value(&mut said);
+        assert_eq!(
+            said["deep"][0]["text"],
+            r#"{"k":"[saved value of K, not shown]"}"#
+        );
+        assert_eq!(said["deep"][1], "[saved value of M, not shown]");
+        assert_eq!(said["deep"][2], "short");
+        assert_eq!(said["picture"]["data"], "prefix");
+    }
 
     #[test]
     fn given_a_secret_should_be_gone_however_an_address_writes_it() {
@@ -1285,7 +1603,7 @@ mod tests {
             reqwest::Url::parse_with_params("https://x.com/", [("k", "a+b/c d\u{e9}")]).unwrap();
         for text in ["see a+b/c d\u{e9}", url.as_str(), form.as_str()] {
             let told = without(&secrets, text);
-            assert!(told.contains("[secret]"), "{told}");
+            assert!(told.contains("[saved value of K, not shown]"), "{told}");
             assert!(!told.contains("c%20d") && !told.contains("c+d"), "{told}");
         }
     }

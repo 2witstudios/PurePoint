@@ -75,16 +75,22 @@ impl OwnTools {
         &self,
         agent: &str,
         access: impl Fn() -> Option<Arc<Access>>,
+        confirm_first: impl Fn() -> Option<String>,
         after: Option<&str>,
     ) -> Response {
-        let read = || self.shown_in_chat(agent, access().as_deref());
+        let read = || self.shown_in_chat(agent, access().as_deref(), confirm_first());
         match after {
             Some(after) => self.once_other(after, read).await,
             None => read(),
         }
     }
 
-    fn shown_in_chat(&self, agent: &str, access: Option<&Access>) -> Response {
+    fn shown_in_chat(
+        &self,
+        agent: &str,
+        access: Option<&Access>,
+        confirm_first: Option<String>,
+    ) -> Response {
         let level = match access.map(|access| self.level_of(access)).transpose() {
             Ok(level) => level.flatten(),
             Err(refusal) => return *refusal,
@@ -97,10 +103,11 @@ impl OwnTools {
         }
         let never_ask = self.never_asks();
         Response::ConversationComputer {
-            revision: digest(&json!([level, using, never_ask]).to_string()),
+            revision: digest(&json!([level, using, never_ask, confirm_first]).to_string()),
             level,
             using,
             never_ask,
+            confirm_first,
         }
     }
 

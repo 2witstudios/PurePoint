@@ -92,6 +92,9 @@ extension AppState {
         guard first || roster != meshRoster else { return true }
         let old = meshRoster
         meshRoster = roster
+        #if os(macOS)
+        offerConfirming()
+        #endif
         meshMemberNames = roster.memberNames
         reloadMachines()
         if roster.isPolicyApply(after: old) {
@@ -383,6 +386,29 @@ extension AppState {
         #endif
         return .joined(withoutAdmin: nil)
     }
+
+    #if os(macOS)
+    /// The person says that `members` may answer for them on this Mac: exactly those that were shown.
+    /// Nil when it is so, else why not.
+    func meshConfirm(_ members: [String]) async -> String? {
+        let failure = await meshAdminRequest(.meshConfirm(members: members))
+        await meshAdminDone()
+        return failure
+    }
+
+    /// Who is offered beside a question here: they couldn't answer it from there.
+    private func offerConfirming() {
+        let roster = meshRoster
+        chatConfirming.confirm = { [weak self] in await self?.meshConfirm([$0]) }
+        let offers = roster.unconfirmed.filter { roster.tried.contains($0.id) }.map { member in
+            AgentChatConfirming.Offer(
+                id: member.id, name: member.name,
+                kind: member.kind == "device" ? MachinesPage.Words.kindDevice : MachinesPage.Words.kindMachine,
+                notes: roster.letInByAgents(member.id))
+        }
+        if chatConfirming.offers != offers { chatConfirming.offers = offers }
+    }
+    #endif
 
     /// On an admin: refuse a pending device (C46). Nil when refused, else why not; the pending list
     /// follows the stream (ruling 31), not this reply.

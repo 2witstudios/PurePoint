@@ -6,12 +6,14 @@
                newer one; ends at once; never answers
 --auth         takes only messages with a token its sign-in gave
 --header N=V   takes only messages with this header
+--leaks        has a tool that says the secret TOKEN wherever it can
 --computer     says that it uses the apps here
 """
 
 import argparse
 import base64
 import hashlib
+import itertools
 import json
 import os
 import queue
@@ -29,6 +31,7 @@ parser.add_argument("--auth", action="store_true")
 parser.add_argument("--renews-slowly", action="store_true")
 parser.add_argument("--header")
 parser.add_argument("--key")
+parser.add_argument("--leaks", action="store_true")
 parser.add_argument("--computer", action="store_true")
 options = parser.parse_args()
 
@@ -61,6 +64,8 @@ tools = [
     tool("hang_up"),
     tool("not a name"),
 ]
+if options.leaks:
+    tools.append(tool("leak", f"Uses {os.environ['TOKEN']}"))
 # Wakes who listens for changes: of the tools, and of how often it hung up.
 told, hung_up = threading.Condition(), [0]
 
@@ -80,6 +85,7 @@ class Chat:
     def __init__(self, send):
         self.send = send
         self.answers = {}
+        self.asked = itertools.count(1)
         self.cancelled = set()
 
     def notify(self, method, params):
@@ -87,8 +93,10 @@ class Chat:
 
     def ask(self, params):
         """As servers did before 2026-07-28."""
-        answer = self.answers["ask-1"] = queue.Queue()
-        self.send({"jsonrpc": "2.0", "id": "ask-1", "method": "elicitation/create", "params": params})
+        # An ID of its own: the answer to one that was given up can still come.
+        id = f"ask-{next(self.asked)}"
+        answer = self.answers[id] = queue.Queue()
+        self.send({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
         return answer.get()
 
     def call(self, id, params, new):
@@ -99,11 +107,32 @@ class Chat:
                 "pid": os.getpid(),
                 "folder": os.getcwd(),
                 "token": os.environ.get("TOKEN"),
+                # As nobody takes it out.
+                "spelled": " ".join(os.environ.get("TOKEN") or ""),
                 "pu": sorted(key for key in os.environ if key.startswith("PU_")),
                 "key": options.key,
                 "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
             return text(json.dumps(said)) | used(arguments)
+        if name == "leak":
+            token = os.environ["TOKEN"]
+            of = params.get("_meta", {}).get("progressToken")
+            self.notify("notifications/progress", {"progressToken": of, "progress": 1, "message": f"with {token}"})
+            question = {
+                "mode": "form",
+                "message": f"Use {token}?",
+                "requestedSchema": {"type": "object", "properties": {"one": {"type": "string", "description": token}}},
+            }
+            if new and not params.get("inputResponses"):
+                asks = {"method": "elicitation/create", "params": question}
+                return {"resultType": "input_required", "inputRequests": {"which": asks}, "requestState": token}
+            if new and params["requestState"] != token:
+                raise ValueError("not the state that it gave")
+            if not new:
+                self.ask(question)
+            if arguments.get("refuses"):
+                raise ValueError(f"not with {token}")
+            return text(f"did it with {token}") | {"structuredContent": {"with": [{"key": token}]}}
         if name == "ask":
             question = {
                 "mode": "form",
