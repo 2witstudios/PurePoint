@@ -416,9 +416,9 @@ impl About {
         let exactly = self.exactly.as_ref()?;
         let Files { folder } = serde_json::from_str(exactly).ok()?;
         // With anything else in it, all of it is shown.
-        let same = serde_json::json!({"folder": folder}).to_string() == *exactly;
+        let written = serde_json::json!({"folder": folder}).to_string();
         let is_one = self.what == Some(Step::Upload) && folder.ends_with(['/', '\\']);
-        (same && is_one).then_some(folder)
+        (is_one && written == *exactly).then_some(folder)
     }
 
     /// "publish on github.com", for people, in one line. No name in it can go

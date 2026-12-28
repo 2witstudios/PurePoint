@@ -947,7 +947,7 @@ fn given_a_rule_for_every_file_should_leave_out_that_one_alone_and_say_where_it_
 
     let file = |rules: &str| {
         format!(
-            "# Mine\npermissions: []\ncomputer:\n  level: ask\n  rules:\n{rules}may_start: []\n"
+            "# Mine\npermissions: []\ncomputer:\n  level: ask\n  rules:\n{rules}description: Mine\n"
         )
     };
     let fine = "    - {what: delete, answer: never}\n    - site: x.com\n      answer: allow\n";
