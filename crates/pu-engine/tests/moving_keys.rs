@@ -104,6 +104,17 @@ impl World {
         }
     }
 
+    /// Whether `left.json` has nothing to let go. An ID that a tool uses may
+    /// stand in it: it was noted before it was written, and the daemon passes
+    /// it over.
+    fn has_nothing_left(&self) -> bool {
+        let used = self.read("tools.json").to_string();
+        let left = self.read("left.json");
+        let ids = left.as_object().into_iter().flat_map(|it| it.values());
+        let mut ids = ids.flat_map(|it| it.as_array().into_iter().flatten());
+        ids.all(|id| used.contains(id.as_str().unwrap()))
+    }
+
     fn engine(&self, dies_after: Option<&str>) -> Child {
         let program = env!("CARGO_BIN_EXE_pu-engine");
         let mut command = Command::from(test_isolation::program(program, self.home.path()));
@@ -199,7 +210,7 @@ async fn killed_after_each_step(keys: &'static str) {
         let done = async {
             loop {
                 let is_done = !world.state("secrets.json").exists()
-                    && world.read("left.json") == json!({})
+                    && world.has_nothing_left()
                     && world.tools().await.is_some();
                 if is_done {
                     return;
