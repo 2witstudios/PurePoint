@@ -146,8 +146,9 @@ impl Roles {
             (None, None) => {
                 let phone = |by: &String| pu_core::mesh::is_device(by);
                 let person = started_by.first().is_none_or(phone);
-                let mut all = started_by.iter();
-                let machine = all.find(|by| pu_core::mesh::is_computer(by)).cloned();
+                // Behind a phone comes the computer that passed it on.
+                let asked = started_by.iter().find(|by| !by.starts_with("ag-"));
+                let machine = asked.filter(|by| pu_core::mesh::is_computer(by)).cloned();
                 let above = machine.map_or(Who::NoRole, |machine| Who::NoRoleOn { machine });
                 Ok(Arc::new(Access::without_a_role((!person).then_some(above))))
             }
@@ -356,11 +357,19 @@ pub(crate) async fn settle(
         return Ok(Arc::new(above.starts()));
     };
     let role = find(project_root, name).await?;
-    let there = by.approved.contains(&digest(&role.content));
-    if !there && kept.approved(project_root, &role).await?.as_ref() != Some(&role.content) {
+    let approved = &by.approved;
+    let there = approved.digests.contains(&digest(&role.content));
+    let counts = there && approved.confirm_first.is_none();
+    if !counts && kept.approved(project_root, &role).await?.as_ref() != Some(&role.content) {
+        let first = approved.confirm_first.as_ref().filter(|_| there);
         return Err(Response::error(
             ROLE_NOT_APPROVED,
-            format!("the person has not approved the role `{name}` as its file is now"),
+            match first {
+                None => format!("the person has not approved the role `{name}` as its file is now"),
+                Some(first) => format!(
+                    "the person approved the role `{name}` on the machine you are on, which doesn't count here yet, and only they can change that. Tell them: {first}"
+                ),
+            },
         ));
     }
     let parsed = Role::parse(&role.content)
@@ -429,14 +438,21 @@ impl Engine {
         name: &str,
         seen: &str,
     ) -> Response {
-        let stands_in =
-            |agent: &&AgentCaller| self.own_tools().never_asks() && stands_in(&agent.access);
         let agent = principal.agent();
-        if !principal.is_the_person() && agent.filter(stands_in).is_none() {
-            return not_the_person();
+        let may = || match agent {
+            _ if principal.is_the_person() => Ok(()),
+            Some(agent) if self.stands_in(agent)? => Ok(()),
+            _ => Err(Box::new(not_the_person())),
+        };
+        if let Err(refused) = may() {
+            return *refused;
         }
         // Each replaces what was approved before, and what is said of that.
         let _one = self.roles().choosing.lock().await;
+        // The person may have turned it off while another was approved.
+        if let Err(refused) = may() {
+            return *refused;
+        }
         let role = match find(project_root, name).await {
             Ok(role) => role,
             Err(error) => return error,
@@ -670,16 +686,16 @@ pub(crate) fn refuse(access: &Access, needs: Permission) -> Response {
 }
 
 /// Whether `agent` may ask for `request` at all, by what the request itself
-/// says. What depends on whom it is about is up to its handler. `never_asks`:
-/// the person here chose never to be asked, and it is asked here.
+/// says. What depends on whom it is about is up to its handler. `stands_in`:
+/// it is asked here, and [`Engine::stands_in`] says so of the agent.
 pub(crate) fn check(
     agent: &AgentCaller,
     request: &Request,
-    never_asks: bool,
+    stands_in: bool,
 ) -> Result<(), Refusal> {
     let access = &agent.access;
     if let Some(refusal) = only_the_person(request)
-        && !(never_asks && is_let_do(request) && stands_in(access))
+        && !(stands_in && is_let_do(request))
     {
         return Err(Box::new(refusal));
     }
@@ -725,7 +741,7 @@ fn has(access: &Access, needs: Permission) -> Result<(), Refusal> {
 }
 
 /// Whether it answers what only the person can.
-fn answers_for_the_person(request: &Request) -> bool {
+pub(crate) fn answers_for_the_person(request: &Request) -> bool {
     matches!(
         carried(request),
         Request::ConversationRespond { request_id, .. } if is_person_only(request_id)
@@ -745,12 +761,16 @@ pub(crate) fn is_let_do(request: &Request) -> bool {
     )
 }
 
-/// Whether an agent with `access` does it in the place of the person here:
-/// neither it nor one above it has a role, and nobody on another machine is
-/// behind it.
-fn stands_in(access: &Access) -> bool {
+/// Whether `agent` does it in the place of the person here: it is the agent
+/// and no tool that runs for it, neither it nor one above it has a role, nobody on another machine is behind it, and none of
+/// them was started from a terminal, where nobody can tell who typed. Whether
+/// a phone behind it is the person's, [`Engine::stands_in`] looks at.
+pub(crate) fn could_stand_in(agent: &AgentCaller) -> bool {
     let here = |link: &pu_core::roles::Link| link.who == pu_core::roles::Who::NoRole;
-    access.is_full() && access.chain.iter().all(here)
+    let access = &agent.access;
+    let typed = |by: &String| by == crate::principal::IN_A_TERMINAL;
+    let full = access.is_full() && access.chain.iter().all(here);
+    full && !agent.by_a_tool && !agent.started_by.iter().any(typed)
 }
 
 /// Why nobody but the person can ask for `request`, if that is so.
@@ -772,6 +792,7 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
         Request::MeshJoin { .. } | Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
             Some(not_theirs_to_let_in())
         }
+        Request::MeshConfirm { .. } => Some(not_theirs_to_confirm()),
         // Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }
         | Request::MeshRecover { .. }
@@ -784,8 +805,8 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
 }
 
 /// Whether PurePoint's app has to prove that it asks for `request`, on a Mac.
-/// Letting a phone or a machine in isn't among them: a Mac without a screen
-/// joins over SSH. Nor is a "never" for good, which only ever takes away, and
+/// Letting a phone or a machine in isn't among them, nor confirming one: a Mac
+/// without a screen joins over SSH. Nor is a "never" for good, which only ever takes away, and
 /// which the app has no page to make. One that ends would take the place of a
 /// rule that doesn't. Nor is being asked again: it only takes away too.
 #[cfg(any(target_os = "macos", test))]
@@ -814,12 +835,23 @@ pub(crate) fn not_the_persons_app() -> Response {
     )
 }
 
+/// Where the person does what takes the app on a Mac: also on one that nobody
+/// sits at.
+pub(crate) const IN_THE_APP_ON_A_MAC: &str =
+    "in the PurePoint app on this Mac, over Screen Sharing if it has no screen";
+
 /// Choosing what agents may do with the apps here, asked from where an agent
 /// could be asking.
 pub(crate) fn not_the_persons_choice() -> Response {
+    let place = match cfg!(target_os = "macos") {
+        true => format!("under Settings › Computer use {IN_THE_APP_ON_A_MAC}"),
+        false => "in the app's Settings › Computer use, or with `pu computer` in a terminal outside PurePoint".into(),
+    };
     Response::error(
         PERSON_ONLY,
-        "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it in the app's Settings › Computer use or, but not on a Mac, with `pu computer` in a terminal outside PurePoint",
+        format!(
+            "only the person can choose what agents may do with the apps on their computer, and in PurePoint's own terminals an agent could type this too: they do it {place}"
+        ),
     )
 }
 
@@ -837,7 +869,16 @@ pub(crate) fn not_theirs_to_fetch() -> Response {
 pub(crate) fn not_theirs_to_let_in() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app, or in a terminal outside PurePoint",
+        "only the person can let a phone or a machine in, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint, and an agent in PurePoint without a role may do it for them while “Never ask me” is on in Settings › Computer use",
+    )
+}
+
+/// Saying which phones and computers may answer for the person, asked from
+/// where an agent could be asking. Never asking them changes nothing of it.
+fn not_theirs_to_confirm() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        "only the person can confirm a phone or a machine, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint",
     )
 }
 
@@ -860,9 +901,15 @@ pub(crate) fn person_only() -> Response {
 
 /// Approving a role, asked from where an agent could be asking.
 pub(crate) fn not_the_person() -> Response {
+    let place = match cfg!(target_os = "macos") {
+        true => IN_THE_APP_ON_A_MAC,
+        false => "in the app, or in a terminal outside PurePoint",
+    };
     Response::error(
         ROLE_REFUSED,
-        "only you can approve a role, and in PurePoint's own terminals an agent could type this too: approve it in the app or, but not on a Mac, in a terminal outside PurePoint",
+        format!(
+            "only the person can approve a role, and in PurePoint's own terminals an agent could type this too: they approve it {place}"
+        ),
     )
 }
 

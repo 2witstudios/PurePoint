@@ -28,9 +28,10 @@ pub enum Principal {
     /// The person, on this computer's owner-only socket or pipe.
     Local,
     /// A process that this daemon started for the person, such as a terminal
-    /// of theirs. It may do what they may, but an agent can type there, so
-    /// it isn't enough where only the person will do.
-    Terminal,
+    /// of theirs, or `pu mcp` in a harness it didn't start. It may do what
+    /// they may, but an agent can type there or calls the tools, so it isn't
+    /// enough where only the person will do.
+    Terminal(TerminalCaller),
     /// One of this daemon's agents, on the same socket, as the daemon
     /// established it ([`crate::callers`]): nothing here is its own claim.
     Agent(AgentCaller),
@@ -43,11 +44,15 @@ pub enum Principal {
 /// the person's terminals here, where an agent can type.
 pub(crate) const IN_A_TERMINAL: &str = "terminal";
 
+/// Among those who had a say in an agent or a terminal: one of the person's
+/// tools. Nobody knows who once added it, so nobody can confirm it.
+pub(crate) const A_TOOL: &str = "tool";
+
 impl Principal {
     /// Who a launch made for this principal is for (MESH-BRIDGE).
     pub fn launched_by(&self) -> pu_core::types::LaunchedBy {
         match self {
-            Self::Local | Self::Terminal | Self::Agent(_) => pu_core::types::LaunchedBy::Local,
+            Self::Local | Self::Terminal(_) | Self::Agent(_) => pu_core::types::LaunchedBy::Local,
             Self::Peer(peer) => pu_core::types::LaunchedBy::Peer {
                 member: peer.cert.member_id.clone(),
             },
@@ -60,14 +65,24 @@ impl Principal {
             by: self.launched_by(),
             agents: match self {
                 Self::Local => Vec::new(),
-                Self::Terminal => vec![IN_A_TERMINAL.to_owned()],
+                Self::Terminal(_) => vec![IN_A_TERMINAL.to_owned()],
                 Self::Agent(agent) => agent.and_above(),
-                Self::Peer(peer) => vec![peer.member_id().to_owned()],
+                // What a phone asks through a computer is that computer's word.
+                Self::Peer(peer) => std::iter::once(peer.member_id())
+                    .chain(peer.relay.as_deref().map(|relay| relay.member_id.as_str()))
+                    .map(str::to_owned)
+                    .collect(),
             },
             access: self.access(),
             approved: match self {
-                Self::Peer(peer) => Arc::clone(&peer.within.approved),
-                Self::Local | Self::Terminal | Self::Agent(_) => Arc::default(),
+                Self::Peer(peer) => peer.within.approved.clone(),
+                Self::Local | Self::Terminal(_) | Self::Agent(_) => ApprovedThere::default(),
+            },
+            made_from: None,
+            by_a_tool: matches!(self, Self::Agent(agent) if agent.by_a_tool),
+            terminal: match self {
+                Self::Terminal(terminal) => Some(terminal.clone()),
+                Self::Local | Self::Agent(_) | Self::Peer(_) => None,
             },
         }
     }
@@ -77,7 +92,7 @@ impl Principal {
     pub fn access(&self) -> Arc<Access> {
         match self {
             Self::Agent(agent) => Arc::clone(&agent.access),
-            Self::Local | Self::Terminal => Arc::default(),
+            Self::Local | Self::Terminal(_) => Arc::default(),
             Self::Peer(peer) => Arc::clone(&peer.within.access),
         }
     }
@@ -88,7 +103,7 @@ impl Principal {
     pub fn is_the_person(&self) -> bool {
         match self {
             Self::Local => true,
-            Self::Terminal | Self::Agent(_) => false,
+            Self::Terminal(_) | Self::Agent(_) => false,
             // A device holds a key of its own, and runs no agents.
             Self::Peer(peer) if peer.relay.is_none() => {
                 peer.cert.kind == pu_core::mesh::root::MemberKind::Device || peer.within.person
@@ -102,8 +117,39 @@ impl Principal {
     /// asked: then it keeps to what that may do.
     pub(crate) fn behind_a_process(&self) -> Self {
         match self {
-            Self::Local | Self::Terminal | Self::Agent(_) => self.clone(),
+            Self::Local | Self::Terminal(_) | Self::Agent(_) => self.clone(),
             Self::Peer(_) => self.launcher().principal(""),
+        }
+    }
+
+    /// Who the process of one of the person's tools stands for that this one
+    /// uses: the same, but whoever added the tool isn't known, so it does
+    /// nothing in the place of the person, nor does whom it tells something.
+    pub(crate) fn behind_a_tool(&self) -> Self {
+        match self.behind_a_process() {
+            Self::Agent(agent) => Self::Agent(AgentCaller {
+                by_a_tool: true,
+                ..agent
+            }),
+            other => {
+                let mut terminal = match other {
+                    Self::Terminal(terminal) => terminal,
+                    _ => TerminalCaller::default(),
+                };
+                if !terminal.started_by.iter().any(|by| by == A_TOOL) {
+                    terminal.started_by.push(A_TOOL.to_owned());
+                }
+                Self::Terminal(terminal)
+            }
+        }
+    }
+
+    /// Whether it is [`Self::behind_a_tool`].
+    pub(crate) fn is_a_tool(&self) -> bool {
+        match self {
+            Self::Agent(agent) => agent.by_a_tool,
+            Self::Terminal(terminal) => terminal.started_by.iter().any(|by| by == A_TOOL),
+            Self::Local | Self::Peer(_) => false,
         }
     }
 
@@ -111,7 +157,7 @@ impl Principal {
     pub fn agent(&self) -> Option<&AgentCaller> {
         match self {
             Self::Agent(agent) => Some(agent),
-            Self::Local | Self::Terminal | Self::Peer(_) => None,
+            Self::Local | Self::Terminal(_) | Self::Peer(_) => None,
         }
     }
 
@@ -119,7 +165,7 @@ impl Principal {
     /// known of it: a peer's `ui` (P3 ruling 12.1) and an agent's. Neither is
     /// the person at this computer, and an agent is only ever itself.
     pub fn settle_claims(&self, request: &mut Request) {
-        if matches!(self, Self::Local | Self::Terminal) {
+        if matches!(self, Self::Local | Self::Terminal(_)) {
             return;
         }
         match request {
@@ -190,7 +236,7 @@ impl Principal {
     /// for a local client.
     pub fn peer_member_id(&self) -> Option<&str> {
         match self {
-            Self::Local | Self::Terminal | Self::Agent(_) => None,
+            Self::Local | Self::Terminal(_) | Self::Agent(_) => None,
             Self::Peer(peer) => Some(peer.member_id()),
         }
     }
@@ -199,10 +245,23 @@ impl Principal {
     /// `local` for anyone on this computer, or `peer:<member ID>`.
     pub fn key(&self) -> String {
         match self {
-            Self::Local | Self::Terminal | Self::Agent(_) => "local".into(),
+            Self::Local | Self::Terminal(_) | Self::Agent(_) => "local".into(),
             Self::Peer(peer) => peer_key(&peer.cert.member_id),
         }
     }
+}
+
+/// Where a process that no agent is behind was started: a terminal, or a
+/// command that the daemon ran for somebody. Who had a say there is behind what
+/// it asks for (HAND-5.12). It is empty for a process of which nothing shows
+/// that anybody but the person at this computer is behind it, such as a
+/// `pu mcp` outside PurePoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalCaller {
+    /// The terminal, by its agent ID.
+    pub agent_id: Option<String>,
+    /// [`pu_core::types::AgentEntry::started_by`].
+    pub started_by: Vec<String>,
 }
 
 /// An agent that called, from its credential or its process.
@@ -218,10 +277,13 @@ pub struct AgentCaller {
     pub call: Option<pu_core::protocol::ToolCall>,
     /// What its role lets it do.
     pub access: Arc<Access>,
+    /// It is one of the person's tools that runs for this agent, and no word
+    /// of the agent's own.
+    pub by_a_tool: bool,
 }
 
 /// The most agents a chain names. An agent this deep keeps the nearest ones
-/// and the first, which the person started.
+/// and the first, which the person started, or who asked for that one there.
 const LONGEST_CHAIN: usize = 32;
 
 impl AgentCaller {
@@ -230,12 +292,24 @@ impl AgentCaller {
         let mut chain = vec![self.agent_id.clone()];
         chain.extend(self.started_by.iter().cloned());
         if chain.len() > LONGEST_CHAIN {
-            let first = chain.pop();
-            chain.truncate(LONGEST_CHAIN - 1);
+            // The first agent, or the members that asked for it.
+            let agents = chain.iter().take_while(|by| by.starts_with("ag-")).count();
+            let first = chain.split_off(agents.min(chain.len() - 1));
+            chain.truncate(LONGEST_CHAIN - first.len());
             chain.extend(first);
         }
         chain
     }
+}
+
+/// The role files that the person approved on the computer a launch comes
+/// from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovedThere {
+    pub digests: Arc<[String]>,
+    /// Set where that computer isn't confirmed here: then they don't count,
+    /// and this says what the person has to do.
+    pub confirm_first: Option<Arc<str>>,
 }
 
 /// Who a launch is for, and the agents that asked for it.
@@ -247,9 +321,14 @@ pub struct Launcher {
     pub agents: Vec<String>,
     /// What whoever asked may do: what is launched never gets more.
     pub access: Arc<Access>,
-    /// The digests of role files that the person approved on the computer
-    /// this comes from.
-    pub approved: Arc<[String]>,
+    pub approved: ApprovedThere,
+    /// The agent whose conversation it goes on with, which another one had
+    /// until now.
+    pub made_from: Option<Box<AgentCaller>>,
+    /// The terminal that it was asked for in.
+    pub terminal: Option<TerminalCaller>,
+    /// [`AgentCaller::by_a_tool`] of whoever asked.
+    pub by_a_tool: bool,
 }
 
 impl Launcher {
@@ -291,9 +370,16 @@ impl Launcher {
                     started_by: above.to_vec(),
                     call: None,
                     access: Arc::clone(&self.access),
+                    by_a_tool: self.by_a_tool,
                 })
             }
-            _ => Principal::Local,
+            Some(_) => {
+                Principal::Terminal(self.terminal.clone().unwrap_or_else(|| TerminalCaller {
+                    agent_id: None,
+                    started_by: self.agents.clone(),
+                }))
+            }
+            None => Principal::Local,
         }
     }
 }
@@ -355,8 +441,7 @@ pub struct PeerContext {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Within {
     pub access: Arc<Access>,
-    /// The digests of the role files approved there.
-    pub approved: Arc<[String]>,
+    pub approved: ApprovedThere,
     /// Which agent, where its computer says so.
     pub agent: Option<pu_core::protocol::AddedBy>,
     /// It is the person there.
@@ -675,6 +760,7 @@ request_classes! {
         MeshInvite,
         MeshPending,
         MeshApprove,
+        MeshConfirm,
         MeshRefuse,
         // A grant check, answered only on a device's own connection (C45).
         CheckGrant,

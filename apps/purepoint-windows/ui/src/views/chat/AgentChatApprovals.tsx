@@ -25,11 +25,13 @@ import {
   approvalCard,
   approvalFileChange,
   bringsPlan,
+  isPersonOnly,
   planSteps,
 } from '../../model/agentChatSession.ts';
 import { diffRowCounts, diffRows, relativeToRoot } from '../../model/agentChatTranscript.ts';
 import type { Decision, Item, RuntimeRequest } from '../../protocol';
 import type { PlanQuestion } from '../../services/conversationPlan.ts';
+import { plainText } from '../../model/roles.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { DiffCounts, DiffLines } from './AgentChatCards.tsx';
 import { ChatIcon } from './agentChatParts.tsx';
@@ -653,13 +655,80 @@ function PlanQuestionCard({
   );
 }
 
-/** An approval, question or plan the agent is waiting on, answered with its own options. */
+/** A phone or machine that couldn't answer a question here, for the person to confirm (HAND-5.12). */
+export interface ConfirmOffer {
+  readonly id: string;
+  readonly name: string;
+  /** "Phone or tablet" or "Machine". */
+  readonly kind: string;
+  /** What agents did so that it is in, a sentence for each. */
+  readonly notes: readonly string[];
+}
+
+export interface Confirming {
+  readonly offers: readonly ConfirmOffer[];
+  /** By ID; null when it is confirmed, else why not. */
+  readonly confirm: (id: string) => Promise<string | null>;
+}
+
+/** Whom the person can confirm right here, to answer from there. */
+function ConfirmOffers({ offers, confirm }: Confirming) {
+  const [working, setWorking] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (offers.length === 0) return null;
+  return (
+    <div className="agent-chat-approval agent-chat-confirm" data-testid="agent-chat-confirm">
+      {offers.map(({ id, name, kind, notes }) => (
+        <div key={id}>
+          <p>{`“${plainText(name)}” can’t answer this for you until you confirm it here.`}</p>
+          <small>{`${kind} · ${id}`}</small>
+          {notes.map((note) => (
+            <ReasonLine key={note} reason={note} />
+          ))}
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            aria-label={`It’s mine: ${plainText(name)}`}
+            disabled={working}
+            onClick={() => {
+              setWorking(true);
+              void confirm(id).then((refused) => {
+                setFailure(refused);
+                setWorking(false);
+              });
+            }}
+          >
+            It’s Mine
+          </button>
+        </div>
+      ))}
+      <ReasonLine reason={failure} />
+    </div>
+  );
+}
 
 /** The safety check's reason under the heading: warning colour, wrapped, selectable. */
 function ReasonLine({ reason }: { reason: string | null }) {
   return reason === null ? null : <p className="agent-chat-approval-reason">{reason}</p>;
 }
+
+/** An approval, question or plan the agent is waiting on, answered with its own options. */
 export function AgentChatRequestCard({
+  confirming,
+  ...props
+}: Parameters<typeof RequestCard>[0] & {
+  /** Absent where the chat isn't this PC's. */
+  confirming?: Confirming | undefined;
+}) {
+  return (
+    <>
+      <RequestCard {...props} />
+      {confirming !== undefined && isPersonOnly(props.request) && <ConfirmOffers {...confirming} />}
+    </>
+  );
+}
+
+function RequestCard({
   request,
   items,
   root,

@@ -80,11 +80,14 @@ struct ComputerRuleRow: View {
 /// Whether anything on a computer may ask the person (HAND-5.11).
 struct NeverAskCard: View {
     let isOn: Bool
+    let since: NeverAsk.Since?
     /// "this Mac", or a machine's name.
     let computer: String
     var isChanging = false
     /// Why it wasn't saved, unless the page says so itself.
     var failure: String?
+    /// What the person has to do before this device can turn it on. Off is always there.
+    var confirmFirst: String?
     let set: (Bool) async -> Void
     /// Turning it on waits for a yes of its own.
     @State private var confirms = false
@@ -104,8 +107,18 @@ struct NeverAskCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .toggleStyle(.switch)
-                    .disabled(isChanging)
+                    .disabled(isChanging || (confirmFirst != nil && !isOn))
                     .accessibilityIdentifier("computer-use-never-ask")
+                    if let confirmFirst {
+                        Text(verbatim: confirmFirst).font(.system(size: 12))
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("computer-use-never-ask-confirm-first")
+                    }
+                    if isOn, let since {
+                        Text(verbatim: since.says(on: computer)).font(.system(size: 12))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("computer-use-never-ask-since")
+                    }
                     if let failure {
                         Text(verbatim: "That wasn’t saved. \(failure)").font(.system(size: 12))
                             .foregroundStyle(Color(nsColor: Theme.sidebarErrorText))

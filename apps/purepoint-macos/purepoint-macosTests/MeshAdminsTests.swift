@@ -108,6 +108,30 @@ struct MeshAdminsTests {
         #expect(try self.roster().letIn.isEmpty)
     }
 
+    /// Nobody is taken over silently, and one that an agent let in is confirmed on its own.
+    @Test func givenWhoIsNotConfirmedHereShouldOfferThemToThePerson() throws {
+        func roster(_ rest: String) throws -> MeshRoster {
+            let reply = #"""
+                {"type":"mesh_result","mesh":{"member_id":"m-attic","policy_version":3},
+                 "policy":{"members":[{"id":"m-attic","kind":"computer","name":"attic","admin":true},
+                   {"id":"m-den","kind":"computer","name":"den"},{"id":"d-phone","kind":"device","name":"phone"}]},
+                 "let_in":[{"member":"d-phone","how":"member","agent":"ag-1","at":1}]\#(rest)}
+                """#
+            return try #require(MeshRoster.decode(Data(reply.utf8)))
+        }
+        let none = try roster(#","known":[]"#)
+        #expect(none.unconfirmed.map(\.id) == ["m-den", "d-phone"], "not this Mac itself")
+        #expect(none.isByAnAgent("d-phone") && !none.isByAnAgent("m-den"))
+        let one = try roster(#","known":["m-den"],"tried":["d-phone"]"#)
+        #expect(one.unconfirmed.map(\.id) == ["d-phone"])
+        #expect(one.tried == ["d-phone"])
+        #expect(try roster("").unconfirmed.isEmpty, "a daemon that says nothing of it")
+        let request = try JSONEncoder().encode(DaemonRequest.meshConfirm(members: ["d-phone"]))
+        let sent = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
+        #expect(sent["type"] as? String == "mesh_confirm")
+        #expect(sent["members"] as? [String] == ["d-phone"])
+    }
+
     @Test func givenEachMachineShouldSayItsRoleAndWhoMadeIt() throws {
         let roster = try roster(me: "m-studio")
         #expect(roster.roleLine("m-attic") == Words.roleFounding)

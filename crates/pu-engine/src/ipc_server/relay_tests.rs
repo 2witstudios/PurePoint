@@ -14,6 +14,10 @@ use crate::test_helpers::MeshComputer;
 /// Send `request` to `member` through `engine`'s local dispatch; the first
 /// line relayed back.
 async fn call(engine: &Arc<Engine>, member: &str, request: Request) -> Response {
+    call_as(Principal::Local, engine, member, request).await
+}
+
+async fn call_as(who: Principal, engine: &Arc<Engine>, member: &str, request: Request) -> Response {
     let (server, client) = pair().await;
     let (read, mut write) = server.into_conn();
     let (client_read, _client_write) = client.into_conn();
@@ -31,7 +35,7 @@ async fn call(engine: &Arc<Engine>, member: &str, request: Request) -> Response 
             &mut write,
             &engine,
             &Notify::new(),
-            &Principal::Local,
+            &who,
         )
         .await
     });
@@ -1109,6 +1113,7 @@ mod detail {
             needs_roles: false,
             op: op.into(),
             member_id: "m-target".into(),
+            name: "Target".into(),
             admin_me: admin.then(|| "m-admin".into()),
         }
     }
@@ -1241,6 +1246,7 @@ fn given_a_member_too_old_for_roles_should_say_to_update_it() {
         let detail = relay::Detail {
             op: "spawn".into(),
             member_id: "m-old".into(),
+            name: "Laptop".into(),
             admin_me: None,
             needs_roles,
         };
@@ -1250,9 +1256,146 @@ fn given_a_member_too_old_for_roles_should_say_to_update_it() {
     assert_eq!(code(&old), Some(crate::roles::ROLE_REFUSED));
     assert!(
         matches!(&old, Response::Error { message, .. }
-            if message.contains("m-old") && message.contains("update it")),
+            if message == "the PurePoint on Laptop is too old for this: update it there"),
         "{old:?}"
     );
     assert_eq!(code(&answer(false, "PARSE_ERROR")), Some("PARSE_ERROR"));
     assert_eq!(code(&answer(true, "NOT_FOUND")), Some("NOT_FOUND"));
+}
+
+/// Only what speaks for the person needs a confirmed computer (HAND-5.12): an
+/// agent without a role starts others on one that knows nothing of its own.
+#[tokio::test]
+async fn given_an_agent_without_a_role_should_start_others_on_a_computer_that_did_not_confirm_its_own()
+ {
+    let a = MeshComputer::create_read_only();
+    let b = MeshComputer::join(&a, "b");
+    a.grant(&b, &["spawn"]);
+    let listener = Listener::start(
+        a.engine.clone(),
+        ListenConfig {
+            port: 0,
+            hosts: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            limits: Limits::default(),
+            rescan: Duration::from_secs(10),
+        },
+        None,
+    );
+    let address = listener.bound().await[0];
+    b.store
+        .add_peer(&a.member_id, &address.to_string())
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(dir.path())
+        .unwrap()
+        .display()
+        .to_string();
+    a.engine
+        .handle_request(Request::Init {
+            project_root: root.clone(),
+        })
+        .await;
+    for never_asks in [false, true] {
+        a.engine.own_tools().set_never_ask(never_asks, None);
+        let start = serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": root, "agent": "terminal",
+            "prompt": "", "root": true, "command": crate::test_helpers::ECHO_COMMAND,
+        }))
+        .unwrap();
+        let agent = crate::test_helpers::agent_caller("ag-there", &root);
+        let started = call_as(agent, &b.engine, &a.member_id, start).await;
+        let Response::SpawnResult { agent_id, .. } = started else {
+            panic!("{never_asks}: {started:?}")
+        };
+        a.engine
+            .stop_agents_for_test(std::slice::from_ref(&agent_id))
+            .await;
+    }
+    // Nor does the person hear of it.
+    let status = a.engine.handle_request(Request::MeshStatus).await;
+    let Response::MeshResult { known, tried, .. } = status else {
+        panic!("{status:?}")
+    };
+    assert_eq!((known, tried), (Some(vec![]), vec![]));
+}
+
+/// What is typed into an open terminal takes a way of its own: it is noted too
+/// who typed (HAND-5.12).
+#[tokio::test]
+async fn given_keys_in_an_attached_terminal_should_note_who_had_a_say_in_its_agent() {
+    use tokio::io::AsyncWriteExt as _;
+    let mesh = crate::test_helpers::TestMesh::new();
+    let laptop = mesh.peer("laptop", &["attach", "input"]);
+    let engine = Arc::new(Engine::new());
+    mesh.install(&engine);
+    engine.own_tools().set_never_ask(true, None);
+    let dir = tempfile::tempdir().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(dir.path())
+        .unwrap()
+        .display()
+        .to_string();
+    let init = Request::Init {
+        project_root: root.clone(),
+    };
+    engine.handle_request(init).await;
+    let start = serde_json::from_value(serde_json::json!({
+        "type": "spawn", "project_root": root, "agent": "terminal",
+        "prompt": "", "root": true, "command": crate::test_helpers::ECHO_COMMAND,
+    }));
+    let owner = crate::test_helpers::agent_caller("ag-owner", &root);
+    let started = engine.handle_request_as(&owner, start.unwrap()).await;
+    let Response::SpawnResult { agent_id, .. } = started else {
+        panic!("{started:?}")
+    };
+    let Principal::Agent(owner) = owner else {
+        unreachable!()
+    };
+
+    let (server, client) = pair().await;
+    let (read, mut write) = server.into_conn();
+    let (client_read, mut client_write) = client.into_conn();
+    let attach = Request::Attach {
+        agent_id: agent_id.clone(),
+        replay: None,
+        client_id: None,
+    };
+    let serving = engine.clone();
+    let dispatch = tokio::spawn(async move {
+        let line = serde_json::to_string(&attach).unwrap();
+        IpcServer::dispatch_request_as(
+            &line,
+            &mut BufReader::new(read),
+            &mut Vec::new(),
+            &mut write,
+            &serving,
+            &Notify::new(),
+            &laptop,
+        )
+        .await
+    });
+    let mut ready = String::new();
+    let mut client_read = BufReader::new(client_read);
+    client_read.read_line(&mut ready).await.unwrap();
+    assert!(ready.contains("attach_ready"), "{ready}");
+    // To look on is to say nothing.
+    assert!(engine.stands_in(&owner).unwrap());
+    let typed = Request::Input {
+        agent_id: agent_id.clone(),
+        data: b"x".to_vec(),
+        submit: false,
+        cancel_on_disconnect: false,
+    };
+    let typed = serde_json::to_string(&typed).unwrap() + "\n";
+    client_write.write_all(typed.as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while engine.stands_in(&owner).is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it is noted who typed");
+    dispatch.abort();
+    engine
+        .stop_agents_for_test(std::slice::from_ref(&agent_id))
+        .await;
 }

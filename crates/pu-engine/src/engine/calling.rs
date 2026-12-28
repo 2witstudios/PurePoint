@@ -12,10 +12,10 @@ use pu_core::types::AgentLocation;
 
 use super::Engine;
 use crate::audit::{Asked, Entry};
-use crate::callers::Callers;
+use crate::callers::{Callers, Refusal};
 use crate::own_tools::Calling;
 use crate::own_tools::person::Ask;
-use crate::principal::{Principal, ResolvedProject};
+use crate::principal::{Principal, ResolvedProject, TerminalCaller};
 
 /// How long a reader waits for lines that are still being written.
 const WRITTEN_WITHIN: Duration = Duration::from_secs(2);
@@ -89,6 +89,7 @@ impl Engine {
             used: Default::default(),
             answers: crate::audit::Answers::of(&self.agents_audit, principal),
             stopped: Default::default(),
+            confirm_first: Default::default(),
         }
     }
 
@@ -222,31 +223,34 @@ impl Engine {
         })
     }
 
-    /// Whether an earlier daemon had `run_id`, as an agent's. Not a terminal
-    /// that the person opened.
-    pub(crate) async fn was_an_agents(&self, run_id: &str) -> bool {
-        let Some(state) = self
-            .engine_state()
-            .filter(|_| self.callers.never_had(run_id))
-        else {
-            return false;
-        };
+    /// Who was behind `run_id`, if an earlier daemon had it: a terminal that
+    /// the person or another member opened. Refused for an agent's, whose run
+    /// is over, and for one that nothing is known of any more.
+    pub(crate) async fn earlier_run(&self, run_id: &str) -> Option<Result<Principal, Refusal>> {
+        let state = (self.engine_state()).filter(|_| self.callers.never_had(run_id))?;
         let id = run_id.to_owned();
         let run = state.call(move |conn| crate::engine_state::get_run(conn, &id));
-        let Ok(Some(run)) = run.await else {
-            return false;
-        };
-        let Ok((Some(root), _)) = self.resolve_agent(&run.agent_id, None).await else {
-            return true;
-        };
-        let Ok(manifest) = self.read_manifest_async(&root).await else {
-            return true;
-        };
-        let agent = manifest.find_agent(&run.agent_id);
-        agent.is_none_or(|found| {
-            let (AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) = found;
-            let by_an_agent = agent.started_by.first();
-            agent.agent_type != "terminal" || by_an_agent.is_some_and(|by| by.starts_with("ag-"))
+        let run = run.await.ok()??;
+        let terminal = self.terminal_of(&run.agent_id).await;
+        Some(
+            terminal
+                .map(Principal::Terminal)
+                .ok_or_else(crate::callers::old_shell),
+        )
+    }
+
+    /// The terminal `id`, unless an agent opened it.
+    async fn terminal_of(&self, id: &str) -> Option<TerminalCaller> {
+        let (root, _) = self.resolve_agent(id, None).await.ok()?;
+        let manifest = self.read_manifest_async(&root?).await.ok()?;
+        let (AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) =
+            manifest.find_agent(id)?;
+        let by_an_agent = agent.started_by.first();
+        let is_one =
+            agent.agent_type == "terminal" && !by_an_agent.is_some_and(|by| by.starts_with("ag-"));
+        is_one.then(|| TerminalCaller {
+            agent_id: Some(id.to_owned()),
+            started_by: agent.started_by.clone(),
         })
     }
 

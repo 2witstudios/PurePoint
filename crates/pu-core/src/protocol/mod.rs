@@ -1420,6 +1420,14 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         anyway: bool,
     },
+    /// The person says that `members`, by ID alone, may answer for them on
+    /// this computer (HAND-5.12). Refused for several at once when an agent
+    /// here let one of them in, or when that can't be read. Never an agent's
+    /// to ask, whatever the person chose. Answered by `MeshResult`, as
+    /// `MeshStatus` is.
+    MeshConfirm {
+        members: Vec<String>,
+    },
     /// On an admin: refuse a pending member. `MeshPendingResult`.
     MeshRefuse {
         member: String,
@@ -1869,6 +1877,13 @@ pub struct MeshAdmins {
     /// The policy names an admin another one made, or one whose role ended:
     /// a machine too old to read that misses the mesh's changes.
     pub added_admins: bool,
+    /// As in [`Response::MeshResult`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub known: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub tried: Vec<String>,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).
@@ -2688,6 +2703,15 @@ pub enum Response {
         /// them.
         #[serde(default)]
         never_ask: bool,
+        /// Since when, and from where, while it is on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        never_ask_since: Option<NeverAskSince>,
+        /// What the person has to do before the phone or computer that asks
+        /// can turn that on: it isn't confirmed here (HAND-5.12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        confirm_first: Option<String>,
     },
     ConversationComputer {
         /// Names these contents, for `after`.
@@ -2702,6 +2726,11 @@ pub enum Response {
         /// Nothing on this computer asks the person.
         #[serde(default)]
         never_ask: bool,
+        /// What the person has to do before the phone or computer that asks
+        /// can answer for them here: it isn't confirmed (HAND-5.12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        confirm_first: Option<String>,
     },
     OwnTools {
         /// Names these contents, for `after`.
@@ -2934,6 +2963,16 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         let_in: Vec<LetIn>,
+        /// The members that may answer for the person on this computer: they
+        /// let them in or confirmed them here (`MeshStatus` only, HAND-5.12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        known: Option<Vec<String>>,
+        /// Those that the person may have wanted to answer from, and that
+        /// aren't confirmed (`MeshStatus` only).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        tried: Vec<String>,
     },
     /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
     /// compact JSON.

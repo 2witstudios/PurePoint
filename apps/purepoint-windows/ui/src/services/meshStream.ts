@@ -442,6 +442,11 @@ export class MeshFollower {
     return refusal && changeRefusal(refusal);
   }
 
+  /** The person says that `members`, by ID, may answer for them on this PC (HAND-5.12). */
+  confirmMembers(members: readonly string[]): Promise<DaemonRefusal | null> {
+    return this.adminRequests([{ type: 'mesh_confirm', members: [...members] }]);
+  }
+
   /** `adminRequests`, and whether the roster could be read afterwards. */
   private async sendAll(
     requests: readonly MeshAdminRequest[],

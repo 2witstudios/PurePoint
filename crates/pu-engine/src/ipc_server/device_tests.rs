@@ -472,6 +472,7 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
         let member = mesh.member(kind, "phone", &[]);
         mesh.grant(&member, ops, projects);
         mesh.install(&engine);
+        crate::test_helpers::confirm(&engine, &[&member_id(&member)]).await;
         super::principal_tests::dispatch_on(engine, member, request)
             .await
             .1
@@ -517,16 +518,17 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
     // Who may answer each question may say yes to all of them.
     let all = Request::NeverAskSet { on: true };
     let set = ask(&["conversation_respond"], None, device, &all).await;
-    assert!(
-        matches!(
-            set,
-            Response::ComputerTrust {
-                never_ask: true,
-                ..
-            }
-        ),
-        "{set:?}"
-    );
+    let Response::ComputerTrust {
+        never_ask: true,
+        never_ask_since: Some(since),
+        ..
+    } = set
+    else {
+        panic!("{set:?}")
+    };
+    // The computer says when that was, and from where.
+    assert_eq!(since.device.as_deref(), Some("phone"));
+    assert!((chrono::Utc::now().timestamp() - since.at).abs() < 60);
     for (ops, projects, kind) in [
         (everything.as_slice(), None, device),
         (&["conversation_respond"], Some(vec!["p-a".into()]), device),

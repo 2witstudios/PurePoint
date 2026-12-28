@@ -211,7 +211,7 @@ What agents may do with [the apps on this computer](computer-trust.md): the leve
 
 | Request | Response |
 |---|---|
-| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}], "never_ask": false}` |
+| `{"type": "computer_trust"}` | `{"type": "computer_trust", "trust": "ask", "rules": […], "tools": [{"name": "thirdhand", "held": true}], "never_ask": false}`. While `never_ask` is on, `never_ask_since` says when it was turned on (`at`, Unix seconds) and the `device` it was turned on from, if it wasn't this computer. `confirm_first` tells a phone that [isn't confirmed here](person-only-questions.md#whose-phones-and-machines) what the person has to do before it can turn that on |
 | `{"type": "computer_trust_set", "trust": "full"}` | the same, as it is now |
 | `{"type": "never_ask_set", "on": true}` | the same. [What it does](person-only-questions.md#a-person-who-doesnt-want-to-be-asked) |
 | `{"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "delete"}}}` | the same. `RULE_INVALID` if it says nothing clear |
@@ -221,7 +221,11 @@ Each of `rules` has the rule as it is `kept`, and in words for people: what it i
 
 `tools` are the person's tools that use the apps here, but for those switched off. `held` says whether one [can be held to the level](computer-trust.md#2-which-tools-it-is-about); it is left out until the tool has been started once. While one can't be held, an app must not offer Ask me first or Full: they would promise what nothing keeps.
 
-Changing it is local. Reading it is too, but for a phone or tablet that may answer questions (`conversation_respond`, in every project) on a connection of its own, which may also send `never_ask_set`; anyone else gets `not_granted`. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+Changing it is local. Reading it is too, but for a phone or tablet that may answer questions (`conversation_respond`, in every project) on a connection of its own, which may also send `never_ask_set` (`on`: only once it is confirmed here, else `NOT_CONFIRMED`); anyone else gets `not_granted`. Changing it is the person's alone: an agent, and anything started in one of PurePoint's terminals, gets `PERSON_ONLY`.
+
+### MeshConfirm
+
+`{"type": "mesh_confirm", "members": ["d-1a2b3c"]}`: these phones and machines, by member ID, [may answer for the person here](person-only-questions.md#whose-phones-and-machines). Local, and the person's alone: `PERSON_ONLY` for an agent and in PurePoint's terminals, also while **Never ask me** is on. Answers like `mesh_status`, whose `known` lists everyone who may, and `tried` who wanted to and isn't confirmed; the `admins` frame of `subscribe_mesh` has both too, on each change. Errors: `MESH_MEMBER_NOT_FOUND` for an ID that isn't another member's, `INVALID_ARGUMENT` for none, and `CONFIRM_SINGLY` for several of which an agent let one in, or when whom agents let in can't be read.
 
 ### Within
 

@@ -253,7 +253,7 @@ async fn given_a_command_the_daemon_runs_for_someone_should_be_them_while_it_run
     let run = waits();
     let _registered = callers.register(run.pid(), &Principal::Local);
     let known = callers.by_process(Some(run.pid())).await.unwrap();
-    assert_eq!(known.caller, Principal::Local);
+    assert_eq!(known.caller, Principal::Terminal(Default::default()));
 }
 
 /// A setup command that leaves a server running, say.
@@ -369,7 +369,12 @@ async fn given_a_command_for_another_machines_agent_should_keep_its_limits() {
             .unwrap()
             .caller;
         assert_eq!(caller.access(), access);
-        assert_eq!(caller == Principal::Local, access.is_full());
+        // Whose it is stays known where nobody's limits hold.
+        let theirs = Principal::Terminal(TerminalCaller {
+            agent_id: None,
+            started_by: vec!["m-other".into()],
+        });
+        assert_eq!(caller == theirs, access.is_full());
     }
 }
 
@@ -380,13 +385,18 @@ fn given_a_terminal_should_be_whoever_opened_it() {
         subject.terminal = true;
         subject.caller("r-1")
     };
-    assert_eq!(terminal(&[]), None);
-    assert_eq!(terminal(&["m-phone"]), None);
+    for by in [&[][..], &["m-phone"]] {
+        let typed_in = TerminalCaller {
+            agent_id: Some("ag-term".into()),
+            started_by: by.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        assert_eq!(terminal(by), Principal::Terminal(typed_in));
+    }
     let limited = |started_by: &[&str]| {
         let mut subject = subject("ag-term", started_by);
         subject.terminal = true;
         subject.access = limited();
-        subject.caller("r-1").unwrap()
+        subject.caller("r-1").agent().unwrap().clone()
     };
     // An agent of another machine.
     let there = limited(&["m-other"]);
@@ -395,7 +405,8 @@ fn given_a_terminal_should_be_whoever_opened_it() {
         ("ag-term", &self::limited())
     );
     assert_eq!(limited(&["ag-1"]).agent_id, "ag-1");
-    let agent = terminal(&["ag-1", "ag-0"]).unwrap();
+    let agent = terminal(&["ag-1", "ag-0"]);
+    let agent = agent.agent().unwrap().clone();
     assert_eq!(
         (&*agent.agent_id, agent.started_by),
         ("ag-1", vec!["ag-0".into()])
@@ -436,13 +447,83 @@ fn given_a_credential_should_prove_its_agent_until_the_run_ends() {
     assert!(callers.credential("r-1").is_none());
 }
 
+/// A tool may have been given it, and is no more the agent for that.
+#[test]
+fn given_a_tool_with_its_agents_credential_should_stay_a_tool() {
+    let callers = Callers::default();
+    callers.accepted("r-1", subject("ag-1", &[]));
+    let credential = callers.credential("r-1").unwrap();
+    let mut tool = crate::test_helpers::agent_caller("ag-1", "/work");
+    if let Principal::Agent(agent) = &mut tool {
+        agent.by_a_tool = true;
+    }
+    let known = Known {
+        caller: tool.clone(),
+        by_daemon: true,
+    };
+    assert_eq!(callers.by_credential(&known, &credential).unwrap(), tool);
+}
+
+/// What a tool detaches is seen to come from the tool, and its environment
+/// names the agent's run.
+#[tokio::test]
+async fn given_what_a_tool_detached_should_stay_the_tools() {
+    let (tool, of_a_terminal) = (waits(), waits());
+    let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
+    let agent = crate::test_helpers::agent_caller("ag-1", "/work");
+    let its = callers.register(tool.pid(), &agent.behind_a_tool());
+    let who = |ids: [&str; 2]| {
+        let ids = ids.map(str::to_owned);
+        callers.runs().that_left(&ids).unwrap().unwrap()
+    };
+    for ids in [["r-ag-1", &*its.id], [&*its.id, "r-ag-1"]] {
+        let who = who(ids);
+        assert_eq!(who.agent().unwrap().agent_id, "ag-1");
+        assert!(who.is_a_tool());
+    }
+    assert!(!who(["r-ag-1", "r-unknown"]).is_a_tool());
+    // One that is used in a terminal, or from another machine.
+    let theirs = callers.register(of_a_terminal.pid(), &Principal::Local.behind_a_tool());
+    let known = callers.by_process(Some(of_a_terminal.pid())).await.unwrap();
+    assert!(known.caller.is_a_tool() && known.caller.agent().is_none());
+    drop(theirs);
+
+    callers.ended("r-ag-1", HashSet::new());
+    let ids = [its.id.clone(), "r-ag-1".into()];
+    assert_eq!(refusal(callers.runs().that_left(&ids)), ENDED);
+}
+
+/// A plain shell's too, once it is closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_what_a_terminal_left_running_should_still_be_the_terminal() {
+    let mut run = start(Command::new("sh").args(["-c", "(sleep 30 & echo $!)"]));
+    let callers = Arc::new(Callers::default());
+    let phone = crate::test_helpers::unchecked_peer("d-phone");
+    let shell = callers.register_shell(run.pid(), "ag-shell", &phone);
+    let left = printed(&mut run);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let _ = run.0.try_wait();
+    drop(shell);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let known = callers.by_process(Some(left)).await;
+    // SAFETY: a plain kill of the process this test made.
+    unsafe { libc::kill(left.cast_signed(), libc::SIGKILL) };
+    let theirs = Principal::Terminal(TerminalCaller {
+        agent_id: Some("ag-shell".into()),
+        started_by: vec!["d-phone".into()],
+    });
+    assert_eq!(known.unwrap().caller, theirs);
+}
+
 #[test]
 fn given_another_agents_credential_should_refuse_it() {
     let callers = Callers::default();
     callers.accepted("r-1", subject("ag-1", &[]));
     callers.accepted("r-2", subject("ag-2", &[]));
     let other = Known {
-        caller: callers.runs().live["r-2"].caller(),
+        caller: callers.runs().live["r-2"].who.clone(),
         by_daemon: true,
     };
     let credential = callers.credential("r-1").unwrap();
@@ -471,7 +552,7 @@ fn given_a_run_in_the_environment_should_only_take_away() {
     assert_eq!(by(person(), Some("r-unknown")).unwrap(), Principal::Local);
 
     let agent = || Known {
-        caller: callers.runs().live["r-2"].caller(),
+        caller: callers.runs().live["r-2"].who.clone(),
         by_daemon: true,
     };
     for claim in [None, Some("r-1"), Some("r-unknown")] {
@@ -479,6 +560,27 @@ fn given_a_run_in_the_environment_should_only_take_away() {
     }
     callers.ended("r-1", HashSet::new());
     assert!(refusal(by(person(), Some("r-1"))).contains("open a new one"));
+}
+
+/// What was left running in a terminal still names it once that is closed.
+/// Whoever had a say there is behind it then too, also when it was removed.
+#[test]
+fn given_a_terminal_that_is_closed_should_still_know_who_had_a_say_there() {
+    let callers = Callers::default();
+    let mut terminal = subject("ag-term", &["d-phone"]);
+    terminal.terminal = true;
+    callers.accepted("r-1", terminal);
+    let behind = || match callers.by_environment(person(), Some("r-1")).unwrap() {
+        Principal::Terminal(terminal) => (terminal.agent_id.unwrap(), terminal.started_by),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(behind(), ("ag-term".into(), vec!["d-phone".into()]));
+    callers.ended("r-1", HashSet::new());
+    assert!(!callers.never_had("r-1"));
+    callers.had_a_say("ag-other", &["d-else".into()]);
+    callers.had_a_say("ag-term", &["m-laptop".into()]);
+    let both = vec!["d-phone".into(), "m-laptop".into()];
+    assert_eq!(behind(), ("ag-term".into(), both));
 }
 
 /// ROLE-2's cost: it runs for every connection.

@@ -409,6 +409,38 @@ async fn given_a_join_decided_elsewhere_should_leave_the_pending_list() {
     assert_ne!(code(&approved), "", "{approved:?}");
 }
 
+/// A claim keeps other admins out for a while, so it isn't taken for an
+/// approval that can't be signed. Here the holder can't be reached, which only
+/// one that gets to it hears.
+#[tokio::test]
+async fn given_a_name_no_machine_has_should_refuse_it_before_the_holder_is_asked() {
+    let a = MeshComputer::create();
+    let b = MeshComputer::join(&a, "b");
+    let member = device(&TestKey::generate()).request.member_id;
+    let (at, until) = (now(), now() + 600);
+    let held = (a.engine).join_announced(&member, "phone", at, until, &b.member_id, false);
+    assert!(held);
+    let approve = async |to: &str| {
+        let approve = Request::MeshApprove {
+            member: member.clone(),
+            preset: None,
+            ops: None,
+            to: Some(to.into()),
+            admin: false,
+            anyway: false,
+        };
+        match a.engine.handle_request(approve).await {
+            Response::Error { message, .. } => message,
+            other => panic!("{other:?}"),
+        }
+    };
+    let unknown = approve("nobody").await;
+    assert!(unknown.contains("nobody"), "{unknown}");
+    let known = approve("b").await;
+    assert!(!known.contains("nobody"), "{known}");
+    assert_ne!(known, unknown);
+}
+
 fn machine(key: &dyn pu_core::identity::MachineIdentity, name: &str) -> SignedJoinRequest {
     MeshJoinRequest::new(MemberKind::Computer, name, key.public_key_spki(), now())
         .unwrap()

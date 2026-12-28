@@ -79,6 +79,9 @@ pub struct Calling {
     /// Set once the call ended because the person allows less: what the chat
     /// of the agent says of it.
     pub stopped: Arc<OnceLock<String>>,
+    /// Set once its question reached nobody because the computer that calls
+    /// isn't confirmed here: what the person has to do first.
+    pub confirm_first: Arc<OnceLock<String>>,
 }
 
 /// Which rules a call went by, and how often.
@@ -311,6 +314,7 @@ impl OwnTools {
             let Computer {
                 level,
                 never_ask,
+                never_ask_since,
                 rules,
                 ..
             } = store.computer().clone();
@@ -320,6 +324,8 @@ impl OwnTools {
                 rules: rules.map(ShownRule::from).collect(),
                 tools: tools_for_it(store),
                 never_ask,
+                never_ask_since,
+                confirm_first: None,
             }
         });
         match read {
@@ -335,9 +341,10 @@ impl OwnTools {
     }
 
     /// The person chose whether anything here may ask them. Whoever calls this
-    /// made sure that it was them.
-    pub fn set_never_ask(&self, on: bool) -> Response {
-        match self.store(|store| store.set_never_ask(on)) {
+    /// made sure that it was them, and says the name of their `device`, if it
+    /// was one.
+    pub fn set_never_ask(&self, on: bool, device: Option<String>) -> Response {
+        match self.store(|store| store.set_never_ask(on, device)) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return super::failed(error),
             Err(refusal) => return *refusal,

@@ -481,9 +481,16 @@ impl IpcServer {
                         return PeerExchange::default();
                     };
                     access.read_by(engine.own_member_id().as_deref(), &peer.cert.member_id);
+                    let first = match approved.is_empty() {
+                        true => None,
+                        false => engine.confirm_first(&Principal::Peer(peer.clone())),
+                    };
                     peer.within = crate::principal::Within {
                         access: Arc::new(access),
-                        approved: approved.into(),
+                        approved: crate::principal::ApprovedThere {
+                            digests: approved.into(),
+                            confirm_first: first.map(Into::into),
+                        },
                         agent,
                         person,
                         asks,

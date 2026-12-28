@@ -75,10 +75,26 @@ impl Engine {
         }
         let policy = || self.mesh_store_if_any()?.policy().ok().flatten();
         let Some(mesh) = policy().map(|policy| policy.mesh_id) else {
-            return sign();
+            return match by {
+                None => sign(),
+                // It couldn't be noted for any mesh.
+                Some(_) => Err(super::mesh_devices::mesh_refusal(
+                    "this machine has no mesh policy that it can read, so an agent lets nobody in",
+                )),
+            };
         };
         self.noted(by, &mesh, member, how, sign, || {
             policy().is_some_and(|policy| is_in(&policy, member, how))
+        })
+        .inspect(|_| {
+            // Not one that is in already and becomes an admin: an agent may
+            // have let it in.
+            if by.is_none()
+                && how == LetInAs::Member
+                && let Some(policy) = policy()
+            {
+                self.let_in_by_the_person(&policy, member);
+            }
         })
         .map_err(|error| match error {
             Unsigned::Refused(refusal) => refusal,
@@ -184,6 +200,19 @@ impl Engine {
             tracing::error!(%error, "could not read whom agents let in");
         }
         shown
+    }
+
+    /// Which members of `policy` are in, or an admin, by an agent of this
+    /// computer.
+    pub(super) fn members_by_agents(&self, policy: &Policy) -> std::io::Result<Vec<String>> {
+        let mut by_agents = Vec::new();
+        self.change_notes(|notes| {
+            let theirs = notes
+                .iter()
+                .filter(|it| it.mesh == policy.mesh_id && it.holds(policy));
+            by_agents.extend(theirs.map(|note| note.let_in.member.clone()));
+        })?;
+        Ok(by_agents)
     }
 
     fn change_notes(&self, change: impl FnOnce(&mut Vec<Note>)) -> std::io::Result<()> {

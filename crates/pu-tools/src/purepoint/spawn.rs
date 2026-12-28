@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{Failure, Outcome, PATIENCE, Session, lock};
-use crate::client::accepted;
+use crate::client::{accepted, same_call};
 use crate::ops::agent::unexpected;
 use crate::ops::spawn::{self, Agent, Place, Placed};
 use crate::{Error, Here, Route, route};
@@ -192,7 +192,7 @@ fn begin(session: &Session, mut args: Spawn) -> Result<Arc<Start>, Failure> {
             again
         });
         if again {
-            tokio::spawn(carry_out(session.clone(), start.clone()));
+            tokio::spawn(same_call(carry_out(session.clone(), start.clone())));
         }
         return Ok(start.clone());
     }
@@ -209,7 +209,7 @@ fn begin(session: &Session, mut args: Spawn) -> Result<Arc<Start>, Failure> {
         }
     }
     starts.push(start.clone());
-    tokio::spawn(carry_out(session.clone(), start.clone()));
+    tokio::spawn(same_call(carry_out(session.clone(), start.clone())));
     Ok(start)
 }
 
@@ -263,7 +263,7 @@ fn check(args: &Spawn) -> Result<(), Failure> {
 
 async fn carry_out(session: Session, start: Arc<Start>) {
     // A bug in here must not leave callers waiting for ever.
-    let work = tokio::spawn(run(session, start.clone()));
+    let work = tokio::spawn(same_call(run(session, start.clone())));
     let phase = work.await.unwrap_or_else(|error| {
         tracing::error!(%error, "a start failed");
         unknown(&start, "PurePoint's MCP server failed during the start")

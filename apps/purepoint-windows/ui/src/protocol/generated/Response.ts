@@ -43,6 +43,7 @@ import type { MeshJoining } from './MeshJoining';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
+import type { NeverAskSince } from './NeverAskSince';
 import type { OwnToolInfo } from './OwnToolInfo';
 import type { OwnToolset } from './OwnToolset';
 import type { PeerHint } from './PeerHint';
@@ -554,6 +555,15 @@ export type Response =
        * them.
        */
       never_ask: boolean;
+      /**
+       * Since when, and from where, while it is on.
+       */
+      never_ask_since?: NeverAskSince;
+      /**
+       * What the person has to do before the phone or computer that asks
+       * can turn that on: it isn't confirmed here (HAND-5.12).
+       */
+      confirm_first?: string;
     }
   | {
       type: 'conversation_computer';
@@ -574,6 +584,11 @@ export type Response =
        * Nothing on this computer asks the person.
        */
       never_ask: boolean;
+      /**
+       * What the person has to do before the phone or computer that asks
+       * can answer for them here: it isn't confirmed (HAND-5.12).
+       */
+      confirm_first?: string;
     }
   | {
       type: 'own_tools';
@@ -745,6 +760,16 @@ export type Response =
        * never to be asked (`MeshStatus` only, HAND-5.12).
        */
       let_in?: Array<LetIn>;
+      /**
+       * The members that may answer for the person on this computer: they
+       * let them in or confirmed them here (`MeshStatus` only, HAND-5.12).
+       */
+      known?: Array<string>;
+      /**
+       * Those that the person may have wanted to answer from, and that
+       * aren't confirmed (`MeshStatus` only).
+       */
+      tried?: Array<string>;
     }
   | { type: 'mesh_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_pending_result'; pending: Array<PendingMember> }

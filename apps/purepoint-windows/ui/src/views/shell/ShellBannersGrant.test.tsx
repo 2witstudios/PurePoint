@@ -39,6 +39,8 @@ function roster(admin: boolean): MeshRoster {
     addedAdmins: false,
     admins: [],
     letIn: [],
+    known: null,
+    tried: new Set(),
     founding: false,
     rootKey: false,
     grants: [],

@@ -84,15 +84,21 @@ A chat shows the level of its agent beside its status; click it to read what it 
 
 At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
 
+### Who can add and change tools
+
+A tool runs as every agent that calls it. So a phone or another machine can add, change or turn on a tool on a computer only once you [confirmed it there](cli-reference.md): `pu mesh confirm`, or Settings › Machines & devices. The same goes for an agent or a PurePoint terminal that such a phone or machine started or told something. Turning a tool off and removing it work as before.
+
+PurePoint doesn't know who added the tools from before that. After updating from v0.21, look through the list on each computer and remove what you don't know.
+
 ### Never be asked
 
-If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. On Windows and Linux there is `pu computer never-ask on`.
+If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. The first time, [confirm the phone](cli-reference.md) on that computer: the list is beside the switch, and under Settings › Machines & devices. Beside the switch you see since when it is on, and from which phone or tablet it was turned on. On Windows and Linux there is `pu computer never-ask on`.
 
-- What you said **Never** to, and what a role may not do, still doesn't happen. **Ask first** means yes while it is on. A tool other than thirdhand has to say what its question is about: if it doesn't, PurePoint can't tell that one of your rules is about it.
+- What a role may not do still doesn't happen. **Ask first** means yes while it is on. What you said **Never** to doesn't happen either where the tool says what its question is about. Where it doesn't, as with today's thirdhand, PurePoint can't tell that one of your rules is about it.
 - A question that needs you, such as a form to fill in or a page to sign in on, comes back to the agent at once as not answered, with the reason, so it can go on with something else. A question that was open before you turned it on can still wait for you in a chat.
 - It answers what tools ask. What an agent itself asks in its chat, such as whether it may run a command, goes by that chat's permissions.
 - An agent without a role may then also have this computer join a mesh, let in machines and phones, make a machine an admin, and approve roles. **What it let in stays when you turn this off.** Settings › Machines & devices says **By an agent** in its list on that computer, and says which agent it was and when, so that you can take it out again. Making a mesh, and whatever takes its recovery key, stays with you.
-- Only you choose how much agents may do with your apps, take back a rule, and turn this on or off.
+- Only you choose how much agents may do with your apps, take back a rule, turn this on or off, and say which phones and machines are yours.
 - Turning it off counts at once. The header of each chat says **Never asks** while it is on, and `pu audit` has the questions that it answered.
 
 ### Rules of your own

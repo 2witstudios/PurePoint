@@ -77,7 +77,7 @@ impl Caller {
         }
         // Where an agent can type, it could approve what it may do. An
         // agent's own request is refused where its other ones are.
-        if self.principal == Principal::Terminal
+        if matches!(self.principal, Principal::Terminal(_))
             && let Ok(request) = &request
             && let Some(refusal) = crate::roles::only_the_person(request)
         {
@@ -123,12 +123,14 @@ impl Caller {
             tracing::error!(%error, "could not tell who is calling");
             Err(crate::callers::unknown())
         })?;
-        let named = match request {
-            Some(Request::Identify { run_id, .. }) => run_id.as_deref(),
-            _ => None,
-        };
+        // A run it comes from, or a tool that a model called: `pu mcp` says so
+        // in any harness, also in one that PurePoint didn't start.
+        let agents = matches!(
+            request,
+            Some(Request::Identify { run_id, call, .. }) if run_id.is_some() || call.is_some()
+        );
         // Nothing says that an agent could be behind it.
-        let person = process.is_the_person() && named.is_none();
+        let person = process.is_the_person() && !agents;
         self.principal = match request {
             Some(Request::Identify {
                 credential,
@@ -141,11 +143,12 @@ impl Caller {
                         let caller = callers.by_environment(process, run_id.as_deref())?;
                         if caller == Principal::Local
                             && let Some(run_id) = run_id
-                            && engine.was_an_agents(run_id).await
+                            && let Some(earlier) = engine.earlier_run(run_id).await
                         {
-                            return Err(crate::callers::old_shell());
+                            earlier?
+                        } else {
+                            caller
                         }
-                        caller
                     }
                 };
                 if let Principal::Agent(agent) = &mut principal {
@@ -156,7 +159,7 @@ impl Caller {
             _ => process.caller,
         };
         if self.principal == Principal::Local && !person {
-            self.principal = Principal::Terminal;
+            self.principal = Principal::Terminal(Default::default());
         }
         Ok(())
     }

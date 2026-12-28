@@ -179,6 +179,9 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         Request::NeverAskSet { on: true },
         Request::NeverAskSet { on: false },
         fetch(),
+        Request::MeshConfirm {
+            members: vec!["d-1".into()],
+        },
     ] {
         let carried = [
             wanted.clone(),
@@ -201,7 +204,11 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
                 request: Box::new(wanted.clone()),
             },
         ];
-        for who in [with_credential(full.clone()), from_shell_of("r-of-another")] {
+        for who in [
+            with_credential(full.clone()),
+            from_shell_of("r-of-another"),
+            from_a_tool_elsewhere(),
+        ] {
             for request in &carried {
                 let mut agent = daemon.dial().await;
                 agent.say(&who).await;
@@ -268,6 +275,30 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
         assert_eq!(entry.fields["trust"], says, "{entry:?}");
         assert_eq!(entry.fields["on"], "hand__echo");
     }
+}
+
+/// It only reads what the tool answers: that is no word of the tool's to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_uses_a_tool_should_still_stand_in_for_the_person() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    known(engine).await;
+    daemon.ask(&set(Trust::Full)).await;
+    engine.own_tools().set_never_ask(true, None);
+    let mut calling = daemon.dial().await;
+    calling
+        .say(&with_credential(run_of(engine, RUN, "ag-1")))
+        .await;
+    let answer = calling.ask(&echo()).await;
+    assert!(
+        matches!(answer, Response::OwnToolResult { .. }),
+        "{answer:?}"
+    );
+    let Principal::Agent(agent) = crate::test_helpers::agent_caller("ag-1", "/work") else {
+        unreachable!()
+    };
+    assert!(engine.stands_in(&agent).unwrap());
 }
 
 /// An agent here that uses the apps there: the setting there and its own role
@@ -949,7 +980,8 @@ async fn given_a_daemon_that_wants_proof_should_take_no_terminals_word() {
     assert_eq!(code(&app.ask(&set(Trust::Ask)).await), "APP_ONLY");
 
     // One that an agent could be behind learns that its answers don't count.
-    let agents = engine.handle_request_as(&Principal::Terminal, Request::AppProof);
+    let terminal = Principal::Terminal(Default::default());
+    let agents = engine.handle_request_as(&terminal, Request::AppProof);
     assert_eq!(code(&agents.await), "PERSON_ONLY");
 
     // The app learns that it can, or why not.

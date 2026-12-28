@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, ShownComputerRule } from '../../protocol';
 import { pickProgram } from '../../services/dialog.ts';
+import { meshFollower, rosterReply } from '../../test/meshDaemon.ts';
 import { SettingsComputerUseView } from './SettingsComputerUseView.tsx';
 
 vi.mock('../../services/dialog.ts', () => ({ pickProgram: vi.fn() }));
@@ -173,6 +174,25 @@ describe('Settings › Computer use', () => {
     expect(sent.at(-1)).toEqual({ type: 'computer_rule_remove', id: 'cr-1' });
   });
 
+  it('should show there who may not answer for the person yet', async () => {
+    const mesh = meshFollower(rosterReply({ known: ['m-studio', 'm-attic'] }));
+    const answer: ComputerUse = {
+      type: 'computer_trust',
+      trust: 'ask',
+      rules: [],
+      tools: [],
+      never_ask: false,
+    };
+    const client = { send: () => Promise.resolve(answer) };
+    render(<SettingsComputerUseView client={client} projects={NO_PROJECTS} mesh={mesh.follower} />);
+    const card = await screen.findByTestId('machines-confirm');
+    expect(within(card).getByRole('checkbox', { name: /phone/ })).toBeChecked();
+    fireEvent.click(within(card).getByRole('button', { name: 'These Are All Mine' }));
+    await waitFor(() => {
+      expect(mesh.request).toHaveBeenCalledWith({ type: 'mesh_confirm', members: ['d-phone'] });
+    });
+  });
+
   it('should turn “Never ask me” on only after it was confirmed, and off at once', async () => {
     const { sent } = renderView('ask');
     const never = await screen.findByRole('switch', { name: 'Never ask me' });
@@ -204,11 +224,14 @@ describe('Settings › Computer use', () => {
       const { elsewhere, daemon } = renderView('ask');
       const never = await screen.findByRole('switch', { name: 'Never ask me' });
       expect(never).not.toBeChecked();
-      elsewhere({ never_ask: true });
+      elsewhere({ never_ask: true, never_ask_since: { at: 1_798_740_000, device: 'Pocket' } });
       await vi.advanceTimersByTimeAsync(15_000);
       await waitFor(() => {
         expect(never).toBeChecked();
       });
+      expect(
+        screen.getByText(/^On since .*2026.*, turned on from “Pocket”\.$/),
+      ).toBeInTheDocument();
       // What failed stays until it is tried again.
       daemon.refuses = true;
       fireEvent.click(never);

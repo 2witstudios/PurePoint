@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
-use pu_core::protocol::{Request, Response};
+use pu_core::protocol::{NeverAskSince, Request, Response};
 use pu_core::roles::{About, Answer, ComputerTool, EVERY, Rule, ShownRule, Step, Trust};
 
 use crate::error::CliError;
@@ -138,6 +138,8 @@ pub fn print(response: &Response) {
         rules,
         tools,
         never_ask,
+        never_ask_since,
+        ..
     } = response
     else {
         return;
@@ -155,8 +157,9 @@ pub fn print(response: &Response) {
     };
     println!("{trust}: {means}.\nA role can say less (`computer:`), never more.");
     if *never_ask {
+        let since = never_ask_since.as_ref().map(since).unwrap_or_default();
         println!(
-            "\nNever ask me is on: agents send, pay, publish and submit without asking you, with every tool. They also let in machines, phones and admins, and approve roles; `pu mesh status` shows whom they let in, and that stays when you turn this off. Where that or a rule says “ask”, the answer is yes. What is “never” stays so, and `pu audit` has the questions.\n`pu computer never-ask off` has them ask you again."
+            "\nNever ask me is on{since}: agents send, pay, publish and submit without asking you, with every tool. They also let in machines, phones and admins, and approve roles; `pu mesh status` shows whom they let in, and that stays when you turn this off. Where that or a rule says “ask”, the answer is yes. What a role may not do stays so. A rule that says “never” counts only where the tool says what its question is about, and today's thirdhand doesn't. `pu audit` has the questions.\n`pu computer never-ask off` has them ask you again."
         );
     }
     if *trust != Trust::Off {
@@ -172,6 +175,17 @@ pub fn print(response: &Response) {
         println!("{}", line(rule));
     }
     println!("`pu computer remove <ID>` takes one back.");
+}
+
+/// ` since 2026-12-27 18:04, turned on from “Phone”`.
+fn since(NeverAskSince { at, device }: &NeverAskSince) -> String {
+    let at = DateTime::from_timestamp(*at, 0).unwrap_or_default();
+    let at = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M");
+    let from = match device {
+        Some(device) => format!("“{device}”"),
+        None => "this machine".into(),
+    };
+    format!(" since {at}, turned on from {from}")
 }
 
 fn unheld(ComputerTool { name, held }: &ComputerTool) -> String {

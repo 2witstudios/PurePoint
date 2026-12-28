@@ -238,6 +238,18 @@ fn with_credential(credential: Credential) -> Request {
     }
 }
 
+/// What `pu mcp` says in a harness that PurePoint didn't start.
+fn from_a_tool_elsewhere() -> Request {
+    Request::Identify {
+        credential: None,
+        run_id: None,
+        call: Some(ToolCall {
+            tool: "list_agents".into(),
+            id: None,
+        }),
+    }
+}
+
 fn from_shell_of(run_id: &str) -> Request {
     Request::Identify {
         credential: None,
@@ -745,6 +757,10 @@ async fn given_a_role_to_approve_should_take_only_the_persons_word() {
     let mut shell = daemon.dial().await;
     shell.say(&from_shell_of("r-of-another")).await;
     assert_eq!(code(&shell.ask(&approve).await), ROLE_REFUSED);
+    // By a model in a harness outside PurePoint.
+    let mut model = daemon.dial().await;
+    model.say(&from_a_tool_elsewhere()).await;
+    assert_eq!(code(&model.ask(&approve).await), ROLE_REFUSED);
     // By an agent that may do everything.
     let credential = daemon.engine.callers().credential(RUN).unwrap();
     let mut agent = daemon.dial().await;

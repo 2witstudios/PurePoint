@@ -246,10 +246,8 @@ impl OwnTools {
         let mut kept = lock(&self.store);
         let store = match kept.take() {
             Some(store) => store,
-            None => open(self.dir.as_deref()).map_err(|error| {
-                let told = format!("{error}. Mend that file, or move it away to start without it");
-                Box::new(refused("IO_ERROR", told))
-            })?,
+            None => open(self.dir.as_deref())
+                .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
         Ok(work(kept.insert(store)))
     }
@@ -259,7 +257,7 @@ impl OwnTools {
             .ok_or_else(|| Box::new(no_such(name)))
     }
 
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         self.changed.send_modify(|revision| *revision += 1);
     }
 
@@ -833,10 +831,11 @@ impl OwnTools {
         Ok(server)
     }
 
-    /// Who a process with this ID stands for: the chat it is for, and
-    /// otherwise nobody, so it can't use PurePoint.
+    /// Who a process with this ID stands for: whoever it is for, here or on
+    /// another machine, as [`Principal::behind_a_tool`] says, and otherwise
+    /// nobody, so it can't use PurePoint.
     fn register(&self, pid: u32, of: Option<&Principal>) -> Option<Registered> {
-        of.map(|of| self.callers.register(pid, of))
+        Some(self.callers.register(pid, &of?.behind_a_tool()))
     }
 
     /// Ask what it offers, and remember that.
@@ -1160,7 +1159,7 @@ impl OwnTools {
         let access = caller.access();
         let said_of = match caller {
             Principal::Agent(_) => SaidOf::of(&access.chain),
-            Principal::Local | Principal::Terminal | Principal::Peer(_) => None,
+            Principal::Local | Principal::Terminal(_) | Principal::Peer(_) => None,
         };
         let asker = Asker {
             entry: &tool.name,
@@ -1558,7 +1557,12 @@ impl OwnTools {
             return (PersonAnswer::Never, true);
         }
         let answer = answer.unwrap_or(PersonAnswer::Once);
-        told.answered(&question.says, answer);
+        match calling.confirm_first.get() {
+            Some(first) if answer == PersonAnswer::Nobody => {
+                told.unconfirmed(&question.says, first)
+            }
+            _ => told.answered(&question.says, answer),
+        }
         (answer, for_them)
     }
 
@@ -1667,7 +1671,7 @@ fn chat_of(caller: &Principal, named: &str) -> String {
     match caller {
         Principal::Agent(agent) => agent.agent_id.clone(),
         Principal::Peer(peer) => format!("{}/{named}", peer.member_id()),
-        Principal::Local | Principal::Terminal => named.to_owned(),
+        Principal::Local | Principal::Terminal(_) => named.to_owned(),
     }
 }
 

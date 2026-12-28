@@ -1653,7 +1653,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
     for speaks in ["new", "old"] {
         let world = World::new();
         world.save(world.tool(speaks));
-        world.tools.set_never_ask(true);
+        world.tools.set_never_ask(true, None);
         let yes = json!({
             "action": "accept",
             "content": {"allow": "once"},
@@ -1689,7 +1689,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
         );
 
         // They want to be asked again.
-        world.tools.set_never_ask(false);
+        world.tools.set_never_ask(false, None);
         let (got, _, asked) = with_the_person(&world, json!({}), &[PersonAnswer::No]).await;
         assert_eq!(asked.len(), 1, "{speaks}");
         assert_eq!(got[0]["action"], "decline", "{speaks}");
@@ -1702,7 +1702,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_say_yes_for_them() {
 async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_them() {
     let world = World::new();
     world.save(world.tool("new"));
-    world.tools.set_never_ask(true);
+    world.tools.set_never_ask(true, None);
     let sure = world.call("ask_plainly", json!({})).await;
     assert_eq!(echoed(&sure), json!({"action": "accept", "content": {}}));
 
@@ -1726,7 +1726,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
     // The same in the middle of a call.
     let old = World::new();
     old.save(old.tool("old"));
-    old.tools.set_never_ask(true);
+    old.tools.set_never_ask(true, None);
     let result = old.call("ask", json!({})).await;
     assert!(said(&result).contains("Which one?"), "{result}");
 }
@@ -1736,7 +1736,7 @@ async fn given_a_person_who_never_wants_to_be_asked_should_give_back_what_needs_
 async fn given_more_that_needs_the_person_should_tell_the_agent_all_of_it() {
     let world = World::new();
     world.save(world.tool("new"));
-    world.tools.set_never_ask(true);
+    world.tools.set_never_ask(true, None);
     let form = |says: &str, fields: Value| {
         json!({"mode": "form", "message": says, "requestedSchema": {
             "type": "object", "properties": fields,
@@ -1779,7 +1779,7 @@ async fn given_a_never_should_not_say_yes_for_them_to_any_tool() {
             let world = World::new();
             world.save(world.tool(speaks));
             world.tools.set_computer(Trust::Ask);
-            world.tools.set_never_ask(true);
+            world.tools.set_never_ask(true, None);
             if let Some(rule) = rule {
                 world.tools.add_computer_rule(rule);
             }
@@ -1808,7 +1808,7 @@ async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_
     let calls = world.call_with(&caller, call, &person);
     let says = async {
         let mut one = asked.recv().await.unwrap();
-        world.tools.set_never_ask(true);
+        world.tools.set_never_ask(true, None);
         // Its card goes.
         one.answer.closed().await;
     };
@@ -1835,7 +1835,7 @@ async fn given_a_question_that_is_open_should_answer_it_once_they_never_want_to_
 async fn given_a_person_who_never_wants_to_be_asked_should_keep_every_limit() {
     let world = World::new();
     world.tools.set_computer(Trust::Ask);
-    world.tools.set_never_ask(true);
+    world.tools.set_never_ask(true, None);
     world.save(uses_the_computer(&world, "new"));
     let never = Rule::new(Answer::Never, about(json!({"what": "pay"})));
     world.tools.add_computer_rule(never);
@@ -1892,7 +1892,7 @@ async fn given_every_pair_of_levels_should_tell_the_server_the_lowest() {
     let world = World::new();
     assert!(matches!(
         world.tools.computer(),
-        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false }
+        Response::ComputerTrust { trust: Trust::Off, rules, tools, never_ask: false, .. }
             if rules.is_empty() && tools.is_empty()
     ));
     world.tools.set_computer(Trust::Full);
@@ -2425,6 +2425,35 @@ async fn given_a_setting_that_is_lowered_should_count_at_once() {
     assert_eq!(world.starts(), starts);
 }
 
+/// A thirdhand from before there were levels names no
+/// `dev.purepoint/computer-use`. The apps promise nothing of it then, and
+/// offer only Off and “On, as it is now”.
+#[tokio::test]
+async fn given_a_thirdhand_that_names_no_level_should_say_so_and_only_switch_it_off() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Ask);
+    let mut tool = world.tool("new");
+    let Runs::Server { args, .. } = &mut tool.runs else {
+        panic!("{tool:?}")
+    };
+    // Known by its name.
+    args.push("--key=thirdhand".into());
+    world.save(tool);
+    world.offers("fake echo").await;
+    let Response::ComputerTrust { tools, .. } = world.tools.computer() else {
+        panic!("no answer")
+    };
+    let held: Vec<_> = tools.iter().map(|tool| tool.held).collect();
+    assert_eq!(held, [Some(false)]);
+    for trust in [Trust::Ask, Trust::Full] {
+        world.tools.set_computer(trust);
+        let told = echoed(&world.call("echo", json!({})).await);
+        assert_eq!(told["key"], "thirdhand", "it works at {trust}");
+    }
+    world.tools.set_computer(Trust::Off);
+    assert!(world.names().await.is_empty());
+}
+
 #[tokio::test]
 async fn given_a_server_that_nobody_knows_yet_should_be_told_no_before_the_first_call() {
     let world = World::new();
@@ -2521,6 +2550,7 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
 
     // One from before, which had it.
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
+    std::fs::remove_file(new.path().join("kept/computer-kept.json")).unwrap();
     let tools = open(new.path(), &callers);
     assert_eq!(trust(&tools), Trust::Ask);
     // What the person chooses stays, whatever is there.
@@ -2532,6 +2562,11 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     assert_eq!(rules_of(&again), rules_of(&tools));
     assert_eq!(rules_of(&again).len(), 1);
 
+    // Without the file, nothing of what they chose is known: no more than Off.
+    std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
+    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+
     // One that can't be read counts for nothing, and is not written over.
     std::fs::write(
         new.path().join("kept/computer.json"),
@@ -2539,7 +2574,12 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     )
     .unwrap();
     let tools = open(new.path(), &callers);
-    assert_eq!(code(&tools.computer()), "IO_ERROR");
+    let refused = tools.computer();
+    assert_eq!(code(&refused), "IO_ERROR");
+    assert!(
+        !format!("{refused:?}").contains("move it away"),
+        "{refused:?}"
+    );
     assert_eq!(code(&tools.set_computer(Trust::Full)), "IO_ERROR");
     assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
 }
@@ -3326,7 +3366,9 @@ async fn given_a_role_that_is_lowered_should_hold_its_running_agents_at_once() {
         assert_eq!(trust(caller), Some(Trust::Off));
     }
     // Its chat names the role that allows less.
-    let shown = world.tools.in_chat("ag-1", || Some(started.access()), None);
+    let shown = world
+        .tools
+        .in_chat("ag-1", || Some(started.access()), || None, None);
     let Response::ConversationComputer { level, .. } = shown.await else {
         panic!("no level")
     };

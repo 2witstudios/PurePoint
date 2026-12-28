@@ -44,6 +44,19 @@ pub struct AgentDefInfo {
     pub role: Option<String>,
 }
 
+/// When the person last chose never to be asked, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NeverAskSince {
+    /// Unix seconds.
+    pub at: i64,
+    /// What the phone or tablet was called then that it was done on. Nothing:
+    /// on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub device: Option<String>,
+}
+
 /// An agent that approved a role for a person who chose never to be asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

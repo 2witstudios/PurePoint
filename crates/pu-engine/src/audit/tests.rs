@@ -21,6 +21,7 @@ fn caller() -> AgentCaller {
         started_by: vec!["ag-1".into()],
         access: Default::default(),
         call: None,
+        by_a_tool: false,
     }
 }
 

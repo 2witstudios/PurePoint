@@ -196,6 +196,7 @@ async fn run_attachment(
                     continue;
                 }
                 match request {
+                    Some(input @ Request::Input { .. }) if !gate.is_noted(writer, &input).await => {}
                     Some(Request::Input { data, .. }) => {
                         engine.write_user_input(agent_id, &pty, &data).await.ok();
                     }
@@ -254,7 +255,7 @@ impl<'a> FrameGate<'a> {
 
     pub(super) async fn allows(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
         match &self.principal {
-            crate::principal::Principal::Local | crate::principal::Principal::Terminal => {
+            crate::principal::Principal::Local | crate::principal::Principal::Terminal(_) => {
                 return true;
             }
             crate::principal::Principal::Agent(_) => {
@@ -302,6 +303,18 @@ impl<'a> FrameGate<'a> {
             let _ = write_response(writer, &refusal).await;
         }
         false
+    }
+
+    /// Whether it is noted that whoever types had a say in the agent, where
+    /// that has to be: a refusal is answered once, as above.
+    async fn is_noted(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
+        let noted = self.engine.note_a_say(&self.principal, request).await;
+        if let Err(refusal) = &noted
+            && !std::mem::replace(&mut self.answered, true)
+        {
+            let _ = write_response(writer, refusal).await;
+        }
+        noted.is_ok()
     }
 }
 
@@ -1262,6 +1275,18 @@ pub(super) async fn handle_clone_stream(
     connected && write_response(writer, &result).await.is_ok() && !sent_request
 }
 
+/// Whether the person is asked on the computer that `principal` is, and their
+/// answer there counts. If not, `calling` hears why.
+fn counts(engine: &Engine, principal: &Principal, calling: &crate::own_tools::Calling) -> bool {
+    let Err(refused) = engine.may_answer_for_the_person(principal) else {
+        return true;
+    };
+    if let Response::Error { message, .. } = *refused {
+        let _ = calling.confirm_first.set(message);
+    }
+    false
+}
+
 /// `OwnToolCall`: every `OwnToolProgress` as it happens, then the final reply.
 /// A client that hangs up cancels the call. The connection is the call's
 /// alone. A question that only the person can answer is asked in the chat of
@@ -1322,6 +1347,11 @@ pub(super) async fn handle_tool_call(
                         here.set(Some(engine.ask_the_person(&agent.agent_id, ask)));
                     }
                     Principal::Peer(peer)
+                        if peer.within.asks && !counts(engine, principal, &calling) =>
+                    {
+                        drop(ask);
+                    }
+                    Principal::Peer(peer)
                         if peer.within.asks
                             && !peer.within.plans
                             && !ask.question.plan.is_empty() =>
@@ -1359,6 +1389,8 @@ pub(super) async fn handle_tool_call(
                         if let Ok(said) = said
                             && let Some((_, answer)) =
                                 there.take_if(|(id, _)| *id == said.person_question)
+                            // It may have been put out of the mesh meanwhile.
+                            && counts(engine, principal, &calling)
                         {
                             let _ = answer.send(said.answer);
                         }

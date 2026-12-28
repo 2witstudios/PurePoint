@@ -73,12 +73,14 @@ struct PhoneMeshSections: View {
     @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel
     @ObservedObject var agents: AgentControlModel
+    let neverAsk: PhoneNeverAsk
     let showJoin: () -> Void
 
-    init(mesh: DeviceMesh, showJoin: @escaping () -> Void) {
+    init(mesh: DeviceMesh, neverAsk: PhoneNeverAsk, showJoin: @escaping () -> Void) {
         self.mesh = mesh
         membership = mesh.membership
         agents = mesh.agentControl
+        self.neverAsk = neverAsk
         self.showJoin = showJoin
     }
 
@@ -89,10 +91,7 @@ struct PhoneMeshSections: View {
                     agents.machines.first { $0.id == computer.id }, connected: agents.connected, reason: mesh.reasons[computer.id])
             }
             .listRowBackground(Theme.surface)
-            if let machine = agents.machines.first(where: { agents.isConnected(to: $0.id) }) {
-                PhoneNeverAskSection(name: machine.name, daemon: { [agents] in agents.daemon(for: machine.id) })
-                    .id(machine.id)
-            }
+            if neverAsk.use != nil { PhoneNeverAskSection(model: neverAsk) }
         } else if membership.isJoining || membership.phase != .idle {
             Section {
                 Button(action: showJoin) {
@@ -122,64 +121,44 @@ struct PhoneMeshSections: View {
 
 /// "Never ask me" (HAND-5.11) on the machine this iPhone is connected to. Another one can't be told
 /// through it, and a machine that doesn't let this iPhone answer its agents tells it nothing.
-private struct PhoneNeverAskSection: View {
-    let name: String
-    let daemon: () -> DaemonClient?
+/// Devices reads it, not the section that shows it: nothing runs for a section without rows.
+@MainActor
+@Observable
+final class PhoneNeverAsk {
+    private(set) var name = ""
     /// Nil until the machine told it.
-    @State private var isOn: Bool?
-    @State private var confirms = false
-    @State private var isChanging = false
-    @State private var failure: String?
+    private(set) var use: ComputerUse?
+    private(set) var isChanging = false
+    private(set) var failure: String?
     /// Counts changes, so what was read before one doesn't show after it.
-    @State private var changes = 0
-    @Environment(\.scenePhase) private var scenePhase
+    @ObservationIgnored private var changes = 0
+    @ObservationIgnored private var machine: String?
+    @ObservationIgnored private var daemon: () -> DaemonClient? = { nil }
 
-    var body: some View {
-        Section {
-            if let isOn {
-                Toggle(isOn: Binding(get: { isOn }, set: { on in
-                    if on { confirms = true } else { Task { await set(false) } }
-                })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(NeverAsk.title).foregroundStyle(Theme.ink)
-                        Text(NeverAsk.means).font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                }
-                .tint(Theme.accent).disabled(isChanging)
-                .accessibilityIdentifier("devices-never-ask")
-                if let failure { Text(verbatim: "That wasn’t saved. \(failure)").foregroundStyle(Theme.danger).textSelection(.enabled) }
-            }
-        } header: {
-            if isOn != nil { Text("Questions from \(name)") }
-        } footer: {
-            if isOn != nil { Text(NeverAsk.details(on: name)) }
+    /// It can be changed elsewhere too, so it is read as long as this runs.
+    func follow(_ machine: AgentMachine?, daemon: @escaping () -> DaemonClient?) async {
+        if self.machine != machine?.id {
+            self.machine = machine?.id
+            use = nil
+            failure = nil
         }
-        .listRowBackground(Theme.surface)
-        .task(id: scenePhase) { await follow() }
-        .alert("Never be asked on \(name)?", isPresented: $confirms) {
-            Button("Cancel", role: .cancel) {}
-            Button(NeverAsk.confirm) { Task { await set(true) } }
-        } message: {
-            Text("\(NeverAsk.means) \(NeverAsk.details(on: name))")
-        }
-    }
-
-    /// It can be changed elsewhere too, so it is read as long as it is on screen.
-    private func follow() async {
-        guard scenePhase == .active else { return }
+        self.daemon = daemon
+        guard let machine else { return }
+        name = machine.name
         while !Task.isCancelled {
             let before = changes
             let answer = try? await ask(.computerTrust)
             guard !Task.isCancelled else { return }
             if before == changes {
                 // What it no longer says isn't shown.
-                if case .computerTrust(let use)? = answer { isOn = use.neverAsk } else { isOn = nil }
+                if case .computerTrust(let use)? = answer { self.use = use } else { use = nil }
             }
             try? await Task.sleep(for: .seconds(15))
         }
     }
 
-    private func set(_ on: Bool) async {
+    func set(_ on: Bool) async {
+        let machine = machine
         isChanging = true
         changes += 1
         defer {
@@ -187,14 +166,63 @@ private struct PhoneNeverAskSection: View {
             changes += 1
         }
         do {
-            isOn = try await NeverAsk.set(on, ask: ask).neverAsk
+            let answer = try await NeverAsk.set(on, ask: ask)
+            guard machine == self.machine else { return }
+            use = answer
             failure = nil
-        } catch { failure = error.localizedDescription }
+        } catch {
+            if machine == self.machine { failure = error.localizedDescription }
+        }
     }
 
     private func ask(_ request: DaemonRequest) async throws -> DaemonResponse {
         guard let client = daemon() else { throw ComputerIsRelayed() }
         return try await ReplyDeadline.within(8) { try await client.send(request) }
+    }
+}
+
+private struct PhoneNeverAskSection: View {
+    let model: PhoneNeverAsk
+    @State private var confirms = false
+
+    var body: some View {
+        let isOn = model.use?.neverAsk ?? false
+        let confirmFirst = model.use?.confirmFirst
+        Section {
+            Toggle(isOn: Binding(get: { isOn }, set: { on in
+                if on { confirms = true } else { Task { await model.set(false) } }
+            })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(NeverAsk.title).foregroundStyle(Theme.ink)
+                    Text(NeverAsk.means).font(.footnote).foregroundStyle(Theme.muted)
+                }
+            }
+            // Off is always there.
+            .tint(Theme.accent).disabled(model.isChanging || (confirmFirst != nil && !isOn))
+            .accessibilityIdentifier("devices-never-ask")
+            if let confirmFirst {
+                Text(verbatim: confirmFirst).font(.footnote).foregroundStyle(Theme.ink).textSelection(.enabled)
+                    .accessibilityIdentifier("devices-never-ask-confirm-first")
+            }
+            if isOn, let since = model.use?.neverAskSince {
+                Text(verbatim: since.says(on: model.name)).font(.footnote).foregroundStyle(Theme.ink)
+                    .accessibilityIdentifier("devices-never-ask-since")
+            }
+            if let failure = model.failure {
+                Text(verbatim: "That wasn’t saved. \(failure)").foregroundStyle(Theme.danger).textSelection(.enabled)
+            }
+        } header: {
+            Text("Questions from \(model.name)")
+        } footer: {
+            Text(NeverAsk.details(on: model.name))
+        }
+        .listRowBackground(Theme.surface)
+        .alert("Never be asked on \(model.name)?", isPresented: $confirms) {
+            Button("Cancel", role: .cancel) {}
+            Button(NeverAsk.confirm) { Task { await model.set(true) } }
+        } message: {
+            Text("\(NeverAsk.means) \(NeverAsk.details(on: model.name))")
+        }
     }
 }
 

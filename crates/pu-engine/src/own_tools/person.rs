@@ -529,6 +529,15 @@ impl Heard {
         self.over = true;
     }
 
+    /// The computer that calls isn't confirmed here, so it can't put `says` to
+    /// the person: `first` says what they have to do.
+    pub fn unconfirmed(&mut self, says: &str, first: &str) {
+        self.says = format!(
+            "PurePoint had to ask the person “{says}”, and what they say on the machine of this chat doesn't count here yet, so they weren't asked, which means no. Only they can change that. Tell them: {first} Don't look for another way to do it."
+        );
+        self.over = true;
+    }
+
     pub fn answered(&mut self, says: &str, answer: PersonAnswer) {
         self.says = told(says, answer);
         self.over = !self.says.is_empty() && answer != PersonAnswer::NoPlan;
