@@ -95,13 +95,29 @@ CHECKS = (
 MACOS_RUNNER_COMPONENTS = ("macos", "mobile_swift", "release_archive")
 
 
+def is_draft(pr):
+    """Whether the pull request is a draft now, not only when its run was created.
+
+    A push right before "Ready for review" can start its run last, with the draft
+    state from before. That run replaces the ready one, and took the pull request
+    to green without its macOS jobs (#829). A rerun has the same old event.
+    """
+    if not pr.get("draft", False):
+        return False
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{pr['number']}"
+    answer = subprocess.check_output(["gh", "api", path, "--jq", ".draft"]).decode().strip()
+    if answer not in ("true", "false"):
+        raise ValueError("Unexpected draft state: " + answer)
+    return answer == "true"
+
+
 def detect(event_name, event_path):
     """Return step outputs; only pull requests are routed by changed paths."""
     if event_name == "pull_request":
         event = json.loads(Path(event_path).read_text())
         flags = components(changed_paths(event))
         pr = event["pull_request"]
-        if pr["base"].get("ref", "main") != "main" or pr.get("draft", False):
+        if pr["base"].get("ref", "main") != "main" or is_draft(pr):
             flags.update({component: False for component in MACOS_RUNNER_COMPONENTS})
     else:
         flags = components([], full=True)

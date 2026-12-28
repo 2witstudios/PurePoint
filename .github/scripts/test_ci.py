@@ -91,7 +91,7 @@ class RoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             event_path = os.path.join(folder, "event.json")
             with open(event_path, "w") as file:
-                json.dump({"pull_request": {"base": {"sha": "a"}, "head": {"sha": "b"}}}, file)
+                json.dump({"pull_request": {"number": 7, "base": {"sha": "a"}, "head": {"sha": "b"}}}, file)
             with patch("ci.changed_paths", return_value=["crates/pu-core/src/lib.rs"]):
                 for event_name, full in (("pull_request", False), ("push", True), ("schedule", True), ("workflow_dispatch", True)):
                     with self.subTest(event_name=event_name):
@@ -101,12 +101,18 @@ class RoutingTests(unittest.TestCase):
                             "mobile_swift": str(full).lower(), "release_archive": str(full).lower(),
                         })
 
-    def detect_pull_request(self, base_ref, paths, draft=False):
+    def detect_pull_request(self, base_ref, paths, draft=False, draft_now=None):
+        """`draft` is what the event says, `draft_now` what GitHub answers when asked."""
+        answer = json.dumps(draft if draft_now is None else draft_now) + "\n"
         with tempfile.TemporaryDirectory() as folder:
             event_path = os.path.join(folder, "event.json")
             with open(event_path, "w") as file:
-                json.dump({"pull_request": {"base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}, "draft": draft}}, file)
-            with patch("ci.changed_paths", return_value=paths):
+                json.dump({"pull_request": {"number": 7, "base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}, "draft": draft}}, file)
+            with (
+                patch("ci.changed_paths", return_value=paths),
+                patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"}),
+                patch("ci.subprocess.check_output", return_value=answer.encode()),
+            ):
                 return detect("pull_request", event_path)
 
     def test_integration_pull_requests_skip_every_macos_runner_job(self):
@@ -130,6 +136,15 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(draft[name], "false")
         self.assertEqual(ready["macos"], "true")
         self.assertEqual(draft["rust"], "true")
+
+    def test_a_run_created_before_the_pull_request_left_draft_still_runs_the_macos_jobs(self):
+        outputs = self.detect_pull_request("main", ["apps/purepoint-macos/x.swift"], draft=True, draft_now=False)
+        self.assertEqual(outputs["macos"], "true")
+        self.assertEqual(outputs["release_archive"], "true")
+
+    def test_an_unreadable_draft_state_fails_rather_than_skipping_the_macos_jobs(self):
+        with self.assertRaises(ValueError):
+            self.detect_pull_request("main", ["apps/purepoint-macos/x.swift"], draft=True, draft_now="gone")
 
     def test_leaving_draft_starts_a_run(self):
         self.assertIn("ready_for_review", WORKFLOW.read_text().split("pull_request:", 1)[1].split("\n  schedule:", 1)[0])
@@ -162,7 +177,7 @@ class RoutingTests(unittest.TestCase):
             original_run = subprocess.check_output
             with patch("ci.subprocess.check_output", side_effect=lambda args: original_run(args, cwd=folder)):
                 for event in (
-                    {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}},
+                    {"pull_request": {"number": 7, "base": {"sha": base}, "head": {"sha": head}}},
                     {"before": base, "after": head},
                     {"before": "0" * 40, "after": base},
                 ):

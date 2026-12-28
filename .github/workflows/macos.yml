@@ -78,6 +78,9 @@ jobs:
   changes:
     name: Changed components
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       macos: ${{ steps.paths.outputs.macos }}
       mobile_swift: ${{ steps.paths.outputs.mobile_swift }}
@@ -97,6 +100,8 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Detect changed components
         id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/ci.py changes
 
   mobile-swift:
