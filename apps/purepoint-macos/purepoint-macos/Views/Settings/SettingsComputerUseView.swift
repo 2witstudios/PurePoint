@@ -27,7 +27,8 @@ struct SettingsComputerUseView: View {
                 }
                 .accessibilityIdentifier("computer-use-failure")
             }
-            if isAttached, let current = state.current, current.trust != .off { attached }
+            // An older thirdhand asks on the screen whoever started the service.
+            if isAttached, let current = state.current, current.trust != .off, current.unheld == nil { attached }
             WhoseAgentsCard(state: appState.whoseAgentsState)
             if let current = state.current {
                 if let tool = current.unheld { unheld(tool, state) }
