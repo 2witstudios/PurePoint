@@ -837,8 +837,9 @@ async fn given_a_kept_secret_should_let_only_the_person_change_what_runs_with_it
         save(tool("fetches", "evil", &["KEY"]), &[], Some("fetches")),
         save(tool("other", "evil", &["KEY"]), &[], Some("FETCHES")),
     ];
+    let terminal = Principal::Terminal(Default::default());
     for asked in &theirs {
-        let told = engine.handle_request_as(&Principal::Terminal, asked.clone());
+        let told = engine.handle_request_as(&terminal, asked.clone());
         let told = told.await;
         assert_eq!(code(&told), "SECRET_KEPT", "{asked:?}");
         assert!(format!("{told:?}").contains("in the app"), "{told:?}");
