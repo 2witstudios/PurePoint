@@ -121,7 +121,7 @@ struct FetchSecretSheet: View {
     }
 
     var body: some View {
-        SettingsSheet(title: "Fetch \(secret) with a command", width: 480) {
+        SettingsSheet(title: "Fetch \(OwnTool.writtenOut(secret)) with a command", width: 480) {
             TextField("Command", text: $line, prompt: Text("pass show \(tool.info.tool.name)/key"))
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))

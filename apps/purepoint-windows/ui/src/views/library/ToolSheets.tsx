@@ -9,6 +9,7 @@ import {
   newTool,
   placeFor,
   runsLine,
+  writtenOut,
   suggestedName,
   TOOL_KINDS,
   type ListedTool,
@@ -151,7 +152,7 @@ export function FetchSecretSheet({
   };
   return (
     <Sheet
-      title={`Fetch ${secret} with a command`}
+      title={`Fetch ${writtenOut(secret)} with a command`}
       canSubmit={line.trim() !== '' && !saving}
       submitTitle="Use this command"
       error={error}

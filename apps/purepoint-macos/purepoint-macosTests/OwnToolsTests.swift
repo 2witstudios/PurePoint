@@ -126,8 +126,16 @@ struct OwnToolsTests {
         let web = info(.web(url: "https://a.example/${TEAM}", headers: ["Authorization"]))
         #expect(ToolDraft(web.tool, on: nil).canFetch("Authorization", in: web))
         #expect(!ToolDraft(web.tool, on: nil).canFetch("TEAM", in: web))
+        let both = info(.web(url: "https://a.example/${Authorization}", headers: ["Authorization"]))
+        #expect(!ToolDraft(both.tool, on: nil).canFetch("Authorization", in: both), "it is in the address too")
         let from = OwnToolInfo.FetchedFrom.command(["pass", "a b"])
         #expect(try JSONDecoder().decode(OwnToolInfo.FetchedFrom.self, from: JSONEncoder().encode(from)) == from)
+    }
+
+    @Test func whatTheySayYesToShouldHaveNothingUnseen() {
+        let runs = OwnTool.Runs.server(command: "mail", args: ["a\u{202e}b", "é\n"], env: [], folder: "/x\u{200b}")
+        #expect(runs.line == #"mail a\u{202e}b "é\u{a}", in /x\u{200b}"#)
+        #expect(OwnTool.Runs.web(url: "https://a.example/\u{2066}", headers: []).line == #"https://a.example/\u{2066}"#)
     }
 
     // MARK: - A new one
@@ -141,6 +149,7 @@ struct OwnToolsTests {
     @Test func aLineShouldBeReadBackAsTheSameWords() {
         for parts in [
             ["pass", "show", "mail/key"], [#"C:\Program Files\pass.exe"#, ""], ["say", #"it's "so""#, "\"", "'"],
+            ["pass", "\u{301} x", "\"\u{301}", "a\r\nb"],
         ] {
             #expect(OwnTool.split(OwnTool.line(parts)) == parts)
         }

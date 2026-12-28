@@ -9,6 +9,7 @@ import {
   fetchCommand,
   hasSecret,
   isToolComplete,
+  ownValue,
   referencedSecrets,
   signedInText,
   TIME_LIMIT,
@@ -437,7 +438,7 @@ function SecretFields({
           <SecretInput
             name={name}
             hint={hint(name)}
-            value={draft.values[name] ?? ''}
+            value={ownValue(draft.values, name) ?? ''}
             onChange={(value) => {
               onEdit({ values: { ...draft.values, [name]: value } });
             }}
