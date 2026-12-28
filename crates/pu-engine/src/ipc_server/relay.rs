@@ -107,7 +107,7 @@ pub(super) async fn relay(
         return write_response(writer, &refusal).await.is_ok();
     }
     // This machine vouches for whoever says it.
-    if crate::roles::answers_for_the_person(request)
+    if crate::roles::needs_the_person_confirmed(request)
         && caller.is_the_person()
         && let Err(refusal) = engine.may_answer_for_the_person(caller)
     {

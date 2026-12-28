@@ -28,6 +28,7 @@ private struct MachinesPageView: View {
     @State private var asking: String?
     /// What the selected machine says of the apps there; nil where it doesn't tell this iPad.
     @State private var computerUse: ComputerUse?
+    @State private var whoseAgents: WhoseAgentsState?
 
     init(mesh: TabletMesh) {
         self.mesh = mesh
@@ -163,6 +164,8 @@ private struct MachinesPageView: View {
         MachineUpdateCard(item: item, canUpdate: canUpdate) { confirmUpdate(item) }
         MachineConnectionCard(item: item, mayUpdate: mayUpdate)
             .modifier(MachineComputerUseReader(machine: item.machine, current: $computerUse))
+            .modifier(WhoseAgentsReader(machine: item.machine, state: $whoseAgents))
+        if let whoseAgents { WhoseAgentsCard(state: whoseAgents) }
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {
                 SettingsCardSection {

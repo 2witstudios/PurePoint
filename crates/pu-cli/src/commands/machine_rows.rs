@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use pu_core::mesh::reach::State;
+use pu_core::mesh::store::printable;
 use pu_core::protocol::{InventoryReport, MachineStats, Response};
 use serde_json::{Value, json};
 
@@ -164,11 +165,11 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     if !mesh_name.is_empty() {
-        let _ = writeln!(out, "mesh {mesh_name}");
+        let _ = writeln!(out, "mesh {}", printable(mesh_name));
     }
     let width = rows
         .iter()
-        .map(|row| row.machine.name.len())
+        .map(|row| row.machine.shown().chars().count())
         .max()
         .unwrap_or(8)
         .max(8);
@@ -212,7 +213,7 @@ pub fn table(mesh_name: &str, rows: &[Row]) -> String {
         let _ = writeln!(
             out,
             "{:<width$}  {:<12} {:<7}  {:>6}  {:>8}  {}{:<load_width$}  {}",
-            row.machine.name,
+            row.machine.shown(),
             row.state.as_str(),
             row.stats
                 .as_ref()

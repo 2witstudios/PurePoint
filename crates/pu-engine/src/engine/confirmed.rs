@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pu_core::mesh::policy::Policy;
 use pu_core::private_fs::write_private_file;
@@ -26,6 +26,7 @@ const FILE: &str = "confirmed.json";
 /// Where one that can't be read goes when the next is written.
 const DAMAGED: &str = "confirmed.damaged.json";
 
+/// What the person said of a member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Confirmed {
     mesh: String,
@@ -35,6 +36,9 @@ struct Confirmed {
     serial: String,
     /// Unix seconds.
     at: i64,
+    /// They said that it isn't theirs: it may not answer, and isn't offered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    not_mine: bool,
 }
 
 impl Confirmed {
@@ -61,6 +65,11 @@ impl Engine {
     /// The members that may answer for the person here. Without a list that
     /// can be read, none may.
     pub(super) fn confirmed_here(&self) -> Vec<String> {
+        self.said_of(true)
+    }
+
+    /// Of whom the person said that they are theirs, or that they aren't.
+    fn said_of(&self, mine: bool) -> Vec<String> {
         let Some(policy) = self.mesh_policy() else {
             return Vec::new();
         };
@@ -68,7 +77,8 @@ impl Engine {
             tracing::error!(%error, "could not read who may answer for the person");
             Vec::new()
         });
-        let all = all.into_iter().filter(|it| it.holds(&policy));
+        let all = all.into_iter();
+        let all = all.filter(|it| it.not_mine != mine && it.holds(&policy));
         all.map(|it| it.member).collect()
     }
 
@@ -76,9 +86,10 @@ impl Engine {
     pub(super) fn tried_to_answer(&self, confirmed: &[String]) -> Vec<String> {
         let policy = self.mesh_policy();
         let is_in = |id: &String| policy.as_ref().is_some_and(|it| it.member(id).is_some());
+        let not_mine = self.said_of(false);
         let tried = self.confirming.tried.lock();
         let tried = tried.unwrap_or_else(PoisonError::into_inner);
-        let open = |id: &&String| is_in(id) && !confirmed.contains(id);
+        let open = |id: &&String| is_in(id) && !confirmed.contains(id) && !not_mine.contains(id);
         tried.iter().filter(open).cloned().collect()
     }
 
@@ -165,7 +176,34 @@ impl Engine {
     /// `MeshConfirm`: from now on `members` may answer for the person here.
     /// Whoever calls this made sure that the person asks.
     pub(super) async fn mesh_confirm(&self, members: Vec<String>) -> Response {
-        match self.confirm(members).await {
+        let confirmed = self.confirm(members).await;
+        self.said_whose(confirmed).await
+    }
+
+    /// `MeshNotMine`: `member` may not answer for the person here, nor is it
+    /// offered to them. Whoever calls this made sure that the person asks.
+    pub(super) async fn mesh_not_mine(&self, member: String) -> Response {
+        let said = async {
+            let _edit = self.mesh_edits.lock().await;
+            let policy = self.policy_with(std::iter::once(&member))?;
+            self.write_confirmed(&policy, &BTreeSet::from([member.clone()]), false)
+                .map_err(|error| {
+                    tracing::error!(%error, "could not write who may not answer for the person");
+                    refusal(
+                        "IO_ERROR",
+                        format!("nothing was changed: PurePoint couldn't write it down: {error}"),
+                    )
+                })?;
+            self.join_audit("not_mine", &member);
+            Ok(())
+        };
+        self.said_whose(said.await).await
+    }
+
+    /// The mesh as `MeshStatus` says it, after the person said something of
+    /// who is theirs; or why that wasn't taken.
+    async fn said_whose(&self, said: Result<(), Refusal>) -> Response {
+        match said {
             Ok(()) => {
                 self.mesh_admins_changed();
                 // What a phone says of a chat here may have changed.
@@ -177,24 +215,31 @@ impl Engine {
         }
     }
 
-    async fn confirm(&self, members: Vec<String>) -> Result<(), Refusal> {
-        let _edit = self.mesh_edits.lock().await;
+    /// The mesh's policy, if all of `members` are others in it. By their IDs
+    /// alone: anybody can have a name.
+    fn policy_with<'a>(
+        &self,
+        mut members: impl Iterator<Item = &'a String>,
+    ) -> Result<Arc<Policy>, Refusal> {
         let policy = self
             .mesh_policy()
             .ok_or_else(|| mesh_refusal("this machine is in no mesh"))?;
         let me = self.own_member_id();
+        match members.find(|id| policy.member(id).is_none() || me.as_ref() == Some(id)) {
+            None => Ok(policy),
+            Some(id) => Err(refusal(
+                "MESH_MEMBER_NOT_FOUND",
+                format!("no other phone or computer of this mesh has the ID {id}"),
+            )),
+        }
+    }
+
+    async fn confirm(&self, members: Vec<String>) -> Result<(), Refusal> {
+        let _edit = self.mesh_edits.lock().await;
         let members: BTreeSet<String> = members.into_iter().collect();
+        let policy = self.policy_with(members.iter())?;
         if members.is_empty() {
             return Err(refusal("INVALID_ARGUMENT", "it names nobody to confirm"));
-        }
-        for id in &members {
-            // By its ID alone: anybody can have a name.
-            if policy.member(id).is_none() || me.as_ref() == Some(id) {
-                return Err(refusal(
-                    "MESH_MEMBER_NOT_FOUND",
-                    format!("no other phone or computer of this mesh has the ID {id}"),
-                ));
-            }
         }
         if members.len() > 1 {
             let by_agents = self.members_by_agents(&policy).map_err(|error| {
@@ -214,13 +259,14 @@ impl Engine {
                 ));
             }
         }
-        self.write_confirmed(&policy, &members).map_err(|error| {
-            tracing::error!(%error, "could not write who may answer for the person");
-            refusal(
-                "IO_ERROR",
-                format!("nobody was confirmed: PurePoint couldn't write it down: {error}"),
-            )
-        })?;
+        self.write_confirmed(&policy, &members, true)
+            .map_err(|error| {
+                tracing::error!(%error, "could not write who may answer for the person");
+                refusal(
+                    "IO_ERROR",
+                    format!("nobody was confirmed: PurePoint couldn't write it down: {error}"),
+                )
+            })?;
         for member in &members {
             self.join_audit("confirm", member);
         }
@@ -230,7 +276,7 @@ impl Engine {
     /// The person let `member` in at this computer, which says the same.
     pub(super) fn let_in_by_the_person(&self, policy: &Policy, member: &str) {
         let members = BTreeSet::from([member.to_owned()]);
-        if let Err(error) = self.write_confirmed(policy, &members) {
+        if let Err(error) = self.write_confirmed(policy, &members, true) {
             tracing::warn!(%error, "could not note who may answer for the person");
         }
     }
@@ -246,8 +292,14 @@ impl Engine {
         }
     }
 
-    /// `members` too. Nothing of a list that can't be read is taken over.
-    fn write_confirmed(&self, policy: &Policy, members: &BTreeSet<String>) -> std::io::Result<()> {
+    /// That `members` too are the person's, or aren't. Nothing of a list that
+    /// can't be read is taken over.
+    fn write_confirmed(
+        &self,
+        policy: &Policy,
+        members: &BTreeSet<String>,
+        mine: bool,
+    ) -> std::io::Result<()> {
         let Some(store) = self.mesh_store_if_any() else {
             return Ok(());
         };
@@ -276,6 +328,7 @@ impl Engine {
                 member: id.clone(),
                 serial: policy.member(id)?.cert_serial.clone(),
                 at,
+                not_mine: !mine,
             })
         }));
         write_private_file(&file, &serde_json::to_vec_pretty(&all)?)

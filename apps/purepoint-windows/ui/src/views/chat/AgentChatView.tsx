@@ -97,7 +97,7 @@ import { useChatTriggers } from '../../state/chatTriggers.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
-import { AgentChatRequestCard, type Confirming } from './AgentChatApprovals.tsx';
+import { AgentChatRequestCard, type Confirming, SettledRequests } from './AgentChatApprovals.tsx';
 import { AgentChatBanners, type BannerActions } from './AgentChatBanners.tsx';
 import {
   AgentChatComposer,
@@ -121,7 +121,7 @@ import {
 } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
 import { offersToConfirm } from '../../model/machinesPage.ts';
-import { refusalMessage } from '../../model/meshMachines.ts';
+import { type DaemonRefusal, refusalMessage } from '../../model/meshMachines.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -226,16 +226,15 @@ export function AgentChatPane({
     () => new Map(meshRoster?.members.map((member) => [member.id, member.name])),
     [meshRoster],
   );
-  const confirming = useMemo(
-    (): Confirming => ({
+  const confirming = useMemo((): Confirming => {
+    const why = (refusal: DaemonRefusal | null) =>
+      refusal && refusalMessage(refusal, null, app.mesh.roster);
+    return {
       offers: offersToConfirm(meshRoster),
-      confirm: async (id) => {
-        const refusal = await app.mesh.confirmMembers([id]);
-        return refusal && refusalMessage(refusal, null, app.mesh.roster);
-      },
-    }),
-    [app, meshRoster],
-  );
+      confirm: async (id) => why(await app.mesh.confirmMembers([id])),
+      notMine: async (id) => why(await app.mesh.notMine(id)),
+    };
+  }, [app, meshRoster]);
   /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
   const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
   const host = useMemo((): AgentChatHost => {
@@ -1101,21 +1100,23 @@ export function AgentChatView({
                     }}
                   />
                 )}
-                {requests.map((request) => (
-                  <AgentChatRequestCard
-                    key={request.id}
-                    request={request}
-                    items={items}
-                    root={root}
-                    isAnswering={conversation.answering.has(request.id)}
-                    onDecide={(decision) => {
-                      void answer(request, decision);
-                    }}
-                    openUrl={openUrl}
-                    loadPlan={loadPlan}
-                    confirming={host.confirming}
-                  />
-                ))}
+                <SettledRequests requests={requests} offers={host.confirming?.offers ?? []}>
+                  {requests.map((request) => (
+                    <AgentChatRequestCard
+                      key={request.id}
+                      request={request}
+                      items={items}
+                      root={root}
+                      isAnswering={conversation.answering.has(request.id)}
+                      onDecide={(decision) => {
+                        void answer(request, decision);
+                      }}
+                      openUrl={openUrl}
+                      loadPlan={loadPlan}
+                      confirming={host.confirming}
+                    />
+                  ))}
+                </SettledRequests>
                 {bannerViews}
               </main>
               {wide && plan !== null && (

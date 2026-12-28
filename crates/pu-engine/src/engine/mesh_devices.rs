@@ -795,14 +795,21 @@ impl Engine {
     }
 
     pub(super) fn join_audit(&self, op: &str, member: &str) {
+        self.join_audit_by(op, member, None);
+    }
+
+    /// [`Self::join_audit`], where the phone `by` said it.
+    pub(super) fn join_audit_by(&self, op: &str, member: &str, by: Option<&str>) {
+        let by = by.map(|by| format!(" by={}", pu_core::audit::field(by)));
         let me = self
             .mesh_identity()
             .map(|identity| identity.me.member_id)
             .unwrap_or_default();
         self.mesh_audit(format!(
-            "session=- event={op} peer={} address=- alpn=- outcome=ok admin={}",
+            "session=- event={op} peer={} address=- alpn=- outcome=ok admin={}{}",
             pu_core::audit::field(member),
-            pu_core::audit::field(&me)
+            pu_core::audit::field(&me),
+            by.unwrap_or_default()
         ));
     }
 }

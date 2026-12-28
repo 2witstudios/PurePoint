@@ -148,7 +148,7 @@ final class AgentChatComputerTests: XCTestCase {
     /// Beside a question at the computer itself, the person confirms the phone they tried from.
     func testWhoCouldNotAnswerIsConfirmedByItsID() async {
         let confirming = AgentChatConfirming()
-        let phone = AgentChatConfirming.Offer(id: "d-1", name: "Pocket", kind: "Phone or tablet", notes: [])
+        let phone = AgentChatConfirming.Offer(id: "d-1", name: "Pocket", kind: "Phone or tablet", notes: [], means: "It can answer.")
         var asked: [String] = []
         var answers: [String?] = ["The disk is full.", nil]
         confirming.confirm = {
@@ -161,6 +161,14 @@ final class AgentChatComputerTests: XCTestCase {
         await confirming.confirm(phone)
         XCTAssertNil(confirming.failure)
         XCTAssertEqual(asked, ["d-1", "d-1"])
+        var refused: [String] = []
+        confirming.notMine = {
+            refused.append($0)
+            return nil
+        }
+        await confirming.notMine(phone)
+        XCTAssertEqual(refused, ["d-1"])
+        XCTAssertEqual(asked.count, 2)
     }
 
     func testANarrowHeaderMovesTheLevelIntoMore() {

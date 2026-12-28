@@ -317,6 +317,7 @@ export type * from './UpstreamStatus';
 export type * from './Usage';
 export type * from './WakeTarget';
 export type * from './WebResult';
+export type * from './WhoseAgent';
 export type * from './Withdrawal';
 export type * from './WorkspaceAnswer';
 export type * from './WorkspaceCommand';

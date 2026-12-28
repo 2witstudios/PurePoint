@@ -27,7 +27,8 @@ pub(super) struct Asked {
     card: RuntimeRequest,
     plan: Vec<String>,
     texts: Vec<PlanText>,
-    says: String,
+    /// What the card says of itself, without when it ends.
+    said: Card,
     answer: oneshot::Sender<PersonAnswer>,
 }
 
@@ -106,7 +107,7 @@ fn request(
     if let Some((always, _)) = labels.filter(|_| lasting.is_some_and(|it| it.always)) {
         options.push(option(ALWAYS, always, OptionKind::AllowAlways));
     }
-    options.push(option("no", "Don't allow", OptionKind::Deny));
+    options.push(option(NO, "Don't allow", OptionKind::Deny));
     if let Some((_, never)) = labels {
         options.push(option(NEVER, never, OptionKind::Deny));
     }
@@ -135,7 +136,7 @@ fn request(
 /// doesn't know plans shows it as it is, and so do `pu`, an agent's tools and
 /// notifications.
 fn stand_in(card: &RuntimeRequest) -> RuntimeRequest {
-    let no = |option: &RequestOption| option.id == "no";
+    let no = |option: &RequestOption| option.id == NO;
     RuntimeRequest {
         title: "Will you look at a plan?".into(),
         detail: "Only a PurePoint app that is up to date can show it.".into(),
@@ -154,6 +155,8 @@ pub(crate) fn shown_on(request: &mut RuntimeRequest, device: &str) {
     }
 }
 
+/// The answer that only refuses, for now.
+const NO: &str = "no";
 /// The answers that make a rule.
 const ALWAYS: &str = "always";
 const NEVER: &str = "never";
@@ -191,6 +194,22 @@ fn lasts(lasting: &Lasting) -> String {
         "{LASTS}{about}\n“{always}” counts for {}.\n{never_counts}",
         said_of.says(),
     )
+}
+
+/// What a card says of when it ends by itself. In this computer's time, so it
+/// also says how long that is.
+fn ends(at: chrono::DateTime<chrono::Local>) -> String {
+    let minutes = crate::own_tools::person::WITHIN.as_secs() / 60;
+    format!(
+        "\nOpen until: {}, for {minutes} minutes. No answer by then is a no",
+        at.format("%H:%M")
+    )
+}
+
+/// Whether `decision` only refuses what the question `request_id` asks for. A
+/// phone or a computer that isn't confirmed yet may say that too.
+pub(crate) fn only_refuses(request_id: &str, decision: &Decision) -> bool {
+    is_person_only(request_id) && decision.option_id.as_deref() == Some(NO)
 }
 
 /// Whether `decision` makes a rule, which is made only at the machine it is
@@ -244,12 +263,8 @@ impl ChatSession {
             let snapshot = inner.conversation.snapshot();
             let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
             let turn = turn.map(|turn| turn.id.clone());
-            let asks = request(question, machine, turn, id.clone());
+            let mut asks = request(question, machine, turn, id.clone());
             let plan: Vec<_> = question.plan.iter().map(|it| visible(it)).collect();
-            let request = match plan.is_empty() {
-                true => asks.clone(),
-                false => stand_in(&asks),
-            };
             let since = last_from(&inner);
             if inner.person_refused.since != since {
                 inner.person_refused = Refused {
@@ -272,12 +287,19 @@ impl ChatSession {
             if let Some(answer) = inner.person_refused.cards.get(&card) {
                 return *answer;
             }
+            let first = asks.detail.find(LASTS).unwrap_or(asks.detail.len());
+            let until = chrono::Local::now() + crate::own_tools::person::WITHIN;
+            asks.detail.insert_str(first, &ends(until));
+            let request = match plan.is_empty() {
+                true => asks.clone(),
+                false => stand_in(&asks),
+            };
             inner.person_questions.push(Asked {
                 request: request.clone(),
                 card: asks,
                 plan,
                 texts,
-                says: question.says.clone(),
+                said: card,
                 answer,
             });
             let shown = Effect::event(Event::Request { request });
@@ -330,7 +352,7 @@ impl ChatSession {
             "once" if offered => PersonAnswer::Once,
             "job" if offered => PersonAnswer::Job,
             ALWAYS if offered => PersonAnswer::Always,
-            "no" if offered => PersonAnswer::No,
+            NO if offered => PersonAnswer::No,
             NEVER if offered => PersonAnswer::Never,
             _ => {
                 return Err(ChatError::InvalidState(
@@ -366,8 +388,7 @@ impl ChatSession {
             | PersonAnswer::NoPlan => RequestStatus::Cancelled,
         };
         let request = asked.request.clone();
-        let (title, detail) = (asked.card.title.clone(), asked.card.detail.clone());
-        let card = (title, detail, asked.plan.clone(), asked.texts.clone());
+        let card = asked.said.clone();
         let shown = Effect::event(Event::Request { request });
         let mut effects = vec![shown];
         match answer {
@@ -450,7 +471,7 @@ impl ChatSession {
             }
         };
         let request = &asked.request;
-        let text = format!("{what}: {}", asked.says);
+        let text = format!("{what}: {}", asked.card.title);
         Self::notice(&request.id, request.turn_id.clone(), text)
     }
 

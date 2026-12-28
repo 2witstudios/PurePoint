@@ -244,11 +244,12 @@ impl OwnTools {
     /// and are read again each time, so mending them is enough.
     fn store<T>(&self, work: impl FnOnce(&mut Store) -> T) -> Result<T, Refusal> {
         let mut kept = lock(&self.store);
-        let store = match kept.take() {
+        let mut store = match kept.take() {
             Some(store) => store,
             None => open(self.dir.as_deref())
                 .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
+        store.end_rules(chrono::Utc::now());
         Ok(work(kept.insert(store)))
     }
 

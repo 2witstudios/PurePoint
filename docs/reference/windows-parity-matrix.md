@@ -254,6 +254,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/TabletMesh+iOS.swift` | 63 | — | — | excluded | `+iOS` file: the iPad's mesh session, for its machines and Settings. Windows never dials as a `d-` device (C45/C46). |
 | `State/ToolsState.swift` | 228 | `ui/src/state/toolsState.ts`, `ui/src/state/toolSession.ts` | WIN-8.7 | ported | — |
 | `State/TriggerSettingsState.swift` | 86 | `ui/src/state/definitionsState.ts`, `ui/src/views/settings/SettingsCommitChecksView.tsx` | WIN-8.9 | ported | — |
+| `State/WhoseAgentsState.swift` | 93 | `ui/src/views/settings/WhoseAgents.tsx` | WIN-9.5 | ported | HAND-5.15 |
 | `State/WorkspaceFilesState.swift` | 139 | `ui/src/state/workspaceFilesState.ts` (Files half: `fileTree`, `expandedFolders`, `expandedPreviews`; inline tree and previews in `ui/src/views/detail/WorkspaceFilesSidebar.tsx`) | WIN-8.4 | ported | — |
 | `State/WorkspaceCommandSupport.swift` | 131 | `ui/src/state/workspaceCommands.ts` | WIN-6.4 | ported | Pane regions, reading order, the split guard and the snapshot. |
 | `State/WorkspaceFilesCache.swift` | 21 | — | — | excluded | macOS-only switch-latency cache (PERF-NAV-3/4). The Windows UI has no per-root Files or review cache yet; a port would be a separate Windows task. |
@@ -352,6 +353,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Settings/SettingsPageParts.swift` | 293 | `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | V4: header, cards, buttons and notices of Settings |
 | `Views/Settings/SettingsSection.swift` | 46 | `ui/src/views/settings/SettingsSection.ts` | WIN-8.11 | ported | — |
 | `Views/Settings/SettingsView.swift` | 175 | `ui/src/views/settings/SettingsView.tsx`, `ui/src/views/settings/SettingsGroup.tsx`, `ui/src/views/settings/settings.css` | WIN-8.11 | ported | A dialog over the workspace, at most 1100 × 760; closed through `AppState.closeSettings` |
+| `Views/Settings/WhoseAgentsCard.swift` | 94 | `ui/src/views/settings/WhoseAgents.tsx` | WIN-9.5 | ported | HAND-5.15 |
 | `Views/Sidebar/MachineHomeLauncher.swift` | 184 | `ui/src/views/palette/openPalette.ts`, `ui/src/views/sidebar/RemoteFolderPicker.tsx` | WIN-7.5 | ported | Home launcher and directory picker |
 | `Views/Sidebar/MachineConnectionLogView.swift` | 64 | `ui/src/views/sidebar/ConnectionLogDialog.tsx` | WIN-8.14 | ported | — |
 | `Views/Sidebar/NewWorktreeSheet.swift` | 56 | `ui/src/views/sidebar/NewWorktreeLocationDialog.tsx` (shown by the shell from `ui/src/state/newWorktreeDialog.ts`, so it is there while the sidebar is hidden) | WIN-6.5 | ported | MESH-PROJ.5 |
@@ -544,6 +546,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `TerminalOutputFilterTests.swift` | all | `ui/src/views/terminal/outputFilter.test.ts` | WIN-7.3 | ported | No filter ported: xterm.js implements DEC 2026 synchronized output and clamps cursor-up itself; the test runs the Swift inputs through `@xterm/headless` |
 | `TerminalPrewarmTests.swift` | all | — | — | excluded | Tests `Views/Terminal/TerminalPrewarm.swift` (excluded: Mac-only hover prewarm) |
 | `TranscriptParserTests.swift` | all | `src-tauri/src/conversations/transcript.rs` (#[cfg(test)]) | WIN-8.12 | ported | — |
+| `WhoseAgentsTests.swift` | all | `ui/src/views/settings/WhoseAgents.test.tsx` | WIN-9.5 | ported | HAND-5.15 |
 | `WorkingTreeDiffTests.swift` | all | `src-tauri/src/git/tests/working_tree_diff.rs` | WIN-8.1 | ported | — |
 | `WorkspaceFilesStateTests.swift` | all | `ui/src/state/workspaceFilesState.test.ts` (git scripted) | WIN-8.4 | ported | — |
 | `WorkspaceFixtureTests.swift` | all | `ui/src/model/workspacePersistence.test.ts` | WIN-6.3 | ported | Swift side of the shared `docs/reference/fixtures/workspaces/` golden files; run in Xcode by WIN-11.2 |

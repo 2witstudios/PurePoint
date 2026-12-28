@@ -51,12 +51,26 @@ nonisolated enum MachinesPage {
             "<agent> made <name> an admin on <time>, while “Never ask me” was on. If you don't want that, end its admin role or remove it from the mesh."
         static let letInHere =
             "<agent> had <here> join this mesh on <time>, while “Never ask me” was on. If you don't want that, leave the mesh."
-        static let confirmTitle = "Phones and machines that may answer for you on <name>"
+        static let confirmTitle = "Phones and machines that can't answer for you on <name> yet"
         static let confirmText =
-            "They're in your mesh. Until you confirm one here, it can't answer the questions that only you can, or turn “Never ask me” on. An agent on another machine may have let one in, so leave out what you don't know."
-        static let confirmAll = "These Are All Mine"
-        static let confirmChosen = "The Chosen Ones Are Mine"
+            "They're in your mesh. Until you confirm one here, it can't answer the questions that only you can, turn “Never ask me” on, or add or change your tools and skills. Confirming a machine covers the agents on it too, and whatever others tell them there. An agent on another machine may have let one in, so leave out what you don't know."
+        static let confirmAll = WhoseWords.all
+        static let confirmChosen = WhoseWords.chosen
         static let confirmOne = "It's Mine"
+        static let confirmMeans =
+            "If you confirm it, it can answer every later question here, turn “Never ask me” on, and add or change your tools and skills, until you take that back in Settings."
+        static let confirmCovers =
+            "That goes for the agents on it too, and for whatever others tell them there."
+        static let confirmCareful =
+            "An agent on another machine may have let it in, so confirm it only if you know it."
+        static let notMine = "Not Mine"
+        static let mineTitle = "May answer for you on <name>"
+        static let mineText =
+            "You confirmed it on <name>. It can answer the questions that only you can, turn “Never ask me” on, and add or change your tools and skills."
+        static let mineEnd = "Not Mine Any More"
+        static let mineEndText = "It stays in your mesh. You can confirm it again."
+        static let kindAgent = WhoseWords.agent
+        static let kindTerminal = WhoseWords.terminal
         static let kindDevice = "Phone or tablet"
         static let kindMachine = "Machine"
         static let adminListAdded = "<name> (added by <admin>)"
@@ -231,6 +245,11 @@ nonisolated enum MachinesPage {
                 .replacingOccurrences(of: "<admins>", with: admins).replacingOccurrences(of: "<admin>", with: admin)
                 .replacingOccurrences(of: "<names>", with: names).replacingOccurrences(of: "<reason>", with: reason)
                 .replacingOccurrences(of: "<hub>", with: hub).replacingOccurrences(of: "<name>", with: name)
+        }
+
+        /// What confirming a member lets it do, and when not to.
+        static func confirmMeans(isDevice: Bool) -> String {
+            ([confirmMeans] + (isDevice ? [] : [confirmCovers]) + [confirmCareful]).joined(separator: " ")
         }
 
         /// What making this machine the hub does, and which hub it replaces.

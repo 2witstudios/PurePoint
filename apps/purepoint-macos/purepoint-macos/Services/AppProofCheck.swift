@@ -23,7 +23,7 @@ nonisolated extension AppProof {
         guard case .error(let code, let message, let detail) = answer, ["APP_ONLY", "PERSON_ONLY"].contains(code)
         else { return nil }
         // Still asked for, it was never sent.
-        return detail?.unproven ?? (detail?.prove == nil ? message : "its proof can’t reach the daemon")
+        return detail?.unproven ?? (detail?.prove == nil ? message : "it heard nothing from the app")
     }
 }
 #endif

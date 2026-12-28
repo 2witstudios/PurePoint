@@ -1259,6 +1259,12 @@ button.agent-chat-tool-line:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.agent-chat-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .agent-chat-confirm p {
   margin: 0;
   user-select: text;
@@ -1354,6 +1360,11 @@ button.agent-chat-tool-line:focus-visible {
   border: 1px solid var(--ac-border-strong);
   border-radius: 8px;
   background: var(--ac-surface);
+}
+
+/* Only listens for clicks: the cards are laid out as if it weren't there. */
+.agent-chat-requests {
+  display: contents;
 }
 
 .agent-chat-plan-end {

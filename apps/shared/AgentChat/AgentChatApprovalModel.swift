@@ -1,6 +1,6 @@
-import CoreGraphics
 import Foundation
 import Observation
+import SwiftUI
 
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
 // title, and its buttons labelled from the agent's option kinds.
@@ -58,6 +58,8 @@ final class AgentChatConfirming {
         let kind: String
         /// What agents did so that it is in, a sentence for each.
         let notes: [String]
+        /// What confirming it lets it do, and when not to.
+        let means: String
     }
 
     var offers: [Offer] = []
@@ -66,10 +68,17 @@ final class AgentChatConfirming {
     /// By ID; nil when it is confirmed, else why not.
     @ObservationIgnored var confirm: ((String) async -> String?)?
 
-    func confirm(_ offer: Offer) async {
-        guard let confirm, !isWorking else { return }
+    /// The same for one that isn't theirs: it isn't offered again.
+    @ObservationIgnored var notMine: ((String) async -> String?)?
+
+    func confirm(_ offer: Offer) async { await say(confirm, of: offer) }
+
+    func notMine(_ offer: Offer) async { await say(notMine, of: offer) }
+
+    private func say(_ told: ((String) async -> String?)?, of offer: Offer) async {
+        guard let told, !isWorking else { return }
         isWorking = true
-        failure = await confirm(offer.id)
+        failure = await told(offer.id)
         isWorking = false
     }
 
@@ -88,6 +97,22 @@ nonisolated extension AgentChatPlanQuestion {
     static let maxListHeight: CGFloat = 320
 
     static func listHeight(content: CGFloat) -> CGFloat { min(content, maxListHeight) }
+
+    enum Scroll: Equatable { case edge(Edge), by(CGFloat) }
+
+    /// What a key does to the list while it has the focus: else its end, and the yes with it, is out
+    /// of reach without a pointer. `height`: of the part that is seen.
+    static func scroll(by key: KeyEquivalent, height: CGFloat) -> Scroll? {
+        switch key {
+        case .downArrow: .by(40)
+        case .upArrow: .by(-40)
+        case .pageDown, .space: .by(max(40, height - 40))
+        case .pageUp: .by(min(-40, 40 - height))
+        case .home: .edge(.top)
+        case .end: .edge(.bottom)
+        default: nil
+        }
+    }
 
     /// Whether the end of the list is in view, with the list's frame in its scroll view.
     static func showsEnd(of list: CGRect) -> Bool {
@@ -231,6 +256,10 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             Button(optionId: option.id, label: option.label, role: index == 0 ? .primary : .secondary)
         } + options.filter { !$0.isAllow }.map { Button(optionId: $0.id, label: $0.label, role: .deny) }
     }
+
+    /// Those of the buttons of PurePoint's own question that count from a device the person hasn't
+    /// confirmed there yet: "Don't allow". "Never" makes a rule, which waits for that as a yes does.
+    static func refusing(_ buttons: [Button]) -> [Button] { buttons.filter { $0.optionId == "no" } }
 
     static func label(for option: ConversationRequestOption, requestKind: String) -> String {
         switch (option.kind, requestKind) {
