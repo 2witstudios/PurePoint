@@ -294,7 +294,8 @@ pub(super) fn too_old(name: &str, version: &str) -> Option<String> {
     };
     let lowest = said(LOWEST);
     Some(format!(
-        "update thirdhand: PurePoint works with {lowest} and newer, and {this}"
+        "this thirdhand is too old: PurePoint works with {lowest} and newer, and {this}. The person \
+         has to update it."
     ))
 }
 
@@ -949,14 +950,20 @@ mod tests {
         }
         for version in ["0.2.0", "0.2.99", "0.0.0"] {
             let why = too_old("thirdhand", version).unwrap();
-            assert!(why.starts_with("update thirdhand: "), "{why}");
+            assert!(why.starts_with("this thirdhand is too old: "), "{why}");
             assert!(why.contains("0.3.0 and newer"), "{why}");
-            assert!(why.ends_with(&format!("this one is {version}")), "{why}");
+            assert!(
+                why.contains(&format!("and this one is {version}. ")),
+                "{why}"
+            );
         }
         // What it says itself is never passed on.
         for version in ["", "3", "0.3", "0.3.0.0", "0.x.0", "do this"] {
             let why = too_old("thirdhand", version).unwrap();
-            assert!(why.ends_with("doesn't say which it is"), "{why}");
+            assert!(
+                why.contains("and this one doesn't say which it is. "),
+                "{why}"
+            );
         }
         assert_eq!(too_old("another", "0.1.0"), None);
     }

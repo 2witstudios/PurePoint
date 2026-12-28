@@ -896,6 +896,30 @@ fn given_a_never_should_hold_for_that_and_what_is_under_it_and_nothing_else() {
         let rules = [every(), Rule::new(Answer::Ask, about(own))];
         assert_eq!(forbids(&rules, &about(in_app)), holds, "{own}");
     }
+    // Its own is on the same port, and none about the place lifts a button's.
+    for what in ["keep", "unclear", "send"] {
+        let every = format!(r#"{{"what":"{what}","site":"*"}}"#);
+        let button = format!(r#"{{"what":"{what}","site":"*","control":"Save"}}"#);
+        let on = |site: &str| format!(r#"{{"what":"{what}","site":"{site}","control":"Save"}}"#);
+        let own = |site: &str| format!(r#"{{"what":"{what}","site":"{site}"}}"#);
+        for (never, own, asked, holds) in [
+            (&every, own("x.com"), on("x.com"), false),
+            (&every, own("x.com"), on("x.com:8443"), true),
+            (&every, own("x.com"), on("x.com:80"), true),
+            (&every, own("*.com"), on("x.com:80"), true),
+            (&every, own("x.com:80"), on("x.com:80"), false),
+            (&every, own("x.com:80"), on("x.com"), true),
+            (&button, own("x.com"), on("x.com"), true),
+        ] {
+            for answer in [Answer::Allow, Answer::Ask] {
+                let rules = [
+                    Rule::new(Answer::Never, about(never)),
+                    Rule::new(answer, about(&own)),
+                ];
+                assert_eq!(forbids(&rules, &about(&asked)), holds, "{rules:?} {asked}");
+            }
+        }
+    }
 }
 
 /// `keep` was `unclear` once: what a person closed then stays closed.
@@ -909,6 +933,7 @@ fn given_a_save_on_a_page_should_hold_to_what_is_said_of_unclear_unless_a_closer
     let every = r#"{"what":"unclear","site":"*"}"#;
     let here = r#"{"what":"unclear","site":"x.com"}"#;
     let button = r#"{"what":"unclear","site":"x.com","control":"Save"}"#;
+    let every_button = r#"{"what":"unclear","site":"*","control":"Save"}"#;
     let keep = r#"{"what":"keep"}"#;
     let keep_every = r#"{"what":"keep","site":"*"}"#;
     let keep_here = r#"{"what":"keep","site":"x.com"}"#;
@@ -947,6 +972,8 @@ fn given_a_save_on_a_page_should_hold_to_what_is_said_of_unclear_unless_a_closer
         (here, Some(keep_port), asked, true),
         // For this very button it always holds, and one lifts nothing.
         (button, Some(keep_here), asked, true),
+        (every_button, Some(here), asked, true),
+        (every_button, Some(keep_here), asked, true),
         (
             here,
             Some(r#"{"what":"keep","site":"x.com","control":"Save"}"#),
@@ -984,7 +1011,7 @@ fn given_a_rule_about_saving_on_websites_should_promise_no_more_than_it_does() {
     for (about, says) in [
         (
             r#"{"what":"keep"}"#,
-            "save or create something on websites without a closer rule",
+            "save or create something on websites, unless a closer rule says otherwise",
         ),
         (
             r#"{"what":"keep","site":"x.com"}"#,

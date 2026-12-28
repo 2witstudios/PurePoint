@@ -483,7 +483,7 @@ impl About {
             }
             // Also a rule about what nobody can tell is one, as `forbids` has it.
             (Some(what), None, _) if self.what == Some(Step::Keep) => {
-                format!("{what} without a closer rule")
+                format!("{what}, unless a closer rule says otherwise")
             }
             (Some(what), None, _) => format!("{what} anywhere"),
             (None, None, _) => "do nothing".into(),
@@ -525,22 +525,31 @@ enum Near {
     Here,
 }
 
-/// How close a rule about `keep` is to the place of `asked`, if it holds there.
-/// One without a port doesn't name a page on another port.
-fn keeps(own: &About, asked: &About) -> Option<Near> {
-    let port = |site: &Option<String>| {
-        let site = site.as_deref()?;
+/// Whether both are on the same port. A rule without one says never on every
+/// port, but is a page's own only on the usual one.
+fn on_one_port(own: &About, asked: &About) -> bool {
+    let port = |about: &About| {
+        let site = about.site.as_deref()?;
         site.split_once(':').map(|(_, port)| port.to_owned())
     };
+    port(own) == port(asked)
+}
+
+/// How close a rule about `keep` is to the place of `asked`, if it holds there.
+fn keeps(own: &About, asked: &About) -> Option<Near> {
     let is_one = own.what == Some(Step::Keep) && own.control.is_none() && own.covers(asked);
     let near = own.near();
-    let is_it = near != Near::Here || port(&own.site) == port(&asked.site);
-    (is_one && is_it).then_some(near)
+    (is_one && (near != Near::Here || on_one_port(own, asked))).then_some(near)
 }
 
 /// Whether `rules`, all of one layer, say never to what `asked` is about, as
 /// far as it says so. `*` is every place without a rule of its own about the
-/// same step.
+/// same step, except for a button: no rule about the place lifts that.
+///
+/// A never without a place holds everywhere, also where a closer rule allows
+/// the same step. The server lets the closer one count there. This is for tools
+/// that aren't told the rules, when PurePoint answers for a person who chose
+/// never to be asked: in doubt, it says no.
 ///
 /// `keep` was `unclear` once. So a never about that holds for it too, unless a
 /// rule about `keep` is as close or closer. One for a button always holds.
@@ -569,7 +578,7 @@ fn says_never<'r>(rules: impl Iterator<Item = &'r Rule> + Clone, asked: &About) 
             };
             let a_place = own.app.is_some() || own.site.is_some();
             a_place && !own.is_every() && own.control.is_none() && own.what == every.what && {
-                place.covers(asked)
+                place.covers(asked) && on_one_port(own, asked)
             }
         })
     };
@@ -577,7 +586,7 @@ fn says_never<'r>(rules: impl Iterator<Item = &'r Rule> + Clone, asked: &About) 
         let about = &rule.about;
         rule.answer == Answer::Never
             && about.covers(asked)
-            && !(about.is_every() && has_its_own(about))
+            && !(about.is_every() && about.control.is_none() && has_its_own(about))
     })
 }
 

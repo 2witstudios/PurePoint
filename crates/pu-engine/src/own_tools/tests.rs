@@ -2309,7 +2309,8 @@ async fn given_an_older_thirdhand_should_say_to_update_it_and_let_no_agent_use_i
         world.save(saying("thirdhand=0.2.0", true));
         let info = tried(saying("thirdhand=0.2.0", true)).await;
         assert_eq!(info.state, OwnToolState::Failed, "{speaks}");
-        let why = "update thirdhand: PurePoint works with 0.3.0 and newer, and this one is 0.2.0";
+        let why = "this thirdhand is too old: PurePoint works with 0.3.0 and newer, and this one is \
+                   0.2.0. The person has to update it.";
         assert_eq!(info.problem.as_deref(), Some(why), "{speaks}");
         let mut report = |_: Update| {};
         let (caller, echo) = (held_to(&[None], ""), call("echo", json!({})));
