@@ -21,7 +21,10 @@ import Carbon
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if appState?.unsavedRecoveryKey != nil, !confirmLosingRecoveryKey() { return .terminateCancel }
+        if appState?.unsavedRecoveryKey != nil, !confirmLosingRecoveryKey() {
+            CheckForUpdatesViewModel.shared.quitWasCancelled()
+            return .terminateCancel
+        }
         let agents = runningAgents()
         guard agents > 0, !defaults.bool(forKey: Self.quitsWithoutAsking), !isReplacedOrLoggingOut() else {
             return .terminateNow
@@ -38,8 +41,8 @@ import Carbon
 
     /// How many agents quitting stops: none where the daemon was there before this app and stays.
     lazy var runningAgents: () -> Int = { [weak self] in
-        guard DaemonIntroduction.shared.hasDaemon, let projects = self?.appState?.projects else { return 0 }
-        return projects.flatMap(\.allAgents).count { $0.status.isAlive && !$0.suspended }
+        guard DaemonIntroduction.shared.hasDaemon, let appState = self?.appState else { return 0 }
+        return appState.pausedOnQuit.flatMap(\.allAgents).count { $0.status.isAlive && !$0.suspended }
     }
 
     /// Whether to quit, and whether to ask the next time.
@@ -85,7 +88,7 @@ import Carbon
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         appUpdates.start()
         #if !DEBUG
-        LaunchAtLogin.shared.takeOver(from: .standard)
+        LaunchAtLogin.shared.takeOver()
         #endif
     }
 

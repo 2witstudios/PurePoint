@@ -35,7 +35,7 @@ struct LaunchAtLoginTests {
 
     @Test func givenAChoiceShouldTellMacOSAndSayWhatItSays() {
         let items = Items()
-        let login = LaunchAtLogin(service: items.service)
+        let login = LaunchAtLogin(service: items.service, defaults: UserDefaults(suiteName: "LaunchAtLoginTests")!)
         #expect(!login.isOn)
         login.choose(true)
         #expect(login.isOn && items.status == .enabled)
@@ -48,7 +48,7 @@ struct LaunchAtLoginTests {
     @Test func givenARefusalShouldSayWhyAndStayOff() {
         let items = Items()
         items.refuses = true
-        let login = LaunchAtLogin(service: items.service)
+        let login = LaunchAtLogin(service: items.service, defaults: UserDefaults(suiteName: "LaunchAtLoginTests")!)
         login.choose(true)
         #expect(!login.isOn && login.failure != nil)
         items.status = .requiresApproval
@@ -61,14 +61,33 @@ struct LaunchAtLoginTests {
             try withDefaults { defaults in
                 if let old { defaults.set(old, forKey: LaunchAtLogin.oldKey) }
                 let items = Items()
-                let login = LaunchAtLogin(service: items.service)
-                login.takeOver(from: defaults)
+                let login = LaunchAtLogin(service: items.service, defaults: defaults)
+                login.takeOver()
                 #expect(items.registered == registered)
                 #expect(defaults.object(forKey: LaunchAtLogin.oldKey) == nil)
                 login.choose(false)
-                login.takeOver(from: defaults)
+                login.takeOver()
                 #expect(items.registered == registered)
             }
+        }
+    }
+
+    @Test func givenTheOldChoiceThatFailedShouldTryAgainUntilSomebodyChooses() throws {
+        try withDefaults { defaults in
+            defaults.set(true, forKey: LaunchAtLogin.oldKey)
+            let items = Items()
+            items.refuses = true
+            let login = LaunchAtLogin(service: items.service, defaults: defaults)
+            login.takeOver()
+            #expect(login.failure != nil && defaults.bool(forKey: LaunchAtLogin.oldKey))
+            items.refuses = false
+            login.takeOver()
+            #expect(items.registered == 1 && defaults.object(forKey: LaunchAtLogin.oldKey) == nil)
+
+            defaults.set(true, forKey: LaunchAtLogin.oldKey)
+            login.choose(false)
+            login.takeOver()
+            #expect(items.registered == 1 && !login.isOn)
         }
     }
 

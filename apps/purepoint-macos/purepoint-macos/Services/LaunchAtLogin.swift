@@ -20,10 +20,12 @@ final class LaunchAtLogin {
     private(set) var status: SMAppService.Status
     private(set) var failure: String?
     @ObservationIgnored private let service: Service
+    @ObservationIgnored private let defaults: UserDefaults
 
-    init(service: Service? = nil) {
+    init(service: Service? = nil, defaults: UserDefaults = .standard) {
         let service = service ?? Service()
         self.service = service
+        self.defaults = defaults
         status = service.status()
     }
 
@@ -40,14 +42,19 @@ final class LaunchAtLogin {
             // Where it waits for the person, registering fails too, and the status says why.
             if service.status() != .requiresApproval { failure = error.localizedDescription }
         }
+        // What somebody chooses now replaces that. One that failed is tried again at the next launch.
+        if failure == nil || !on { defaults.removeObject(forKey: Self.oldKey) }
         refresh()
     }
 
     /// Does once what somebody chose while the switch did nothing.
-    func takeOver(from defaults: UserDefaults) {
+    func takeOver() {
         guard defaults.object(forKey: Self.oldKey) != nil else { return }
-        if defaults.bool(forKey: Self.oldKey), !isOn { choose(true) }
-        defaults.removeObject(forKey: Self.oldKey)
+        guard defaults.bool(forKey: Self.oldKey), !isOn else {
+            defaults.removeObject(forKey: Self.oldKey)
+            return
+        }
+        choose(true)
     }
 }
 #endif

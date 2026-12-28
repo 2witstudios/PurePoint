@@ -22,6 +22,8 @@ final class CheckForUpdatesViewModel: ObservableObject {
     private let installs = UpdateInstalls()
     /// Whether this app quits to be replaced: the person agreed to that already, here or on another machine.
     var isInstalling: Bool { installs.hasBegun }
+    /// The quit for it was cancelled, so the next one is an ordinary one.
+    func quitWasCancelled() { installs.hasBegun = false }
     /// Whether Sparkle can update this app.
     private(set) var isStarted = false
 
@@ -70,8 +72,10 @@ final class CheckForUpdatesViewModel: ObservableObject {
 }
 
 private final class UpdateInstalls: NSObject, SPUUpdaterDelegate {
-    private(set) var hasBegun = false
+    var hasBegun = false
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) { hasBegun = true }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) { hasBegun = false }
 }
 #endif
