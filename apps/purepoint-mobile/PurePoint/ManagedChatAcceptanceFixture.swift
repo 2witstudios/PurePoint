@@ -65,7 +65,7 @@ import SwiftUI
 
     private let mode: String
     private let defaults: UserDefaults
-    private let project = "/fixture/PurePoint"
+    private var project: String { mode == "home" ? "/fixture/home" : "/fixture/PurePoint" }
     private var names: [(String, String)] = [("ag-first", "Review diff"), ("ag-separate", "Separate agent")]
     private var tabs: [[Int]] = [[0]]
     private var active: [Int] = [0]
@@ -106,7 +106,8 @@ import SwiftUI
     private var granted: DeviceGrants {
         let access: DeviceGrants.Access = mode == "view" ? .view : .control
         return DeviceGrants(
-            terminals: access, machineTerminals: access, workspaceManagement: mode != "view", machineHome: false, push: false)
+            terminals: access, machineTerminals: access, workspaceManagement: mode != "view",
+            machineHome: mode == "home", push: false)
     }
 
     @MainActor func grants() async throws -> DeviceGrants { granted }
@@ -114,13 +115,14 @@ import SwiftUI
     nonisolated func inventory(skipping: Set<String>) -> AsyncThrowingStream<AgentMachine, Error> { .answers { await self.inventory() } }
 
     private func inventory() -> AgentInventory {
-        let root = mode == "fresh"
+        let root = mode == "fresh" || mode == "home"
         let visible = omitNotesInFirstInventory ? names.filter { $0.0 != "ag-second" } : names
         omitNotesInFirstInventory = false
         let agents = visible.map { id, name in
             ControlledAgent(
-                id: id, name: name, agentType: "codex", state: "running", projectRoot: project, worktreeId: root ? nil : "wt-chat",
-                screenAware: false, phase: nil, idleSeconds: nil, startedAt: nil, mode: "chat", cwd: project)
+                id: id, name: name, agentType: mode == "terminal" ? "terminal" : "codex", state: "running", projectRoot: project, worktreeId: root ? nil : "wt-chat",
+                screenAware: false, phase: nil, idleSeconds: nil, startedAt: nil,
+                mode: mode == "terminal" ? nil : "chat", cwd: project)
         }
         let worktree = WorkspaceWorktree(
             projectId: project, id: "wt-chat", name: "chat", path: project + "/chat", branch: "pu/chat", status: "active",
@@ -128,9 +130,11 @@ import SwiftUI
         // In "locations" a second machine holds the same project.
         let identity = mode == "locations" ? ProjectIdentity(projectId: "p-fixture") : nil
         func machine(_ id: String, _ name: String, _ agents: [ControlledAgent], _ worktrees: [WorkspaceWorktree]) -> AgentMachine {
-            AgentMachine(
+            let place = WorkspaceProject(
+                id: project, name: mode == "home" ? "Home" : "PurePoint", available: true, error: nil, identity: identity)
+            return AgentMachine(
                 id: id, name: name, online: true, protocolVersion: 24, error: nil, complete: true, agents: agents,
-                registeredProjects: [WorkspaceProject(id: project, name: "PurePoint", available: true, error: nil, identity: identity)],
+                registeredProjects: mode == "home" ? [] : [place], machineHome: mode == "home" ? place : nil,
                 worktrees: worktrees, metadataStatus: "complete", metadataError: nil, grants: granted)
         }
         let studio = machine(sessionMachine, "Mac Studio", agents, root ? [] : [worktree])
@@ -142,6 +146,8 @@ import SwiftUI
     }
 
     @MainActor func layout(machine: String, project: String, agent: String) async throws -> AgentWorkspaceLayout {
+        // Home has no saved workspaces.
+        guard mode != "home" else { throw unsupported }
         if deferredStandaloneRead == agent {
             deferredStandaloneRead = nil
             throw AgentControlFailure(message: "Standalone layout not ready")
@@ -220,7 +226,9 @@ import SwiftUI
                 ["id": "user", "turn_id": "turn", "status": "completed", "type": "user_message", "text": "Read the fixture and check the saved tabs."],
                 ["id": "assistant", "turn_id": "turn", "status": "completed", "type": "assistant_message", "text": "The layout is ready for review."],
             ]
-            let usage = known ? ["context_used": 76000, "context_window": 200000] : ["context_window": 200000]
+            var usage = known ? ["context_used": 76000, "context_window": 200000] : ["context_window": 200000]
+            // As Claude does, it says where it compacts.
+            if mode == "home" { usage["compact_at"] = 167000 }
             var capabilities: [String: Any] = ["streaming": true]
             var session: [String: Any] = ["usage": usage]
             if mode == "actions" {

@@ -32,6 +32,40 @@ final class ManagedChatHeaderTests: XCTestCase {
         capture("iPhone managed chat · fresh root")
     }
 
+    /// A chat in a machine's Home has the same two rows. Its tabs are Home's agents.
+    func testHomeChatHasTheSameHeader() {
+        launch("home")
+        XCTAssertTrue(context.wait(for: \.label, toEqual: "Project Home, machine Mac Studio", timeout: 10))
+        assertCompactControls()
+        XCTAssertTrue(meter.waitForExistence(timeout: 5))
+        let first = tab(0, 0), second = tab(0, 2)
+        XCTAssertTrue(first.wait(for: \.isSelected, toEqual: true, timeout: 10))
+        XCTAssertEqual(second.label, "Notes")
+        capture("iPhone Home chat")
+        second.tap()
+        XCTAssertTrue(second.wait(for: \.isSelected, toEqual: true, timeout: 10))
+        XCTAssertFalse(first.isSelected)
+        more.tap()
+        XCTAssertTrue(app.buttons["New Agent"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Split Below"].exists, "Home has no saved panes to split.")
+    }
+
+    /// A terminal has the same two rows, with its workspace's saved tabs.
+    func testTerminalHasTheSameHeader() {
+        launch("terminal")
+        // Without usage to open, the place is text.
+        XCTAssertTrue(
+            app.staticTexts["managed-chat-context"].wait(for: \.label, toEqual: "Project PurePoint, branch pu/chat, machine Mac Studio", timeout: 10))
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        assertCompactControls()
+        XCTAssertFalse(meter.exists)
+        XCTAssertTrue(tab(0, 0).wait(for: \.isSelected, toEqual: true, timeout: 10))
+        XCTAssertTrue(tab(0, 1).exists)
+        capture("iPhone terminal")
+        more.tap()
+        XCTAssertTrue(app.buttons["Split Below"].waitForExistence(timeout: 5))
+    }
+
     func testActiveWorkspacePlacementSelectionAndReopen() {
         launch("active", narrow: true)
         XCTAssertTrue(
