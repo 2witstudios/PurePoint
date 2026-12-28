@@ -9,8 +9,8 @@ struct LaunchAtLoginRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("Launch at login", isOn: Binding(get: { login.isOn }, set: { login.choose($0) }))
             Text(
-                "You can reach the agents on this Mac from your phone and other computers only while PurePoint is open. "
-                    + "After a restart, it opens only once you log in to this account. Agents in your projects that it paused when it quit go on then."
+                "After this Mac restarts, you have to log in to this account before you can reach its agents from your phone and other computers. "
+                    + "PurePoint has to be open for that. Agents in your projects that it paused when it quit then go on."
             )
                 .font(.caption).foregroundStyle(.secondary)
             if login.status == .requiresApproval {
