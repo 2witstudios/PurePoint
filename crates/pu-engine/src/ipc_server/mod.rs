@@ -405,7 +405,7 @@ impl IpcServer {
                 Said::Request(request, entry) => {
                     writer.answers(entry);
                     reader.get_mut().ends_with(caller.over(&engine));
-                    Self::dispatch(
+                    let answer = Self::dispatch(
                         *request,
                         &mut reader,
                         &mut pending,
@@ -413,8 +413,8 @@ impl IpcServer {
                         &engine,
                         &shutdown,
                         caller.principal(),
-                    )
-                    .await
+                    );
+                    crate::callers::with_proof(caller.is_proven(), answer).await
                 }
             };
             // One that ended without a word is recorded as that.

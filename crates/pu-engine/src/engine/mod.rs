@@ -1747,7 +1747,10 @@ impl Engine {
             Request::ConversationSteer {
                 agent_id,
                 queued_id,
-            } => self.handle_conversation_steer(&agent_id, &queued_id).await,
+            } => {
+                self.handle_conversation_steer(&agent_id, &queued_id, principal)
+                    .await
+            }
             Request::ConversationSteerTracked {
                 agent_id,
                 queued_id,
@@ -1757,6 +1760,7 @@ impl Engine {
                     &agent_id,
                     &queued_id,
                     expected_turn_id.as_deref(),
+                    principal,
                 )
                 .await
             }
@@ -2015,6 +2019,18 @@ impl Engine {
             Request::ComputerTrustSet { trust } => match principal.is_the_person() {
                 true => self.own_tools().set_computer(trust),
                 false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolFetch {
+                name,
+                runs,
+                secret,
+                from,
+            } => match principal.is_the_person() {
+                true => {
+                    let answer = self.own_tools().fetch(&name, &runs, &secret, from);
+                    self.say_changeable(answer)
+                }
+                false => crate::roles::not_theirs_to_fetch(),
             },
             Request::NeverAskSet { on } => match principal.is_the_person() {
                 true => {

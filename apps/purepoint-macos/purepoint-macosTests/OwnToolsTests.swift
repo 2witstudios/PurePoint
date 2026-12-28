@@ -115,12 +115,44 @@ struct OwnToolsTests {
         #expect(draft.secrets.isEmpty)
     }
 
+    @Test func aCommandShouldFetchOnlyASavedSecretHereAndNoneInAnAddress() throws {
+        let info = { (runs: OwnTool.Runs) in OwnToolInfo(OwnTool(name: "t", runs: runs), state: .ready) }
+        let mail = info(.program(command: "mail", args: ["--as=${WHO}"], env: ["KEY"]))
+        var draft = ToolDraft(mail.tool, on: nil)
+        #expect(draft.canFetch("KEY", in: mail) && draft.canFetch("WHO", in: mail) && !draft.canFetch("X", in: mail))
+        #expect(!ToolDraft(mail.tool, on: UUID()).canFetch("KEY", in: mail), "it is said on its own computer")
+        draft.command = "other"
+        #expect(!draft.canFetch("KEY", in: mail), "the person has not saved what it runs")
+        let web = info(.web(url: "https://a.example/${TEAM}", headers: ["Authorization"]))
+        #expect(ToolDraft(web.tool, on: nil).canFetch("Authorization", in: web))
+        #expect(!ToolDraft(web.tool, on: nil).canFetch("TEAM", in: web))
+        let both = info(.web(url: "https://a.example/${Authorization}", headers: ["Authorization"]))
+        #expect(!ToolDraft(both.tool, on: nil).canFetch("Authorization", in: both), "it is in the address too")
+        let from = OwnToolInfo.FetchedFrom.command(["pass", "a b"])
+        #expect(try JSONDecoder().decode(OwnToolInfo.FetchedFrom.self, from: JSONEncoder().encode(from)) == from)
+    }
+
+    @Test func whatTheySayYesToShouldHaveNothingUnseen() {
+        let runs = OwnTool.Runs.server(command: "mail", args: ["a\u{202e}b", "é\n"], env: [], folder: "/x\u{200b}")
+        #expect(runs.line == #"mail a\u{202e}b "é\u{a}", in /x\u{200b}"#)
+        #expect(OwnTool.Runs.web(url: "https://a.example/\u{2066}", headers: []).line == #"https://a.example/\u{2066}"#)
+    }
+
     // MARK: - A new one
 
     @Test func aCommandLineShouldBeSplitAsAShellWould() {
         #expect(OwnTool.split(#"npx -y "a b" 'c "d"' "#) == ["npx", "-y", "a b", #"c "d""#])
         #expect(OwnTool.split(#"C:\tools\x.exe """#) == [#"C:\tools\x.exe"#, ""])
         #expect(OwnTool.split("  ").isEmpty)
+    }
+
+    @Test func aLineShouldBeReadBackAsTheSameWords() {
+        for parts in [
+            ["pass", "show", "mail/key"], [#"C:\Program Files\pass.exe"#, ""], ["say", #"it's "so""#, "\"", "'"],
+            ["pass", "\u{301} x", "\"\u{301}", "a\r\nb"],
+        ] {
+            #expect(OwnTool.split(OwnTool.line(parts)) == parts)
+        }
     }
 
     @Test(arguments: [

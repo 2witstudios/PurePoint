@@ -35,7 +35,7 @@ impl Engine {
         request: Request,
     ) -> Response {
         let tools = self.own_tools();
-        match request {
+        let answer = match request {
             Request::OwnToolList { after: None } => tools.list(),
             Request::OwnToolList { after: Some(after) } => tools.list_after(&after).await,
             Request::OwnToolSave {
@@ -44,7 +44,19 @@ impl Engine {
                 change,
             } => {
                 let by = added_by(principal).await;
-                tools.save(tool, secrets, change.as_deref(), by)
+                // A secret may be kept by now that wasn't when it was looked
+                // at whether the app has to prove this.
+                let unproven = self.lacks_proof(principal);
+                let person = principal.is_the_person() && !unproven;
+                match tools.save(tool, secrets, change.as_deref(), by, person) {
+                    Response::Error { code, .. } if unproven && code == "SECRET_KEPT" => {
+                        Response::error(
+                            "APP_ONLY",
+                            "nothing was changed: a key or its command was saved for what the tool runs while this was on its way. Try again",
+                        )
+                    }
+                    answer => answer,
+                }
             }
             Request::OwnToolSwitch { name, on } => tools.switch(&name, on),
             Request::OwnToolRemove { name } => tools.remove(&name),
@@ -67,7 +79,49 @@ impl Engine {
                 tools.catalog(principal, after.as_deref(), &has).await
             }
             _ => Response::error("INVALID_REQUEST", "not about the person's tools"),
+        };
+        self.say_changeable(answer)
+    }
+
+    /// Say in `answer` of which tools agents can change what they run.
+    pub(super) fn say_changeable(&self, answer: Response) -> Response {
+        let mut theirs = self.project_folders();
+        theirs.extend(pu_core::worktree_layout::worktrees_root());
+        self.own_tools().say_changeable(answer, &theirs)
+    }
+
+    /// Whether PurePoint's app has to prove that it asks for `request`, on a
+    /// Mac.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn the_app_proves(&self, request: &Request) -> bool {
+        let Request::OwnToolSave {
+            tool,
+            secrets,
+            change: Some(change),
+        } = crate::roles::carried(request)
+        else {
+            return crate::roles::the_app_proves(request);
+        };
+        if matches!(request, Request::OwnToolSave { .. }) {
+            return self.own_tools().takes_along(tool, secrets, change);
         }
+        // What another machine keeps can't be seen from here.
+        tool.uses().iter().any(|name| !secrets.contains_key(name))
+    }
+
+    /// Whether the app would have to prove that it asks, for what only the
+    /// person may do, and `principal` didn't.
+    fn lacks_proof(&self, principal: &Principal) -> bool {
+        #[cfg(any(target_os = "macos", test))]
+        let lacks = *principal == Principal::Local
+            && self.app_proofs.get().is_some()
+            && !crate::callers::is_proven();
+        #[cfg(not(any(target_os = "macos", test)))]
+        let lacks = {
+            let _ = principal;
+            false
+        };
+        lacks
     }
 
     fn project_folders(&self) -> Vec<PathBuf> {

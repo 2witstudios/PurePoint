@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnTool } from '../protocol';
 import {
+  canFetch,
+  commandLine,
   draftSecrets,
+  fetchCommand,
   hasSecret,
   newTool,
   placeFor,
   referencedSecrets,
+  runsLine,
   splitCommand,
   suggestedName,
   toolDraft,
@@ -149,5 +153,46 @@ describe('what is said of one', () => {
     });
     const ended = toolInfo(webTool('x'), { state: 'needs_sign_in', sign_in: { state: 'expired' } });
     expect(toolTrouble({ tool: 'x', info: ended })?.text).toContain('has ended');
+  });
+});
+
+describe('commandLine', () => {
+  it('should be read back as the same words', () => {
+    for (const parts of [
+      ['pass', 'show', 'mail/key'],
+      ['C:\\Program Files\\pass.exe', ''],
+      ['say', `it's "so"`, '"', "'"],
+    ]) {
+      expect(splitCommand(commandLine(parts))).toEqual(parts);
+    }
+  });
+});
+
+describe('a secret that a command fetches', () => {
+  const here: ToolPlace = { machineId: null, name: 'here', isHub: false, isReachable: true };
+
+  it('should be read as its own, whatever it is called', () => {
+    const tool = newTool('t', 'server', 'run ${constructor}');
+    const info = toolInfo(tool, { fetched: { KEY: { from: 'command', run: ['pass', 'a b'] } } });
+    expect(fetchCommand(info, 'constructor')).toBeNull();
+    expect(fetchCommand(info, 'KEY')).toBe('pass "a b"');
+    expect(draftSecrets(toolDraft(tool))).toEqual({});
+  });
+
+  it('should not be one in an address, also where a header has its name', () => {
+    const canBe = (url: string) => {
+      const info = toolInfo({ name: 'x', runs: { kind: 'web', url, headers: ['Authorization'] } });
+      return canFetch({ id: 'x', place: here, info }, toolDraft(info.tool), 'Authorization');
+    };
+    expect(canBe('https://example.test/')).toBe(true);
+    expect(canBe('https://example.test/${Authorization}')).toBe(false);
+  });
+
+  it('should show all of what is said yes to', () => {
+    const args = ['a\u202eb', '\n'];
+    const runs = { kind: 'server', command: 'mail', args, env: [], folder: '/x\u200b' } as const;
+    expect(runsLine({ ...runs, args: [...args], env: [] })).toBe(
+      'mail a\\u{202e}b "\\u{a}", in /x\\u{200b}',
+    );
   });
 });

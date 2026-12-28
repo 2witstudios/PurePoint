@@ -23,9 +23,13 @@ pub fn enabled_by_env() -> bool {
 }
 
 /// The daemon's log filter: INFO everywhere, as before, plus perf events
-/// when `perf` is set.
+/// when `perf` is set. Nothing of the library that speaks to the person's
+/// tools: it writes down what they say and their addresses, with the saved
+/// values in them. `own_tools` says without those what went wrong.
 pub fn log_filter(perf: bool) -> Targets {
-    let filter = Targets::new().with_default(LevelFilter::INFO);
+    let filter = Targets::new()
+        .with_default(LevelFilter::INFO)
+        .with_target("rmcp", LevelFilter::OFF);
     if perf {
         filter.with_target(TARGET, LevelFilter::DEBUG)
     } else {
