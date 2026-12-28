@@ -95,33 +95,46 @@ CHECKS = (
 MACOS_RUNNER_COMPONENTS = ("macos", "mobile_swift", "release_archive")
 
 
-def is_draft(pr):
-    """Whether the pull request is a draft now, not only when its run was created.
+def holds_back_mac(pr):
+    """Whether a pull request gets no macOS runner yet: a draft, or not into main."""
+    return pr["base"].get("ref", "main") != "main" or pr.get("draft", False)
+
+
+def current(pr):
+    """The pull request with its draft state and base as they are now.
 
     A push right before "Ready for review" can start its run last, with the draft
     state from before. That run replaces the ready one, and took the pull request
     to green without its macOS jobs (#829). A rerun has the same old event.
     """
-    if not pr.get("draft", False):
-        return False
     path = f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{pr['number']}"
-    answer = subprocess.check_output(["gh", "api", path, "--jq", ".draft"]).decode().strip()
-    if answer not in ("true", "false"):
-        raise ValueError("Unexpected draft state: " + answer)
-    return answer == "true"
+    now = json.loads(subprocess.check_output(["gh", "api", path]))
+    if not isinstance(now.get("draft"), bool):
+        raise ValueError("GitHub did not say whether the pull request is a draft")
+    return {**pr, "draft": now["draft"], "base": {"ref": now["base"]["ref"], "sha": now["base"]["sha"]}}
 
 
 def detect(event_name, event_path):
-    """Return step outputs; only pull requests are routed by changed paths."""
+    """Return step outputs; only pull requests are routed by changed paths.
+
+    `mac_held_back`: the pull request will need macOS jobs that this run leaves
+    out. Such a run doesn't report under the required check's name, or its green
+    would stand for the full run's until that one ends.
+    """
+    held_back = False
     if event_name == "pull_request":
         event = json.loads(Path(event_path).read_text())
-        flags = components(changed_paths(event))
         pr = event["pull_request"]
-        if pr["base"].get("ref", "main") != "main" or is_draft(pr):
+        if holds_back_mac(pr):
+            pr = current(pr)
+        flags = components(changed_paths({**event, "pull_request": pr}))
+        if holds_back_mac(pr):
+            # Into main, it can change other paths than into its base today.
+            held_back = pr["base"].get("ref", "main") != "main" or any(flags[name] for name in MACOS_RUNNER_COMPONENTS)
             flags.update({component: False for component in MACOS_RUNNER_COMPONENTS})
     else:
         flags = components([], full=True)
-    return {name: str(value).lower() for name, value in flags.items()}
+    return {name: str(value).lower() for name, value in {**flags, "mac_held_back": held_back}.items()}
 
 
 def require_checks(results):

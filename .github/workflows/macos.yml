@@ -87,6 +87,7 @@ jobs:
       release_archive: ${{ steps.paths.outputs.release_archive }}
       crates: ${{ steps.paths.outputs.crates }}
       rust: ${{ steps.paths.outputs.rust }}
+      mac_held_back: ${{ steps.paths.outputs.mac_held_back }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -430,8 +431,11 @@ jobs:
     if: needs.changes.outputs.release_archive == 'true'
     uses: ./.github/workflows/release-proof.yml
 
+  # "Build & Test" is the check main requires. A run that held back the macOS jobs
+  # of a draft or an integration pull request has another name: its green would
+  # stay on the commit after "Ready for review", until the full run ends.
   build-and-test:
-    name: Build & Test
+    name: ${{ needs.changes.outputs.mac_held_back == 'true' && 'Build & Test (no Mac jobs)' || 'Build & Test' }}
     if: always()
     needs: [changes, lint, windows-parity, macos, ipad, release-archive, mobile-swift, rust-tests]
     runs-on: ubuntu-latest
