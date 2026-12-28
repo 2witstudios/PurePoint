@@ -7,12 +7,17 @@
 //! - What it offers is remembered, so opening a chat starts nothing.
 //! - A call that was cut off is never made again: it may have been done.
 
+#[cfg(target_os = "macos")]
+mod app_store;
 mod clean;
+mod computer;
 mod import;
+pub(crate) mod person;
 mod program;
 mod server;
 mod sign_in;
 mod store;
+mod using;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -21,9 +26,10 @@ use std::time::Duration;
 
 use pu_core::protocol::own_tools::{RUN, Secrets, TIME_LIMIT, digest, fill, key};
 use pu_core::protocol::{
-    AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Response,
-    Runs, SignIn, SignInState,
+    AddedBy, FoundTool, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, PersonAnswer,
+    PersonQuestion, Response, Runs, SignIn, SignInState,
 };
+use pu_core::roles::{Access, SaidOf, Trust};
 use rmcp::model::{CallToolRequestParams, ElicitResult, ElicitationAction, ServerResult};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
@@ -35,8 +41,11 @@ use crate::callers::{Callers, Refusal, Registered};
 use crate::chat::{AgentChild, AgentStream, Containment, agent_command, spawn_contained};
 use crate::engine::{Engine, LoginEnvironment};
 use crate::principal::Principal;
+pub use computer::Calling;
 pub(crate) use import::Harness;
+use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
+pub(crate) use store::RoleApproval;
 use store::{Kept, Offer, Store};
 
 /// How far a call is, on its way to whoever made it.
@@ -87,6 +96,8 @@ pub struct OwnTools {
     trouble: Mutex<HashMap<String, Trouble>>,
     /// Calls that wait for the person's answer.
     waiting: Mutex<HashMap<String, Waiting>>,
+    /// The apps that agents use now.
+    using: Mutex<using::Using>,
     signing_in: sign_in::Begun,
     /// Held while the sign-in of an entry is renewed, by [`key`].
     refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -134,18 +145,52 @@ struct Trouble {
     at: Instant,
 }
 
-/// A call that the person has to answer something for, while its server (from
-/// before 2026-07-28) waits.
+/// A call that somebody has to answer something for.
 struct Waiting {
-    call: Call,
-    answer: oneshot::Sender<ElicitResult>,
+    asked: Asked,
+    /// What its server was told of the rules here.
+    sent: Option<computer::Sent>,
     entry: String,
+    /// What the entry was then.
+    runs: Runs,
     chat: String,
+    /// What its agent may do.
+    access: Arc<Access>,
     since: Instant,
+}
+
+/// How a call goes on with the answer.
+enum Asked {
+    /// Its server, from before 2026-07-28, waits for it.
+    Open(Box<Call>, oneshot::Sender<ElicitResult>),
+    /// It is made again, the same.
+    Again(Again),
+}
+
+struct Again {
+    tool: String,
+    arguments: serde_json::Map<String, Value>,
+    /// What its server gave to know it by.
+    state: Option<String>,
+}
+
+/// What a request goes on with that brings an answer.
+struct GoesOn {
+    sent: computer::Sent,
+    /// Whether its server can tell that it isn't a new call. One that can't
+    /// would use again what it has used.
+    known: bool,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The answer to a call that ended because the person allows less by now.
+pub(crate) fn ended_by_the_person() -> Response {
+    Response::OwnToolResult {
+        result: clean::failed(computer::LOWERED),
+    }
 }
 
 fn refused(code: &str, why: impl Into<String>) -> Response {
@@ -179,6 +224,7 @@ impl OwnTools {
             copies: Mutex::default(),
             trouble: Mutex::default(),
             waiting: Mutex::default(),
+            using: Mutex::default(),
             signing_in: sign_in::Begun::default(),
             refreshing: Mutex::default(),
             changed: watch::channel(0).0,
@@ -197,10 +243,8 @@ impl OwnTools {
         let mut kept = lock(&self.store);
         let store = match kept.take() {
             Some(store) => store,
-            None => open(self.dir.as_deref()).map_err(|error| {
-                let told = format!("{error}. Mend that file, or move it away to start without it");
-                Box::new(refused("IO_ERROR", told))
-            })?,
+            None => open(self.dir.as_deref())
+                .map_err(|error| Box::new(refused("IO_ERROR", error.to_string())))?,
         };
         Ok(work(kept.insert(store)))
     }
@@ -210,7 +254,7 @@ impl OwnTools {
             .ok_or_else(|| Box::new(no_such(name)))
     }
 
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         self.changed.send_modify(|revision| *revision += 1);
     }
 
@@ -232,14 +276,23 @@ impl OwnTools {
 
     /// The same, once it is something else than `after`.
     pub async fn list_after(&self, after: &str) -> Response {
+        self.once_other(after, || self.list()).await
+    }
+
+    /// What `read` answers, once its revision isn't `after`, or after a while.
+    async fn once_other(&self, after: &str, read: impl Fn() -> Response) -> Response {
         let until = Instant::now() + LIST_WAIT;
         let mut changed = self.changed.subscribe();
         loop {
             changed.borrow_and_update();
-            let list = self.list();
-            let is_same = matches!(&list, Response::OwnTools { revision, .. } if revision == after);
+            let answer = read();
+            let is_same = matches!(
+                &answer,
+                Response::OwnTools { revision, .. } | Response::ConversationComputer { revision, .. }
+                    if revision == after
+            );
             if !is_same || Instant::now() >= until {
-                return list;
+                return answer;
             }
             // A server that starts or ends changes no tools, and tells nobody.
             let next = (Instant::now() + LIST_LOOK).min(until);
@@ -249,6 +302,7 @@ impl OwnTools {
 
     fn info(&self, kept: &Kept) -> OwnToolInfo {
         let tool = &kept.tool;
+        let computer = self.trust(&Access::full(), tool).ok().flatten();
         let of = key(&tool.name);
         let (missing, offers, signed_in) = self
             .store(|store| {
@@ -310,6 +364,7 @@ impl OwnTools {
             missing,
             offers,
             sign_in,
+            computer,
         }
     }
 
@@ -537,7 +592,16 @@ impl OwnTools {
                 server.stop();
             }
         }
-        lock(&self.waiting).retain(|_, waiting| key(&waiting.entry) != of);
+        self.end_waiting(|waiting| key(&waiting.entry) == of);
+    }
+
+    /// End the calls with an open question that are `over`.
+    fn end_waiting(&self, over: impl Fn(&Waiting) -> bool) {
+        let over = |_: &String, it: &mut Waiting| over(it);
+        let ended: Vec<_> = lock(&self.waiting).extract_if(over).collect();
+        // Each needs the store as it ends, and whoever has that may want
+        // these.
+        drop(ended);
     }
 
     /// Learn what it offers, unless that is known.
@@ -548,7 +612,10 @@ impl OwnTools {
             let Ok(kept) = me.get(&name) else { return };
             let known = me.store(|store| store.offer(&kept.tool).is_some());
             let runs = !matches!(kept.tool.runs, Runs::Program { .. });
-            if runs && !kept.tool.off && !known.unwrap_or(true) {
+            // One that nobody may use isn't started to ask what it has.
+            let off = me.trust(&Access::full(), &kept.tool);
+            let off = !matches!(off, Ok(None | Some(Trust::Ask | Trust::Full)));
+            if runs && !kept.tool.off && !off && !known.unwrap_or(true) {
                 let _ = me.server(&kept.tool, None).await;
             }
         });
@@ -571,9 +638,10 @@ impl OwnTools {
         // Of whoever started this daemon.
         env.retain(|(name, _)| !name.to_ascii_uppercase().starts_with("PU_"));
         if let Runs::Server { env: names, .. } | Runs::Program { env: names, .. } = &tool.runs {
+            let elsewhere = takes_a_pipe(&tool.runs);
             for name in names {
                 env.retain(|(other, _)| !same(other, name));
-                if let Some(value) = secrets.get(name) {
+                if let Some(value) = secrets.get(name).filter(|_| !elsewhere) {
                     env.push((name.clone(), value.expose().to_owned()));
                 }
             }
@@ -730,10 +798,11 @@ impl OwnTools {
         Ok(server)
     }
 
-    /// Who a process with this ID stands for: the chat it is for, and
-    /// otherwise nobody, so it can't use PurePoint.
+    /// Who a process with this ID stands for: whoever it is for, here or on
+    /// another machine, as [`Principal::behind_a_tool`] says, and otherwise
+    /// nobody, so it can't use PurePoint.
     fn register(&self, pid: u32, of: Option<&Principal>) -> Option<Registered> {
-        of.map(|of| self.callers.register(pid, of))
+        Some(self.callers.register(pid, &of?.behind_a_tool()))
     }
 
     /// Ask what it offers, and remember that.
@@ -749,6 +818,7 @@ impl OwnTools {
         let offer = Offer {
             of: tool.runs.clone(),
             old: server.old,
+            computer: server.uses_computer(),
             tools,
         };
         if self
@@ -790,7 +860,7 @@ impl OwnTools {
     }
 
     fn tidy(&self) {
-        lock(&self.waiting).retain(|_, waiting| waiting.since.elapsed() < ANSWER_WITHIN);
+        self.end_waiting(|waiting| waiting.since.elapsed() >= ANSWER_WITHIN);
         lock(&self.copies).retain(|_, copy| {
             // One that starts is in use.
             let Ok(server) = copy.server.try_lock() else {
@@ -820,7 +890,7 @@ impl OwnTools {
     pub async fn shutdown(&self, limit: Duration) {
         self.tasks.closing.cancel();
         self.tasks.tracker.close();
-        lock(&self.waiting).clear();
+        self.end_waiting(|_| true);
         let _ = tokio::time::timeout(limit, self.tasks.tracker.wait()).await;
         lock(&self.copies).clear();
     }
@@ -871,6 +941,9 @@ impl OwnTools {
         })?;
         let mut sets = Vec::new();
         for (tool, offer) in all {
+            if self.trust(&caller.access(), &tool)? == Some(Trust::Off) {
+                continue;
+            }
             let tools = match (&tool.runs, offer) {
                 (Runs::Program { .. }, _) => vec![program::tool(&tool)],
                 (_, Some(tools)) => tools,
@@ -902,12 +975,16 @@ impl OwnTools {
         Ok(sets)
     }
 
-    /// Call one for `caller`, telling `report` how far it is.
+    /// Call one for `caller`, telling `report` how far it is. What only the
+    /// person can answer goes to `person`. A server that uses the apps here is
+    /// told about `calling`.
     pub async fn call(
         &self,
         caller: &Principal,
         call: OwnToolCall,
         report: Report<'_>,
+        person: &person::Asks,
+        calling: &Calling,
     ) -> Response {
         let kept = match self.get(&call.entry) {
             Ok(kept) if may_use(caller, &kept.tool.name, &call.tool) => kept,
@@ -918,9 +995,19 @@ impl OwnTools {
         if kept.tool.off {
             return refused("TOOL_OFF", format!("`{}` is turned off", kept.tool.name));
         }
+        // Before anything is started for it.
+        if let Err(refusal) = self.may(&caller.access(), &kept.tool) {
+            return *refusal;
+        }
         let result = match &kept.tool.runs {
             Runs::Program { .. } => self.run(caller, &kept.tool, &call).await,
-            _ => self.ask(caller, &kept.tool, call, report).await,
+            _ => {
+                let person = For {
+                    asks: person,
+                    calling,
+                };
+                self.ask(caller, &kept.tool, call, report, person).await
+            }
         };
         match result {
             Ok(result) => Response::OwnToolResult { result },
@@ -984,15 +1071,62 @@ impl OwnTools {
         tool: &OwnTool,
         mut call: OwnToolCall,
         report: Report<'_>,
+        person: For<'_>,
+    ) -> Result<Value, Refusal> {
+        let mut told = person::Heard::default();
+        let access = caller.access();
+        let result = tokio::select! {
+            biased;
+            // Dropped, the call is cancelled and its question withdrawn.
+            why = self.lowered(&access, tool) => {
+                let _ = person.calling.stopped.set(why);
+                return Ok(clean::failed(computer::LOWERED));
+            }
+            result = self.answered(caller, tool, &mut call, report, (person, &mut told)) => result?,
+        };
+        Ok(person::with(result, &told.all()))
+    }
+
+    /// The result of `call`. What the agent has to hear about the person's
+    /// answers is left in `told`.
+    async fn answered(
+        &self,
+        caller: &Principal,
+        tool: &OwnTool,
+        call: &mut OwnToolCall,
+        report: Report<'_>,
+        (
+            For {
+                asks: person,
+                calling,
+            },
+            told,
+        ): (For<'_>, &mut person::Heard),
     ) -> Result<Value, Refusal> {
         let chat = chat_of(caller, &call.chat);
+        if let Some(answers) = &mut call.answers {
+            person::from_an_agent(answers);
+        }
+        let arguments = call.arguments.clone();
         let state = call.state.take();
         let (id, state) = match state.as_deref().map(|it| it.split_at_checked(2)) {
             Some(Some(("w:", id))) => (Some(id.to_owned()), None),
             Some(Some(("s:", state))) => (None, Some(state.to_owned())),
             _ => (None, None),
         };
-        let mut running = match id {
+        // For what it is told of the call: a machine's own agents alone get a
+        // rule out of an answer.
+        let access = caller.access();
+        let said_of = match caller {
+            Principal::Agent(_) => SaidOf::of(&access.chain),
+            Principal::Local | Principal::Terminal(_) | Principal::Peer(_) => None,
+        };
+        let asker = Asker {
+            entry: &tool.name,
+            agent: calling.agent.as_ref().map(|agent| agent.name.as_str()),
+            said_of: said_of.as_ref(),
+        };
+        let waited = match id {
             Some(id) => {
                 let waiting = {
                     let mut all = lock(&self.waiting);
@@ -1006,29 +1140,78 @@ impl OwnTools {
                         "The call that asked this has ended. Call it again if it is still needed.",
                     ));
                 };
+                Some((id, waiting))
+            }
+            None => None,
+        };
+        let (mut running, mut sent) = match waited {
+            Some((
+                _,
+                Waiting {
+                    asked: Asked::Open(running, open),
+                    sent,
+                    ..
+                },
+            )) => {
                 let answer = call.answers.as_mut().and_then(|all| all.remove(QUESTION));
                 let answer = answer.and_then(|it| serde_json::from_value(it).ok());
                 let answer = answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel));
-                let _ = waiting.answer.send(answer);
-                waiting.call
+                let _ = open.send(answer);
+                (*running, sent)
             }
-            None => {
-                let server = match self.server(tool, Some((&chat, caller))).await {
-                    Ok(server) => server,
-                    Err(failure) => return Ok(clean::failed(&why(tool, &failure))),
+            again => {
+                let other = again.as_ref().is_some_and(|(_, it)| {
+                    matches!(&it.asked, Asked::Again(again)
+                        if again.tool != call.tool || again.arguments != arguments)
+                });
+                let server = if other {
+                    Err("This answers another call than the one that asked. Send it with the same tool and the same arguments.".to_owned())
+                } else {
+                    match self.server(tool, Some((&chat, caller))).await {
+                        Ok(server) if server.calls() >= MOST_CALLS => Err(format!(
+                            "`{}` has {MOST_CALLS} calls to finish first. Try again in a moment.",
+                            tool.name
+                        )),
+                        Ok(server) => Ok(server),
+                        Err(failure) => Err(why(tool, &failure)),
+                    }
                 };
-                if server.calls() >= MOST_CALLS {
-                    return Ok(clean::failed(&format!(
-                        "`{}` has {MOST_CALLS} calls to finish first. Try again in a moment.",
-                        tool.name
-                    )));
-                }
+                let server = match server {
+                    Ok(server) => server,
+                    Err(why) => {
+                        // Its server never heard the answer, so it still waits.
+                        if let Some((id, waiting)) = again
+                            && let Some(lowered) = self.wait_for(id, waiting)?
+                        {
+                            let _ = calling.stopped.set(lowered);
+                            return Ok(clean::failed(computer::LOWERED));
+                        }
+                        return Ok(clean::failed(&why));
+                    }
+                };
+                let (state, lent) = match again {
+                    Some((
+                        _,
+                        Waiting {
+                            asked: Asked::Again(it),
+                            sent,
+                            ..
+                        },
+                    )) => {
+                        let known = it.state.is_some();
+                        (it.state, sent.map(|sent| GoesOn { sent, known }))
+                    }
+                    _ => (state, None),
+                };
                 let mut params = CallToolRequestParams::new(call.tool.clone())
                     .with_arguments(std::mem::take(&mut call.arguments));
                 params.input_responses = call.answers.take().filter(|all| !all.is_empty());
                 params.request_state = state;
-                match server.call(params, limit(tool)).await {
-                    Ok(running) => running,
+                // Now that it has said what it is.
+                let told = self.told_of(caller, tool, &server, calling, lent)?;
+                let (meta, sent) = told.unzip();
+                match server.call(params, meta, limit(tool)).await {
+                    Ok(running) => (running, sent),
                     Err(_) => return Ok(clean::failed(&self.public(tool, &lost(tool, &server)))),
                 }
             }
@@ -1043,24 +1226,63 @@ impl OwnTools {
                         tool.name
                     )));
                 }
-                Next::Asks(Question { asks, answer }) => {
+                Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
-                    let Some(asks) = clean::question(asks, &tool.name).filter(|_| call.can_ask)
+                    let marked = person::marked(&asks, &asker);
+                    let free = self.never_asks();
+                    if free || !matches!(marked, person::Marked::No) {
+                        match told.room(&tool.name, 1, free) {
+                            person::Room::Yes => {}
+                            person::Room::No => {
+                                let _ = answer.send(person::result(person::too_many()));
+                                continue;
+                            }
+                            person::Room::End => return Ok(kept_asking(tool)),
+                        }
+                    }
+                    match marked {
+                        person::Marked::No => {}
+                        person::Marked::Yes(question) => {
+                            let put = self.put(person, (caller, calling), &question, told);
+                            let (said, by_setting) = tokio::select! {
+                                said = put => said,
+                                // The server doesn't want to know any more.
+                                () = answer.closed() => continue,
+                            };
+                            if by_setting {
+                                calling.answers.write(&question, said);
+                            }
+                            let _ = answer.send(person::result(person::answer(said)));
+                            continue;
+                        }
+                        person::Marked::Wrong(why) => {
+                            told.wrong(&tool.name, &why);
+                            let _ = answer.send(person::result(person::wrong(&why)));
+                            continue;
+                        }
+                    }
+                    let Some(asks) =
+                        clean::question(asks, &tool.name).filter(|_| free || call.can_ask)
                     else {
                         let _ = answer.send(ElicitResult::new(ElicitationAction::Decline));
                         continue;
                     };
-                    let id = crate::engine_state::new_id("q");
+                    if free {
+                        let said = self.answer_for_them(tool, calling, &asks, told);
+                        let _ = answer.send(person::result(said));
+                        continue;
+                    }
                     let waiting = Waiting {
-                        call: running,
-                        answer,
+                        asked: Asked::Open(Box::new(running), answer),
+                        sent,
                         entry: tool.name.clone(),
+                        runs: tool.runs.clone(),
                         chat,
+                        access,
                         since: Instant::now(),
                     };
-                    lock(&self.waiting).insert(id.clone(), waiting);
-                    let asks = BTreeMap::from([(QUESTION, asks)]);
-                    return Ok(question(json!(asks), Some(format!("w:{id}"))));
+                    let asks = json!(BTreeMap::from([(QUESTION, asks)]));
+                    return self.waits(waiting, asks, calling);
                 }
                 Next::SignIn => {
                     let failure = Failure::SignIn(None);
@@ -1084,25 +1306,151 @@ impl OwnTools {
                 }
             };
             return Ok(match result {
-                ServerResult::CallToolResult(result) => clean::result(json!(result)),
+                ServerResult::CallToolResult(result) => {
+                    let result = json!(result);
+                    if let Some(sent) = sent {
+                        sent.answered(&result, &calling.used);
+                    }
+                    clean::result(result)
+                }
                 ServerResult::InputRequiredResult(asked) => {
-                    let state = asked.request_state.as_ref().map(|it| format!("s:{it}"));
+                    if let Some(sent) = &sent {
+                        sent.noted(&json!(asked), &calling.used);
+                    }
                     // Without questions, it only wants to be called again.
                     let asks = asked.input_requests.unwrap_or_default().into_iter();
-                    let clean =
-                        |(name, asks)| Some((name, clean::question(json!(asks), &tool.name)?));
-                    match asks.map(clean).collect::<Option<serde_json::Map<_, _>>>() {
+                    let asks: Vec<_> = asks.map(|(name, asks)| (name, json!(asks))).collect();
+                    let marked = |(name, asks): &(String, Value)| match person::marked(asks, &asker)
+                    {
+                        person::Marked::No => None,
+                        person::Marked::Yes(question) => Some((name.clone(), Ok(question))),
+                        person::Marked::Wrong(why) => Some((name.clone(), Err(why))),
+                    };
+                    let only: Vec<_> = asks.iter().filter_map(marked).collect();
+                    let free = self.never_asks();
+                    if !only.is_empty() || (free && !asks.is_empty()) {
+                        if !only.is_empty() && only.len() != asks.len() {
+                            return Ok(clean::failed(&format!(
+                                "`{}` asks the person something together with questions that anyone may answer, so they weren't asked, which means no.",
+                                tool.name
+                            )));
+                        }
+                        let room = told.room(&tool.name, asks.len(), free);
+                        if room == person::Room::End {
+                            return Ok(kept_asking(tool));
+                        }
+                        let mut answers = BTreeMap::new();
+                        let mut for_them = Vec::new();
+                        if only.is_empty() {
+                            for (name, asks) in asks {
+                                if room == person::Room::No {
+                                    answers.insert(name, person::too_many());
+                                    continue;
+                                }
+                                let Some(asks) = clean::question(asks, &tool.name) else {
+                                    return Ok(asks_for_too_much(tool));
+                                };
+                                let said = self.answer_for_them(tool, calling, &asks, told);
+                                answers.insert(name, said);
+                            }
+                        }
+                        // With one of them wrong, none is asked.
+                        let wrong = only.iter().any(|(_, it)| it.is_err());
+                        for (name, question) in only {
+                            if room == person::Room::No {
+                                answers.insert(name, person::too_many());
+                                continue;
+                            }
+                            let question = match question {
+                                Ok(question) if !wrong => question,
+                                Ok(_) => {
+                                    let said = person::answer(PersonAnswer::Withdrawn);
+                                    answers.insert(name, said);
+                                    continue;
+                                }
+                                Err(why) => {
+                                    told.wrong(&tool.name, &why);
+                                    answers.insert(name, person::wrong(&why));
+                                    continue;
+                                }
+                            };
+                            let gone = running.server().gone();
+                            let put = self.put(person, (caller, calling), &question, told);
+                            let Some((said, by_setting)) = unless(gone, put).await else {
+                                let lost = lost(tool, running.server());
+                                return Ok(clean::failed(&self.public(tool, &lost)));
+                            };
+                            answers.insert(name.clone(), person::answer(said));
+                            if by_setting && said == PersonAnswer::Once {
+                                for_them.push((name, question));
+                            } else if by_setting {
+                                calling.answers.write(&question, said);
+                            }
+                        }
+                        // They may want to be asked again before anything of it
+                        // is sent.
+                        while let Some((name, question)) = for_them.pop_if(|_| !self.never_asks()) {
+                            let gone = running.server().gone();
+                            let put = self.put(person, (caller, calling), &question, told);
+                            let Some((said, _)) = unless(gone, put).await else {
+                                let lost = lost(tool, running.server());
+                                return Ok(clean::failed(&self.public(tool, &lost)));
+                            };
+                            answers.insert(name, person::answer(said));
+                        }
+                        for (_, question) in &for_them {
+                            calling.answers.write(question, PersonAnswer::Once);
+                        }
+                        let mut params = CallToolRequestParams::new(call.tool.clone())
+                            .with_arguments(arguments.clone());
+                        params.input_responses = Some(answers);
+                        params.request_state = asked.request_state;
+                        let server = Arc::clone(running.server());
+                        // The person may have changed it meanwhile.
+                        let meta;
+                        let known = params.request_state.is_some();
+                        let goes_on = sent.map(|sent| GoesOn { sent, known });
+                        let told = self.told_of(caller, tool, &server, calling, goes_on)?;
+                        (meta, sent) = told.unzip();
+                        running = match server.call(params, meta, limit(tool)).await {
+                            Ok(running) => running,
+                            Err(_) => {
+                                return Ok(clean::failed(&self.public(tool, &lost(tool, &server))));
+                            }
+                        };
+                        continue;
+                    }
+                    let clean = |(name, asks)| Some((name, clean::question(asks, &tool.name)?));
+                    match asks
+                        .into_iter()
+                        .map(clean)
+                        .collect::<Option<serde_json::Map<_, _>>>()
+                    {
                         Some(asks) if call.can_ask || asks.is_empty() => {
-                            question(json!(asks), state)
+                            let state = asked.request_state;
+                            if sent.is_some() {
+                                let waiting = Waiting {
+                                    asked: Asked::Again(Again {
+                                        tool: call.tool.clone(),
+                                        arguments,
+                                        state,
+                                    }),
+                                    sent,
+                                    entry: tool.name.clone(),
+                                    runs: tool.runs.clone(),
+                                    chat,
+                                    access,
+                                    since: Instant::now(),
+                                };
+                                return self.waits(waiting, json!(asks), calling);
+                            }
+                            question(json!(asks), state.map(|it| format!("s:{it}")))
                         }
                         Some(_) => clean::failed(&format!(
                             "`{}` has to ask the person something first, which this chat has no way to do.",
                             tool.name
                         )),
-                        None => clean::failed(&format!(
-                            "`{}` asks for something that PurePoint doesn't give to tools.",
-                            tool.name
-                        )),
+                        None => asks_for_too_much(tool),
                     }
                 }
                 // Without content, it says that it is done.
@@ -1116,6 +1464,113 @@ impl OwnTools {
             });
         }
     }
+}
+
+/// Whom a call is for, and who is asked about it.
+#[derive(Clone, Copy)]
+struct For<'a> {
+    asks: &'a person::Asks,
+    calling: &'a Calling,
+}
+
+impl OwnTools {
+    /// What the agent is asked while `waiting` waits for the answer.
+    fn waits(&self, waiting: Waiting, asks: Value, calling: &Calling) -> Result<Value, Refusal> {
+        let id = crate::engine_state::new_id("q");
+        if let Some(why) = self.wait_for(id.clone(), waiting)? {
+            let _ = calling.stopped.set(why);
+            return Ok(clean::failed(computer::LOWERED));
+        }
+        Ok(question(asks, Some(format!("w:{id}"))))
+    }
+
+    /// The person's answer to `question`, which is kept if they said it for
+    /// good, and whether their setting gave it: once the tool gets it, that is
+    /// for the audit. The setting is no yes to what a rule for `caller` says
+    /// never to, also where the tool isn't one that is told the rules. After one that isn't a yes,
+    /// nothing more is asked in the same call: `told` says so already.
+    async fn put(
+        &self,
+        person: &person::Asks,
+        (caller, calling): (&Principal, &Calling),
+        question: &PersonQuestion,
+        told: &mut person::Heard,
+    ) -> (PersonAnswer, bool) {
+        if told.over {
+            return (PersonAnswer::Withdrawn, false);
+        }
+        let mut answer = None;
+        if !self.never_asks() {
+            let keep = |answer| self.keep(question, answer);
+            answer = tokio::select! {
+                biased;
+                // What they said themselves goes first.
+                said = person::put(person, question.clone(), keep) => Some(said),
+                // Dropped, the card goes.
+                () = self.until_never_asks() => None,
+            };
+        }
+        let for_them = answer.is_none();
+        let rule = question.rule.as_ref().filter(|_| for_them);
+        if rule.is_some_and(|rule| self.forbids(caller, &calling.machine, rule)) {
+            told.forbidden(&question.entry, &question.says);
+            return (PersonAnswer::Never, true);
+        }
+        let answer = answer.unwrap_or(PersonAnswer::Once);
+        match calling.confirm_first.get() {
+            Some(first) if answer == PersonAnswer::Nobody => {
+                told.unconfirmed(&question.says, first)
+            }
+            _ => told.answered(&question.says, answer),
+        }
+        (answer, for_them)
+    }
+
+    /// What `tool` gets for `asks`, a question that anyone may answer, from a
+    /// person who chose never to be asked.
+    fn answer_for_them(
+        &self,
+        tool: &OwnTool,
+        calling: &Calling,
+        asks: &Value,
+        told: &mut person::Heard,
+    ) -> Value {
+        let says = asks["params"]["message"].as_str().unwrap_or_default();
+        let (said, outcome) = match person::yes_to(asks) {
+            Ok(said) => (said, "allowed"),
+            Err(why) => {
+                told.needs_them(&tool.name, says, why);
+                (person::not_asked(), "unanswered")
+            }
+        };
+        calling.answers.wrote(&tool.name, says, &[], 0, outcome);
+        said
+    }
+}
+
+/// What `work` comes to, or `None` once `over` is.
+async fn unless<T>(over: impl Future<Output = ()>, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        done = work => Some(done),
+        // There is nothing left that a yes would do.
+        () = over => None,
+    }
+}
+
+/// The end of a call of `tool`, whose question can't be shown.
+fn asks_for_too_much(tool: &OwnTool) -> Value {
+    clean::failed(&format!(
+        "`{}` asks for something that PurePoint doesn't give to tools.",
+        tool.name
+    ))
+}
+
+/// The end of a call of `tool`, which was told that it can't ask any more.
+fn kept_asking(tool: &OwnTool) -> Value {
+    clean::failed(&format!(
+        "`{}` kept asking after that, so PurePoint ended the call.",
+        tool.name
+    ))
 }
 
 /// What a question of an older server is called, beside those of newer ones.
@@ -1176,7 +1631,7 @@ fn chat_of(caller: &Principal, named: &str) -> String {
     match caller {
         Principal::Agent(agent) => agent.agent_id.clone(),
         Principal::Peer(peer) => format!("{}/{named}", peer.member_id()),
-        Principal::Local => named.to_owned(),
+        Principal::Local | Principal::Terminal(_) => named.to_owned(),
     }
 }
 
@@ -1186,6 +1641,17 @@ fn expand(path: &str, home: &Path) -> PathBuf {
         Some("") => home.to_owned(),
         Some(rest) if rest.starts_with(['/', std::path::MAIN_SEPARATOR]) => home.join(&rest[1..]),
         _ => home.join(path),
+    }
+}
+
+/// Whether its secrets go into a pipe, and not into its environment.
+fn takes_a_pipe(runs: &Runs) -> bool {
+    #[cfg(target_os = "macos")]
+    return matches!(runs, Runs::Server { command, .. } if command == app_store::PLACE);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = runs;
+        false
     }
 }
 

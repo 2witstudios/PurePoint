@@ -4,7 +4,9 @@ use serde_json::json;
 use super::*;
 
 fn access(yaml: &str) -> Access {
-    Role::parse(yaml).unwrap().within("tester", &Access::full())
+    Role::parse(yaml)
+        .unwrap()
+        .within(pu_core::roles::Who::role_here("tester"), &Access::full())
 }
 
 /// What it says of `tool`: "yes", "rules" or why not.

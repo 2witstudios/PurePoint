@@ -354,7 +354,10 @@ async fn given_a_confined_chats_check_should_take_no_hooks_of_the_branch() {
     git(&project.root, &["config", "core.hooksPath", ".husky"]);
     let asks = async |yaml: &str| {
         let role = pu_core::roles::Role::parse(yaml).unwrap();
-        let access = role.within("tester", &pu_core::roles::Access::full());
+        let access = role.within(
+            pu_core::roles::Who::role_here("tester"),
+            &pu_core::roles::Access::full(),
+        );
         let env = project
             .engine
             .chat_check_env(&access, &worktree, &project.root)

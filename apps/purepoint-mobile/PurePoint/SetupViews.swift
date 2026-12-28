@@ -10,11 +10,14 @@ import UniformTypeIdentifiers
 struct ConnectionView: View {
     @ObservedObject var mesh: DeviceMesh
     @ObservedObject var membership: MeshMembershipModel
+    @ObservedObject private var agents: AgentControlModel
+    @State private var neverAsk = PhoneNeverAsk()
     @State private var joining: MeshJoinTarget?
     /// The join the scanner read; its sheet opens once the scanner's sheet has closed.
     @State private var afterScanner: MeshJoinTarget?
-    init(mesh: DeviceMesh) { self.mesh = mesh; membership = mesh.membership }
+    init(mesh: DeviceMesh) { self.mesh = mesh; membership = mesh.membership; agents = mesh.agentControl }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var invite = ""
     @State private var showScanner = false
     @State private var requestingCamera = false
@@ -43,7 +46,7 @@ struct ConnectionView: View {
                         }
                     }.frame(maxWidth: .infinity).accessibilityElement(children: .contain)
                 }.listRowBackground(Color.clear)
-                PhoneMeshSections(mesh: mesh, showJoin: { joining = MeshJoinTarget(invite: nil) })
+                PhoneMeshSections(mesh: mesh, neverAsk: neverAsk, showJoin: { joining = MeshJoinTarget(invite: nil) })
                 if membership.membership != nil { PhonePushSection() }
                 if membership.membership == nil {
                     Section {
@@ -77,8 +80,18 @@ struct ConnectionView: View {
                 NavigationStack { MeshJoinView(model: membership, invite: target.invite, done: { joining = nil }) }
             }
             .onAppear { membership.resumePendingJoin() }
+            .task(id: NeverAskOn(machine: connected?.id, isActive: scenePhase == .active)) {
+                guard scenePhase == .active else { return }
+                let machine = connected
+                await neverAsk.follow(machine) { [agents] in machine.flatMap { agents.daemon(for: $0.id) } }
+            }
         }
     }
+    private struct NeverAskOn: Equatable {
+        let machine: String?
+        let isActive: Bool
+    }
+    private var connected: AgentMachine? { agents.machines.first { agents.isConnected(to: $0.id) } }
     /// Paste and manual entry share the scanner's validation through `PhoneScan.read`.
     @MainActor private func readPasted(_ text: String) {
         switch PhoneScan.read(text) {

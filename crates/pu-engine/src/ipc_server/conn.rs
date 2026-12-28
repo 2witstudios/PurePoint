@@ -28,7 +28,7 @@ pub(crate) enum ConnWriter {
         last: u8,
         /// The audit's line for the request being answered, written with
         /// the first line of the answer.
-        asked: Option<Asked>,
+        asked: Option<Box<Asked>>,
     },
     Peer(PeerWriter),
     /// A channel of a device's session (C1): it records the last byte
@@ -48,6 +48,7 @@ pub(crate) struct PeerWriter {
     half: MuxWriter,
     head: Head,
     last: u8,
+    used: String,
 }
 
 /// A request the audit records ([`crate::audit`]).
@@ -215,6 +216,7 @@ impl ConnWriter {
             half,
             head: Head::default(),
             last: b'\n',
+            used: String::new(),
         })
     }
 
@@ -256,10 +258,33 @@ impl ConnWriter {
     /// before it that got no answer is recorded as that.
     pub(crate) fn answers(&mut self, entry: Option<crate::audit::Entry>) {
         if let Self::Local { asked, .. } = self {
-            *asked = entry.map(|entry| Asked {
-                head: Head::default(),
-                entry,
+            *asked = entry.map(|entry| {
+                Box::new(Asked {
+                    head: Head::default(),
+                    entry,
+                })
             });
+        }
+    }
+
+    /// The call that is answered next went by the rules `used`, for the audit.
+    pub(crate) fn went_by(&mut self, used: String) {
+        match self {
+            Self::Local { asked, .. } => {
+                if let Some(asked) = asked {
+                    asked.entry.went_by(used);
+                }
+            }
+            Self::Peer(writer) => writer.used = used,
+            Self::DeviceChannel { .. } => {}
+        }
+    }
+
+    /// What a peer's call went by.
+    pub(crate) fn used(&self) -> String {
+        match self {
+            Self::Peer(writer) => writer.used.clone(),
+            Self::Local { .. } | Self::DeviceChannel { .. } => String::new(),
         }
     }
 

@@ -99,6 +99,7 @@ Access via the settings panel:
   - **Add agent** adds a row for any other CLI, at either level. The agent is named after the program it runs (`npx aider` → `aider`) and appears wherever you start a new agent. Agents you added can be removed with ✕.
   - For Codex full access with no command approvals, put `--dangerously-bypass-approvals-and-sandbox` in its launch args.
   - See [Configuration](../configuration.md#customizing-launch-args) for the format and precedence.
+- **Computer use**: Choose [how much agents may do with the apps on this Mac](../your-tools.md#apps-on-your-computer), take back your rules, and choose the level of each [role](../roles.md#the-apps-on-your-computer)
 - **Commit checks**: Turn each project's [commit checks](commit-checks.md) on or off on this Mac
 - **Hotkeys**: Rebind all keyboard shortcuts with live key recording and conflict detection
 - **Display**: Appearance preferences, terminal font size, grid gap

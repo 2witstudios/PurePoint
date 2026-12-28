@@ -185,7 +185,7 @@ impl Client {
 
 fn role(permissions: &str) -> Arc<Access> {
     let role = Role::parse(&format!("permissions: [{permissions}]")).unwrap();
-    Arc::new(role.within("tester", &Access::full()))
+    Arc::new(role.within(pu_core::roles::Who::role_here("tester"), &Access::full()))
 }
 
 fn echo_in(project_root: &str) -> Request {
@@ -234,6 +234,18 @@ fn with_credential(credential: Credential) -> Request {
         call: Some(ToolCall {
             tool: "list_agents".into(),
             id: Some("toolu_1".into()),
+        }),
+    }
+}
+
+/// What `pu mcp` says in a harness that PurePoint didn't start.
+fn from_a_tool_elsewhere() -> Request {
+    Request::Identify {
+        credential: None,
+        run_id: None,
+        call: Some(ToolCall {
+            tool: "list_agents".into(),
+            id: None,
         }),
     }
 }
@@ -745,6 +757,10 @@ async fn given_a_role_to_approve_should_take_only_the_persons_word() {
     let mut shell = daemon.dial().await;
     shell.say(&from_shell_of("r-of-another")).await;
     assert_eq!(code(&shell.ask(&approve).await), ROLE_REFUSED);
+    // By a model in a harness outside PurePoint.
+    let mut model = daemon.dial().await;
+    model.say(&from_a_tool_elsewhere()).await;
+    assert_eq!(code(&model.ask(&approve).await), ROLE_REFUSED);
     // By an agent that may do everything.
     let credential = daemon.engine.callers().credential(RUN).unwrap();
     let mut agent = daemon.dial().await;
@@ -827,10 +843,17 @@ async fn given_an_agent_that_starts_one_elsewhere_should_give_it_no_more_than_it
         let told = serde_json::to_string(&told).unwrap();
         assert!(told.contains(r#""role":"tester""#), "{told}");
     }
-    let there = b.engine.roles().of(&agent_id, Some("tester")).unwrap();
-    assert_eq!(there, access);
+    let there = b.engine.roles().of(&agent_id, Some("tester"), &[]).unwrap();
+    // The same, and whose role it is.
+    let mut told = (*access).clone();
+    told.told_by(&a.member_id);
+    assert_eq!(*there, told);
     let end = kill(&project_root, &agent_id);
     let refused = Client::dial(&path).await.ask(&end).await;
     assert_eq!(code(&refused), ROLE_REFUSED);
     b.engine.handle_request(end).await;
 }
+
+#[cfg(unix)]
+#[path = "person_tests.rs"]
+mod person;

@@ -6,11 +6,13 @@
                newer one; ends at once; never answers
 --auth         takes only messages with a token its sign-in gave
 --header N=V   takes only messages with this header
+--computer     says that it uses the apps here
 """
 
 import argparse
 import base64
 import hashlib
+import itertools
 import json
 import os
 import queue
@@ -27,11 +29,14 @@ parser.add_argument("--http")
 parser.add_argument("--auth", action="store_true")
 parser.add_argument("--header")
 parser.add_argument("--key")
+parser.add_argument("--computer", action="store_true")
 options = parser.parse_args()
 
 NEW = "2026-07-28"
 INFO = {"name": "fake", "version": "1"}
 CAPABILITIES = {"tools": {"listChanged": True}}
+if options.computer:
+    CAPABILITIES["extensions"] = {"dev.purepoint/computer-use": {}}
 log_lock = threading.Lock()
 
 
@@ -64,12 +69,18 @@ def text(said):
     return {"content": [{"type": "text", "text": said}]}
 
 
+def used(arguments):
+    """What it says of the rules it was told, with the end of a call."""
+    return {"_meta": {"dev.purepoint/used": arguments["used"], "else": 1}} if "used" in arguments else {}
+
+
 class Chat:
     """One client: `send` takes a message to it."""
 
     def __init__(self, send):
         self.send = send
         self.answers = {}
+        self.asked = itertools.count(1)
         self.cancelled = set()
 
     def notify(self, method, params):
@@ -77,8 +88,10 @@ class Chat:
 
     def ask(self, params):
         """As servers did before 2026-07-28."""
-        answer = self.answers["ask-1"] = queue.Queue()
-        self.send({"jsonrpc": "2.0", "id": "ask-1", "method": "elicitation/create", "params": params})
+        # An ID of its own: the answer to one that was given up can still come.
+        id = f"ask-{next(self.asked)}"
+        answer = self.answers[id] = queue.Queue()
+        self.send({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
         return answer.get()
 
     def call(self, id, params, new):
@@ -91,8 +104,9 @@ class Chat:
                 "token": os.environ.get("TOKEN"),
                 "pu": sorted(key for key in os.environ if key.startswith("PU_")),
                 "key": options.key,
+                "caller": params.get("_meta", {}).get("dev.purepoint/caller"),
             }
-            return text(json.dumps(said))
+            return text(json.dumps(said)) | used(arguments)
         if name == "ask":
             question = {
                 "mode": "form",
@@ -107,22 +121,25 @@ class Chat:
                         "resultType": "input_required",
                         "inputRequests": {"which": asks},
                         "requestState": "remember",
-                    }
-                return text(f"{params['requestState']} {json.dumps(answers['which'])}")
-            return text(json.dumps(self.ask(question)))
+                    } | used(arguments)
+                return text(f"{params['requestState']} {json.dumps(answers['which'])}") | used(arguments)
+            return text(json.dumps(self.ask(question))) | used(arguments)
+        if name == "only_the_person":
+            return self.only_the_person(params, arguments, new)
         if name == "ask_plainly":
             # Keeps nothing, so it was never given a state to get back.
             if "requestState" in params:
                 raise ValueError("a state that it never gave")
             answers = params.get("inputResponses")
             if not answers:
-                asks = {"method": "elicitation/create", "params": {
+                asks = {"method": "elicitation/create", "params": arguments.get("asks") or {
                     "mode": "form",
                     "message": "Sure?",
                     "requestedSchema": {"type": "object", "properties": {}},
                 }}
                 return {"resultType": "input_required", "inputRequests": {"sure": asks}}
-            return text(json.dumps(answers["sure"]))
+            log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
+            return text(json.dumps(answers["sure"])) | used(arguments)
         if name == "come_back":
             if "inputResponses" in params:
                 raise ValueError("answers to nothing")
@@ -158,6 +175,41 @@ class Chat:
             self.notify("notifications/tools/list_changed", {})
             return text("grown")
         raise ValueError(f"no such \x1b[1mtool: {name}")
+
+    def only_the_person(self, params, arguments, new):
+        """Asks what only the person can answer, once for each of `says`, and
+        tells what it got. `mark` and `offers` are what it asks with."""
+        def question(says):
+            return {
+                "mode": "form",
+                "message": says,
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"allow": {"type": "string", "enum": arguments.get("offers", ["once", "job"])}},
+                    "required": ["allow"],
+                },
+                "_meta": arguments.get("mark", {"dev.purepoint/person-only": {"app": "Mail"}}),
+            }
+        says = arguments.get("says", ["Send it?"])
+        if not new:
+            got = [self.ask(question(one)) for one in says]
+        else:
+            state = json.loads(params.get("requestState") or "[]")
+            got = state + [one for _, one in sorted((params.get("inputResponses") or {}).items())]
+            left = says[len(got):]
+            if left:
+                step = left if "at_once" in arguments else left[:1]
+                asks = {f"q{n}": {"method": "elicitation/create", "params": question(one)} for n, one in enumerate(step)}
+                if "beside" in arguments:
+                    asks["z"] = {"method": "elicitation/create", "params": question("Beside?") | {"_meta": {}}}
+                asks = {"resultType": "input_required", "inputRequests": asks} | used(arguments)
+                return asks if "forgets" in arguments else asks | {"requestState": json.dumps(got)}
+        log("got " + json.dumps(got))
+        log("caller " + json.dumps(params.get("_meta", {}).get("dev.purepoint/caller"), sort_keys=True))
+        time.sleep(arguments.get("waits", 0))
+        # It can't know what it went by in a request that it forgot.
+        end = {"used": {}} if "forgets" in arguments else arguments
+        return text(json.dumps(got)) | used(end)
 
     def answer(self, message):
         method, id, params = message.get("method"), message.get("id"), message.get("params") or {}

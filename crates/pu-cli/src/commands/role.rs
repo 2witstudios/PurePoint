@@ -5,7 +5,7 @@ use std::path::Path;
 
 use clap::Subcommand;
 use owo_colors::OwoColorize as _;
-use pu_core::protocol::{Request, Response, RoleInfo};
+use pu_core::protocol::{Request, Response, RoleApprover, RoleInfo};
 use pu_core::roles::RolePlace;
 
 use crate::error::CliError;
@@ -131,10 +131,28 @@ fn state(role: &RoleInfo) -> &'static str {
     }
 }
 
+/// That an agent approved `role`, and what the person had set.
+fn by_agent(by: &RoleApprover, role: &RoleInfo) -> String {
+    let agent = plain(by.agent_name.as_deref().unwrap_or(&by.agent));
+    let mut says = format!("approved by the agent {agent}, while “Never ask me” was on");
+    if let Some(had) = by.raised_from {
+        let computer = role.role.as_ref().and_then(|role| role.computer.as_ref());
+        let now = computer.and_then(|computer| computer.level);
+        let now = now.map_or("as much as this machine allows".into(), |now| {
+            now.to_string()
+        });
+        says.push_str(&format!(". You had set `computer: {had}`, now it is {now}"));
+    }
+    says
+}
+
 fn show(role: &RoleInfo) {
     println!("{} ({}, {})", role.name.bold(), place(role), state(role));
     if let Some(problem) = &role.problem {
         println!("  {}", plain(problem));
+    }
+    if let Some(by) = &role.approved_by {
+        println!("  {}", by_agent(by, role));
     }
     println!("---");
     for line in role.content.split('\n') {

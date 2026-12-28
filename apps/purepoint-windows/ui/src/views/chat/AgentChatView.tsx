@@ -88,14 +88,16 @@ import { importImage } from '../../services/attachmentImport.ts';
 import { uploadAttachment } from '../../services/attachmentUpload.ts';
 import { type ChatReminders, chatReminders } from '../../services/chatReminders.ts';
 import { readConversationImage } from '../../services/conversationImage.ts';
+import { readPlanQuestion } from '../../services/conversationPlan.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
 import { type AgentConversation, useAgentConversation } from '../../state/agentConversation.ts';
+import { type ChatComputer, useChatComputer } from '../../state/chatComputer.ts';
 import { useChatTriggers } from '../../state/chatTriggers.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
-import { AgentChatRequestCard } from './AgentChatApprovals.tsx';
+import { AgentChatRequestCard, type Confirming } from './AgentChatApprovals.tsx';
 import { AgentChatBanners, type BannerActions } from './AgentChatBanners.tsx';
 import {
   AgentChatComposer,
@@ -118,6 +120,8 @@ import {
   type TranscriptContext,
 } from './AgentChatTranscript.tsx';
 import { useAnnouncer, useNow } from './agentChatParts.tsx';
+import { offersToConfirm } from '../../model/machinesPage.ts';
+import { refusalMessage } from '../../model/meshMachines.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
@@ -128,7 +132,13 @@ export interface AgentChatHost {
   readonly projectName?: string | null;
   /** The role the agent is held to; null when it may do everything. */
   readonly role?: string | null;
+  /** What it may do with the apps on this computer, and which it is using. */
+  readonly computer?: ChatComputer;
+  /** Show how much agents may do with them, in Settings. */
+  readonly openComputerUse?: () => void;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
+  /** Whom the person can confirm beside a question; absent where the chat isn't this PC's. */
+  readonly confirming?: Confirming;
   /** Mesh member names, for messages from another machine or device. */
   readonly meshMemberNames?: MeshMemberNames | undefined;
   /** The worktree's branch; absent outside a worktree. */
@@ -203,6 +213,10 @@ export function AgentChatPane({
   const projectRoot = project?.projectRoot ?? null;
   const triggers = agent?.triggers ?? null;
   const role = agent?.role ?? null;
+  const isLocal = project?.isRemote === false;
+  // Another computer tells only its own app.
+  const client = app.client(agentId);
+  const computer = useChatComputer(isLocal ? client : null, agentId);
   const root = worktree?.path ?? projectRoot;
   const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
   const agentNames = useProjectAgentNames(owner === project ? project : null);
@@ -211,6 +225,16 @@ export function AgentChatPane({
   const meshMemberNames = useMemo(
     () => new Map(meshRoster?.members.map((member) => [member.id, member.name])),
     [meshRoster],
+  );
+  const confirming = useMemo(
+    (): Confirming => ({
+      offers: offersToConfirm(meshRoster),
+      confirm: async (id) => {
+        const refusal = await app.mesh.confirmMembers([id]);
+        return refusal && refusalMessage(refusal, null, app.mesh.roster);
+      },
+    }),
+    [app, meshRoster],
   );
   /** Whether the chat's project is one of those Settings and the Agents & skills page show. */
   const isListed = useStore(app.store, () => project !== null && app.projects.includes(project));
@@ -232,7 +256,12 @@ export function AgentChatPane({
       machineIdentity: project?.machineId == null ? 'local' : `machine:${project.machineId}`,
       projectName: project?.projectName ?? null,
       role,
+      computer,
+      openComputerUse: () => {
+        app.openSettings('computerUse');
+      },
       agentNames,
+      ...(isLocal && { confirming }),
       meshMemberNames,
       branch: worktree?.branch ?? null,
       baseBranch: worktree?.baseBranch ?? null,
@@ -282,16 +311,19 @@ export function AgentChatPane({
     workspaceId,
     leafId,
     agentNames,
+    isLocal,
+    confirming,
     meshMemberNames,
     isListed,
     role,
+    computer,
   ]);
   return (
     <AgentChatView
       agentId={agentId}
       agentName={agent === null ? agentId : agent.name === '' ? agent.id : agent.name}
       agentType={agent?.agentType ?? ''}
-      client={app.client(agentId)}
+      client={client}
       autoFocus={autoFocus}
       onFocus={onFocus}
       host={host}
@@ -771,6 +803,11 @@ export function AgentChatView({
         : readConversationImage(client, agentId, itemId, index, mime, signal),
     [agentId, client],
   );
+  const loadPlan = useCallback(
+    (requestId: string) =>
+      client === null ? Promise.resolve(null) : readPlanQuestion(client, agentId, requestId),
+    [agentId, client],
+  );
   const [undo, setUndo] = useState<UndoState | null>(null);
   // A chat forked from a message opens with that message in its composer (SES-B).
   const [draftRequest, setDraftRequest] = useState<{ text: string; serial: number } | undefined>(
@@ -955,6 +992,8 @@ export function AgentChatView({
         title={header.title}
         subtitle={header.subtitle}
         role={host.role ?? null}
+        computer={host.computer}
+        openComputerUse={host.openComputerUse}
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}
@@ -1073,6 +1112,8 @@ export function AgentChatView({
                       void answer(request, decision);
                     }}
                     openUrl={openUrl}
+                    loadPlan={loadPlan}
+                    confirming={host.confirming}
                   />
                 ))}
                 {bannerViews}

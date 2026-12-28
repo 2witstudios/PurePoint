@@ -8,7 +8,7 @@ pu spawn "review PR 42" --role reviewer
 
 In the Mac, Windows and iPad apps, give a [saved agent](workflows/templates-and-definitions.md#agent-defs) a role under Agents & skills. Once you have written a role of your own, the command palette also asks which one an agent starts in; until then it doesn't mention them. A chat shows its role beside its name.
 
-An agent keeps the role it was started in. To change it, start another agent.
+An agent keeps the role it was started in, as it was then. To change it, start another agent. Only one thing reaches agents that already run: a lower level for [the apps on your computer](#the-apps-on-your-computer), chosen in Settings › Computer use.
 
 ## The roles that are there
 
@@ -38,7 +38,7 @@ commands:
 tools: [linear]
 ```
 
-Then approve it with `pu role approve fixer`, or in the app when you choose it. **A role has to be approved again each time its file changes**, and you are shown what changed. Only you can approve one: no agent can, nor another machine or phone. In the terminal, run it outside PurePoint, because an agent could type into a terminal inside it.
+Then approve it with `pu role approve fixer`, or in the app when you choose it. **A role has to be approved again each time its file changes**, and you are shown what changed. Only you can approve one: no agent can, nor another machine or phone. While [Never ask me](your-tools.md#never-be-asked) is on, an agent that has no role itself can do it for you. Settings › Computer use › Roles then says which one and when, and which level you had set if the role allows more now. In the terminal, run it outside PurePoint, because an agent could type into a terminal inside it. On a Mac, only the app can approve one. If that Mac has no screen, open the app there over Screen Sharing.
 
 | Field | What it does |
 |---|---|
@@ -46,9 +46,25 @@ Then approve it with `pu role approve fixer`, or in the app when you choose it. 
 | `permissions` | What the agent may do through PurePoint, from the list below |
 | `commands` | The only shell commands it may run, by their first words. Left out, its shell isn't limited |
 | `tools` | Which of [your own tools](your-tools.md) and your harness's MCP servers it has, as `name` or `name/tool`. Needs `commands` |
+| `computer` | How much it may do with [the apps on your computer](your-tools.md#apps-on-your-computer): a `level` (`off`, `ask` or `full`), `rules` or both, [below](#the-apps-on-your-computer). Left out, what the computer allows, which is also the most a role can give |
 | `may_start` | The roles it may start agents in. Left out, only its own. Needs `start` |
 
 A command can also be written as `run`, with `without` (arguments that begin with one of these are refused) and `here: true` (no path outside its folder).
+
+### The apps on your computer
+
+```yaml
+computer:
+  level: ask
+  rules:
+    - {what: delete, answer: never}
+    - {app: {mac: com.apple.dt.Xcode}, answer: allow}
+    - {app: "*", answer: never}
+```
+
+Each rule has an `answer` (`allow`, `ask` or `never`) and says what it is about: `what` a step does, an `app` or a `site`, or a step there. This role may use Xcode and no other app, and delete nothing. An app goes by its ID on each system, and `*` is every app without a rule of its own. The stricter of two rules counts, and a role can't allow what your computer doesn't. Without a `level`, the role has the computer's. At `off` the rules stay in the file and count again once you choose another level. thirdhand can't hold an agent to a `site` yet. [All fields](../reference/computer-trust.md#a-rule).
+
+You can also choose the level in the Mac or Windows app, in **Settings › Computer use › Roles**. It shows what comes out for each role on that computer, and its rules. The app writes the level into the role's file and approves that change; a file that changed otherwise has to be approved first. Choosing less counts at once, also for agents that run, and stops what they are doing in your apps. Choosing more counts for agents started from then on. An agent that runs on another computer keeps the level it started with for the apps there: lower that computer's own level to stop it.
 
 ### Permissions
 
@@ -68,7 +84,7 @@ A command can also be written as `run`, with `without` (arguments that begin wit
 | `browser_script` | Run code in its pages |
 | `simulator` | Use simulators |
 | `automate` | Set up triggers and loops |
-| `admin` | Change projects, machines, the mesh and the daemon |
+| `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours |
 
 ## With `commands` and without
 

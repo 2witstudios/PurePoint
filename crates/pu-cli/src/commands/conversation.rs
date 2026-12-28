@@ -4,6 +4,7 @@ use std::path::Path;
 
 use pu_core::conversation::{
     Decision, Event, ItemStatus, OptionKind, RequestKind, RequestOption, RuntimeRequest,
+    is_person_only,
 };
 use pu_core::protocol::{Request, Response};
 use pu_tools::ops::{agent, chat::Stream};
@@ -137,6 +138,23 @@ async fn pending(
         })
         .cloned()
         .collect();
+    // The person answers it where they see all of it. An agent that tries it
+    // here is refused by the daemon, so the audit has it: this answer says
+    // nothing, and is none to anybody.
+    if let [only] = matching.as_slice()
+        && is_person_only(&only.id)
+    {
+        let answer = Request::ConversationRespond {
+            agent_id: agent_id.to_owned(),
+            request_id: only.id.clone(),
+            decision: Decision::default(),
+        };
+        let _ = client::send_request(socket, &answer).await;
+        return Err(CliError::Other(format!(
+            "only you can answer this, in PurePoint or on your phone: {}",
+            only.title
+        )));
+    }
     match matching.len() {
         0 => Err(CliError::Other(match request_id {
             Some(id) => format!("{agent_id} has no pending request {id}"),
@@ -359,7 +377,15 @@ mod tests {
 
         // and: no reason, no line
         request.reason = None;
-        assert!(!format_request("ag-1", &request).contains("why:"));
+        let shown = format_request("ag-1", &request);
+        assert!(!shown.contains("why:"));
+        assert!(shown.contains("pu approve ag-1"), "{shown}");
+
+        // and: no command answers what only the person can
+        request.id = "person:plan:rq-1".into();
+        let shown = format_request("ag-1", &request);
+        assert!(!shown.contains("pu approve"), "{shown}");
+        assert!(shown.contains("in the PurePoint app"), "{shown}");
     }
 
     #[test]

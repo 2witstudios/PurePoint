@@ -24,7 +24,7 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 
 ## Keys and sign-ins
 
-- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too.
+- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too. On a Mac, thirdhand's `app-store` (`/Applications/thirdhand.app/Contents/Helpers/app-store.app/Contents/MacOS/app-store`) gets its values another way, since its key reaches every app of your team: PurePoint checks that the program that runs is really thirdhand's and only then hands them over, never in its environment, where your other programs could read them.
 - **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
 
 Values and sign-ins stay on the machine that runs the tool, in a file only your user can read. No answer from PurePoint has them, so no agent is shown one, and neither are you: you can only replace them. Agents do run as your user, though. This keeps keys out of chats and files that are shared; it doesn't stop a program that goes looking for them.
@@ -43,11 +43,70 @@ A server on the web is added to your mesh's hub, and anything else to the machin
 A tool's own tools are named `<name>__<tool>`, such as `linear__search_issues`. A program is `<name>__run`.
 
 - **Guide.** Markdown that tells agents how to use the tool well. They see its first paragraph, or its `description` field, with each tool, and read the rest when they need it.
-- **A question from a server** comes to you in the chat, as a card. So does a page it wants you to open.
+- **A question from a server** comes to you in the chat, as a card. So does a page it wants you to open. Some questions are yours alone: the card says what will happen, in which app and on which machine, and only you can answer it, here or on your phone. If it brings a list of all that the tool will do, scroll to its end: only then can you allow it. No answer in 10 minutes is a no.
 - **Time limit.** A call stops after 5 minutes unless you say otherwise, up to an hour.
 - **Each chat gets its own copy** (`--per-chat`) is for a server that remembers what a chat did, such as a browser. Otherwise one copy serves every chat. It starts when it is first needed and stops when it has been idle for a while.
 - **[Roles](roles.md).** A role with `commands` has none of your tools unless its `tools` names them. A role without has them all.
 - **A sandboxed Codex chat** has them too. They work outside its sandbox. Codex asks you before it uses one, unless the tool says that it only reads, or that it deletes nothing and stays on this computer.
+
+## Apps on your computer
+
+A tool such as thirdhand uses the apps on your computer. You choose how much agents may do with it, for each computer, in **Settings › Computer use**:
+
+- **Off**: agents can't use the apps on that computer.
+- **Ask me first**: agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything.
+- **Full**: agents use your apps for anything, without asking you, except where your rules say otherwise.
+
+An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it.
+
+On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
+
+```sh
+pu computer                  # what it is now
+pu computer ask              # agents ask you before they use an app or website for the first time,
+                             # and before they send, delete, pay, publish or install anything
+pu computer full             # nothing asks, except where your rules say otherwise
+pu computer off              # agents don't have the tool
+```
+
+It is off until you switch it on. If you had the tool before there was this choice, it is at `ask`. Only you can change it, and only on that computer. A [role](roles.md#the-apps-on-your-computer) can allow less; you choose its level on the same page. An agent never gets more than the one that started it.
+
+A chat shows the level of its agent beside its status; click it to read what it means and why the agent has it. While the agent uses an app, a line under the header says which one and on which computer. You see both on the computer the agent runs on, and on a phone or tablet that may answer your agents' questions, while it is connected to that computer itself and not through another one.
+
+At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
+
+### Who can add and change tools
+
+A tool runs as every agent that calls it. So a phone or another machine can add, change or turn on a tool on a computer only once you [confirmed it there](cli-reference.md): `pu mesh confirm`, or Settings › Machines & devices. The same goes for an agent or a PurePoint terminal that such a phone or machine started or told something. Turning a tool off and removing it work as before.
+
+PurePoint doesn't know who added the tools from before that. After updating from v0.21, look through the list on each computer and remove what you don't know.
+
+### Never be asked
+
+If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. The first time, [confirm the phone](cli-reference.md) on that computer: the list is beside the switch, and under Settings › Machines & devices. Beside the switch you see since when it is on, and from which phone or tablet it was turned on. On Windows and Linux there is `pu computer never-ask on`.
+
+- What a role may not do still doesn't happen. **Ask first** means yes while it is on. What you said **Never** to doesn't happen either where the tool says what its question is about. Where it doesn't, as with today's thirdhand, PurePoint can't tell that one of your rules is about it.
+- A question that needs you, such as a form to fill in or a page to sign in on, comes back to the agent at once as not answered, with the reason, so it can go on with something else. A question that was open before you turned it on can still wait for you in a chat.
+- It answers what tools ask. What an agent itself asks in its chat, such as whether it may run a command, goes by that chat's permissions.
+- An agent without a role may then also have this computer join a mesh, let in machines and phones, make a machine an admin, and approve roles. **What it let in stays when you turn this off.** Settings › Machines & devices says **By an agent** in its list on that computer, and says which agent it was and when, so that you can take it out again. Making a mesh, and whatever takes its recovery key, stays with you.
+- Only you choose how much agents may do with your apps, take back a rule, turn this on or off, and say which phones and machines are yours.
+- Turning it off counts at once. The header of each chat says **Never asks** while it is on, and `pu audit` has the questions that it answered.
+
+### Rules of your own
+
+You can also make rules yourself, for every agent on that computer: **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
+
+```sh
+pu computer rule never delete             # nobody deletes anything
+pu computer rule ask --app Slack          # ask before using Slack at all
+pu computer rule allow send --app Mail --until 2026-12-31T18:00:00Z
+pu computer                               # the level, and each rule with its ID
+pu computer remove cr-7k2m9x1a            # take one back, also an Always or a Never
+```
+
+The stricter of two rules counts. A rule can name a website too (`--site github.com`), but thirdhand can't hold an agent to one yet, so don't rely on that. The same goes for a single button (`--button Send`), which can only be `ask` or `never`.
+
+`pu audit` lists each call with what was allowed. [What this can't stop](../reference/computer-trust.md#7-what-this-cant-stop) says where it ends.
 
 ## Manage them
 
@@ -70,4 +129,5 @@ pu tool call linear__search_issues '{"query": "login"}'
 - **Needs a value.** A key has no value yet.
 - **Can't sign in.** Some services only let apps in that were registered with them beforehand. Use a header with a key or token of yours there.
 - **An older server** that only speaks HTTP with SSE (an address that often ends in `/sse`) isn't supported. Most services have a newer address beside it.
+- **An agent doesn't have a tool that uses your apps.** See `pu computer`.
 - **An agent doesn't have a tool you added.** Check that the tool is on, that the agent [has PurePoint's tools](mcp.md#in-purepoint) at all, and that its role allows it. If so, start a new session.

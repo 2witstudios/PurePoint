@@ -142,6 +142,109 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.label), ["Allow", "Always allow", "Deny"])
     }
 
+    func testAQuestionThatOnlyThePersonCanAnswerShowsItsOwnAnswers() {
+        let asked = decode(
+            ConversationRequest.self,
+            """
+            {"id":"person:rq-1","kind":"tool","title":"Send “Offer” to Ana","status":"pending",
+             "detail":"App: Mail\\nMachine: studio\\nAsked by: hand",
+             "options":[{"id":"once","label":"Allow once","kind":"allow_once"},
+                        {"id":"job","label":"Allow for this job","kind":"allow_session"},
+                        {"id":"no","label":"Don't allow","kind":"deny"}]}
+            """)
+        let card = AgentChatApproval(request: asked)
+        XCTAssertEqual(card.title, "Send “Offer” to Ana?")
+        XCTAssertEqual(card.body, .other(detail: "App: Mail\nMachine: studio\nAsked by: hand"))
+        XCTAssertEqual(card.buttons.map(\.label), ["Allow once", "Allow for this job", "Don't allow"])
+        XCTAssertEqual(card.buttons.map(\.role), [.primary, .secondary, .deny])
+    }
+
+    func testAQuestionThatCanBeAnsweredForGoodShowsAlwaysAndNever() {
+        let asked = decode(
+            ConversationRequest.self,
+            """
+            {"id":"person:rq-2","kind":"tool","title":"Press “Send” in Mail","status":"pending",
+             "detail":"App: Mail",
+             "options":[{"id":"once","label":"Allow once","kind":"allow_once"},
+                        {"id":"job","label":"Allow for this job","kind":"allow_session"},
+                        {"id":"always","label":"Always","kind":"allow_always"},
+                        {"id":"no","label":"Don't allow","kind":"deny"},
+                        {"id":"never","label":"Never","kind":"deny"}]}
+            """)
+        let card = AgentChatApproval(request: asked)
+        XCTAssertEqual(card.buttons.map(\.optionId), ["once", "job", "always", "no", "never"])
+        XCTAssertEqual(
+            card.buttons.map(\.label), ["Allow once", "Allow for this job", "Always", "Don't allow", "Never"])
+        XCTAssertEqual(card.buttons.map(\.role), [.primary, .secondary, .secondary, .deny, .deny])
+    }
+
+    @MainActor
+    func testAnAppThatCantProveItselfSaysWhyUntilItCan() async {
+        let proof = AgentChatAppProof()
+        var answers: [String?] = ["it was changed on disk", nil]
+        proof.check = {
+            XCTAssertTrue(proof.isChecking)
+            proof.failure = answers.removeFirst()
+        }
+        await proof.tryAgain()
+        XCTAssertFalse(proof.isChecking)
+        XCTAssertEqual(
+            proof.failure.map(AgentChatAppProof.told),
+            "This Mac can’t tell that it’s PurePoint that answers, so the answer is no: it was changed on disk. "
+                + "Answer on your paired phone, or quit PurePoint and open it again.")
+        await proof.tryAgain()
+        XCTAssertNil(proof.failure)
+    }
+
+    func testAQuestionWithAPlanIsHereOnlyInItsStandIn() {
+        let standIn = decode(
+            ConversationRequest.self,
+            """
+            {"id":"person:plan:rq-3","kind":"tool","title":"Too old","status":"pending",
+             "options":[{"id":"no","label":"Don't allow","kind":"deny"}]}
+            """)
+        XCTAssertTrue(standIn.isPersonOnly)
+        XCTAssertTrue(standIn.bringsPlan)
+        XCTAssertEqual(AgentChatApproval(request: standIn).buttons.map(\.role), [.deny])
+        let asked = decode(
+            AgentChatPlanQuestion.self,
+            """
+            {"type":"conversation_plan","plan":["Replace the description, en-US","And **de-DE**"],
+             "request":{"id":"person:plan:rq-3","kind":"tool","title":"Replace the page?","status":"pending",
+             "detail":"App: Shop","options":[{"id":"once","label":"Allow once","kind":"allow_once"},
+             {"id":"no","label":"Don't allow","kind":"deny"}]}}
+            """)
+        XCTAssertEqual(asked.plan, ["Replace the description, en-US", "And **de-DE**"])
+        XCTAssertEqual(asked.heading, "What it will do, in the tool's words (2)")
+        XCTAssertNil(asked.whole(1), "a plan without longer texts")
+        XCTAssertEqual(AgentChatApproval(request: asked.request).buttons.map(\.role), [.primary, .deny])
+    }
+
+    func testALineOfAPlanHasTheWholeTextThatIsAboutIt() {
+        let asked = decode(
+            AgentChatPlanQuestion.self,
+            """
+            {"type":"conversation_plan","plan":["Replace the name","Replace the description"],
+             "texts":[{"line":2,"text":"First **line**\\nSecond line"}],
+             "request":{"id":"person:plan:rq-3","kind":"tool","title":"Replace the page?","status":"pending",
+             "options":[]}}
+            """)
+        XCTAssertNil(asked.whole(1))
+        XCTAssertEqual(asked.whole(2), "First **line**\nSecond line")
+    }
+
+    func testAPlanIsReadOnceItsEndHasBeenInView() {
+        let most = AgentChatPlanQuestion.maxListHeight
+        func shows(_ y: CGFloat, _ height: CGFloat) -> Bool {
+            AgentChatPlanQuestion.showsEnd(of: CGRect(x: 0, y: y, width: 400, height: height))
+        }
+        XCTAssertFalse(shows(0, 0), "not laid out yet")
+        XCTAssertTrue(shows(0, most), "all of it is in view")
+        XCTAssertFalse(shows(0, most * 3))
+        XCTAssertFalse(shows(-most, most * 3))
+        XCTAssertTrue(shows(-most * 2, most * 3), "scrolled to the end")
+    }
+
     func testCommandWithoutAllowAlwaysShowsOnlyAllowAndDeny() {
         let options = """
             [{"id":"a","label":"Allow","kind":"allow_once"},{"id":"c","label":"Cancel","kind":"cancel"}]

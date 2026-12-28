@@ -22,6 +22,18 @@ export interface PickFolderOptions {
   readonly defaultPath?: string;
 }
 
+/** Ask for one program (`.exe`); resolves its path, or null when the user cancels. */
+export async function pickProgram(title: string): Promise<string | null> {
+  const queue = testHooksEnabled() ? (globalThis as DialogSpyGlobal).__PU_DIALOG_SPY__ : undefined;
+  if (Array.isArray(queue)) return queue.shift() ?? null;
+  const picked = await open({
+    multiple: false,
+    title,
+    filters: [{ name: 'Programs', extensions: ['exe'] }],
+  });
+  return typeof picked === 'string' ? picked : null;
+}
+
 /** Ask for one folder; resolves its path, or null when the user cancels. */
 export async function pickFolder(options: PickFolderOptions = {}): Promise<string | null> {
   const queue = testHooksEnabled() ? (globalThis as DialogSpyGlobal).__PU_DIALOG_SPY__ : undefined;

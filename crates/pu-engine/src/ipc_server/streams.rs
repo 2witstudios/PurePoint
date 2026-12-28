@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
-use pu_core::protocol::{Request, Response};
+use crate::principal::Principal;
+use pu_core::protocol::{PersonAnswer, PersonAnswered, Request, Response};
 use pu_transport::budget::{Charge, Opening};
 use tokio::io::AsyncWriteExt;
 
@@ -195,6 +196,7 @@ async fn run_attachment(
                     continue;
                 }
                 match request {
+                    Some(input @ Request::Input { .. }) if !gate.is_noted(writer, &input).await => {}
                     Some(Request::Input { data, .. }) => {
                         engine.write_user_input(agent_id, &pty, &data).await.ok();
                     }
@@ -253,7 +255,9 @@ impl<'a> FrameGate<'a> {
 
     pub(super) async fn allows(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
         match &self.principal {
-            crate::principal::Principal::Local => return true,
+            crate::principal::Principal::Local | crate::principal::Principal::Terminal(_) => {
+                return true;
+            }
             crate::principal::Principal::Agent(_) => {
                 if self.engine.callers().still(&self.principal).is_err() {
                     return false;
@@ -299,6 +303,18 @@ impl<'a> FrameGate<'a> {
             let _ = write_response(writer, &refusal).await;
         }
         false
+    }
+
+    /// Whether it is noted that whoever types had a say in the agent, where
+    /// that has to be: a refusal is answered once, as above.
+    async fn is_noted(&mut self, writer: &mut IpcWriter, request: &Request) -> bool {
+        let noted = self.engine.note_a_say(&self.principal, request).await;
+        if let Err(refusal) = &noted
+            && !std::mem::replace(&mut self.answered, true)
+        {
+            let _ = write_response(writer, refusal).await;
+        }
+        noted.is_ok()
     }
 }
 
@@ -628,11 +644,18 @@ pub(super) async fn handle_conversation_stream(
     engine: &Engine,
     agent_id: &str,
     limit: Option<usize>,
+    principal: &Principal,
 ) -> bool {
     use pu_core::conversation::Event;
+    let device = engine.device_of(principal);
+    let shown = Shown {
+        agent_id,
+        elsewhere: principal.is_a_computer(),
+        device: &device,
+    };
     // Every change after `sent`, the last revision the client got, is in `rx`.
     let wire = Parts::wire(writer.account());
-    let first = Box::pin(send_snapshot(writer, engine, agent_id, limit, wire)).await;
+    let first = Box::pin(send_snapshot(writer, engine, shown, limit, wire)).await;
     let (mut sent, mut rx) = match first {
         Ok(Ok(snapshot)) => snapshot,
         Ok(Err(refusal)) => return write_response(writer, &refusal).await.is_ok(),
@@ -662,7 +685,7 @@ pub(super) async fn handle_conversation_stream(
             bytes = async { behind.unwrap_or(0) }, if behind.is_some() => {
                 // Until none is missing: what is left out would wait for the
                 // conversation to change once more.
-                match Box::pin(send_missed(writer, engine, agent_id, sent, bytes)).await {
+                match Box::pin(send_missed(writer, engine, shown, sent, bytes)).await {
                     Ok(Some(revision)) => {
                         behind = (revision > sent).then_some(0);
                         sent = revision;
@@ -685,7 +708,7 @@ pub(super) async fn handle_conversation_stream(
                 }
                 Ok(update) => {
                     let revision = update.revision;
-                    let response = conversation_update(agent_id, update);
+                    let response = shown.update(update);
                     match room_now(writer, &response) {
                         Some(_room) => {
                             if write_covered(writer, &response).await.is_err() {
@@ -716,7 +739,7 @@ pub(super) async fn handle_conversation_stream(
         };
         if snapshot {
             let wire = Parts::catching_up(writer.account());
-            match Box::pin(send_snapshot(writer, engine, agent_id, limit, wire)).await {
+            match Box::pin(send_snapshot(writer, engine, shown, limit, wire)).await {
                 Ok(Ok(snapshot)) => (sent, rx) = snapshot,
                 Ok(Err(refusal)) => {
                     let _ = write_response(writer, &refusal).await;
@@ -742,11 +765,34 @@ fn room_now(writer: &IpcWriter, response: &Response) -> Option<Room> {
     Room::now(account.as_ref(), bytes)
 }
 
-fn conversation_update(agent_id: &str, update: crate::chat::Update) -> Response {
-    Response::ConversationUpdate {
-        agent_id: agent_id.to_owned(),
-        revision: update.revision,
-        event: Box::new(update.event),
+/// The chat that a client follows.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    agent_id: &'a str,
+    /// Another computer does.
+    elsewhere: bool,
+    /// What the computer or phone that does is called.
+    device: &'a str,
+}
+
+impl Shown<'_> {
+    fn request(self, request: &mut pu_core::conversation::RuntimeRequest) {
+        if self.elsewhere {
+            crate::chat::person::shown_elsewhere(request);
+        }
+        crate::chat::person::shown_on(request, self.device);
+    }
+
+    fn update(self, update: crate::chat::Update) -> Response {
+        let mut event = update.event;
+        if let pu_core::conversation::Event::Request { request } = &mut event {
+            self.request(request);
+        }
+        Response::ConversationUpdate {
+            agent_id: self.agent_id.to_owned(),
+            revision: update.revision,
+            event: Box::new(event),
+        }
     }
 }
 
@@ -756,7 +802,7 @@ fn conversation_update(agent_id: &str, update: crate::chat::Update) -> Response 
 async fn send_missed(
     writer: &mut IpcWriter,
     engine: &Engine,
-    agent_id: &str,
+    shown: Shown<'_>,
     sent: u64,
     first: usize,
 ) -> std::io::Result<Option<u64>> {
@@ -773,13 +819,17 @@ async fn send_missed(
         None if first <= few => (parts.room(few).await, few),
         None => parts.open(bytes).await,
     };
-    let mut updates = engine.conversation_changes(agent_id, sent, most).await;
+    let mut updates = engine
+        .conversation_changes(shown.agent_id, sent, most)
+        .await;
     if updates.is_none() && most == few {
         // The next one's length isn't known: it may be longer than that.
         drop(room);
         let most;
         (room, most) = parts.open(bytes).await;
-        updates = engine.conversation_changes(agent_id, sent, most).await;
+        updates = engine
+            .conversation_changes(shown.agent_id, sent, most)
+            .await;
     }
     let Some(updates) = updates else {
         return Ok(None);
@@ -788,7 +838,7 @@ async fn send_missed(
     let mut last = sent;
     for update in updates {
         last = update.revision;
-        let response = conversation_update(agent_id, update);
+        let response = shown.update(update);
         super::unless_ended(opening.as_deref(), write_covered(writer, &response)).await?;
     }
     drop(room);
@@ -803,13 +853,17 @@ type Updates = tokio::sync::broadcast::Receiver<crate::chat::Update>;
 async fn send_snapshot(
     writer: &mut IpcWriter,
     engine: &Engine,
-    agent_id: &str,
+    shown: Shown<'_>,
     limit: Option<usize>,
     (parts, mut batches): (Parts, tokio::sync::mpsc::Receiver<crate::parts::Part>),
 ) -> std::io::Result<Result<(u64, Updates), Response>> {
-    let snapshot = engine.subscribe_conversation(agent_id, limit, &parts);
+    let snapshot = engine.subscribe_conversation(shown.agent_id, limit, &parts);
     match write_batches(writer, &parts, &mut batches, snapshot).await? {
-        Ok((closing, updates)) => {
+        Ok((mut closing, updates)) => {
+            if let Response::ConversationSubscribed { snapshot, .. } = &mut closing {
+                let requests = &mut snapshot.requests;
+                requests.iter_mut().for_each(|it| shown.request(it));
+            }
             write_end(writer, &parts, &closing).await?;
             let revision = match &closing {
                 Response::ConversationSubscribed { snapshot, .. } => snapshot.revision,
@@ -1221,15 +1275,29 @@ pub(super) async fn handle_clone_stream(
     connected && write_response(writer, &result).await.is_ok() && !sent_request
 }
 
+/// Whether the person is asked on the computer that `principal` is, and their
+/// answer there counts. If not, `calling` hears why.
+fn counts(engine: &Engine, principal: &Principal, calling: &crate::own_tools::Calling) -> bool {
+    let Err(refused) = engine.may_answer_for_the_person(principal) else {
+        return true;
+    };
+    if let Response::Error { message, .. } = *refused {
+        let _ = calling.confirm_first.set(message);
+    }
+    false
+}
+
 /// `OwnToolCall`: every `OwnToolProgress` as it happens, then the final reply.
 /// A client that hangs up cancels the call. The connection is the call's
-/// alone.
+/// alone. A question that only the person can answer is asked in the chat of
+/// the agent that called, here or by the daemon there (`OwnToolAsks`), and
+/// never passes through the agent.
 pub(super) async fn handle_tool_call(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
-    principal: &crate::principal::Principal,
+    principal: &Principal,
     call: pu_core::protocol::OwnToolCall,
 ) -> bool {
     let (send, mut updates) = tokio::sync::mpsc::channel(16);
@@ -1241,31 +1309,109 @@ pub(super) async fn handle_tool_call(
             message: update.message,
         });
     };
+    let (asks, mut asked) = tokio::sync::mpsc::channel(1);
+    let calling = engine.calling(principal).await;
+    // For the chat of the agent that called, here or there.
+    let app = engine.own_tools().app_of(&principal.access(), &call);
+    let _in_use = match (principal, app) {
+        (Principal::Agent(agent), Some(app)) => {
+            engine.own_tools().uses(&agent.agent_id, &app, None)
+        }
+        (Principal::Peer(peer), Some(app)) if peer.within.asks => {
+            let uses = Response::OwnToolUses { app };
+            if write_response(writer, &uses).await.is_err() {
+                return false;
+            }
+            None
+        }
+        _ => None,
+    };
     let result = {
-        let call = engine.own_tools().call(principal, call, &mut report);
+        let tools = engine.own_tools();
+        let call = tools.call(principal, call, &mut report, &asks, &calling);
         tokio::pin!(call);
+        // Its question to the person, in the chat here or where the agent is.
+        let mut here = std::pin::pin!(None);
+        let mut there: Option<(String, tokio::sync::oneshot::Sender<PersonAnswer>)> = None;
         loop {
             tokio::select! {
                 biased;
                 Some(update) = updates.recv() => {
                     if write_response(writer, &update).await.is_err() {
-                        return false;
+                        break None;
                     }
                 }
-                result = &mut call => break result,
+                result = &mut call => break Some(result),
+                Some(ask) = asked.recv() => match principal {
+                    Principal::Agent(agent) => {
+                        here.set(Some(engine.ask_the_person(&agent.agent_id, ask)));
+                    }
+                    Principal::Peer(peer)
+                        if peer.within.asks && !counts(engine, principal, &calling) =>
+                    {
+                        drop(ask);
+                    }
+                    Principal::Peer(peer)
+                        if peer.within.asks
+                            && !peer.within.plans
+                            && !ask.question.plan.is_empty() =>
+                    {
+                        // It would show the question without it.
+                        let _ = ask.answer.send(PersonAnswer::NoPlan);
+                    }
+                    Principal::Peer(peer) if peer.within.asks => {
+                        let crate::own_tools::person::Ask { question, answer, .. } = ask;
+                        there = Some((question.id.clone(), answer));
+                        let asks = Response::OwnToolAsks { question };
+                        if write_response(writer, &asks).await.is_err() {
+                            break None;
+                        }
+                    }
+                    // There is no chat to ask in, which it hears from this.
+                    _ => drop(ask),
+                },
+                // The person said yes to everything meanwhile.
+                () = async { there.as_mut().expect("checked").1.closed().await }, if there.is_some() => {
+                    let (person_question, _) = there.take().expect("checked");
+                    let asked = Response::OwnToolAsked { person_question };
+                    if write_response(writer, &asked).await.is_err() {
+                        break None;
+                    }
+                }
+                () = async { here.as_mut().as_pin_mut().expect("checked").await }, if here.is_some() => {
+                    here.set(None);
+                }
                 // A request sent meanwhile is not served.
                 frame = read_frame(reader, partial) => match frame {
-                    Ok(Frame::Line(_)) => {}
-                    Ok(Frame::Eof) | Err(_) => return false,
+                    // Set only where the daemon there answers for its person.
+                    Ok(Frame::Line(line)) => {
+                        let said = serde_json::from_str::<PersonAnswered>(line.trim());
+                        if let Ok(said) = said
+                            && let Some((_, answer)) =
+                                there.take_if(|(id, _)| *id == said.person_question)
+                            // It may have been put out of the mesh meanwhile.
+                            && counts(engine, principal, &calling)
+                        {
+                            let _ = answer.send(said.answer);
+                        }
+                    }
+                    Ok(Frame::Eof) | Err(_) => break None,
                     Ok(Frame::TooLarge) => {
                         reject_frame_too_large(writer).await;
-                        return false;
+                        break None;
                     }
                 }
             }
         }
     };
-    let _ = write_response(writer, &result).await;
+    if let (Principal::Agent(agent), Some(why)) = (principal, calling.stopped.get()) {
+        engine.say_stopped(&agent.agent_id, why).await;
+    }
+    // Also of a call that nobody waits for any more.
+    writer.went_by(calling.used.told());
+    if let Some(result) = result {
+        let _ = write_response(writer, &result).await;
+    }
     false
 }
 

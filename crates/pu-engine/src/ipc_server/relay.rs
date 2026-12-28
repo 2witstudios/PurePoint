@@ -33,10 +33,13 @@
 
 use std::sync::Arc;
 
-use pu_core::protocol::{ErrorDetail, Request, Response};
+use pu_core::protocol::{
+    ErrorDetail, PersonAnswer, PersonAnswered, PersonQuestion, Request, Response,
+};
 use pu_transport::budget::{Charge, Opening};
 use pu_transport::mux::ChannelAccount;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio_util::either::Either;
 
 use super::{IpcReader, IpcWriter, write_response};
 use crate::engine::Engine;
@@ -99,7 +102,14 @@ pub(super) async fn relay(
     }
     // Whatever socket it came by.
     if let Some(agent) = caller.agent()
-        && let Err(refusal) = crate::roles::check(agent, request)
+        && let Err(refusal) = crate::roles::check(agent, request, false)
+    {
+        return write_response(writer, &refusal).await.is_ok();
+    }
+    // This machine vouches for whoever says it.
+    if crate::roles::answers_for_the_person(request)
+        && caller.is_the_person()
+        && let Err(refusal) = engine.may_answer_for_the_person(caller)
     {
         return write_response(writer, &refusal).await.is_ok();
     }
@@ -110,7 +120,21 @@ pub(super) async fn relay(
         },
         None => request.clone(),
     };
-    let sent = match engine.roles().sent(caller, sent).await {
+    let job = match request {
+        Request::OwnToolCall { .. } => engine.job_of(caller).await,
+        _ => None,
+    };
+    let access = caller.access();
+    let held = match engine.own_tools().held(&access) {
+        Ok(held) => held,
+        Err(refusal) => return write_response(writer, &refusal).await.is_ok(),
+    };
+    let here = engine.own_member_id();
+    let sent = match engine
+        .roles()
+        .sent(caller, &held, sent, job, here.as_deref())
+        .await
+    {
         Ok(sent) => sent,
         Err(error) => return write_response(writer, &error).await.is_ok(),
     };
@@ -163,12 +187,15 @@ pub(super) async fn relay(
     // On a socket a plain request sends its line alone: what the client
     // sends next is its next request.
     let upload_after = carry == Carry::Call || streamed;
+    // Its tool may ask the person here: then this side answers there, and
+    // nothing that the agent sends reaches it.
+    let asks = matches!(sent, Request::Within { asks: true, .. });
     let Ok(mut line) = serde_json::to_vec(&sent) else {
         return false;
     };
     line.push(b'\n');
     let mut overheard = Overheard::new(engine, caller, member);
-    if upload_after {
+    if upload_after && !asks {
         // The call line, then whatever the client already sent after it.
         let call = line.len();
         line.append(pending);
@@ -199,6 +226,12 @@ pub(super) async fn relay(
     let held_for = writer.account().unwrap_or_else(|| remote_read.account());
     let opens = writer.account().is_some() && opens(request);
     let mut answered = false;
+    let (remote_read, questions) = if asks {
+        let (lines, rest) = tokio::io::duplex(super::SHORT_LINE);
+        (Either::Left(rest), Some((remote_read, lines)))
+    } else {
+        (Either::Right(remote_read), None)
+    };
     let download = async {
         let mut remote = BufReader::new(remote_read);
         let relayed = relay_lines(
@@ -257,6 +290,42 @@ pub(super) async fn relay(
         }
         let _ = writer.flush().await;
     };
+    if let Some((from, to)) = questions {
+        let agent = caller.agent().map_or("", |agent| &agent.agent_id);
+        let machine = engine.machine_name(Some(member));
+        let questions = async {
+            let asks = Questions {
+                engine,
+                agent,
+                machine: &machine,
+            };
+            let _ = asks.pass(from, to, &mut remote_write).await;
+            std::future::pending::<()>().await;
+        };
+        let hang_up = async {
+            while let Ok(bytes) = reader.fill_buf().await
+                && !bytes.is_empty()
+            {
+                let passed = bytes.len();
+                reader.consume(passed);
+            }
+        };
+        // The member was told what the agent's role allowed until now. It
+        // isn't known here whether that tool uses the apps there, so any ends.
+        let lowered = tokio::select! {
+            () = download => None,
+            () = questions => None,
+            // As at the member: whoever hangs up ends the call.
+            () = hang_up => None,
+            why = engine.own_tools().role_lowered(&access, &held) => Some(why),
+        };
+        if let Some(why) = lowered {
+            engine.say_stopped(agent, &why).await;
+            let _ = write_response(writer, &crate::own_tools::ended_by_the_person()).await;
+        }
+        let _ = remote_write.shutdown().await;
+        return false;
+    }
     if !upload_after {
         download.await;
         return answered;
@@ -284,6 +353,113 @@ pub(super) async fn relay(
         () = upload => {}
     }
     false
+}
+
+/// Asks the person here what a tool on another machine wants to know from
+/// them, for the agent that called it.
+struct Questions<'a> {
+    engine: &'a Arc<Engine>,
+    agent: &'a str,
+    machine: &'a str,
+}
+
+impl Questions<'_> {
+    /// Pass on every line of `from` but the app that the call uses, which is
+    /// for the chat here, and the questions, whose answers go to `answers`.
+    /// One that is open when `from` ends is withdrawn, and so is one that
+    /// another follows or that nobody waits for any more.
+    async fn pass(
+        &self,
+        from: impl tokio::io::AsyncRead + Unpin,
+        mut to: impl tokio::io::AsyncWrite + Unpin,
+        answers: &mut (impl tokio::io::AsyncWrite + Unpin),
+    ) -> std::io::Result<()> {
+        let mut from = BufReader::new(from);
+        let mut line = Vec::new();
+        let mut whole = true;
+        let mut open = std::pin::pin!(None);
+        let mut asked = String::new();
+        // Until the call ends.
+        let mut _in_use = None;
+        loop {
+            tokio::select! {
+                read = read_part(&mut from, &mut line, super::SHORT_LINE) => {
+                    read?;
+                    if line.is_empty() {
+                        return Ok(());
+                    }
+                    let ends = line.ends_with(b"\n");
+                    let meant = (whole && ends).then(|| for_this_daemon(&line)).flatten();
+                    whole = ends;
+                    match meant {
+                        Some(ForThisDaemon::Asks(question)) => {
+                            asked.clone_from(&question.id);
+                            open.set(Some(self.ask(*question)));
+                        }
+                        Some(ForThisDaemon::Asked(question)) => {
+                            if question == asked {
+                                open.set(None);
+                            }
+                        }
+                        Some(ForThisDaemon::Uses(app)) => {
+                            let tools = self.engine.own_tools();
+                            _in_use = tools.uses(self.agent, &app, Some(self.machine));
+                        }
+                        None => {
+                            to.write_all(&line).await?;
+                            to.flush().await?;
+                        }
+                    }
+                    line.clear();
+                }
+                said = async { open.as_mut().as_pin_mut().expect("checked").await }, if open.is_some() => {
+                    open.set(None);
+                    let mut said: Vec<u8> = serde_json::to_vec(&said)?;
+                    said.push(b'\n');
+                    answers.write_all(&said).await?;
+                    answers.flush().await?;
+                }
+            }
+        }
+    }
+
+    async fn ask(&self, question: PersonQuestion) -> PersonAnswered {
+        let id = question.id.clone();
+        let answer = match crate::own_tools::person::checked(question) {
+            Some(question) => {
+                self.engine
+                    .answer_of_the_person(self.agent, &question, self.machine)
+                    .await
+            }
+            // It can't be shown for what it is.
+            None => PersonAnswer::Withdrawn,
+        };
+        PersonAnswered {
+            person_question: id,
+            answer,
+        }
+    }
+}
+
+/// What the daemon at the other end says to this one, and not to the agent.
+enum ForThisDaemon {
+    /// A question to the person.
+    Asks(Box<PersonQuestion>),
+    /// Nobody waits for that one any more.
+    Asked(String),
+    /// The app that the call uses.
+    Uses(String),
+}
+
+fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
+    match serde_json::from_slice(line) {
+        Ok(Response::OwnToolAsks { question }) => Some(ForThisDaemon::Asks(Box::new(question))),
+        Ok(Response::OwnToolAsked { person_question }) => {
+            Some(ForThisDaemon::Asked(person_question))
+        }
+        Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
+        _ => None,
+    }
 }
 
 /// What an agent sends another machine after its call, such as typing into a
@@ -328,7 +504,7 @@ impl<'a> Overheard<'a> {
                 continue;
             };
             let checked = match agent.agent() {
-                Some(agent) if held => crate::roles::check(agent, &request),
+                Some(agent) if held => crate::roles::check(agent, &request, false),
                 _ => Ok(()),
             };
             if checked.is_ok() {
@@ -743,6 +919,8 @@ fn is_operation_name(op: &str) -> bool {
 pub(super) struct Detail {
     pub(super) op: String,
     pub(super) member_id: String,
+    /// What it is called.
+    pub(super) name: String,
     /// This computer's member ID, when it holds the root key (an admin):
     /// only then is a grant hint filled (ruling 7).
     pub(super) admin_me: Option<String>,
@@ -757,6 +935,7 @@ impl Detail {
             .unwrap_or_else(|_| member.to_string());
         Self {
             op: crate::principal::operation_name(request),
+            name: engine.machine_name(Some(&member_id)),
             member_id,
             admin_me: engine.mesh_admin_member_id(),
             needs_roles: false,
@@ -781,8 +960,8 @@ impl Detail {
             return Response::error(
                 crate::roles::ROLE_REFUSED,
                 format!(
-                    "the PurePoint on {} is too old to keep an agent to its role: update it there",
-                    self.member_id
+                    "the PurePoint on {} is too old for this: update it there",
+                    self.name
                 ),
             );
         }

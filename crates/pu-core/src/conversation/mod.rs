@@ -42,6 +42,25 @@ pub fn tested_version(agent_type: &str) -> Option<&'static str> {
     }
 }
 
+/// What the ID of a request begins with that only the person can answer. The
+/// daemon makes these itself; no agent's own request is let through as one.
+pub const PERSON_ONLY: &str = "person:";
+
+/// Whether only the person can answer the request `id`.
+pub fn is_person_only(id: &str) -> bool {
+    id.starts_with(PERSON_ONLY)
+}
+
+/// What the ID of one begins with that brings a whole plan. The request in the
+/// chat only stands in for it, so an app that doesn't know plans can't show
+/// the question without its plan: one that does asks for it (`ConversationPlan`).
+pub const PERSON_PLAN: &str = "person:plan:";
+
+/// Whether the request `id` stands in for a question with a plan.
+pub fn is_person_plan(id: &str) -> bool {
+    id.starts_with(PERSON_PLAN)
+}
+
 /// How an ended question reads in text: "Answered: Which colour? (Blue)",
 /// "Declined linear's request: Sign in". `None` for other items.
 pub fn question_line(body: &ItemBody) -> Option<String> {

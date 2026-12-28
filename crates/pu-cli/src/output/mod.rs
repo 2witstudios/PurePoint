@@ -545,12 +545,16 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 role,
             );
         }
+        Response::ComputerTrust { .. } => crate::commands::computer::print(response),
         Response::OwnTools { .. }
         | Response::OwnTool { .. }
         | Response::OwnToolsFound { .. }
         | Response::OwnToolSignInAt { .. }
         | Response::OwnToolCatalog { .. }
         | Response::OwnToolProgress { .. }
+        | Response::OwnToolAsks { .. }
+        | Response::OwnToolAsked { .. }
+        | Response::OwnToolUses { .. }
         | Response::OwnToolResult { .. } => crate::commands::tool::print(response),
         Response::RoleList { roles } => crate::commands::role::print(roles),
         Response::SkillList { skills, conflicts } => {
@@ -653,12 +657,14 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::FsStatResult { .. }
         | Response::FsReadResult { .. }
         | Response::ConversationAttachmentData { .. }
+        | Response::ConversationPlan { .. }
         | Response::ConversationItems { .. }
         | Response::DataChunk { .. }
         | Response::InventoryRows { .. }
         | Response::ReadRecords { .. }
         | Response::ConversationActionResult { .. }
         | Response::ConversationReviewSources { .. }
+        | Response::ConversationComputer { .. }
         | Response::WorktreeChanges { .. }
         | Response::HostBranch { .. }
         | Response::Pictures { .. }

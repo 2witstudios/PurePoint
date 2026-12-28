@@ -940,7 +940,9 @@ impl ChatSession {
             inner.revision_window = Some(window);
         }
         for effect in &switch.staged {
-            if let Effect::Event(event) = effect {
+            if let Effect::Event(event) = effect
+                && !matches!(&**event, Event::Request { request } if pu_core::conversation::is_person_only(&request.id))
+            {
                 selected.apply(event, chrono::Utc::now().timestamp_millis());
             }
         }
@@ -1002,6 +1004,8 @@ impl ChatSession {
         if let Some(changes) = self.trigger_changes.get() {
             let _ = changes.try_send(());
         }
+        // Asked in the session that was here before.
+        self.withdraw_unseen(inner);
         Ok(())
     }
 }

@@ -229,34 +229,27 @@ private actor DaemonLauncher {
         }
         print("[Daemon] launching: \(binaryPath)")
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: binaryPath)
-        process.arguments = ["--managed"]
-        process.standardOutput = FileHandle.nullDevice
+        // A daemon with the account's home, as it has to be, isn't the one this app would talk to then.
+        guard let account = UserAccount.current(), account.isHome(puDir.deletingLastPathComponent()) else {
+            throw DaemonLifecycleError.anotherHome
+        }
 
-        // Redirect stderr to log file for diagnostics
+        // Its errors go to a log file, for diagnostics.
         try? FileManager.default.createDirectory(at: puDir, withIntermediateDirectories: true)
         // O_APPEND, never a plain write from offset 0: during an update relaunch
         // the old daemon may still be writing, and without O_APPEND each process
         // keeps its own offset and overwrites the other's lines.
         let logFile = puDir.appendingPathComponent("daemon.log")
         let logFd = open(logFile.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
-        process.standardError =
-            logFd >= 0 ? FileHandle(fileDescriptor: logFd, closeOnDealloc: true) : FileHandle.nullDevice
-
-        try process.run()
-
-        // Close stderr FileHandle in parent — the child has its own copy
-        if let stderrHandle = process.standardError as? FileHandle,
-            stderrHandle !== FileHandle.nullDevice
-        {
-            try? stderrHandle.close()
-        }
+        defer { if logFd >= 0 { close(logFd) } }
+        let process = try DaemonProcess.start(
+            binaryPath, environment: account.daemonEnvironment(inherited: ProcessInfo.processInfo.environment),
+            log: logFd)
 
         // Poll every 25ms until it answers or the startup budget is spent. If another
         // pu-engine already holds the daemon lock (running, or still starting), ours exits at
         // once and this attaches to that one, without owning it.
-        let launched = Int(process.processIdentifier)
+        let launched = Int(process.pid)
         let clock = ContinuousClock()
         let start = clock.now
         while let delay = DaemonStartupPolicy.nextPoll(afterElapsed: clock.now - start) {
@@ -264,6 +257,11 @@ private actor DaemonLauncher {
             switch DaemonStartupPolicy.launchOutcome(of: await probe(timeout: 2.0), launchedPid: launched) {
             case .alive(let ownedPid):
                 launchedPid = ownedPid
+                if DaemonIntroduction.isDue(
+                    from: binaryPath, bundled: DaemonLifecycle.bundledBinary(), answers: ownedPid != nil)
+                {
+                    DaemonIntroduction.shared.introduce(process)
+                }
                 return ownedPid != nil
             case .keepPolling:
                 continue
@@ -325,11 +323,14 @@ private actor DaemonLauncher {
 enum DaemonLifecycleError: Error, LocalizedError {
     case binaryNotFound
     case startupTimeout
+    case anotherHome
 
     var errorDescription: String? {
         switch self {
         case .binaryNotFound: "Could not find pu-engine binary. Install it or add it to PATH."
         case .startupTimeout: "Daemon did not become healthy within 3 seconds."
+        case .anotherHome:
+            "PurePoint was started with another home folder than your account's. Quit it and open it from the Finder."
         }
     }
 }

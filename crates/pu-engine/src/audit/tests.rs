@@ -21,6 +21,7 @@ fn caller() -> AgentCaller {
         started_by: vec!["ag-1".into()],
         access: Default::default(),
         call: None,
+        by_a_tool: false,
     }
 }
 
@@ -190,6 +191,48 @@ async fn given_a_run_in_a_loop_should_count_what_is_past_its_share() {
     assert_eq!((get(last, "op"), get(last, "run")), ("kill", "r-2"));
 }
 
+/// Nothing a run does hides that it used the apps here, or with what.
+#[tokio::test]
+async fn given_a_run_in_a_loop_should_still_say_how_it_used_the_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    for _ in 0..LINES + 7 {
+        audit
+            .asked(Some(&caller()), kill("ag-3"))
+            .answered_with(&Response::Ok);
+    }
+    let call = Request::OwnToolCall {
+        call: pu_core::protocol::OwnToolCall {
+            entry: "hand".into(),
+            tool: "act".into(),
+            arguments: Default::default(),
+            answers: None,
+            state: None,
+            can_ask: true,
+            chat: "chat".into(),
+            folder: None,
+        },
+    };
+    for _ in 0..LINES + 2 {
+        let asked = Asked::new(&call, None, None).trusted(Some(Trust::Full));
+        audit
+            .asked(Some(&caller()), asked)
+            .answered_with(&Response::Ok);
+    }
+    let entries = written(&audit, &dir).await;
+    let used = entries.iter().filter(|it| get(it, "trust") == "full");
+    assert_eq!(used.count(), LINES as usize);
+    audit.flush(Duration::from_secs(5)).await;
+    let entries = written(&audit, &dir).await;
+    let left = entries.iter().filter(|it| !get(it, "left_out").is_empty());
+    let left: Vec<_> = left.filter(|it| get(it, "trust") == "full").collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(
+        (get(left[0], "on"), get(left[0], "left_out")),
+        ("hand", "2")
+    );
+}
+
 #[tokio::test]
 async fn given_text_a_caller_chose_should_never_make_a_field_or_grow_a_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -333,4 +376,78 @@ async fn given_an_error_too_long_to_keep_should_still_record_its_code() {
         "{log}"
     );
     assert!(lines.next().unwrap().contains(" outcome=ok "), "{log}");
+}
+
+/// One that never stops asking can't push out what is written.
+#[tokio::test]
+async fn given_more_answers_than_a_minute_holds_should_count_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    let answers = Answers::of(&audit, &Principal::Agent(caller()));
+    for at in 0..LINES + 5 {
+        answers.wrote("shop", &format!("Pay {at}?"), &[], 0, "allowed");
+    }
+    // Others have a share of their own.
+    audit
+        .asked(Some(&caller()), status())
+        .answered_with(&Response::Ok);
+    audit.flush(Duration::from_secs(5)).await;
+    let lines = written(&audit, &dir).await;
+    let asked = lines.iter().filter(|line| !get(line, "asked").is_empty());
+    assert_eq!(asked.count(), LINES as usize);
+    let left: Vec<_> = lines.iter().map(|line| get(line, "left_out")).collect();
+    assert_eq!(left.iter().filter(|it| !it.is_empty()).count(), 1);
+    assert!(left.contains(&"5"), "{left:?}");
+    assert_eq!(lines.len(), LINES as usize + 2);
+}
+
+#[test]
+fn given_who_is_let_in_or_which_role_is_approved_should_name_it_but_no_code() {
+    for (request, name) in [
+        (r#"{"type": "mesh_approve", "member": "d-1"}"#, Some("d-1")),
+        (
+            r#"{"type": "mesh_add_admin", "member": "m-1"}"#,
+            Some("m-1"),
+        ),
+        (r#"{"type": "mesh_revoke", "member": "m-1"}"#, Some("m-1")),
+        (
+            r#"{"type": "role_approve", "project_root": "/work", "name": "fixer", "digest": "x"}"#,
+            Some("fixer"),
+        ),
+        (r#"{"type": "mesh_join", "code": "pu-secret"}"#, None),
+    ] {
+        let request: Request = serde_json::from_str(request).unwrap();
+        assert_eq!(named(&request).as_deref(), name, "{request:?}");
+    }
+}
+
+#[tokio::test]
+async fn given_many_lines_should_still_say_whom_an_agent_let_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let audit = audit(&dir);
+    for _ in 0..LINES {
+        audit
+            .asked(Some(&caller()), kill("ag-3"))
+            .answered_with(&Response::Ok);
+    }
+    let approve = |member: &str| Asked::new(&approve(member), None, None);
+    for member in ["d-1", "d-2"] {
+        audit
+            .asked(Some(&caller()), approve(member))
+            .answered_with(&Response::Ok);
+    }
+    // One that comes to nothing can name anything, as often as it likes.
+    audit
+        .asked(Some(&caller()), approve("d-3"))
+        .answered_with(&Response::error("MESH", "no"));
+    audit.flush(Duration::from_secs(5)).await;
+    let entries = written(&audit, &dir).await;
+    let left = entries.iter().filter(|it| get(it, "op") == "mesh_approve");
+    let mut left: Vec<_> = left.map(|it| get(it, "on")).collect();
+    left.sort_unstable();
+    assert_eq!(left, ["", "d-1", "d-2"]);
+}
+
+fn approve(member: &str) -> Request {
+    serde_json::from_value(serde_json::json!({"type": "mesh_approve", "member": member})).unwrap()
 }

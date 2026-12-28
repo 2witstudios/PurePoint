@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::tests::{git_project, setup};
 use super::*;
 use crate::principal::NOT_GRANTED;
-use crate::test_helpers::TestMesh;
+use crate::test_helpers::{TestMesh, confirm};
 
 /// A computer with a skill of the person's (`mine`), one in each of two open
 /// projects (`team`), and a parked conflict for the person and for `one`.
@@ -534,6 +534,7 @@ async fn given_full_access_should_create_edit_copy_and_delete_skills() {
     let ops = presets::ops("manage").unwrap();
     let ops: Vec<&str> = ops.iter().map(String::as_str).collect();
     let tablet = bench.tablet("tablet", &ops);
+    confirm(&bench.engine, &[tablet.peer_member_id().unwrap()]).await;
     let one = show(&bench.one);
     let listed = bench
         .ask(&tablet, json!({"type": "skills_list", "project_root": one}))
@@ -646,6 +647,7 @@ async fn given_a_member_should_never_change_a_builtin() {
     // An admin of the mesh holds every operation.
     let ops = others("");
     let tablet = bench.tablet("tablet", &ops);
+    confirm(&bench.engine, &[tablet.peer_member_id().unwrap()]).await;
     let pu = bench.home.agents.join("pu");
     let before = std::fs::read(pu.join("SKILL.md")).unwrap();
     let mut paths = vec![
@@ -753,6 +755,7 @@ async fn given_a_path_out_of_the_skills_folder_should_refuse_it() {
 async fn given_a_windows_path_form_should_not_leave_the_folder_or_change_a_builtin() {
     let bench = Bench::new().await;
     let tablet = bench.tablet("tablet", &others(""));
+    confirm(&bench.engine, &[tablet.peer_member_id().unwrap()]).await;
     for name in ["C:x", "mine:stream", "nul", "con.txt", r"\\?\C:\x"] {
         for kind in ["skill_read", "skill_delete", "skill_create"] {
             bench
@@ -796,6 +799,7 @@ mod links {
     async fn given_a_link_out_of_the_persons_folder_should_refuse_a_member() {
         let bench = Bench::new().await;
         let tablet = bench.tablet("tablet", &others(""));
+        confirm(&bench.engine, &[tablet.peer_member_id().unwrap()]).await;
         let leak = outside(&bench);
         let skills = &bench.home.agents;
         symlink(&leak, skills.join("leak")).unwrap();
@@ -985,6 +989,7 @@ mod links {
     async fn given_a_linked_skills_folder_should_open_it_unless_it_is_home_or_hidden() {
         let bench = Bench::new().await;
         let tablet = bench.tablet("tablet", &others(""));
+        confirm(&bench.engine, &[tablet.peer_member_id().unwrap()]).await;
         let skills = &bench.home.agents;
         let user = skills.parent().unwrap().parent().unwrap().to_path_buf();
         for (target, open) in [("dotfiles/skills", true), (".ssh", false), ("", false)] {

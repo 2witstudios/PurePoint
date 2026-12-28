@@ -17,6 +17,7 @@ struct AgentChatPane: View {
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @State private var health: (scope: HealthScope, signedIn: Bool?)?
+    @State private var computer = AgentChatComputer()
     /// `deliveriesByMessage`, rebuilt only when the snapshot's deliveries change.
     @State private var deliveryIndex = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
 
@@ -56,6 +57,10 @@ struct AgentChatPane: View {
         .environment(\.agentChatMeshMemberNames, appState.meshMemberNames)
         .environment(\.agentChatIsCovered, appState.isWorkspaceCovered)
         .environment(\.agentChatRole, agent.role)
+        .environment(\.agentChatComputer, computer)
+        .task(id: ComputerFollow(socket: clientSocket, agentId: agent.id, isShown: scenePhase != .background)) {
+            await followComputer()
+        }
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .onAppear(perform: claimNavigation)
         .onChange(of: conversation.snapshot == nil) { _, _ in claimNavigation() }
@@ -78,6 +83,42 @@ struct AgentChatPane: View {
             else { return }
             health = (scope, agents.first(where: { $0.agent == agent.agentType })?.signedIn)
         }
+    }
+
+    private struct ComputerFollow: Equatable {
+        let socket: String?
+        let agentId: String
+        let isShown: Bool
+    }
+
+    /// What the agent may do with the apps on its computer, and which it uses now.
+    private func followComputer() async {
+        guard scenePhase != .background, let project = appState.observedProject(forAgentId: agent.id),
+            let client = appState.client(forAgentId: agent.id)
+        else { return }
+        let agentId = agent.id
+        #if os(iOS)
+        let member = appState.machine(for: project)?.machine.meshMemberId
+        #endif
+        let ask: AgentChatComputer.Ask = { after in
+            #if os(iOS)
+            guard let member, MeshMachineSessions.shared.isOpen(to: member) else { throw ComputerIsRelayed() }
+            #endif
+            guard case .conversationComputer(let answer) = try await client.send(
+                .conversationComputer(agentId: agentId, after: after))
+            else { return nil }
+            return answer
+        }
+        #if os(macOS)
+        // Another computer tells only its own app and the person's devices.
+        let tells = !project.isRemote
+        computer.openSettings = { [appState] in appState.openSettings(.computerUse) }
+        #else
+        let tells = true
+        computer.changedIn = "Settings › Machines & devices"
+        #endif
+        await computer.follow(
+            agentId, on: project.isRemote ? SidebarMenus.machineName(of: project) : "this Mac", ask: tells ? ask : nil)
     }
 
     private struct HealthScope: Equatable {
@@ -144,6 +185,15 @@ struct AgentChatPane: View {
 
     // MARK: - Transcript
 
+    /// Only this computer's own chats: whoever is confirmed may answer here.
+    private var confirming: AgentChatConfirming? {
+        #if os(macOS)
+        appState.observedProject(forAgentId: agent.id)?.isRemote == false ? appState.chatConfirming : nil
+        #else
+        nil
+        #endif
+    }
+
     private func transcriptContext(
         _ conversation: AgentConversation, workspace: AgentChatWorkspace?
     ) -> AgentChatTranscriptContext {
@@ -152,7 +202,8 @@ struct AgentChatPane: View {
             agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
             deliveriesByMessage: deliveryIndex.value(
                 for: conversation.snapshot?.deliveries ?? [:], AgentChatTranscriptBuilder.deliveriesByMessage),
-            fetchAttachment: conversation.fetchAttachment,
+            fetchAttachment: conversation.fetchAttachment, fetchPlan: conversation.fetchPlan,
+            confirming: confirming,
             onOpenFile: onOpenFile.map { open -> (String) -> Void in
                 { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
             },
@@ -218,7 +269,7 @@ struct AgentChatPane: View {
             context: transcriptContext(conversation, workspace: workspace))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
-            onDecide: { conversation.respond(to: $0, decision: $1) })
+            fetchPlan: conversation.fetchPlan, confirming: confirming, onDecide: { conversation.respond(to: $0, decision: $1) })
         AgentChatActivityIndicator(
             agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
             showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty

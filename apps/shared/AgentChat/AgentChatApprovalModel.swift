@@ -1,7 +1,99 @@
+import CoreGraphics
 import Foundation
+import Observation
 
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
 // title, and its buttons labelled from the agent's option kinds.
+
+nonisolated extension ConversationRequest {
+    /// Only the person can answer it: PurePoint asks it itself, for a tool the agent called
+    /// (`pu_core::conversation::PERSON_ONLY`). Its answers are shown as they are.
+    var isPersonOnly: Bool { id.hasPrefix("person:") }
+
+    /// It only stands in for a question with a whole plan, which is asked for on its own
+    /// (`pu_core::conversation::PERSON_PLAN`): an app that doesn't know plans can't show the
+    /// question without its plan.
+    var bringsPlan: Bool { id.hasPrefix("person:plan:") }
+}
+
+/// Whether this app may answer what only the person can. On a Mac it proves to the daemon that it is
+/// PurePoint, and finds out at its start whether that works. Until it does, every such answer is no,
+/// so the card says why instead of offering any. One for the app: a transcript's rows get no
+/// environment of the chat's.
+@MainActor
+@Observable
+final class AgentChatAppProof {
+    static let shared = AgentChatAppProof()
+
+    /// Why the daemon doesn't take this app's word; nil while it does, and where no proof is asked for.
+    var failure: String?
+    /// How many checks are under way: a new daemon gets one of its own.
+    private var checks = 0
+    var isChecking: Bool { checks > 0 }
+    /// Asks the daemon, and sets `failure`. Set by the Mac app.
+    @ObservationIgnored var check: (@MainActor () async -> Void)?
+
+    func tryAgain() async {
+        guard let check else { return }
+        checks += 1
+        await check()
+        checks -= 1
+    }
+
+    nonisolated static func told(_ failure: String) -> String {
+        "This Mac can’t tell that it’s PurePoint that answers, so the answer is no: \(failure). "
+            + "Answer on your paired phone, or quit PurePoint and open it again."
+    }
+}
+
+/// The phones and machines that couldn't answer a question in a chat on this computer, for the person
+/// to confirm where the question stands (HAND-5.12). The Mac app fills it.
+@MainActor
+@Observable
+final class AgentChatConfirming {
+    struct Offer: Equatable, Identifiable {
+        let id: String
+        let name: String
+        /// "Phone or tablet" or "Machine".
+        let kind: String
+        /// What agents did so that it is in, a sentence for each.
+        let notes: [String]
+    }
+
+    var offers: [Offer] = []
+    private(set) var isWorking = false
+    private(set) var failure: String?
+    /// By ID; nil when it is confirmed, else why not.
+    @ObservationIgnored var confirm: ((String) async -> String?)?
+
+    func confirm(_ offer: Offer) async {
+        guard let confirm, !isWorking else { return }
+        isWorking = true
+        failure = await confirm(offer.id)
+        isWorking = false
+    }
+
+    nonisolated static func says(_ offer: Offer) -> String {
+        "“\(Roles.plainText(offer.name))” can’t answer this for you until you confirm it here."
+    }
+}
+
+nonisolated extension AgentChatPlanQuestion {
+    /// The number of lines is told before the person has scrolled to the last.
+    var heading: String { "What it will do, in the tool's words (\(plan.count))" }
+
+    /// What the line `number` stands for, whole; nil where the line is all there is.
+    func whole(_ number: Int) -> String? { texts?.first { $0.line == number }?.text }
+
+    static let maxListHeight: CGFloat = 320
+
+    static func listHeight(content: CGFloat) -> CGFloat { min(content, maxListHeight) }
+
+    /// Whether the end of the list is in view, with the list's frame in its scroll view.
+    static func showsEnd(of list: CGRect) -> Bool {
+        list.height > 0 && list.maxY <= listHeight(content: list.height) + 1
+    }
+}
 
 nonisolated struct AgentChatApproval: Equatable, Sendable {
     nonisolated enum Role: Equatable, Sendable {
@@ -9,7 +101,8 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         case primary
         /// An outlined button.
         case secondary
-        /// "Deny" (or "Keep planning"): always present, plain.
+        /// "Deny" (or "Keep planning"): always present, plain. PurePoint's own question can have
+        /// two: "Don't allow" and "Never".
         case deny
     }
 
@@ -98,7 +191,10 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             title = request.title.hasSuffix("?") ? request.title : request.title + "?"
             body = .other(detail: request.detail)
         }
-        buttons = Self.buttons(for: request.options, kind: request.kind)
+        buttons =
+            request.isPersonOnly
+            ? Self.ownButtons(for: request.options)
+            : Self.buttons(for: request.options, kind: request.kind)
     }
 
     /// The agent's reason for asking, from the request's own field; blank means none. The title
@@ -125,6 +221,15 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
             result.append(Button(optionId: option.id, label: kind == "plan" ? "Keep planning" : "Deny", role: .deny))
         }
         return result
+    }
+
+    /// Every answer PurePoint offers to its own question, in its own words: the allows, the first
+    /// of them primary, then each way to say no ("Don't allow" for now, "Never" for good).
+    static func ownButtons(for options: [ConversationRequestOption]) -> [Button] {
+        let allows = options.filter(\.isAllow)
+        return allows.enumerated().map { index, option in
+            Button(optionId: option.id, label: option.label, role: index == 0 ? .primary : .secondary)
+        } + options.filter { !$0.isAllow }.map { Button(optionId: $0.id, label: $0.label, role: .deny) }
     }
 
     static func label(for option: ConversationRequestOption, requestKind: String) -> String {

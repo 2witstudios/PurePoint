@@ -9,6 +9,7 @@ import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
 import type { AgentTriggers } from './AgentTriggers';
+import type { AppInUse } from './AppInUse';
 import type { AuditEntry } from './AuditEntry';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
@@ -16,6 +17,9 @@ import type { CallingAgent } from './CallingAgent';
 import type { ClonePhase } from './ClonePhase';
 import type { CommitChecks } from './CommitChecks';
 import type { CompanionHealth } from './CompanionHealth';
+import type { ComputerLevel } from './ComputerLevel';
+import type { ComputerTool } from './ComputerTool';
+import type { ComputerTrust } from './ComputerTrust';
 import type { DataPart } from './DataPart';
 import type { Delivery } from './Delivery';
 import type { DeviceGrantsReport } from './DeviceGrantsReport';
@@ -29,6 +33,7 @@ import type { FsEntry } from './FsEntry';
 import type { HostBranch } from './HostBranch';
 import type { InventoryReport } from './InventoryReport';
 import type { Item } from './Item';
+import type { LetIn } from './LetIn';
 import type { MachineStats } from './MachineStats';
 import type { MeshAdmin } from './MeshAdmin';
 import type { MeshAdminError } from './MeshAdminError';
@@ -38,11 +43,14 @@ import type { MeshJoining } from './MeshJoining';
 import type { MeshPolicyConflict } from './MeshPolicyConflict';
 import type { MeshSession } from './MeshSession';
 import type { MeshSummary } from './MeshSummary';
+import type { NeverAskSince } from './NeverAskSince';
 import type { OwnToolInfo } from './OwnToolInfo';
 import type { OwnToolset } from './OwnToolset';
 import type { PeerHint } from './PeerHint';
 import type { PendingMember } from './PendingMember';
+import type { PersonQuestion } from './PersonQuestion';
 import type { Picture } from './Picture';
+import type { PlanText } from './PlanText';
 import type { Policy } from './Policy';
 import type { PresenceEntry } from './PresenceEntry';
 import type { ProjectGitIdentity } from './ProjectGitIdentity';
@@ -58,6 +66,7 @@ import type { ReviewSources } from './ReviewSources';
 import type { RoleInfo } from './RoleInfo';
 import type { RootKey } from './RootKey';
 import type { RuntimeRequest } from './RuntimeRequest';
+import type { ShownComputerRule } from './ShownComputerRule';
 import type { SignedJoinRequest } from './SignedJoinRequest';
 import type { SimApp } from './SimApp';
 import type { SimClosedReason } from './SimClosedReason';
@@ -428,6 +437,22 @@ export type Response =
       requests: Array<RuntimeRequest>;
     }
   | { type: 'conversation_attachment_data'; data_base64: string }
+  | {
+      type: 'conversation_plan';
+      /**
+       * As it is to be shown, with the answers it offers.
+       */
+      request: RuntimeRequest;
+      /**
+       * What it will do, in the tool's words: all of it, as plain text.
+       */
+      plan: Array<string>;
+      /**
+       * The whole text behind some of these lines. Plain text too, and of
+       * what nobody sees only the line breaks are left as they are.
+       */
+      texts?: Array<PlanText>;
+    }
   | { type: 'data_chunk'; part: DataPart; data_base64: string }
   | {
       type: 'inventory_rows';
@@ -514,6 +539,58 @@ export type Response =
     }
   | { type: 'role_list'; roles: Array<RoleInfo> }
   | {
+      type: 'computer_trust';
+      trust: ComputerTrust;
+      /**
+       * What the person said of single steps, apps and websites, oldest
+       * first.
+       */
+      rules: Array<ShownComputerRule>;
+      /**
+       * The tools it is about, but for those switched off.
+       */
+      tools: Array<ComputerTool>;
+      /**
+       * The person said yes to whatever a tool here asks: nothing asks
+       * them.
+       */
+      never_ask: boolean;
+      /**
+       * Since when, and from where, while it is on.
+       */
+      never_ask_since?: NeverAskSince;
+      /**
+       * What the person has to do before the phone or computer that asks
+       * can turn that on: it isn't confirmed here (HAND-5.12).
+       */
+      confirm_first?: string;
+    }
+  | {
+      type: 'conversation_computer';
+      /**
+       * Names these contents, for `after`.
+       */
+      revision: string;
+      /**
+       * `None`: there is no tool for it here, one that can't be held to a
+       * level, or no such chat is running. Then nothing can be promised.
+       */
+      level?: ComputerLevel;
+      /**
+       * The last it began to use first.
+       */
+      using: Array<AppInUse>;
+      /**
+       * Nothing on this computer asks the person.
+       */
+      never_ask: boolean;
+      /**
+       * What the person has to do before the phone or computer that asks
+       * can answer for them here: it isn't confirmed (HAND-5.12).
+       */
+      confirm_first?: string;
+    }
+  | {
       type: 'own_tools';
       /**
        * Names these contents, for `after`.
@@ -538,6 +615,15 @@ export type Response =
       has?: Array<string>;
     }
   | { type: 'own_tool_progress'; progress: number; total?: number; message?: string }
+  | { type: 'own_tool_asks'; question: PersonQuestion }
+  | {
+      type: 'own_tool_asked';
+      /**
+       * [`PersonQuestion::id`].
+       */
+      person_question: string;
+    }
+  | { type: 'own_tool_uses'; app: string }
   | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {
@@ -669,6 +755,21 @@ export type Response =
        * A24).
        */
       admins?: Array<MeshAdmin>;
+      /**
+       * Who is in by an agent of this computer, for a person who chose
+       * never to be asked (`MeshStatus` only, HAND-5.12).
+       */
+      let_in?: Array<LetIn>;
+      /**
+       * The members that may answer for the person on this computer: they
+       * let them in or confirmed them here (`MeshStatus` only, HAND-5.12).
+       */
+      known?: Array<string>;
+      /**
+       * Those that the person may have wanted to answer from, and that
+       * aren't confirmed (`MeshStatus` only).
+       */
+      tried?: Array<string>;
     }
   | { type: 'mesh_invite_result'; payload: string; expires_at: number }
   | { type: 'mesh_pending_result'; pending: Array<PendingMember> }

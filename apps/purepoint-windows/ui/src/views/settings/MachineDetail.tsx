@@ -38,6 +38,7 @@ import {
   updateNotAllowed,
   machineHelp,
   machineStatus,
+  letInByAgents,
   pageWords,
   policyLine,
   reachableAddresses,
@@ -46,6 +47,7 @@ import type { MachineUpdates } from '../../services/machineUpdates.ts';
 import type { MachineState } from '../../state/appState.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { type ConfirmMembers, ConfirmMembersCard } from './ConfirmMembers.tsx';
 import { Card, CopyButton, Disclosure, Fact } from './settingsParts.tsx';
 
 // MARK: - Header and menu
@@ -125,6 +127,17 @@ function MoreMenu({ actions, name }: { actions: readonly DetailAction[]; name: s
       )}
     </div>
   );
+}
+
+/** That an agent of this PC let `member` in, while nobody was asked (HAND-5.12). */
+function LetInNotices({ roster, member }: { roster: MeshRoster; member: string }) {
+  return letInByAgents(roster, member).map((sentence) => (
+    <div key={sentence} className="machines-notice" role="note" data-testid="machines-let-in">
+      <p>
+        <strong>{PAGE_WORDS.letInShort}.</strong> {sentence}
+      </p>
+    </div>
+  ));
 }
 
 function DetailHeader({
@@ -268,6 +281,7 @@ function item(
 
 export function MachineDetail({
   row,
+  confirm,
   machine,
   roster,
   version,
@@ -277,6 +291,8 @@ export function MachineDetail({
   actions,
 }: {
   row: MeshComputerRow;
+  /** The person says who may answer for them here. */
+  confirm: ConfirmMembers;
   /** The app's connection to it, once the machines list has it. */
   machine: MachineState | undefined;
   roster: MeshRoster;
@@ -369,6 +385,8 @@ export function MachineDetail({
         ])}
       />
       <div className="machines-cards">
+        <LetInNotices roster={roster} member={row.id} />
+        <ConfirmMembersCard roster={roster} only={row.id} confirm={confirm} />
         {update !== null && (
           <div
             className="machines-notice"
@@ -499,6 +517,7 @@ export function MachineDetail({
 
 export function DeviceDetail({
   row,
+  confirm,
   access,
   roster,
   sessions,
@@ -512,6 +531,8 @@ export function DeviceDetail({
   onRemove,
 }: {
   row: MeshDeviceRow;
+  /** The person says who may answer for them here. */
+  confirm: ConfirmMembers;
   access: DeviceAccess;
   roster: MeshRoster;
   /** This PC's device sessions. */
@@ -552,6 +573,8 @@ export function DeviceDetail({
         }
       />
       <div className="machines-cards">
+        <LetInNotices roster={roster} member={row.id} />
+        <ConfirmMembersCard roster={roster} only={row.id} confirm={confirm} />
         <Card
           title={PAGE_WORDS.deviceAccessTitle}
           testId="machines-access"
@@ -645,6 +668,7 @@ export function DeviceDetail({
 
 export function ThisPcDetail({
   row,
+  confirm,
   roster,
   version,
   nowSeconds,
@@ -656,6 +680,8 @@ export function ThisPcDetail({
   onLeave,
 }: {
   row: MeshComputerRow;
+  /** The person says who may answer for them here. */
+  confirm: ConfirmMembers;
   roster: MeshRoster;
   version: string;
   nowSeconds: number;
@@ -696,6 +722,8 @@ export function ThisPcDetail({
         menu={[]}
       />
       <div className="machines-cards">
+        <LetInNotices roster={roster} member={row.id} />
+        <ConfirmMembersCard roster={roster} confirm={confirm} />
         <Card title="Reachable at" testId="machines-reachable">
           {addresses.length === 0 && (
             <p className="machines-text">

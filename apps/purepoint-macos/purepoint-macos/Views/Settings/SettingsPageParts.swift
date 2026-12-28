@@ -202,6 +202,18 @@ extension SettingsCardRow where Trailing == EmptyView {
     }
 }
 
+/// A line under a card.
+struct SettingsCaption: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
+    }
+}
+
 /// Details folded under a line of a card until asked for.
 struct SettingsDisclosure<Content: View>: View {
     let title: String

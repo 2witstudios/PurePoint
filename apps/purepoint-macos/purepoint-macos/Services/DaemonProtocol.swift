@@ -73,6 +73,8 @@ nonisolated extension DaemonRequest {
 
 nonisolated enum DaemonRequest: Encodable, Sendable {
     case health
+    /// Whether the daemon of this Mac takes this app's proof that it asks (`AppProof.check`).
+    case appProof
     /// A device's first request on its `pu-device/3` session: this app's protocol version.
     case deviceHello(protocolVersion: Int = DaemonProtocol.version)
     /// What this device may do on the machine; with `subscribe`, again on every change.
@@ -128,6 +130,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     /// `admin` and `anyway` a machine's: see `meshApproval`.
     case meshApprove(
         member: String, preset: MeshGrants.Preset? = nil, to: String? = nil, admin: Bool = false, anyway: Bool = false)
+    /// The person says that `members`, by ID, may answer for them on this computer (HAND-5.12).
+    /// Answers as `meshStatus`.
+    case meshConfirm(members: [String])
     /// On an admin: refuse a pending member (C46).
     case meshRefuse(member: String)
     /// On an admin: restart `member`'s daemon (C51).
@@ -206,8 +211,13 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         role: String? = nil)
     case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
+    /// The question with a whole plan that a request stands in for.
+    case conversationPlan(agentId: String, requestId: String)
     /// What Review… can target in the agent's folder (protocol 20).
     case conversationReviewSources(agentId: String)
+    /// How much the agent may do with the apps on its computer, and which it uses now. With
+    /// `after`, the answer comes once that is no longer the revision, or after 20 seconds.
+    case conversationComputer(agentId: String, after: String?)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
@@ -295,6 +305,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case roleList(projectRoot: String)
     /// The person read the role with this digest and approves it.
     case roleApprove(projectRoot: String, name: String, digest: String)
+    /// How much agents in the role with this digest may do with the apps on a computer; nil: what the
+    /// computer allows. The daemon writes it into the role's file.
+    case roleTrustSet(projectRoot: String, name: String, digest: String, trust: ComputerTrust?)
     /// The person's own tools on this daemon's computer; with `after`, once they are something else than
     /// at that revision, or after a while.
     case ownToolList(after: String?)
@@ -321,6 +334,13 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case triggerPresets(projectRoot: String, TriggerPresetsRequest)
     case commitChecks(projectRoot: String, CommitChecksRequest)
     case getConfig(projectRoot: String)
+    /// How much agents may do with the apps on the computer. It and the two changes, which only the
+    /// person can make and only there, answer `computerTrust`.
+    case computerTrust
+    case computerTrustSet(ComputerTrust)
+    case neverAskSet(Bool)
+    case computerRuleAdd(NewComputerRule)
+    case computerRuleRemove(id: String)
     case getGlobalAgentSettings
     /// `commands` and `launchArgs` map agent type to its machine-level command and launch args
     /// string; a blank string removes it. A type that is not built in adds that agent.
@@ -435,6 +455,9 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encodeIfPresent(to, forKey: .key("to"))
             if admin { try container.encode(true, forKey: .key("admin")) }
             if anyway { try container.encode(true, forKey: .key("anyway")) }
+        case .meshConfirm(let members):
+            try container.encode("mesh_confirm", forKey: .key("type"))
+            try container.encode(members, forKey: .key("members"))
         case .meshRefuse(let member):
             try container.encode("mesh_refuse", forKey: .key("type"))
             try container.encode(member, forKey: .key("member"))
@@ -583,6 +606,14 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .conversationReviewSources(let agentId):
             try container.encode("conversation_review_sources", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationComputer(let agentId, let after):
+            try container.encode("conversation_computer", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encodeIfPresent(after, forKey: .key("after"))
+        case .conversationPlan(let agentId, let requestId):
+            try container.encode("conversation_plan", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
         case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
             try container.encode("conversation_attachment_read", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -808,6 +839,12 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(name, forKey: .key("name"))
             try container.encode(digest, forKey: .key("digest"))
+        case .roleTrustSet(let projectRoot, let name, let digest, let trust):
+            try container.encode("role_trust_set", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(name, forKey: .key("name"))
+            try container.encode(digest, forKey: .key("digest"))
+            try container.encodeIfPresent(trust, forKey: .key("trust"))
         case .ownToolList(let after):
             try container.encode("own_tool_list", forKey: .key("type"))
             try container.encodeIfPresent(after, forKey: .key("after"))
@@ -885,6 +922,22 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
         case .getConfig(let projectRoot):
             try container.encode("get_config", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
+        case .appProof:
+            try container.encode("app_proof", forKey: .key("type"))
+        case .computerTrust:
+            try container.encode("computer_trust", forKey: .key("type"))
+        case .computerTrustSet(let trust):
+            try container.encode("computer_trust_set", forKey: .key("type"))
+            try container.encode(trust, forKey: .key("trust"))
+        case .neverAskSet(let on):
+            try container.encode("never_ask_set", forKey: .key("type"))
+            try container.encode(on, forKey: .key("on"))
+        case .computerRuleAdd(let rule):
+            try container.encode("computer_rule_add", forKey: .key("type"))
+            try container.encode(rule, forKey: .key("rule"))
+        case .computerRuleRemove(let id):
+            try container.encode("computer_rule_remove", forKey: .key("type"))
+            try container.encode(id, forKey: .key("id"))
         case .getGlobalAgentSettings:
             try container.encode("get_global_agent_settings", forKey: .key("type"))
         case .updateGlobalAgentSettings(
@@ -1162,6 +1215,7 @@ nonisolated enum DaemonResponse: Decodable {
     case agentTriggers(AgentTriggers)
     case triggerPresets([TriggerPreset])
     case commitChecks(CommitChecks)
+    case computerTrust(ComputerUse)
     case configReport(defaultAgent: String, agents: [AgentConfigPayload], terminalAvailable: Bool = true)
     /// `launchArgs` is nil when the daemon predates machine-level launch args (protocol < 11);
     /// `commands` is nil when it predates machine-level commands.
@@ -1182,9 +1236,11 @@ nonisolated enum DaemonResponse: Decodable {
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
     case conversationAttachmentData(Data)
+    case conversationPlan(AgentChatPlanQuestion)
     /// Part of an answer sent in batches; only `DaemonReplyBatches` sees one.
     case batch(DaemonReplyBatch)
     case conversationReviewSources(AgentChatReviewSourcesReply)
+    case conversationComputer(ChatComputerAnswer)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
@@ -1382,6 +1438,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .triggerPresets(try TriggerPresetsPayload(from: decoder).presets)
         case "commit_checks":
             self = .commitChecks(try CommitChecks(from: decoder))
+        case "computer_trust":
+            self = .computerTrust(try ComputerUse(from: decoder))
         case "config_report":
             let p = try ConfigReportPayload(from: decoder)
             self = .configReport(
@@ -1425,6 +1483,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .attachFileResult(received: p.received, path: p.path)
         case "conversation_attachment_data":
             self = .conversationAttachmentData(try DataBase64Payload(from: decoder).data)
+        case "conversation_plan":
+            self = .conversationPlan(try AgentChatPlanQuestion(from: decoder))
         case "conversation_items":
             let p = try ConversationItemsPayload(from: decoder)
             self = .batch(.items(p.items, start: p.start))
@@ -1435,6 +1495,8 @@ nonisolated enum DaemonResponse: Decodable {
             self = .batch(.inventory(try InventoryReportPayload(from: decoder)))
         case "conversation_review_sources":
             self = .conversationReviewSources(try AgentChatReviewSourcesReply(from: decoder))
+        case "conversation_computer":
+            self = .conversationComputer(try ChatComputerAnswer(from: decoder))
         case "conversation":
             let p = try ConversationSnapshotPayload(from: decoder)
             self = p.firstItemId.map { .batch(.conversation(p.snapshot, first: $0, subscribed: false)) } ?? .conversation(p.snapshot)
@@ -2353,5 +2415,20 @@ private nonisolated struct PtySizePayload: Decodable {
     enum CodingKeys: String, CodingKey {
         case cols, rows
         case ownerClientId = "owner_client_id"
+    }
+}
+
+nonisolated extension NeverAsk {
+    /// Sets it on a machine that `ask` asks, and gives what counts there then. The reply can be lost on
+    /// the way after it was saved, so what looks like a failure is read once more.
+    static func set(_ on: Bool, ask: (DaemonRequest) async throws -> DaemonResponse) async throws -> ComputerUse {
+        do {
+            let answer = try await ask(.neverAskSet(on))
+            guard case .computerTrust(let use) = answer else { throw AgentControlFailure(answer) }
+            return use
+        } catch {
+            guard case .computerTrust(let use)? = try? await ask(.computerTrust), use.neverAsk == on else { throw error }
+            return use
+        }
     }
 }

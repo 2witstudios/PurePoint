@@ -14,13 +14,19 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
         var namesCommands = false
         /// Which of the person's own tools it then has.
         var tools: [String] = []
+        /// The most it may do with the apps on a computer. Nil: what the computer allows.
+        var level: ComputerTrust?
 
-        private enum CodingKeys: String, CodingKey { case description, commands, tools }
+        private enum CodingKeys: String, CodingKey { case description, commands, tools, computer }
+        private enum ComputerKeys: String, CodingKey { case level }
 
-        init(description: String = "", namesCommands: Bool = false, tools: [String] = []) {
+        init(
+            description: String = "", namesCommands: Bool = false, tools: [String] = [], level: ComputerTrust? = nil
+        ) {
             self.description = description
             self.namesCommands = namesCommands
             self.tools = tools
+            self.level = level
         }
 
         init(from decoder: Decoder) throws {
@@ -28,6 +34,32 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
             description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
             namesCommands = container.contains(.commands)
             tools = try container.decodeIfPresent([String].self, forKey: .tools) ?? []
+            if container.contains(.computer) {
+                level = try container.nestedContainer(keyedBy: ComputerKeys.self, forKey: .computer)
+                    .decodeIfPresent(ComputerTrust.self, forKey: .level)
+            }
+        }
+    }
+
+    /// One of its rules for the apps on a computer, in the daemon's words.
+    struct Rule: Decodable, Equatable, Sendable {
+        let answer: ComputerUse.Rule.Answer
+        let about: String
+        var until: Date?
+
+        private enum CodingKeys: String, CodingKey { case answer, about, until }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            answer = try container.decode(ComputerUse.Rule.Answer.self, forKey: .answer)
+            about = try container.decode(String.self, forKey: .about)
+            until = try container.decodeIfPresent(String.self, forKey: .until).flatMap(ComputerUse.Rule.date)
+        }
+
+        var title: String { ComputerUse.Rule.capitalized(about) }
+        /// It counts for its role, so it only says until when.
+        var counts: String? {
+            until.map { "Until \($0.formatted(date: .abbreviated, time: .shortened))" }
         }
     }
 
@@ -41,14 +73,35 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     var approved: Bool
     /// What the person approved of this name before, when it is not this.
     var approvedBefore: String? = nil
+    /// The agent that approved this, if the person didn't.
+    var approvedBy: Approver? = nil
     /// Names these contents, to approve them.
     let digest: String
     /// The file.
     let content: String
+    /// Where it is, unless it is built in.
+    var path: String? = nil
+    var rules: [Rule]? = nil
+
+    struct Approver: Decodable, Equatable, Sendable {
+        let agent: String
+        /// What it was called then.
+        var agentName: String?
+        let at: Int64
+        /// The level that the person had approved, when the role allows more now.
+        var raisedFrom: ComputerTrust?
+
+        private enum CodingKeys: String, CodingKey {
+            case agent, at
+            case agentName = "agent_name"
+            case raisedFrom = "raised_from"
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case name, place, role, problem, approved, digest, content
+        case name, place, role, problem, approved, digest, content, path, rules
         case approvedBefore = "approved_before"
+        case approvedBy = "approved_by"
     }
 }
 
@@ -202,5 +255,313 @@ nonisolated enum Roles {
             }
         }
         return String(plain)
+    }
+}
+
+// MARK: - The apps on a computer
+
+/// How much agents may do with the apps on a computer (`pu_core::roles::Trust`). The names and the
+/// sentences are the same wherever the app shows a level; model/computerUse.ts has the Windows app's.
+nonisolated enum ComputerTrust: String, Codable, CaseIterable, Sendable {
+    case off, ask, full
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .ask: "Ask me first"
+        case .full: "Full"
+        }
+    }
+
+    /// What comes out for an agent at a computer with this level: the stricter of it and its role's.
+    func with(role: ComputerTrust?) -> ComputerTrust {
+        guard let role, let mine = Self.allCases.firstIndex(of: self), let its = Self.allCases.firstIndex(of: role)
+        else { return self }
+        return its < mine ? role : self
+    }
+
+    /// What it means, to be read before it is chosen. `computer`: "this Mac", or a machine's name.
+    func sentence(on computer: String) -> String {
+        switch self {
+        case .off: "Agents can’t use the apps on \(computer)."
+        case .ask:
+            "Agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything."
+        case .full: "Agents use your apps for anything, without asking you, except where your rules say otherwise."
+        }
+    }
+}
+
+/// The level of a computer and the person's rules there, oldest first: the daemon's `computer_trust`.
+nonisolated struct ComputerUse: Decodable, Equatable, Sendable {
+    /// One rule, in the daemon's words: an app or a page chose the names in `about`.
+    struct Rule: Decodable, Equatable, Identifiable, Sendable {
+        enum Answer: String, Decodable, Sendable {
+            case allow, ask, never
+
+            var says: String {
+                switch self {
+                case .allow: "Allow"
+                case .ask: "Ask first"
+                case .never: "Never"
+                }
+            }
+        }
+
+        let id: String
+        let answer: Answer
+        let about: String
+        let whose: String
+        var until: Date?
+        /// How often it still counts.
+        var times: Int?
+
+        private enum CodingKeys: String, CodingKey { case kept, about, whose }
+        private enum KeptKeys: String, CodingKey { case id, rule }
+        private enum RuleKeys: String, CodingKey { case answer, until, times }
+
+        init(from decoder: Decoder) throws {
+            let shown = try decoder.container(keyedBy: CodingKeys.self)
+            let kept = try shown.nestedContainer(keyedBy: KeptKeys.self, forKey: .kept)
+            let rule = try kept.nestedContainer(keyedBy: RuleKeys.self, forKey: .rule)
+            id = try kept.decode(String.self, forKey: .id)
+            answer = try rule.decode(Answer.self, forKey: .answer)
+            until = try rule.decodeIfPresent(String.self, forKey: .until).flatMap(Self.date)
+            times = try rule.decodeIfPresent(Int.self, forKey: .times)
+            about = try shown.decode(String.self, forKey: .about)
+            whose = try shown.decode(String.self, forKey: .whose)
+        }
+
+        static func date(_ text: String) -> Date? {
+            (try? Date(text, strategy: .iso8601))
+                ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        }
+
+        var says: String { answer.says }
+
+        /// "Every agent · until 31 Dec 2026 at 18:00 · once more".
+        var counts: String {
+            var parts = [Self.capitalized(whose)]
+            if let until { parts.append("until \(until.formatted(date: .abbreviated, time: .shortened))") }
+            if let times { parts.append(times == 1 ? "once more" : "\(times) times more") }
+            return parts.joined(separator: " · ")
+        }
+
+        var title: String { Self.capitalized(about) }
+
+        static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+    }
+
+    /// A tool of the person's that uses the apps on that computer.
+    struct Tool: Decodable, Equatable, Sendable {
+        let name: String
+        /// Whether it says that it can be held to the level and the rules. Nil: it hasn't been asked.
+        var held: Bool?
+    }
+
+    let trust: ComputerTrust
+    let rules: [Rule]
+    let tools: [Tool]
+    /// Nothing on that computer asks the person.
+    let neverAsk: Bool
+    /// Since when, and from where, while it is on.
+    let neverAskSince: NeverAsk.Since?
+    /// What the person has to do before this device can turn that on: it isn't confirmed there.
+    let confirmFirst: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case trust, rules, tools
+        case neverAsk = "never_ask"
+        case neverAskSince = "never_ask_since"
+        case confirmFirst = "confirm_first"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        trust = try container.decode(ComputerTrust.self, forKey: .trust)
+        rules = try container.decode([Rule].self, forKey: .rules)
+        tools = try container.decode([Tool].self, forKey: .tools)
+        neverAsk = try container.decodeIfPresent(Bool.self, forKey: .neverAsk) ?? false
+        neverAskSince = try container.decodeIfPresent(NeverAsk.Since.self, forKey: .neverAskSince)
+        confirmFirst = try container.decodeIfPresent(String.self, forKey: .confirmFirst)
+    }
+
+    /// The first that a level says nothing of. While there is one, the app promises none.
+    var unheld: Tool? { tools.first { $0.held == false } ?? tools.first { $0.held == nil } }
+
+    /// Those to start once and ask. One that said no is asked again only at Off: starting it anew
+    /// would end what agents do with it.
+    var toAsk: [Tool] { tools.filter { $0.held == nil || ($0.held == false && trust == .off) } }
+
+    /// What the page says of `tool`, which no level holds.
+    static func notice(of tool: Tool) -> (title: String, text: String) {
+        tool.held == false
+            ? ("This thirdhand can’t be held to a level yet", "Your rules don’t count for it either. A newer thirdhand can be held to both. If you just updated it, start it once: choose Check again on its page in Agents & skills › Tools.")
+            : ("PurePoint couldn’t ask thirdhand whether it can be held to a level", "Until it can, no level and no rule counts.")
+    }
+}
+
+/// "Never ask me" (HAND-5.11): the same words wherever it is shown. The Windows app's counterpart is
+/// `NEVER_ASK` in model/computerUse.ts.
+nonisolated enum NeverAsk {
+    static let title = "Never ask me"
+    /// Beside the level, in a chat's header.
+    static let chip = "Never asks"
+    static let means = "Agents send, pay, publish and submit without asking you. "
+        + "They also let in machines, phones and admins, and approve roles."
+    static let confirm = "Never Ask Me"
+
+    struct Since: Decodable, Equatable, Sendable {
+        /// Unix seconds.
+        let at: Int64
+        /// What the phone or tablet was called that it was turned on from. Nil: on that computer.
+        var device: String?
+
+        /// "On since Dec 27, 2026 at 6:04 PM, turned on from “Phone”." `computer`: as in `details`.
+        func says(on computer: String) -> String {
+            let when = Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .abbreviated, time: .shortened)
+            return "On since \(when), turned on from \(device.map { "“\(Roles.plainText($0))”" } ?? computer)."
+        }
+    }
+
+    /// `computer`: "this Mac", or a machine's name.
+    static func details(on computer: String) -> String {
+        "It counts at once on \(computer), for everything a tool asks, not only for apps. “Ask first” means yes while it is on. "
+            + "What agents let in stays when you turn this off: Settings › Machines & devices there shows it. "
+            + "An agent with a role lets nobody in, and the limits of a role still count. A “Never” rule counts only where the tool says what its question is about, which today’s thirdhand doesn’t. What an agent itself asks in its chat stays as it is. The audit keeps the questions it answers."
+    }
+}
+
+/// A rule that the person writes for every agent, as `computer_rule_add` takes it. "Always" isn't
+/// among them: it comes from a question, where the person sees what it allows. Nor is a website, while
+/// thirdhand can't hold an agent to one (HAND-2.8).
+nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
+    static let replaces = "If you have a rule about exactly the same already, this one replaces it."
+
+    enum Answer: String, Encodable, CaseIterable, Sendable {
+        case ask, never
+        var title: String { self == .ask ? "Ask first" : "Never" }
+    }
+
+    /// What a step does. The daemon has two more, which only a tool can tell.
+    enum Step: String, Encodable, CaseIterable, Sendable {
+        case send, delete, pay, publish, install, share, upload
+        case signIn = "sign_in"
+        case change
+
+        var title: String {
+            switch self {
+            case .send: "Send something"
+            case .delete: "Delete something"
+            case .pay: "Pay"
+            case .publish: "Publish"
+            case .install: "Install"
+            case .share: "Share something"
+            case .upload: "Upload files"
+            case .signIn: "Sign in"
+            case .change: "Change anything"
+            }
+        }
+    }
+
+    enum Place: Equatable, Sendable {
+        case anywhere
+        /// The system's own name for it, and what people call it.
+        case app(id: String, name: String)
+    }
+
+    var answer: Answer
+    /// Nil: using the place at all.
+    var what: Step?
+    var place: Place
+
+    private enum CodingKeys: String, CodingKey { case answer, about }
+    private enum AboutKeys: String, CodingKey { case what, app, appName = "app_name" }
+
+    func encode(to encoder: Encoder) throws {
+        var rule = encoder.container(keyedBy: CodingKeys.self)
+        try rule.encode(answer, forKey: .answer)
+        var about = rule.nestedContainer(keyedBy: AboutKeys.self, forKey: .about)
+        try about.encodeIfPresent(what, forKey: .what)
+        switch place {
+        case .anywhere: break
+        case .app(let id, let name):
+            try about.encode(id, forKey: .app)
+            try about.encode(name, forKey: .appName)
+        }
+    }
+}
+
+/// The two choices while a tool can't be held to a level: without it, or as it is.
+nonisolated enum UnheldChoice: CaseIterable {
+    case off, asItIs
+
+    var trust: ComputerTrust { self == .off ? .off : .ask }
+    var title: String { self == .off ? ComputerTrust.off.title : "On, as it is now" }
+
+    func sentence(on computer: String) -> String {
+        self == .off
+            ? ComputerTrust.off.sentence(on: computer)
+            : "Agents use your apps. What they ask you first is up to thirdhand, not to PurePoint."
+    }
+}
+
+/// A project on this computer, whose roles Settings › Computer use asks for.
+nonisolated struct RoleProject: Hashable, Sendable {
+    let root: String
+    let name: String
+}
+
+/// A role in Settings › Computer use, and the project it was read in, through which it is changed.
+nonisolated struct ListedRole: Identifiable, Equatable, Sendable {
+    let role: RoleInfo
+    let projectRoot: String
+    /// Where its file is, in words.
+    let place: String
+
+    var id: String { "\(role.place ?? ""):\(role.place == "project" ? projectRoot : ""):\(role.name)" }
+    var isBuiltIn: Bool { role.place == "built_in" }
+
+    /// "Only in shop-app · Uploads the app".
+    var about: String {
+        let says = Roles.plainText((role.role?.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        return says.isEmpty ? place : "\(place) · \(says)"
+    }
+
+    /// What stands in the way of a role, in place of what comes out for it.
+    struct Trouble: Equatable, Sendable {
+        let title: String
+        let text: String
+        /// The button that shows what there is to approve. Nil: the file has a mistake.
+        var look: String?
+    }
+
+    var trouble: Trouble? {
+        if let problem = role.problem {
+            return Trouble(title: "This file can’t be used.", text: ComputerUse.Rule.capitalized(Roles.plainText(problem)))
+        }
+        if role.approved { return nil }
+        let text = "No agent can start in it until you approve it."
+        return role.approvedBefore == nil
+            ? Trouble(title: "You haven’t approved it yet.", text: text, look: "Look at it…")
+            : Trouble(title: "Changed since you approved it.", text: text, look: "Look at the change…")
+    }
+
+    /// Every role once: the person's own, by name, then the built-in ones. None at all without one of
+    /// their own. Full isn't listed: it is what an agent without a role has.
+    static func all(_ answers: [(project: RoleProject, roles: [RoleInfo])]) -> [ListedRole] {
+        var seen: Set<String> = []
+        let found = answers.flatMap { project, roles in
+            roles.filter { $0.name != Roles.full }.map { role in
+                let place =
+                    switch role.place {
+                    case "built_in": "Built in"
+                    case "project": "Only in \(project.name)"
+                    default: "Every project"
+                    }
+                return ListedRole(role: role, projectRoot: project.root, place: place)
+            }
+        }.filter { seen.insert($0.id).inserted }
+        let own = found.filter { !$0.isBuiltIn }.sorted { ($0.role.name, $0.place) < ($1.role.name, $1.place) }
+        return own.isEmpty ? [] : own + found.filter(\.isBuiltIn)
     }
 }

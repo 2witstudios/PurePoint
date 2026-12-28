@@ -207,7 +207,9 @@ impl Engine {
         let Some(handle) = clones.get(request_id) else {
             return Response::Ok;
         };
-        if *principal != Principal::Local && handle.starter != principal.key() {
+        if !matches!(principal, Principal::Local | Principal::Terminal(_))
+            && handle.starter != principal.key()
+        {
             return Response::Error {
                 code: crate::principal::NOT_GRANTED.into(),
                 message: format!("clone {request_id} was started by another principal"),

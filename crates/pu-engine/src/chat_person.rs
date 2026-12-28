@@ -1,0 +1,498 @@
+//! Questions in a chat that only the person can answer (HAND-5.2). The daemon
+//! asks them itself, for a tool that the chat's agent called: the agent's own
+//! process never hears of them, and can neither ask, change nor answer one.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use pu_core::conversation::{
+    Decision, Event, ItemBody, ItemStatus, NoticeLevel, OptionKind, PERSON_ONLY, PERSON_PLAN,
+    RequestKind, RequestOption, RequestStatus, RuntimeRequest, is_person_only, is_person_plan,
+};
+use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion, PlanText};
+use pu_core::roles::visible;
+use tokio::sync::oneshot;
+
+use super::{ChatError, ChatSession, DriverError, Effect, Inner};
+
+/// The most that one chat asks at a time.
+const MOST: usize = 8;
+
+/// One that waits for its answer. Whoever takes it out of
+/// [`Inner::person_questions`] says what came of it.
+pub(super) struct Asked {
+    /// As the chat has it, to the letter: one with a plan is only stood in for.
+    request: RuntimeRequest,
+    /// The question itself, and its plan.
+    card: RuntimeRequest,
+    plan: Vec<String>,
+    texts: Vec<PlanText>,
+    says: String,
+    answer: oneshot::Sender<PersonAnswer>,
+}
+
+/// What wasn't allowed since the person's message `since`. An agent that asks
+/// for the same again gets the same answer, or it could go on asking until
+/// they press the wrong button.
+#[derive(Default)]
+pub(super) struct Refused {
+    since: Option<String>,
+    /// By what the card says, all of it.
+    cards: HashMap<Card, PersonAnswer>,
+}
+
+/// The title, the details, the plan and the texts behind it.
+type Card = (String, String, Vec<String>, Vec<PlanText>);
+
+/// See [`ChatSession::last_from_person`].
+pub(super) fn last_from(inner: &Inner) -> Option<String> {
+    use pu_core::conversation::SenderSource::{ManagedAgent, Trigger, UnresolvedAgent};
+    let mut items = inner.conversation.snapshot().items.iter().rev();
+    let last = items.find(|item| {
+        let source = item.sender.as_ref().map(|sender| sender.source);
+        matches!(item.body, ItemBody::UserMessage { .. })
+            && !matches!(source, Some(ManagedAgent | UnresolvedAgent | Trigger))
+    })?;
+    Some(last.id.clone())
+}
+
+/// Withdraws a question that nobody waits for any more.
+struct Withdraws {
+    chat: Arc<ChatSession>,
+    id: Option<String>,
+}
+
+impl Drop for Withdraws {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        let chat = Arc::clone(&self.chat);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { chat.end_question(&id, PersonAnswer::Withdrawn).await });
+        }
+    }
+}
+
+/// Whether `request` may be shown: an agent's own can't look like the
+/// daemon's, nor say anything else in the place of one.
+pub(super) fn may_show(inner: &Inner, request: &RuntimeRequest) -> bool {
+    !is_person_only(&request.id)
+        || inner
+            .person_questions
+            .iter()
+            .any(|asked| asked.request == *request)
+}
+
+fn request(
+    question: &PersonQuestion,
+    machine: &str,
+    turn_id: Option<String>,
+    id: String,
+) -> RuntimeRequest {
+    let option = |id: &str, label: &str, kind| RequestOption {
+        id: id.into(),
+        label: label.into(),
+        kind,
+    };
+    let mut options = vec![option("once", "Allow once", OptionKind::AllowOnce)];
+    if question.for_job {
+        options.push(option(
+            "job",
+            "Allow for this job",
+            OptionKind::AllowSession,
+        ));
+    }
+    let lasting = question.lasting.as_ref();
+    let labels = lasting.map(labels);
+    if let Some((always, _)) = labels.filter(|_| lasting.is_some_and(|it| it.always)) {
+        options.push(option(ALWAYS, always, OptionKind::AllowAlways));
+    }
+    options.push(option("no", "Don't allow", OptionKind::Deny));
+    if let Some((_, never)) = labels {
+        options.push(option(NEVER, never, OptionKind::Deny));
+    }
+    let app = question.app.iter().map(|app| format!("App: {app}\n"));
+    let detail: String = app
+        .chain([format!("Machine: {machine}\nAsked by: {}", question.entry)])
+        .chain(lasting.map(lasts))
+        .collect();
+    RuntimeRequest {
+        id,
+        turn_id,
+        item_id: None,
+        kind: RequestKind::Tool,
+        title: question.says.clone(),
+        detail,
+        reason: None,
+        options,
+        questions: Vec::new(),
+        status: RequestStatus::Pending,
+        server: None,
+        url: None,
+    }
+}
+
+/// What the chat has in the place of `card`, which brings a plan. An app that
+/// doesn't know plans shows it as it is, and so do `pu`, an agent's tools and
+/// notifications.
+fn stand_in(card: &RuntimeRequest) -> RuntimeRequest {
+    let no = |option: &RequestOption| option.id == "no";
+    RuntimeRequest {
+        title: "Will you look at a plan?".into(),
+        detail: "Only a PurePoint app that is up to date can show it.".into(),
+        options: card.options.iter().filter(|it| no(it)).cloned().collect(),
+        ..card.clone()
+    }
+}
+
+/// `request` as `device` shows it: what stands in for a plan says where
+/// PurePoint is too old.
+pub(crate) fn shown_on(request: &mut RuntimeRequest, device: &str) {
+    if is_person_plan(&request.id) {
+        request.detail = format!(
+            "PurePoint on “{device}” is too old to show this question: it brings a whole plan. Update PurePoint there, or answer on another device whose PurePoint is up to date."
+        );
+    }
+}
+
+/// The answers that make a rule.
+const ALWAYS: &str = "always";
+const NEVER: &str = "never";
+/// What they mean begins after this. Nothing before it has an empty line.
+const LASTS: &str = "\n\n";
+
+/// What the two are called: for a button they aren't about the same.
+fn labels(lasting: &Lasting) -> (&'static str, &'static str) {
+    match lasting.about.control {
+        Some(_) => ("Always, with these details", "Never this button"),
+        None => ("Always", "Never"),
+    }
+}
+
+/// What “Always” and “Never” mean, in PurePoint's own words: the tool that
+/// asks says none of it, and what it brings has a line of its own.
+fn lasts(lasting: &Lasting) -> String {
+    let Lasting { about, said_of, .. } = lasting;
+    let (always, never) = labels(lasting);
+    let (allowed, forbidden) = (about.says(), about.never().says());
+    let never_counts = format!(
+        "“{never}” counts for {}, whoever started it, and for each agent it starts.",
+        said_of.who
+    );
+    if !lasting.always {
+        return format!("{LASTS}“{never}” is about this:\n{forbidden}\n{never_counts}");
+    }
+    let about = match allowed == forbidden {
+        true => format!("“{always}” and “{never}” are about this:\n{allowed}"),
+        false => format!(
+            "“{always}” is about this, to the letter:\n{allowed}\n“{never}” is about this, whatever is filled in and whatever it does:\n{forbidden}"
+        ),
+    };
+    format!(
+        "{LASTS}{about}\n“{always}” counts for {}.\n{never_counts}",
+        said_of.says(),
+    )
+}
+
+/// Whether `decision` makes a rule, which is made only at the machine it is
+/// for, or on a phone.
+pub(crate) fn is_for_good(request_id: &str, decision: &Decision) -> bool {
+    let chosen = decision.option_id.as_deref();
+    is_person_only(request_id) && matches!(chosen, Some(ALWAYS | NEVER))
+}
+
+/// `request` as another machine of the person's shows it: without what can
+/// only be said here.
+pub(crate) fn shown_elsewhere(request: &mut RuntimeRequest) {
+    if !is_person_only(&request.id) {
+        return;
+    }
+    request
+        .options
+        .retain(|option| ![ALWAYS, NEVER].contains(&option.id.as_str()));
+    if let Some(at) = request.detail.find(LASTS) {
+        request.detail.truncate(at);
+    }
+}
+
+impl ChatSession {
+    /// The turn that runs now.
+    pub(crate) async fn running_turn(&self) -> Option<String> {
+        let inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        turn.map(|turn| turn.id.clone())
+    }
+
+    /// Ask the person `question`, about something on `machine`, and wait for
+    /// what they say. Dropped, the question is withdrawn.
+    pub(crate) async fn ask_person(
+        self: &Arc<Self>,
+        question: &PersonQuestion,
+        machine: &str,
+    ) -> PersonAnswer {
+        let is = match question.plan.is_empty() {
+            true => PERSON_ONLY,
+            false => PERSON_PLAN,
+        };
+        let id = format!("{is}{}", crate::engine_state::new_id("rq"));
+        let (answer, answered) = oneshot::channel();
+        let mut withdraws = {
+            let mut inner = self.inner.lock().await;
+            if inner.shutting_down || inner.person_questions.len() >= MOST {
+                return PersonAnswer::Withdrawn;
+            }
+            let snapshot = inner.conversation.snapshot();
+            let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+            let turn = turn.map(|turn| turn.id.clone());
+            let asks = request(question, machine, turn, id.clone());
+            let plan: Vec<_> = question.plan.iter().map(|it| visible(it)).collect();
+            let request = match plan.is_empty() {
+                true => asks.clone(),
+                false => stand_in(&asks),
+            };
+            let since = last_from(&inner);
+            if inner.person_refused.since != since {
+                inner.person_refused = Refused {
+                    since,
+                    ..Refused::default()
+                };
+            }
+            let texts = question.texts.iter().map(|it| PlanText {
+                line: it.line,
+                text: it
+                    .text
+                    .split('\n')
+                    .map(visible)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            });
+            let texts: Vec<_> = texts.collect();
+            let (title, detail) = (asks.title.clone(), asks.detail.clone());
+            let card = (title, detail, plan.clone(), texts.clone());
+            if let Some(answer) = inner.person_refused.cards.get(&card) {
+                return *answer;
+            }
+            inner.person_questions.push(Asked {
+                request: request.clone(),
+                card: asks,
+                plan,
+                texts,
+                says: question.says.clone(),
+                answer,
+            });
+            let shown = Effect::event(Event::Request { request });
+            self.run(&mut inner, vec![shown]);
+            Withdraws {
+                chat: Arc::clone(self),
+                id: Some(id.clone()),
+            }
+        };
+        let within = crate::own_tools::person::WITHIN;
+        let mut answered = std::pin::pin!(answered);
+        let said = match tokio::time::timeout(within, &mut answered).await {
+            Ok(said) => said,
+            Err(_) => {
+                // One that was given just now still counts.
+                self.end_question(&id, PersonAnswer::Timeout).await;
+                answered.as_mut().await
+            }
+        };
+        withdraws.id = None;
+        said.unwrap_or(PersonAnswer::Withdrawn)
+    }
+
+    /// The question that `id` stands in for, its plan, and the texts behind it.
+    pub(crate) async fn plan(
+        &self,
+        id: &str,
+    ) -> Result<(RuntimeRequest, Vec<String>, Vec<PlanText>), ChatError> {
+        let inner = self.inner.lock().await;
+        let mut all = inner.person_questions.iter();
+        all.find(|asked| asked.request.id == id && !asked.plan.is_empty())
+            .map(|it| (it.card.clone(), it.plan.clone(), it.texts.clone()))
+            .ok_or_else(|| DriverError::UnknownRequest(id.to_owned()).into())
+    }
+
+    /// The person's answer to the question `id`.
+    pub(super) fn answer_question(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        decision: &Decision,
+    ) -> Result<(), ChatError> {
+        let unknown = || DriverError::UnknownRequest(id.to_owned());
+        let mut all = inner.person_questions.iter();
+        let asked = all.find(|asked| asked.request.id == id);
+        let asked = asked.ok_or_else(unknown)?;
+        let chosen = decision.option_id.as_deref().unwrap_or_default();
+        let offered = asked.card.options.iter().any(|it| it.id == chosen);
+        let answer = match chosen {
+            "once" if offered => PersonAnswer::Once,
+            "job" if offered => PersonAnswer::Job,
+            ALWAYS if offered => PersonAnswer::Always,
+            "no" if offered => PersonAnswer::No,
+            NEVER if offered => PersonAnswer::Never,
+            _ => {
+                return Err(ChatError::InvalidState(
+                    "Choose one of the answers that this question offers.".into(),
+                ));
+            }
+        };
+        self.end(inner, id, answer);
+        Ok(())
+    }
+
+    async fn end_question(&self, id: &str, answer: PersonAnswer) {
+        let mut inner = self.inner.lock().await;
+        self.end(&mut inner, id, answer);
+    }
+
+    /// `answer` is what came of the question `id`, unless something already
+    /// has.
+    fn end(&self, inner: &mut Inner, id: &str, answer: PersonAnswer) {
+        let mut all = inner.person_questions.iter_mut();
+        let Some(asked) = all.find(|asked| asked.request.id == id) else {
+            return;
+        };
+        asked.request.status = match answer {
+            PersonAnswer::Once
+            | PersonAnswer::Job
+            | PersonAnswer::Always
+            | PersonAnswer::No
+            | PersonAnswer::Never => RequestStatus::Resolved,
+            PersonAnswer::Timeout
+            | PersonAnswer::Withdrawn
+            | PersonAnswer::Nobody
+            | PersonAnswer::NoPlan => RequestStatus::Cancelled,
+        };
+        let request = asked.request.clone();
+        let (title, detail) = (asked.card.title.clone(), asked.card.detail.clone());
+        let card = (title, detail, asked.plan.clone(), asked.texts.clone());
+        let shown = Effect::event(Event::Request { request });
+        let mut effects = vec![shown];
+        match answer {
+            // What came of these is said once it is kept.
+            PersonAnswer::Always | PersonAnswer::Never => {}
+            _ => effects.push(Self::note(asked, answer)),
+        }
+        match answer {
+            PersonAnswer::No | PersonAnswer::Timeout => {
+                inner.person_refused.cards.insert(card, answer);
+            }
+            // Its rule is made once: they may take that back.
+            PersonAnswer::Never => {
+                inner.person_refused.cards.insert(card, PersonAnswer::No);
+            }
+            _ => {}
+        }
+        self.run(inner, effects);
+        // Showing it as ended is no reason to withdraw it: that comes last.
+        let mut ended = inner
+            .person_questions
+            .extract_if(.., |asked| asked.request.id == id);
+        if let Some(asked) = ended.next() {
+            let _ = asked.answer.send(answer);
+        }
+    }
+
+    /// Say in the chat what came of `answer` to `question`, which was to last:
+    /// it is `kept`, or it counted just now.
+    pub(crate) async fn note_for_good(
+        &self,
+        question: &PersonQuestion,
+        answer: PersonAnswer,
+        kept: bool,
+    ) {
+        let what = match (answer == PersonAnswer::Always, kept) {
+            (true, true) => "You allowed this from now on",
+            (false, true) => "You never allow this from now on",
+            (true, false) => {
+                "You allowed this, but PurePoint couldn't keep that, so it counted only once"
+            }
+            (false, false) => {
+                "You didn't allow this, but PurePoint couldn't keep that from now on, so an agent may ask again"
+            }
+        };
+        let lasting = question.lasting.as_ref().filter(|_| kept);
+        let about = lasting.map(|it| match answer {
+            PersonAnswer::Never => it.about.never().says(),
+            _ => it.about.says(),
+        });
+        let about = about.unwrap_or_else(|| question.says.clone());
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        let turn = turn.map(|turn| turn.id.clone());
+        let note = Self::notice(&question.id, turn, format!("{what}: {about}"));
+        self.run(&mut inner, vec![note]);
+    }
+
+    /// A call ended because the person allows less by now. Said once in a turn.
+    pub(crate) async fn note_stopped(&self, why: &str) {
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        let turn = turn.map(|turn| turn.id.clone());
+        let of = turn.clone().unwrap_or_else(pu_core::id::session_id);
+        let note = Self::notice(&format!("{of}:{why}"), turn, why.to_owned());
+        self.run(&mut inner, vec![note]);
+    }
+
+    /// What stays in the chat of a question.
+    fn note(asked: &Asked, answer: PersonAnswer) -> Effect {
+        let what = match answer {
+            PersonAnswer::Once | PersonAnswer::Always => "You allowed this once",
+            PersonAnswer::Job => "You allowed this for the job",
+            PersonAnswer::No | PersonAnswer::Never => "You didn't allow this",
+            PersonAnswer::Timeout => "Nobody answered in 10 minutes, so this wasn't allowed",
+            PersonAnswer::Withdrawn | PersonAnswer::Nobody | PersonAnswer::NoPlan => {
+                "This was withdrawn before you answered, so it wasn't allowed"
+            }
+        };
+        let request = &asked.request;
+        let text = format!("{what}: {}", asked.says);
+        Self::notice(&request.id, request.turn_id.clone(), text)
+    }
+
+    fn notice(of: &str, turn_id: Option<String>, text: String) -> Effect {
+        let mut item = pu_core::conversation::Item::new(
+            format!("note:{of}"),
+            turn_id,
+            ItemStatus::Completed,
+            ItemBody::Notice {
+                level: NoticeLevel::Info,
+                text,
+            },
+        );
+        item.ended_at_ms = Some(chrono::Utc::now().timestamp_millis());
+        Effect::event(Event::Item { item })
+    }
+
+    /// Withdraw what the chat no longer shows: the turn it was asked in is
+    /// over, or the chat went on with another session.
+    pub(super) fn withdraw_unseen(&self, inner: &mut Inner) {
+        if inner.person_questions.is_empty() {
+            return;
+        }
+        let shown: Vec<_> = {
+            let requests = &inner.conversation.snapshot().requests;
+            requests.iter().map(|request| request.id.clone()).collect()
+        };
+        let unseen: Vec<_> = inner
+            .person_questions
+            .extract_if(.., |asked| {
+                asked.request.status == RequestStatus::Pending && !shown.contains(&asked.request.id)
+            })
+            .collect();
+        let notes: Vec<_> = unseen
+            .iter()
+            .map(|asked| Self::note(asked, PersonAnswer::Withdrawn))
+            .collect();
+        for asked in unseen {
+            let _ = asked.answer.send(PersonAnswer::Withdrawn);
+        }
+        if !notes.is_empty() {
+            self.run(inner, notes);
+        }
+    }
+}

@@ -31,6 +31,11 @@ nonisolated final class MeshMachineSessions: @unchecked Sendable {
 
     var state: State { lock.withLock { current } }
 
+    /// Whether the open session is to `member` itself, and not through another machine.
+    func isOpen(to member: String) -> Bool {
+        if case .open(let session) = state { session.hello.machine == member } else { false }
+    }
+
     func set(_ state: State) {
         let observers = lock.withLock { () -> [@Sendable () -> Void] in
             current = state

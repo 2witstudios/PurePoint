@@ -1,10 +1,12 @@
-//! What is kept of the person's tools: three files in a private folder of
+//! What is kept of the person's tools: four files in a private folder of
 //! this daemon's, changed only here.
 //!
 //! - `tools.json`: the entries, without a secret.
 //! - `secrets.json`: their secrets and sign-ins.
 //! - `offers.json`: what each server had when it was last asked, so a chat
 //!   opens without starting any. It can always be asked again.
+//! - `computer.json`: how much agents may do with the apps here, and what the
+//!   person said of single steps, apps and websites.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -12,14 +14,19 @@ use std::path::{Path, PathBuf};
 
 use pu_core::private_fs::{create_private_dir, write_private_file};
 use pu_core::protocol::own_tools::{Secrets, digest, fill, key};
-use pu_core::protocol::{AddedBy, OwnTool, Runs, Secret};
+use pu_core::protocol::{AddedBy, NeverAskSince, OwnTool, Runs, Secret};
+use pu_core::roles::{Access, Answer, KeptRule, Lowered, Rule, SaidOf, Trust, Who};
 use rmcp::transport::auth::StoredCredentials;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::computer;
+
 /// The most entries kept.
 const MOST: usize = 200;
+/// The most rules kept for the apps here.
+const MOST_RULES: usize = 1000;
 /// The longest a secret may be, in bytes.
 const LONGEST_SECRET: usize = 64 * 1024;
 
@@ -66,8 +73,100 @@ pub(super) struct Offer {
     /// It speaks only versions from before 2026-07-28.
     #[serde(default)]
     pub old: bool,
+    /// It says that it uses the apps here.
+    #[serde(default)]
+    pub computer: bool,
     pub tools: Vec<Value>,
 }
+
+fn is_zero(times: &u64) -> bool {
+    *times == 0
+}
+
+/// What agents may do with the apps here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Computer {
+    /// The most that any agent gets.
+    pub level: Trust,
+    /// The person said yes to whatever a tool here asks them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_ask: bool,
+    /// Since when, and from where, while it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_ask_since: Option<NeverAskSince>,
+    /// Oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<KeptRule>,
+    /// What agents that were started before are held to of their roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lowered: Vec<Lowered>,
+    /// How often the person lowered a role here.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lowerings: u64,
+    /// Roles that agents approved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<RoleApproval>,
+}
+
+/// That an agent approved a role, for a person who chose never to be asked.
+/// It counts for as long as `digest` is what is approved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RoleApproval {
+    /// Whose role it is: a project's, or with nothing this machine's.
+    pub root: String,
+    pub name: String,
+    pub digest: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Unix seconds.
+    pub at: i64,
+    /// The level that the person approved last, whatever agents did since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_of_person: Option<Trust>,
+}
+
+impl Computer {
+    /// The most that whoever has `access` may do with the apps here by now.
+    pub fn allows(&self, access: &Access) -> Trust {
+        self.level.min(access.held(&self.lowered).computer())
+    }
+
+    /// An ID that no rule here has.
+    fn free_id(&self) -> String {
+        loop {
+            let id = pu_core::id::rule_id();
+            if !self.rules.iter().any(|kept| kept.id == id) {
+                return id;
+            }
+        }
+    }
+
+    /// Give each rule an ID of its own, if the file was edited so that two
+    /// have one: whoever reads an ID has to know which rule it is. Whether
+    /// any had to have another.
+    fn name_apart(&mut self) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut changed = false;
+        for at in 0..self.rules.len() {
+            // One with a `/` is that of a role's rule.
+            let id = &self.rules[at].id;
+            if id.contains('/') || !seen.insert(id.clone()) {
+                let id = self.free_id();
+                seen.insert(id.clone());
+                self.rules[at].id = id;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+const COMPUTER: &str = "computer.json";
+/// That there was one: without it, agents may do nothing with the apps until
+/// the person says so, as if they had never chosen before.
+const COMPUTER_KEPT: &str = "computer-kept.json";
 
 /// By [`key`], in every map here.
 #[derive(Debug)]
@@ -77,16 +176,25 @@ pub(super) struct Store {
     kept: BTreeMap<String, Kept>,
     hidden: BTreeMap<String, Hidden>,
     offers: BTreeMap<String, Offer>,
+    computer: Computer,
+    /// How many requests under way have each rule that counts down, by its ID.
+    lent: BTreeMap<String, u32>,
+    /// Goes up when agents may do less with the apps here than before.
+    tightened: u64,
 }
 
 fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    Ok(read_if_there(path)?.unwrap_or_default())
+}
+
+fn read_if_there<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
             // Its message can quote a value.
             let at = format!("line {}, column {}", error.line(), error.column());
             io::Error::other(format!("{} can't be read ({at})", path.display()))
         }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -98,21 +206,226 @@ impl Store {
             kept: BTreeMap::new(),
             hidden: BTreeMap::new(),
             offers: BTreeMap::new(),
+            computer: Computer::default(),
+            lent: BTreeMap::new(),
+            tightened: 0,
         }
     }
 
     pub fn open(dir: PathBuf) -> io::Result<Self> {
-        let kept: Vec<Kept> = read(&dir.join("tools.json"))?;
-        let hidden = read(&dir.join("secrets.json"))?;
+        let or_without = |error| {
+            io::Error::other(format!(
+                "{error}. Mend that file, or move it away to start without it"
+            ))
+        };
+        let kept: Vec<Kept> = read(&dir.join("tools.json")).map_err(or_without)?;
+        let hidden = read(&dir.join("secrets.json")).map_err(or_without)?;
         // Only ever a copy of what the servers say.
         let offers = read(&dir.join("offers.json")).unwrap_or_default();
+        let computer: Option<Computer> = read_if_there(&dir.join(COMPUTER)).map_err(|error| {
+            io::Error::other(format!(
+                "{error}. Mend that file: it says what agents may do with the apps here"
+            ))
+        })?;
+        let is_there = computer.is_some();
+        // The person's limits are gone with a file that was here.
+        let was_there = dir.join(COMPUTER_KEPT).exists();
+        let mut computer = computer.unwrap_or_default();
+        // The last time of these was lent when the daemon ended.
+        computer.rules.retain(|kept| kept.rule.times != Some(0));
+        let same_id = computer.name_apart();
         let kept = kept.into_iter().map(|kept| (key(kept.name()), kept));
-        Ok(Self {
+        let mut store = Self {
             kept: kept.collect(),
             hidden,
             offers,
+            computer,
+            lent: BTreeMap::new(),
+            tightened: 0,
             dir: Some(dir),
-        })
+        };
+        if !is_there {
+            // Nobody has chosen yet. Where agents use the apps already, they
+            // go on, and ask. Kept at once: a tool that comes later is no
+            // reason to switch it on.
+            let had = store.all().any(|kept| computer::runs_it(&kept.tool));
+            let asks = had && !was_there;
+            store.set_computer(if asks { Trust::Ask } else { Trust::Off })?;
+        } else if same_id {
+            store.change_computer(store.computer.clone(), false)?;
+        }
+        if !was_there {
+            store.write(COMPUTER_KEPT, &true)?;
+        }
+        Ok(store)
+    }
+
+    /// What agents may do with the apps here.
+    pub fn computer(&self) -> &Computer {
+        &self.computer
+    }
+
+    /// Another number once agents may do less with the apps here.
+    pub fn tightened(&self) -> u64 {
+        self.tightened
+    }
+
+    /// Keep `computer`, with which agents may do less than before if it
+    /// `tightens`.
+    fn change_computer(&mut self, computer: Computer, tightens: bool) -> io::Result<()> {
+        self.write(COMPUTER, &computer)?;
+        self.computer = computer;
+        self.tightened += u64::from(tightens);
+        Ok(())
+    }
+
+    pub fn set_computer(&mut self, level: Trust) -> io::Result<()> {
+        let computer = Computer {
+            level,
+            ..self.computer.clone()
+        };
+        self.change_computer(computer, level < self.computer.level)
+    }
+
+    /// Nothing under way ends with it: what was allowed until then was allowed
+    /// once, and the next question is asked again.
+    /// `device`: what the phone or tablet is called that asks for it.
+    pub fn set_never_ask(&mut self, on: bool, device: Option<String>) -> io::Result<()> {
+        let now = || NeverAskSince {
+            at: chrono::Utc::now().timestamp(),
+            device,
+        };
+        // Turned on once more, it stays as it was.
+        let since = self
+            .computer
+            .never_ask_since
+            .clone()
+            .or_else(|| Some(now()));
+        let computer = Computer {
+            never_ask: on,
+            never_ask_since: since.filter(|_| on),
+            ..self.computer.clone()
+        };
+        self.change_computer(computer, false)
+    }
+
+    /// Keep `approvals`, and none but these.
+    pub fn set_approvals(&mut self, approvals: Vec<RoleApproval>) -> io::Result<()> {
+        if approvals == self.computer.approvals {
+            return Ok(());
+        }
+        let computer = Computer {
+            approvals,
+            ..self.computer.clone()
+        };
+        self.change_computer(computer, false)
+    }
+
+    /// Hold every agent that has the role of `who` by now to `level`. It isn't
+    /// less for any other, so nothing of theirs ends.
+    pub fn lower_role(&mut self, who: Who, level: Trust) -> io::Result<()> {
+        let mut computer = self.computer.clone();
+        computer.lowerings += 1;
+        // What is as strict and counts for more agents says it all.
+        computer
+            .lowered
+            .retain(|it| it.who != who || it.level < level);
+        computer.lowered.push(Lowered {
+            who,
+            level,
+            nth: computer.lowerings,
+        });
+        self.change_computer(computer, false)
+    }
+
+    /// Keep `rule`, for every agent here or, answered on a card, for one role.
+    /// For every agent there is one rule for one thing: the last.
+    pub fn add_rule(&mut self, rule: Rule, said_of: Option<SaidOf>) -> io::Result<()> {
+        rule.check().map_err(io::Error::other)?;
+        let mut computer = self.computer.clone();
+        let now = chrono::Utc::now();
+        computer
+            .rules
+            .retain(|kept| !kept.rule.has_ended(now) || self.lent.contains_key(&kept.id));
+        let same = |kept: &KeptRule| {
+            kept.said_of == said_of
+                && (kept.said_of.is_none() || kept.rule.answer == rule.answer)
+                && kept.rule.about.is_same(&rule.about)
+        };
+        let before = computer.rules.iter().position(same);
+        let before = before.map(|at| computer.rules.remove(at));
+        // Those that a terminal can make leave room for what is said on a card.
+        let kind = |kept: &&KeptRule| kept.said_of.is_none() == said_of.is_none();
+        if computer.rules.iter().filter(kind).count() >= MOST_RULES {
+            return Err(io::Error::other(format!(
+                "there are {MOST_RULES} rules already: take some back with `pu computer remove`"
+            )));
+        }
+        let was_allowed = before.is_some_and(|kept| kept.rule.answer == Answer::Allow);
+        // On a card it was said of a call that goes on, and hears of it.
+        let tightens = said_of.is_none() && (rule.answer != Answer::Allow || was_allowed);
+        let id = computer.free_id();
+        computer.rules.push(KeptRule { id, rule, said_of });
+        self.change_computer(computer, tightens)
+    }
+
+    /// Whether there was one called `id`.
+    pub fn remove_rule(&mut self, id: &str) -> io::Result<bool> {
+        let mut computer = self.computer.clone();
+        let mut gone = computer.rules.extract_if(.., |kept| kept.id == id);
+        let Some(rule) = gone.next() else {
+            return Ok(false);
+        };
+        drop(gone);
+        let tightens = rule.rule.answer == Answer::Allow;
+        self.change_computer(computer, tightens)?;
+        Ok(true)
+    }
+
+    /// Take one time off each of the rules `ids`, for a request that is about
+    /// to be sent them. [`Self::settle`] says what came of it.
+    pub fn lend(&mut self, ids: &[String]) -> io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut computer = self.computer.clone();
+        for kept in computer.rules.iter_mut().filter(|it| ids.contains(&it.id)) {
+            kept.rule.times = kept.rule.times.map(|times| times.saturating_sub(1));
+        }
+        self.change_computer(computer, false)?;
+        for id in ids {
+            *self.lent.entry(id.clone()).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    /// A request that was lent these rules used each so often.
+    pub fn settle(&mut self, used: &[(u32, String)]) -> io::Result<()> {
+        let mut computer = self.computer.clone();
+        for (used, id) in used {
+            if let Some(lent) = self.lent.get_mut(id) {
+                *lent -= 1;
+                if *lent == 0 {
+                    self.lent.remove(id);
+                }
+            }
+            // The person may have taken it back.
+            let mut rules = computer.rules.iter_mut();
+            let Some(kept) = rules.find(|kept| kept.id == *id) else {
+                continue;
+            };
+            let one = |times: u32| (times + 1).saturating_sub(*used);
+            kept.rule.times = kept.rule.times.map(one);
+        }
+        let lent = &self.lent;
+        let is_over = |it: &KeptRule| it.rule.times == Some(0) && !lent.contains_key(&it.id);
+        computer.rules.retain(|kept| !is_over(kept));
+        self.change_computer(computer, false)
+    }
+
+    /// Whether `tool` uses the apps here.
+    pub fn uses_computer(&self, tool: &OwnTool) -> bool {
+        computer::runs_it(tool) || self.offer(tool).is_some_and(|offer| offer.computer)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Kept> {

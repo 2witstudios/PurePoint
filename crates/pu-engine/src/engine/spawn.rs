@@ -204,6 +204,7 @@ impl Engine {
         let given = self.roles.give(&agent_id, &access).await;
         let launch = async {
             given?;
+            self.note_a_start(&agent_id, &launched_by, false)?;
             self.chat_launch(
                 &project_root,
                 &agent_cfg,
@@ -218,6 +219,7 @@ impl Engine {
             Ok(launch) => launch,
             Err(e) => {
                 self.roles.forget(&agent_id).await;
+                self.forget_said(std::slice::from_ref(&agent_id));
                 forget_origin().await;
                 if created_worktree {
                     self.rollback_worktree(
@@ -440,6 +442,9 @@ impl Engine {
 
         let mut env = self.terminal_env().await;
         env.extend(self.callers.environment(principal));
+        if let Err(refused) = self.note_a_start(&agent_id, &principal.launcher(), true) {
+            return refused;
+        }
         let spawn_config = SpawnConfig {
             args: crate::os::interactive_shell_args(&shell),
             command: shell,
@@ -464,12 +469,13 @@ impl Engine {
             }
         };
 
-        let registered = self.callers.register(handle.pid, principal);
+        let registered = (self.callers).register_shell(handle.pid, &agent_id, principal);
 
         // Start exit monitor (cleans up session map when shell exits)
         let exit_rx = handle.exit_rx.clone();
         let sessions = self.sessions.clone();
         let aid = agent_id.clone();
+        let engine = self.mesh_self.get().cloned();
         tokio::spawn(async move {
             let mut rx = exit_rx;
             while rx.changed().await.is_ok() {
@@ -479,6 +485,9 @@ impl Engine {
             }
             drop(registered);
             sessions.lock().await.remove(&aid);
+            if let Some(engine) = engine.and_then(|engine| engine.upgrade()) {
+                engine.forget_said(&[aid]);
+            }
         });
 
         self.sessions.lock().await.insert(agent_id.clone(), handle);
@@ -574,7 +583,14 @@ impl Engine {
             return roles::refuse(&launched_by.access, Permission::TerminalInput);
         }
         let by = &launched_by;
-        let settled = roles::settle(&self.roles, &project_root, role.as_deref(), by, shell);
+        // Before its role is read: what is chosen from here on counts for it.
+        // Once a choice is counted, what the file said before isn't approved.
+        let lowerings = match self.own_tools().lowerings() {
+            Ok(lowerings) => lowerings,
+            Err(refused) => return *refused,
+        };
+        let role_name = role.as_deref();
+        let settled = roles::settle(&self.roles, &project_root, role_name, by, shell, lowerings);
         let access = match settled.await {
             Ok(access) => access,
             Err(refused) => return refused,
@@ -1277,9 +1293,12 @@ impl Engine {
 
         // C12 step 3, then step 4 as soon as the process exists: the prompt
         // is delivered only after the run is recorded as running.
-        let started = match (self.roles.give(&agent_id, &access).await, &run) {
+        let given = self.roles.give(&agent_id, &access).await;
+        let speaks = launch_type == "terminal" || terminal_command.is_some();
+        let noted = given.and_then(|()| self.note_a_start(&agent_id, &launched_by, speaks));
+        let started = match (noted, &run) {
             (Ok(()), Some(run)) => run.starting().await,
-            (given, _) => given,
+            (noted, _) => noted,
         };
         let spawned = match started {
             Ok(()) => self

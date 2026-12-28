@@ -11,7 +11,7 @@
 //! agent ([`ActionReply::Spawn`]: fork, open) is carried out here: a chat agent
 //! of the same type in the same place, opened from that native session.
 
-use crate::principal::Launcher;
+use crate::principal::{AgentCaller, Launcher};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -350,7 +350,7 @@ impl Engine {
         // What it was made from may do, as far as whoever asks may too.
         let own = self
             .roles
-            .of(agent_id, entry.role.as_deref())
+            .of(agent_id, entry.role.as_deref(), &entry.started_by)
             .map_err(|refused| *refused)?;
         let cfg = pu_core::config::load_config_strict(Path::new(&project_root)).map_err(|e| {
             Response::Error {
@@ -416,9 +416,18 @@ impl Engine {
                 placement: None,
                 origin: Some(origin),
                 current_mode,
-                access: Arc::new(own.within(&launched_by.access)),
+                access: Arc::new(own.within(&launched_by.above())),
                 launched_by: Launcher {
                     by: entry.launched_by.and(&launched_by),
+                    made_from: Some(Box::new(AgentCaller {
+                        agent_id: agent_id.to_owned(),
+                        run_id: String::new(),
+                        project_root: String::new(),
+                        started_by: entry.started_by.clone(),
+                        call: None,
+                        access: own,
+                        by_a_tool: false,
+                    })),
                     ..launched_by
                 },
             })
@@ -1013,7 +1022,8 @@ done
 
     fn limited(pr: &str, yaml: &str) -> (Principal, Arc<Access>) {
         let role = pu_core::roles::Role::parse(yaml).unwrap();
-        let access = Arc::new(role.within("tester", &Access::full()));
+        let access =
+            Arc::new(role.within(pu_core::roles::Who::role_here("tester"), &Access::full()));
         let Principal::Agent(mut agent) = crate::test_helpers::agent_caller("ag-by", pr) else {
             unreachable!()
         };
@@ -1038,6 +1048,8 @@ done
     async fn given_a_chat_an_agent_starts_should_have_its_role_and_keep_it_when_woken() {
         let (engine, pr, _tmp) = project().await;
         let (by, access) = limited(&pr, "permissions: [read, message, start]");
+        // The same, with the one that started it above it.
+        let access = Arc::new(access.starts());
         let started = engine.handle_request_as(&by, spawn_fake(&pr)).await;
         let Response::SpawnResult { agent_id, .. } = started else {
             panic!("{started:?}");

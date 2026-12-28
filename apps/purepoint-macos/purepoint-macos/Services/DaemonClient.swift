@@ -37,7 +37,7 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     /// `onReceive` hears of every arrival of a long answer.
     @concurrent
     func sendTracked(_ request: DaemonRequest, onReceive: (@Sendable () -> Void)? = nil) async throws -> DaemonResponse {
-        try await exchange(request, onReceive: onReceive) { try await $0.readReply() }
+        try await exchange(request, onReceive: onReceive, read: { try await $0.readReply() }, reply: { $0 })
     }
 
     /// `send`, returning the reply line undecoded, for fields the typed `DaemonResponse` drops
@@ -45,7 +45,10 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     @concurrent
     func sendRaw(_ request: DaemonRequest) async throws -> Data {
         do {
-            return try await exchange(request) { try await $0.readLine() }
+            return try await exchange(request, read: { try await $0.readLine() }) { line in
+                // Only a refusal is looked at here, and it is short.
+                line.starts(with: Data(#"{"type":"error""#.utf8)) ? Self.parse(line) : nil
+            }
         } catch let failure as DaemonSendFailure {
             throw failure.underlying
         }
@@ -102,10 +105,13 @@ nonisolated final class DaemonClient: @unchecked Sendable {
     }
 
     /// One request and what `read` makes of its answer; a transport failure is a `DaemonSendFailure`.
+    /// `reply` is the answer decoded: one that wants proof that this app asks gets it, and the request
+    /// is sent once more.
     @concurrent
     private func exchange<Answer: Sendable>(
         _ request: DaemonRequest, onReceive: (@Sendable () -> Void)? = nil,
-        read: @Sendable (DaemonLineReader) async throws -> Answer
+        read: @Sendable (DaemonLineReader) async throws -> Answer,
+        reply: @Sendable (Answer) -> DaemonResponse?
     ) async throws -> Answer {
         let holder = StreamHolder()
         defer { holder.close() }
@@ -119,8 +125,18 @@ nonisolated final class DaemonClient: @unchecked Sendable {
                 let reader = DaemonLineReader(stream: stream, onReceive: onReceive)
                 // From here a failure may come after some or all of the request went out.
                 writeStarted = true
-                try await Self.write(request, to: stream)
+                let line = try JSONEncoder().encode(request)
+                try await stream.send(line + [0x0A])
+                let answer = try await read(reader)
+                #if os(macOS)
+                guard case .error(_, _, let detail) = reply(answer), let prove = detail?.prove,
+                    AppProof.send(for: line, as: prove)
+                else { return answer }
+                try await stream.send(line + [0x0A])
                 return try await read(reader)
+                #else
+                return answer
+                #endif
             } catch {
                 // Our own cancellation closed the stream; whatever that failed with is noise.
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }

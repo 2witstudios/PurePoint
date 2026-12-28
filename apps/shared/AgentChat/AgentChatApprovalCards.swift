@@ -34,19 +34,39 @@ struct AgentChatRequestCard: View {
     var isAnswering = false
     /// False on a device that may only read: decision controls are hidden.
     var canAct = true
+    /// Asks for the question that this one stands in for, by its ID.
+    var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
+    /// Whom the person can confirm beside a question of this computer's chat.
+    var confirming: AgentChatConfirming? = nil
     let onDecide: (ConversationDecision) -> Void
 
+    @Environment(\.agentChatComputer) private var computer
     @State private var showsAllLines = false
     /// The sign-in page was opened: the card waits for the browser.
     @State private var openedSignIn = false
     @Environment(\.openURL) private var openURL
 
     private var model: AgentChatApproval { AgentChatApproval(request: request, items: items) }
-    private var enabled: Bool { canAct && !isAnswering }
+    private var enabled: Bool { mayAnswer && !isAnswering }
+    /// Why this app's answer wouldn't count.
+    private var unproven: String? { canAct && request.isPersonOnly ? AgentChatAppProof.shared.failure : nil }
+    /// What the person has to do before this device's answer counts there.
+    private var confirmFirst: String? { canAct && request.isPersonOnly ? computer?.confirmFirst : nil }
+    private var mayAnswer: Bool { canAct && unproven == nil && confirmFirst == nil }
 
     static let previewLines = 12
 
     var body: some View {
+        if request.bringsPlan {
+            AgentChatPlanQuestionCard(
+                request: request, enabled: enabled, canAct: mayAnswer, unproven: unproven, confirmFirst: confirmFirst,
+                confirming: confirming, fetch: fetchPlan, onDecide: onDecide)
+        } else {
+            card
+        }
+    }
+
+    @ViewBuilder private var card: some View {
         let model = self.model
         VStack(alignment: .leading, spacing: 12) {
             switch model.body {
@@ -58,11 +78,11 @@ struct AgentChatRequestCard: View {
                     .padding(.horizontal, 14).padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-                if canAct { buttonRow(model.buttons) }
+                if mayAnswer { buttonRow(model.buttons) }
             case .edit(let path, let added, let removed, let lines):
                 editBody(title: model.title, reason: model.reason, path: path, added: added, removed: removed, lines: lines, buttons: model.buttons)
             case .questions(let questions):
-                AgentChatQuestionCard(questions: questions, isAnswering: isAnswering, canAct: canAct, onDecide: onDecide)
+                AgentChatQuestionCard(questions: questions, isAnswering: isAnswering, canAct: mayAnswer, onDecide: onDecide)
             case .plan(let steps):
                 heading(model)
                 VStack(alignment: .leading, spacing: 4) {
@@ -74,25 +94,29 @@ struct AgentChatRequestCard: View {
                     }
                 }
                 .font(.system(size: 14.5)).lineSpacing(5).textSelection(.enabled)
-                if canAct { buttonRow(model.buttons, denyAtEnd: false) }
+                if mayAnswer { buttonRow(model.buttons, denyAtEnd: false) }
             case .other(let detail):
                 heading(model)
                 if !detail.isEmpty {
                     Text(detail)
                         .font(AgentChatControlsStyle.monoSmallFont).foregroundStyle(AgentChatControlsStyle.codeText)
-                        .textSelection(.enabled).lineLimit(12)
+                        // What the person agrees to is never cut.
+                        .textSelection(.enabled).lineLimit(request.isPersonOnly ? nil : 12)
                         .padding(.horizontal, 14).padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
                 }
-                if canAct { buttonRow(model.buttons) }
+                if mayAnswer { buttonRow(model.buttons) }
             case .mcpForm(let mcp, let fields):
-                AgentChatQuestionCard(questions: fields, mcp: mcp, isAnswering: isAnswering, canAct: canAct, onDecide: onDecide)
+                AgentChatQuestionCard(questions: fields, mcp: mcp, isAnswering: isAnswering, canAct: mayAnswer, onDecide: onDecide)
             case .signIn(let mcp, let url):
                 mcpTitle(mcp)
                 signInBody(url: url)
-                if canAct { signInButtons(model.buttons, url: url) }
+                if mayAnswer { signInButtons(model.buttons, url: url) }
             }
+            if let unproven { AgentChatUnprovenNotice(failure: unproven) }
+            if let confirmFirst { AgentChatConfirmFirst(says: confirmFirst) }
+            if request.isPersonOnly, let confirming { AgentChatConfirmOffers(confirming: confirming) }
         }
         .padding(drawsOwnPadding(model) ? 0 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,16 +160,16 @@ struct AgentChatRequestCard: View {
     @ViewBuilder
     private func buttonRow(_ buttons: [AgentChatApproval.Button], denyAtEnd: Bool = true) -> some View {
         let actions = buttons.filter { $0.role != .deny }
-        let deny = buttons.first { $0.role == .deny }
+        let denies = buttons.filter { $0.role == .deny }
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 ForEach(actions) { button($0) }
                 if denyAtEnd { Spacer(minLength: 0) }
-                if let deny { button(deny) }
+                ForEach(denies) { button($0) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(actions) { button($0) }
-                if let deny { button(deny) }
+                ForEach(denies) { button($0) }
             }
         }
     }
@@ -676,12 +700,243 @@ struct AgentChatQuestionCard: View {
     }
 }
 
+/// Why the card has no buttons: this app's answer wouldn't count.
+private struct AgentChatUnprovenNotice: View {
+    let failure: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(AgentChatAppProof.told(failure))
+                .font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Button("Try again") { Task { await AgentChatAppProof.shared.tryAgain() } }
+                .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
+                .disabled(AgentChatAppProof.shared.isChecking)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("app-proof-failure")
+    }
+}
+
+/// Why the card has no buttons on this device: the person hasn't confirmed it on that computer.
+private struct AgentChatConfirmFirst: View {
+    let says: String
+
+    var body: some View {
+        Text(verbatim: says)
+            .font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("chat-confirm-first")
+    }
+}
+
+/// Which phones and machines the person can confirm right here, to answer from them.
+private struct AgentChatConfirmOffers: View {
+    let confirming: AgentChatConfirming
+
+    var body: some View {
+        ForEach(confirming.offers) { offer in
+            VStack(alignment: .leading, spacing: 6) {
+                Rectangle().fill(AgentChatControlsStyle.cardBorder).frame(height: 1).accessibilityHidden(true)
+                Text(verbatim: AgentChatConfirming.says(offer)).font(.system(size: 13))
+                Text(verbatim: "\(offer.kind) · \(offer.id)")
+                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary).textSelection(.enabled)
+                ForEach(offer.notes, id: \.self) {
+                    Text(verbatim: $0).font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+                }
+                Button("It’s Mine") { Task { await confirming.confirm(offer) } }
+                    .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
+                    .disabled(confirming.isWorking)
+                    .accessibilityLabel("It’s mine: \(Roles.plainText(offer.name))")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-confirm-\(offer.id)")
+        }
+        if !confirming.offers.isEmpty, let failure = confirming.failure {
+            Text(verbatim: failure).font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// PurePoint's own question with a whole plan: the lines as a numbered list in plain text, and
+/// "Allow once" only once the last of them has been in view, or VoiceOver has reached it. The
+/// ways to say no work at once. A line with a longer text behind it can be unfolded, which the yes
+/// doesn't wait for.
+struct AgentChatPlanQuestionCard: View {
+    let request: ConversationRequest
+    let enabled: Bool
+    let canAct: Bool
+    let unproven: String?
+    let confirmFirst: String?
+    let confirming: AgentChatConfirming?
+    let fetch: ((String) async -> AgentChatPlanQuestion?)?
+    let onDecide: (ConversationDecision) -> Void
+
+    @State private var asked: AgentChatPlanQuestion?
+    @State private var failed = false
+    @State private var attempt = 0
+    @State private var listHeight: CGFloat = 0
+    @State private var sawEnd = false
+    /// The lines whose whole text is shown.
+    @State private var unfolded: Set<Int> = []
+    @AccessibilityFocusState private var onLastLine: Bool
+
+    private static let space = "plan"
+
+    var body: some View {
+        // Until it is here, only the ways to say no: the request's own words are for apps that
+        // can't show a plan.
+        let model = AgentChatApproval(request: asked?.request ?? request)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                AgentChatCardLogo(size: 22)
+                Text(model.title).font(AgentChatTheme.titleFont).textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if let asked {
+                Text(asked.request.detail)
+                    .font(AgentChatControlsStyle.monoSmallFont).foregroundStyle(AgentChatControlsStyle.codeText)
+                    .textSelection(.enabled)
+                Text(asked.heading)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(AgentChatTheme.textSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                list(asked)
+                if canAct, !sawEnd {
+                    hint("There is more below. Scroll to the end to allow this.")
+                }
+            } else if failed {
+                hint("The question couldn't be loaded.")
+            } else {
+                hint("Loading…")
+            }
+            if canAct { buttons(model.buttons) }
+            if let unproven { AgentChatUnprovenNotice(failure: unproven) }
+            if let confirmFirst { AgentChatConfirmFirst(says: confirmFirst) }
+            if let confirming { AgentChatConfirmOffers(confirming: confirming) }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AgentChatTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
+        .outline(AgentChatControlsStyle.cardBorder, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.title)
+        .task(id: attempt) {
+            guard asked == nil else { return }
+            failed = false
+            let got = await fetch?(request.id)
+            guard !Task.isCancelled else { return }
+            asked = got
+            failed = got == nil
+        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.system(size: 13)).foregroundStyle(AgentChatTheme.textSecondary)
+    }
+
+    private func list(_ asked: AgentChatPlanQuestion) -> some View {
+        ScrollView(.vertical) {
+            // Not lazy: its whole height says where the end is.
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(asked.plan.enumerated()), id: \.offset) { index, line in
+                    row(index + 1, of: asked.plan.count, line, whole: asked.whole(index + 1))
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+                listHeight = AgentChatPlanQuestion.listHeight(content: frame.height)
+                if AgentChatPlanQuestion.showsEnd(of: frame) { sawEnd = true }
+            }
+        }
+        .coordinateSpace(name: Self.space)
+        .frame(height: listHeight)
+        .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+        .onChange(of: onLastLine) { _, reached in if reached { sawEnd = true } }
+    }
+
+    private func row(_ number: Int, of count: Int, _ line: String, whole: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let told = numbered("\(number).", of: count) {
+                Text(verbatim: line).foregroundStyle(AgentChatControlsStyle.codeText).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            if number == count { told.accessibilityFocused($onLastLine) } else { told }
+            if let whole {
+                numbered("", of: count) { unfolding(number, whole) }
+            }
+        }
+        .font(.system(size: 13.5))
+    }
+
+    /// Every number takes the room of the widest, so that all lines begin at the same place.
+    private func numbered(_ number: String, of count: Int, @ViewBuilder _ content: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(count).").hidden()
+                .overlay(alignment: .trailing) { Text(number).foregroundStyle(AgentChatTheme.textSecondary) }
+                .monospacedDigit()
+            content()
+        }
+    }
+
+    /// The whole text of the line `number`, in a frame of its own: it is somebody's text, not
+    /// what will be done.
+    private func unfolding(_ number: Int, _ whole: String) -> some View {
+        let isShown = unfolded.contains(number)
+        let label = isShown ? "Hide the whole text" : "Show the whole text"
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if isShown { unfolded.remove(number) } else { unfolded.insert(number) }
+            } label: {
+                Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(AgentChatTheme.accentText)
+                    .padding(.vertical, 2).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(label) of line \(number)")
+            if isShown {
+                Text(verbatim: whole).foregroundStyle(AgentChatControlsStyle.codeText).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AgentChatTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .outline(AgentChatControlsStyle.cardBorder, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private func buttons(_ buttons: [AgentChatApproval.Button]) -> some View {
+        HStack(spacing: 8) {
+            if failed { Button("Try again") { attempt += 1 }.buttonStyle(AgentChatButtonStyle(role: .secondary)) }
+            ForEach(buttons.filter { $0.role != .deny }) { button($0).disabled(!enabled || !sawEnd) }
+            Spacer(minLength: 0)
+            ForEach(buttons.filter { $0.role == .deny }) { button($0).disabled(!enabled) }
+        }
+    }
+
+    private func button(_ button: AgentChatApproval.Button) -> some View {
+        Button(button.label) { onDecide(ConversationDecision(optionId: button.optionId)) }
+            .buttonStyle(AgentChatButtonStyle(role: button.role))
+    }
+}
+
 /// The pending requests, stacked in arrival order at the end of the transcript (REQ-CHATUI-028:
 /// a request leaves the list when it is answered, cancelled or expires).
 struct AgentChatRequestList: View {
     let snapshot: ConversationSnapshot?
     var answering: Set<String> = []
     var canAct = true
+    var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
+    var confirming: AgentChatConfirming? = nil
     let onDecide: (ConversationRequest, ConversationDecision) -> Void
 
     var body: some View {
@@ -689,7 +944,7 @@ struct AgentChatRequestList: View {
             ForEach(snapshot.requests.filter { $0.status == "pending" }) { request in
                 AgentChatRequestCard(
                     request: request, items: snapshot.items, isAnswering: answering.contains(request.id), canAct: canAct,
-                    onDecide: { onDecide(request, $0) })
+                    fetchPlan: fetchPlan, confirming: confirming, onDecide: { onDecide(request, $0) })
             }
         }
     }

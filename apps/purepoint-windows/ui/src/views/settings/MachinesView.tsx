@@ -677,6 +677,7 @@ export function MachinesView({
     return (
       <MachineDetail
         row={row}
+        confirm={(members) => mesh.confirmMembers(members)}
         machine={machineOf(row)}
         roster={roster}
         version={version}
@@ -750,6 +751,7 @@ export function MachinesView({
     return (
       <DeviceDetail
         row={row}
+        confirm={(members) => mesh.confirmMembers(members)}
         access={access}
         roster={roster}
         sessions={state.sessions ?? []}
@@ -779,6 +781,7 @@ export function MachinesView({
   const thisPcDetail = (row: MeshComputerRow) => (
     <ThisPcDetail
       row={row}
+      confirm={(members) => mesh.confirmMembers(members)}
       roster={roster}
       version={version}
       nowSeconds={nowSeconds}
@@ -838,6 +841,10 @@ export function MachinesView({
     />
   );
 
+  /** `line`, after that an agent let `id` in. */
+  const lineOf = (id: string, line: string) =>
+    roster.letIn.some(({ member }) => member === id) ? `${PAGE_WORDS.letInShort} · ${line}` : line;
+
   return (
     <div className="settings-section" data-testid="settings-machines">
       <div className="settings-header">
@@ -877,7 +884,7 @@ export function MachinesView({
                 icon="desktopcomputer"
                 tone="ok"
                 name={thisPc.name}
-                line={roster.hub?.isHub === true ? 'This PC · hub' : 'This PC'}
+                line={lineOf(thisPc.id, roster.hub?.isHub === true ? 'This PC · hub' : 'This PC')}
                 you
                 admin={thisPc.admin}
                 selected={device === undefined && machine === undefined}
@@ -891,7 +898,7 @@ export function MachinesView({
                 icon="desktopcomputer"
                 tone={machineStatus(row, isDisconnected(row)).tone}
                 name={row.name}
-                line={machineLine(row, isDisconnected(row), nowSeconds)}
+                line={lineOf(row.id, machineLine(row, isDisconnected(row), nowSeconds))}
                 admin={row.admin}
                 selected={row === machine}
                 onSelect={select}
@@ -906,7 +913,10 @@ export function MachinesView({
                 icon="iphone"
                 tone={isActive(row) ? 'ok' : 'off'}
                 name={row.name}
-                line={deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row))}
+                line={lineOf(
+                  row.id,
+                  deviceLine(deviceAccess(roster.grants, row.id, nowSeconds), isActive(row)),
+                )}
                 selected={row === device}
                 onSelect={select}
               />

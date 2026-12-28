@@ -33,6 +33,8 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 use crate::chat_revision::RevisionWindow;
 
+#[path = "chat_person.rs"]
+pub(crate) mod person;
 #[path = "chat_sessions.rs"]
 mod sessions;
 #[cfg(all(test, unix))]
@@ -451,6 +453,10 @@ struct Inner {
     session_switch: Option<SessionSwitch>,
     history: BTreeMap<String, Snapshot>,
     session_picker: Option<sessions::SessionPicker>,
+    /// What only the person can answer, for as long as it is open.
+    person_questions: Vec<person::Asked>,
+    /// What wasn't allowed since the person last wrote here.
+    person_refused: person::Refused,
     native_list: Option<sessions::SessionListReply>,
     /// Actions handed to the driver and not yet answered, by token. Dropped
     /// when the process stops, which tells each waiter it never will be.
@@ -1138,6 +1144,8 @@ impl ChatSession {
                 session_switch: None,
                 history: BTreeMap::new(),
                 session_picker: None,
+                person_questions: Vec::new(),
+                person_refused: person::Refused::default(),
                 native_list: None,
                 pending_actions: BTreeMap::new(),
                 next_action: 0,
@@ -1358,15 +1366,7 @@ impl ChatSession {
     /// The ID of the last message a person sent: not an agent, nor a trigger.
     /// Another computer doesn't say which of them it sends for.
     pub(crate) async fn last_from_person(&self) -> Option<String> {
-        use pu_core::conversation::SenderSource::{ManagedAgent, Trigger, UnresolvedAgent};
-        let inner = self.inner.lock().await;
-        let mut items = inner.conversation.snapshot().items.iter().rev();
-        let last = items.find(|item| {
-            let source = item.sender.as_ref().map(|sender| sender.source);
-            matches!(item.body, ItemBody::UserMessage { .. })
-                && !matches!(source, Some(ManagedAgent | UnresolvedAgent | Trigger))
-        })?;
-        Some(last.id.clone())
+        person::last_from(&*self.inner.lock().await)
     }
 
     /// The current state and every change after it, with no gap between.
@@ -3136,6 +3136,9 @@ impl ChatSession {
         decision: &Decision,
     ) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        if pu_core::conversation::is_person_only(request_id) {
+            return self.answer_question(&mut inner, request_id, decision);
+        }
         if inner
             .session_picker
             .as_ref()
@@ -4348,6 +4351,12 @@ impl ChatSession {
                     };
                     let now_ms = chrono::Utc::now().timestamp_millis();
                     let mut event = *event;
+                    if let Event::Request { request } = &event
+                        && !person::may_show(inner, request)
+                    {
+                        tracing::warn!(agent = %self.agent_id, "an agent's request that looks like one for the person was left out");
+                        continue;
+                    }
                     if let Event::Queued { message } = &mut event
                         && let Some(earlier) = inner
                             .conversation
@@ -4502,6 +4511,7 @@ impl ChatSession {
         if trigger_changed && let Some(changes) = self.trigger_changes.get() {
             let _ = changes.try_send(());
         }
+        self.withdraw_unseen(inner);
         ended
     }
 

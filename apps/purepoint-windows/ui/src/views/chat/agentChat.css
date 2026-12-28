@@ -261,6 +261,44 @@
   gap: 6px;
 }
 
+/* The app the agent is using, in the accent's tint under the header. */
+.agent-chat-in-use > span {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--ac-border);
+  background: var(--ac-accent-soft);
+  color: var(--ac-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat-in-use > span::before {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ac-accent);
+  content: '';
+}
+
+.agent-chat-level {
+  width: 310px;
+  outline: none;
+  font-size: 13px;
+}
+
+.agent-chat-level p {
+  margin: 6px 0 10px;
+  color: var(--ac-text-2);
+  line-height: 1.45;
+}
+
+.agent-chat-level .agent-chat-level-why {
+  color: var(--ac-text);
+}
+
 /* A role's name is short: the title gives way. */
 .agent-chat-role {
   flex: none;
@@ -1213,6 +1251,24 @@ button.agent-chat-tool-line:focus-visible {
   padding: 0 16px 12px;
 }
 
+.agent-chat-confirm > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat-confirm p {
+  margin: 0;
+  user-select: text;
+}
+
+.agent-chat-confirm small {
+  color: var(--ac-text-3);
+  user-select: text;
+}
+
 .agent-chat-approval-title .agent-chat-mono {
   flex: 1 1 auto;
   font-size: 13px;
@@ -1235,6 +1291,8 @@ button.agent-chat-tool-line:focus-visible {
   color: var(--ac-text-2);
   font-size: 13.5px;
   white-space: pre-wrap;
+  /* An app can choose the text: one long word must not run out of the card. */
+  overflow-wrap: anywhere;
 }
 
 .agent-chat-approval-steps {
@@ -1248,6 +1306,67 @@ button.agent-chat-tool-line:focus-visible {
 .agent-chat-approval-steps .chat-markdown,
 .agent-chat-approval-plan .chat-markdown {
   font-size: 14.5px;
+}
+
+.agent-chat-plan-heading {
+  color: var(--ac-text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.agent-chat-plan-lines {
+  max-height: 320px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: var(--ac-code-bg);
+  color: var(--ac-mono-text);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.agent-chat-plan-lines ol {
+  margin: 0;
+  padding: 12px 14px 12px 44px;
+}
+
+.agent-chat-plan-lines li {
+  padding: 2px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-chat button.agent-chat-plan-unfold {
+  display: block;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ac-accent-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agent-chat-plan-whole {
+  margin: 2px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 8px;
+  background: var(--ac-surface);
+}
+
+.agent-chat-plan-end {
+  display: block;
+  height: 1px;
+}
+
+.agent-chat-plan-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ac-text-2);
+  font-size: 13px;
 }
 
 .agent-chat-approval-buttons {

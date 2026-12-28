@@ -119,6 +119,9 @@ private struct SettingsView: View {
         // A list beside a detail, which scroll on their own.
         case .devices: MachinesView()
         case .agents: form(.agents) { SettingsAgentsView() }
+        #if os(macOS)
+        case .computerUse: form(.computerUse) { SettingsComputerUseView() }
+        #endif
         case .commitChecks: form(.commitChecks) { SettingsCommitChecksView() }
         case .hotkeys: form(.hotkeys) { SettingsHotkeysView() } actions: { ResetHotkeysButton() }
         case .general: form(.general) { SettingsGeneralView() }

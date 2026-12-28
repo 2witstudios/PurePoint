@@ -25,8 +25,9 @@ pub use caller::*;
 pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
-    AddedBy, FoundTool, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState, OwnToolset, Runs,
-    Secret, Secrets, SignIn, SignInState,
+    AddedBy, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo, OwnToolState,
+    OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, Runs, Secret, Secrets,
+    SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -72,6 +73,10 @@ pub enum Request {
     },
     /// Which agent the daemon takes this caller for.
     WhoAmI,
+    /// Whether PurePoint's app can prove to the daemon of its Mac that it is
+    /// the one that asks: refused (`APP_ONLY`) as what only it may do, and
+    /// (`PERSON_ONLY`) where an agent could be behind it. → `Ok`
+    AppProof,
     /// What agents and other machines did through this daemon, newest last.
     Audit {
         /// Only what this agent or machine did, or what was done to it.
@@ -365,6 +370,15 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         queue_preview: bool,
     },
+    /// What a chat's agent may do with the apps on the computer it runs on,
+    /// and which it is using now: at once, or once that is something else than
+    /// at revision `after`, or after a while. → `ConversationComputer`
+    ConversationComputer {
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        after: Option<String>,
+    },
     /// Whether each configured agent is installed, signed in and usable as a
     /// chat. Runs only quick, passive commands: it never opens a session.
     AgentHealth {
@@ -462,6 +476,12 @@ pub enum Request {
         attachment_index: usize,
         #[cfg_attr(feature = "ts", ts(type = "number"))]
         offset: u64,
+    },
+    /// The question that a request stands in for, whose ID says that it brings
+    /// a plan ([`crate::conversation::PERSON_PLAN`]).
+    ConversationPlan {
+        agent_id: String,
+        request_id: String,
     },
     /// Change the agent's model. Needs `set_model`.
     ConversationSetModel {
@@ -849,6 +869,43 @@ pub enum Request {
         project_root: String,
         name: String,
         digest: String,
+    },
+    /// The person chooses how much agents in the role `name` may do with the
+    /// apps. That is written into its file, whose `digest` says what they saw
+    /// and had approved, and counts as approved. Less counts at once, more for
+    /// agents started from then on. `None`: what the computer allows. No agent
+    /// may, nor anything run in one of PurePoint's terminals. → `RoleList`
+    RoleTrustSet {
+        project_root: String,
+        name: String,
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        trust: Option<crate::roles::Trust>,
+    },
+    /// How much agents may do with the apps on this computer. → `ComputerTrust`
+    ComputerTrust,
+    /// The person chooses that. No agent may, nor anything run in one of
+    /// PurePoint's terminals. → `ComputerTrust`
+    ComputerTrustSet {
+        trust: crate::roles::Trust,
+    },
+    /// The person chooses whether anything on this computer may ask them. No
+    /// agent may, nor anything run in one of PurePoint's terminals.
+    /// → `ComputerTrust`
+    NeverAskSet {
+        on: bool,
+    },
+    /// The person makes a rule for every agent that uses the apps on this
+    /// computer. No agent may, nor anything run in one of PurePoint's
+    /// terminals. → `ComputerTrust`
+    ComputerRuleAdd {
+        rule: crate::roles::Rule,
+    },
+    /// The person takes back a rule that this computer keeps. No agent may,
+    /// nor anything run in one of PurePoint's terminals. → `ComputerTrust`
+    ComputerRuleRemove {
+        id: String,
     },
     /// The person's own tools on this computer, by name: at once, or once
     /// that is something else than at revision `after`, or after a while.
@@ -1351,6 +1408,14 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         anyway: bool,
     },
+    /// The person says that `members`, by ID alone, may answer for them on
+    /// this computer (HAND-5.12). Refused for several at once when an agent
+    /// here let one of them in, or when that can't be read. Never an agent's
+    /// to ask, whatever the person chose. Answered by `MeshResult`, as
+    /// `MeshStatus` is.
+    MeshConfirm {
+        members: Vec<String>,
+    },
     /// On an admin: refuse a pending member. `MeshPendingResult`.
     MeshRefuse {
         member: String,
@@ -1504,7 +1569,8 @@ pub enum Request {
     /// that was approved there. `approved` are the digests of the role files
     /// the person approved there, which count here too: the roles themselves
     /// are read here, from this computer's checkout. `agent` is who asks,
-    /// where that matters: a change to the person's own tools. An `AsDevice`
+    /// where that matters: a change to the person's own tools, or a call of one.
+    /// An `AsDevice`
     /// can be inside. A local client and a device are refused.
     Within {
         access: crate::roles::Access,
@@ -1514,6 +1580,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         approved: Vec<String>,
+        /// It is the person there who asks, and nothing an agent could be
+        /// behind. Said only where that matters: a question that nobody else
+        /// can answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        person: bool,
+        /// The daemon there puts a tool's questions to its person itself
+        /// (`OwnToolAsks`), and passes on nothing that the agent sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        asks: bool,
+        /// It can show them a whole plan too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        plans: bool,
+        /// What the agent is at there, for a call of a tool: the turn of its
+        /// chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        job: Option<String>,
         request: Box<Request>,
     },
     /// Every roster computer's state, route and health (C44, Rev 2.8.1
@@ -1779,6 +1865,13 @@ pub struct MeshAdmins {
     /// The policy names an admin another one made, or one whose role ended:
     /// a machine too old to read that misses the mesh's changes.
     pub added_admins: bool,
+    /// As in [`Response::MeshResult`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub known: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub tried: Vec<String>,
 }
 
 /// A device's session on this machine (`Response::DeviceHello`, C2.1).
@@ -2001,6 +2094,31 @@ pub struct PendingMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub needs_update: Option<bool>,
+}
+
+/// That an agent let a member into the mesh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LetIn {
+    pub member: String,
+    pub how: LetInAs,
+    pub agent: String,
+    /// What it was called then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_name: Option<String>,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LetInAs {
+    Member,
+    Admin,
+    /// This computer, which joined a mesh.
+    Here,
 }
 
 /// Where this machine's own join stands (V8).
@@ -2430,6 +2548,17 @@ pub enum Response {
     ConversationAttachmentData {
         data_base64: String,
     },
+    ConversationPlan {
+        /// As it is to be shown, with the answers it offers.
+        request: crate::conversation::RuntimeRequest,
+        /// What it will do, in the tool's words: all of it, as plain text.
+        plan: Vec<String>,
+        /// The whole text behind some of these lines. Plain text too, and of
+        /// what nobody sees only the line breaks are left as they are.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        texts: Vec<PlanText>,
+    },
     /// Bytes of a `fs_read_result`, `git_exec_result` or
     /// `conversation_attachment_data` that follows. The pieces of one part
     /// join as base64 text, the closing reply's own last.
@@ -2550,6 +2679,47 @@ pub enum Response {
     RoleList {
         roles: Vec<RoleInfo>,
     },
+    ComputerTrust {
+        trust: crate::roles::Trust,
+        /// What the person said of single steps, apps and websites, oldest
+        /// first.
+        rules: Vec<crate::roles::ShownRule>,
+        /// The tools it is about, but for those switched off.
+        #[serde(default)]
+        tools: Vec<crate::roles::ComputerTool>,
+        /// The person said yes to whatever a tool here asks: nothing asks
+        /// them.
+        #[serde(default)]
+        never_ask: bool,
+        /// Since when, and from where, while it is on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        never_ask_since: Option<NeverAskSince>,
+        /// What the person has to do before the phone or computer that asks
+        /// can turn that on: it isn't confirmed here (HAND-5.12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        confirm_first: Option<String>,
+    },
+    ConversationComputer {
+        /// Names these contents, for `after`.
+        revision: String,
+        /// `None`: there is no tool for it here, one that can't be held to a
+        /// level, or no such chat is running. Then nothing can be promised.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        level: Option<ComputerLevel>,
+        /// The last it began to use first.
+        using: Vec<AppInUse>,
+        /// Nothing on this computer asks the person.
+        #[serde(default)]
+        never_ask: bool,
+        /// What the person has to do before the phone or computer that asks
+        /// can answer for them here: it isn't confirmed (HAND-5.12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        confirm_first: Option<String>,
+    },
     OwnTools {
         /// Names these contents, for `after`.
         revision: String,
@@ -2582,6 +2752,23 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         message: Option<String>,
+    },
+    /// A tool asks what only the person can answer. Sent to a daemon that said
+    /// it `asks` ([`Request::Within`]), which answers with a
+    /// [`PersonAnswered`] on the same channel.
+    OwnToolAsks {
+        question: PersonQuestion,
+    },
+    /// Nobody waits for the answer to that question any more, and the call goes
+    /// on. Sent to a daemon that `asks`.
+    OwnToolAsked {
+        /// [`PersonQuestion::id`].
+        person_question: String,
+    },
+    /// The call uses this app, for the header of the agent's chat. Sent to a
+    /// daemon that `asks`, before anything else.
+    OwnToolUses {
+        app: String,
     },
     /// MCP's own result, or its question for the person.
     OwnToolResult {
@@ -2759,6 +2946,21 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
+        /// Who is in by an agent of this computer, for a person who chose
+        /// never to be asked (`MeshStatus` only, HAND-5.12).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        let_in: Vec<LetIn>,
+        /// The members that may answer for the person on this computer: they
+        /// let them in or confirmed them here (`MeshStatus` only, HAND-5.12).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        known: Option<Vec<String>>,
+        /// Those that the person may have wanted to answer from, and that
+        /// aren't confirmed (`MeshStatus` only).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        tried: Vec<String>,
     },
     /// An invite (C46, V8): the code for `MeshJoin`, or the phone's QR as
     /// compact JSON.
@@ -2936,6 +3138,28 @@ pub struct ErrorDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub admins: Option<Vec<crate::mesh::store::MeshAdmin>>,
+    /// On `APP_ONLY`: how the app proves that it asks, and not another
+    /// program. Left out when it can't any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub prove: Option<ProveApp>,
+    /// On `APP_ONLY`: why the proof that was given doesn't count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unproven: Option<String>,
+}
+
+/// How PurePoint's app proves to the daemon of its Mac that a request is its
+/// own: it sends the Mach service `service` the SHA-256 of `service`, a line
+/// break, `once`, a line break and the request's line without its end, and
+/// then the request again. The daemon knows the app by the message's sender.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ProveApp {
+    /// This daemon's alone.
+    pub service: String,
+    /// Good for one request, for ten seconds.
+    pub once: String,
 }
 
 impl Response {
@@ -3160,6 +3384,10 @@ macro_rules! with_project_root {
                 ..
             }
             | Self::RoleApprove {
+                project_root: $root,
+                ..
+            }
+            | Self::RoleTrustSet {
                 project_root: $root,
                 ..
             }

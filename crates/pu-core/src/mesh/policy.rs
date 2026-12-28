@@ -206,7 +206,11 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
     ("diff", &["worktree_changes"]),
     // What would be lost, before it is.
     ("delete_worktree", &["host_branch"]),
-    ("conversation_get", &["agent_triggers_get"]),
+    (
+        "conversation_get",
+        // Part of the chat: what a request in it stands in for.
+        &["agent_triggers_get", "conversation_plan"],
+    ),
     (
         "conversation_submit",
         &[

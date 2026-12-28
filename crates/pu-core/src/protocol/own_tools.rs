@@ -140,6 +140,11 @@ pub struct OwnToolInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sign_in: Option<SignIn>,
+    /// It uses the apps on this computer, and this is the most that agents
+    /// may do with them. `None` for any other tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub computer: Option<crate::roles::Trust>,
 }
 
 /// The agent that added an entry, by the name it had.
@@ -257,6 +262,91 @@ pub struct OwnToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub folder: Option<String>,
+}
+
+/// A question of a tool's that only the person can answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PersonQuestion {
+    /// Names it for as long as the call runs.
+    pub id: String,
+    /// The entry that asks.
+    pub entry: String,
+    /// What will happen, in one line.
+    pub says: String,
+    /// The app it happens in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub app: Option<String>,
+    /// All that will be done, in the tool's words. Only for a daemon that says
+    /// it can show it (`Within::plans`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub plan: Vec<String>,
+    /// What some of its lines stand for, whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub texts: Vec<PlanText>,
+    /// Whether it can be allowed for the whole job.
+    pub for_job: bool,
+    /// What “Always” and “Never” would be about, where the person can say
+    /// them. Only at the machine whose apps they are: it never leaves it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub lasting: Option<Lasting>,
+    /// What the tool says it is about, whoever asks. It stays here too.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub rule: Option<crate::roles::About>,
+}
+
+/// A long text that one line of a plan is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PlanText {
+    /// From 1.
+    pub line: u32,
+    pub text: String,
+}
+
+/// A rule that the person can make of their answer, and for whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lasting {
+    pub about: crate::roles::About,
+    pub said_of: crate::roles::SaidOf,
+    /// Whether it can be allowed for good too, and not only refused.
+    pub always: bool,
+}
+
+/// What came of a [`PersonQuestion`]. All but the first three mean no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonAnswer {
+    Once,
+    Job,
+    /// Now, and from now on.
+    Always,
+    No,
+    /// Not now, and never.
+    Never,
+    /// Nobody answered in time.
+    Timeout,
+    /// The turn it was asked in is over.
+    Withdrawn,
+    /// There is no chat to ask in.
+    Nobody,
+    /// It brings a plan, which can't be shown where the chat is.
+    NoPlan,
+}
+
+/// What the daemon beside a chat sends back on an [`OwnToolCall`] to another
+/// machine, once its person has answered. No request: nothing else takes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAnswered {
+    /// [`PersonQuestion::id`].
+    pub person_question: String,
+    pub answer: PersonAnswer,
 }
 
 /// Without what it says: arguments and answers may hold anything.

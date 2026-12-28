@@ -129,11 +129,17 @@ fn admin_samples() -> Vec<Request> {
         // Who calls this machine, and what they did (ROLE-1, ROLE-3).
         json!({"type": "identify"}),
         json!({"type": "who_am_i"}),
+        json!({"type": "app_proof"}),
         json!({"type": "audit", "limit": 1}),
+        // How much agents may do with the apps here (HAND-5.1).
+        json!({"type": "computer_trust_set", "trust": "ask"}),
+        json!({"type": "computer_rule_add", "rule": {"answer": "never", "about": {"what": "pay"}}}),
+        json!({"type": "computer_rule_remove", "id": "cr-0001"}),
         // Enrolment (C46, V8): invites and an admin's approvals.
         json!({"type": "mesh_invite", "for": "computer"}),
         json!({"type": "mesh_pending"}),
         json!({"type": "mesh_approve", "member": "d-x"}),
+        json!({"type": "mesh_confirm", "members": ["d-x"]}),
         json!({"type": "mesh_refuse", "member": "d-x"}),
         json!({"type": "check_grant", "op": "status"}),
         json!({"type": "device_hello", "protocol_version": 24}),
@@ -141,6 +147,7 @@ fn admin_samples() -> Vec<Request> {
         json!({"type": "as_device", "device": "d-x", "request": {"type": "health"}}),
         json!({"type": "within", "access": pu_core::roles::Access::full(), "request": {"type": "health"}}),
         json!({"type": "role_approve", "project_root": "/p", "name": "builder", "digest": "d"}),
+        json!({"type": "role_trust_set", "project_root": "/p", "name": "builder", "digest": "d", "trust": "ask"}),
         // MESH-PROJ.6: a client's change to the hub-side project settings.
         json!({"type": "project_settings_update", "change": {"kind": "order", "order": []}}),
         json!({"type": "mesh_effective_grants", "member": "m-x"}),
@@ -955,6 +962,10 @@ fn given_the_phones_requests_should_all_be_granted_by_manage() {
                 | "reorder_projects" | "remove_project" => "projects",
                 "open_machine_home" | "spawn_machine_home" | "spawn_shell" => "machine_home",
                 "push_unregister" => "push_register",
+                // For whoever may answer the questions about it.
+                "conversation_computer" | "computer_trust" | "never_ask_set" => {
+                    "conversation_respond"
+                }
                 // The most a skill change takes; a project's is `fs_write`.
                 "skill_create" | "skill_duplicate" | "skill_delete" | "skill_resolve_conflict" => {
                     "machine_home"

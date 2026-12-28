@@ -5,9 +5,9 @@ file here is an explicit file reference in both Xcode projects:
 
 | Target | Project | App sources | Tests |
 |---|---|---|---|
-| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift`, `AgentChatTranscriptTests.swift` and `AgentChatTriggersTests.swift` in `purepoint-macosTests` |
-| `purepoint-ipad` | same project | same | all four test files in `purepoint-ipadTests` |
-| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | all four test files in `PurePointTests` |
+| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift`, `AgentChatTranscriptTests.swift`, `AgentChatTriggersTests.swift` and `AgentChatComputerTests.swift` in `purepoint-macosTests` |
+| `purepoint-ipad` | same project | same | all five test files in `purepoint-ipadTests` |
+| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | all five test files in `PurePointTests` |
 
 A new file must be added to all three targets (and the iPhone project's file list), or one of
 the builds fails in CI.
@@ -55,6 +55,9 @@ the builds fails in CI.
   (`AgentChatTriggersViews.swift`) is open. `CommitChecksModel.swift` is a project's commit checks.
   Settings › Agents › Triggers uses the same fields and rows. Pull request events are behind
   `TriggerCatalog.hasPullRequestEvents`.
+- `AgentChatComputer.swift` (HAND-5.7): how much the chat's agent may do with the apps on its
+  computer, and which it uses now. The host asks its daemon and hands it to the header through
+  `\.agentChatComputer`; `AgentChatLevelPanel` and `AgentChatInUseLine` show it.
 - `AgentChatSessionViews.swift` (CLI parity, round 1, `docs/design/mockups/cli-parity/cp02`):
   the header's ⋯ menu (Sessions…, Fork this chat, Rename…, Stats, Saved permissions; Review…
   waits for the round-2 picker), the background shells chip, and the Usage popover's Limits,

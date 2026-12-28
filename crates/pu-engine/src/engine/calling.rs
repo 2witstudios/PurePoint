@@ -6,13 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pu_core::audit::{AuditLog, Wanted};
-use pu_core::protocol::{CallingAgent, Request, Response};
+use pu_core::protocol::{CallingAgent, PersonAnswer, PersonQuestion, Request, Response};
+use pu_core::roles::{Access, Trust};
 use pu_core::types::AgentLocation;
 
 use super::Engine;
 use crate::audit::{Asked, Entry};
-use crate::callers::Callers;
-use crate::principal::{Principal, ResolvedProject};
+use crate::callers::{Callers, Refusal};
+use crate::own_tools::Calling;
+use crate::own_tools::person::Ask;
+use crate::principal::{Principal, ResolvedProject, TerminalCaller};
 
 /// How long a reader waits for lines that are still being written.
 const WRITTEN_WITHIN: Duration = Duration::from_secs(2);
@@ -44,7 +47,7 @@ impl Engine {
     ) -> Option<Entry> {
         let caller = principal.agent()?;
         // `pu mcp` starting: it does nothing yet.
-        if matches!(request, Some(Request::WhoAmI)) {
+        if matches!(request, Some(Request::WhoAmI | Request::AppProof)) {
             return None;
         }
         let asked = match request {
@@ -57,10 +60,50 @@ impl Engine {
                     ResolvedProject::Id(id) => Some(id),
                     _ => None,
                 };
-                Asked::new(request, project.as_deref(), None)
+                let asked = Asked::new(request, project.as_deref(), None);
+                asked.trusted(self.trust_of(&caller.access, request))
             }
         };
         Some(self.agents_audit.asked(Some(caller), asked))
+    }
+
+    /// How much whoever has `access` may do with the apps here in `request`,
+    /// if that is about them.
+    pub(crate) fn trust_of(&self, access: &Access, request: &Request) -> Option<Trust> {
+        let Request::OwnToolCall { call } = request else {
+            return None;
+        };
+        self.own_tools().trust_through(access, &call.entry)
+    }
+
+    /// Who calls a tool, for one that uses the apps here.
+    pub(crate) async fn calling(&self, principal: &Principal) -> Calling {
+        let (machine, job) = match principal {
+            Principal::Peer(peer) => (Some(peer.member_id()), peer.within.job.clone()),
+            _ => (None, self.job_of(principal).await),
+        };
+        Calling {
+            agent: super::own_tools::added_by(principal).await,
+            machine: self.machine_name(machine),
+            job,
+            used: Default::default(),
+            answers: crate::audit::Answers::of(&self.agents_audit, principal),
+            stopped: Default::default(),
+            confirm_first: Default::default(),
+        }
+    }
+
+    /// Say in the chat of `agent_id` why a call of it ended.
+    pub(crate) async fn say_stopped(&self, agent_id: &str, why: &str) {
+        if let Some(chat) = self.live_chat(agent_id) {
+            chat.note_stopped(why).await;
+        }
+    }
+
+    /// What the agent that asks is at: the turn of its chat.
+    pub(crate) async fn job_of(&self, principal: &Principal) -> Option<String> {
+        let chat = self.live_chat(&principal.agent()?.agent_id)?;
+        chat.running_turn().await
     }
 
     /// Record that a caller was turned away before it could be told apart.
@@ -70,31 +113,144 @@ impl Engine {
         self.agents_audit.asked(None, asked).answered_with(refusal);
     }
 
-    /// Whether an earlier daemon had `run_id`, as an agent's. Not a terminal
-    /// that the person opened.
-    pub(crate) async fn was_an_agents(&self, run_id: &str) -> bool {
-        let Some(state) = self
-            .engine_state()
-            .filter(|_| self.callers.never_had(run_id))
-        else {
-            return false;
+    /// From now on, what only the person may ask on this Mac has to come from
+    /// the app, which proves it. A daemon that wasn't delivered with one
+    /// can't tell, and changes nothing. Called once, at startup.
+    #[cfg(target_os = "macos")]
+    pub fn want_proof_of_the_app(&self) {
+        if let Some(proofs) = crate::app_proof::AppProofs::start() {
+            let _ = self.app_proofs.set(proofs);
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn want_proofs(&self, proofs: Arc<crate::app_proof::AppProofs>) {
+        assert!(self.app_proofs.set(proofs).is_ok());
+    }
+
+    /// Whether `line`, which says `request` and seems to come from the
+    /// person, may be answered: the refusal, if the app has to prove it.
+    /// `proving` is what its connection has to prove already.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) async fn proven(
+        &self,
+        proving: &mut Option<crate::app_proof::Proving>,
+        line: &str,
+        request: &Request,
+    ) -> Result<(), Box<Response>> {
+        match self.app_proofs.get() {
+            Some(proofs) if crate::roles::the_app_proves(request) => {
+                let refused = self
+                    .agents_audit
+                    .asked(None, Asked::new(request, None, None));
+                proofs.take(proving, line, request, refused).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Put a tool's question to the person, in the chat of `agent_id`, which
+    /// called it here. Withdrawn once nobody waits for the answer.
+    pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask) {
+        let Ask {
+            question,
+            mut answer,
+            kept,
+        } = ask;
+        let machine = self.machine_name(None);
+        let said = tokio::select! {
+            said = self.answer_of_the_person(agent_id, &question, &machine) => said,
+            () = answer.closed() => return,
         };
+        let _ = answer.send(said);
+        if !matches!(said, PersonAnswer::Always | PersonAnswer::Never) {
+            return;
+        }
+        let Some(chat) = self.live_chat(agent_id) else {
+            return;
+        };
+        // The chat hears of it also when the call is over by then.
+        tokio::spawn(async move {
+            let kept = kept.await.is_ok_and(|kept| kept == said);
+            chat.note_for_good(&question, said, kept).await;
+        });
+    }
+
+    /// What the person says to `question`, about something on `machine`.
+    pub(crate) async fn answer_of_the_person(
+        &self,
+        agent_id: &str,
+        question: &PersonQuestion,
+        machine: &str,
+    ) -> PersonAnswer {
+        match self.live_chat(agent_id) {
+            Some(chat) => chat.ask_person(question, machine).await,
+            None => PersonAnswer::Nobody,
+        }
+    }
+
+    /// This machine's ID in the mesh, if it is in one.
+    pub(crate) fn own_member_id(&self) -> Option<String> {
+        let store = self.mesh_store_if_any()?;
+        let me = store.own_member(crate::audit::now()).ok().flatten()?;
+        Some(me.member_id)
+    }
+
+    /// What the computer or phone that `principal` uses is called.
+    pub(crate) fn device_of(&self, principal: &Principal) -> String {
+        let Some(member) = principal.peer_member_id() else {
+            return self.machine_name(None);
+        };
+        let policy = self.mesh_policy();
+        let entry = policy.as_ref().and_then(|policy| policy.member(member));
+        entry.map_or_else(|| member.to_owned(), |entry| entry.name.clone())
+    }
+
+    /// What the mesh member `member`, or this machine, is called.
+    pub(crate) fn machine_name(&self, member: Option<&str>) -> String {
+        let id = match member {
+            Some(member) => self.resolve_member(member).ok(),
+            None => self.own_member_id(),
+        };
+        let policy = self.mesh_policy();
+        let named = id
+            .as_deref()
+            .and_then(|id| policy.as_ref()?.member(id))
+            .map(|member| member.name.clone());
+        named.unwrap_or_else(|| match member {
+            Some(member) => member.to_owned(),
+            None => super::mesh::computer_name(),
+        })
+    }
+
+    /// Who was behind `run_id`, if an earlier daemon had it: a terminal that
+    /// the person or another member opened. Refused for an agent's, whose run
+    /// is over, and for one that nothing is known of any more.
+    pub(crate) async fn earlier_run(&self, run_id: &str) -> Option<Result<Principal, Refusal>> {
+        let state = (self.engine_state()).filter(|_| self.callers.never_had(run_id))?;
         let id = run_id.to_owned();
         let run = state.call(move |conn| crate::engine_state::get_run(conn, &id));
-        let Ok(Some(run)) = run.await else {
-            return false;
-        };
-        let Ok((Some(root), _)) = self.resolve_agent(&run.agent_id, None).await else {
-            return true;
-        };
-        let Ok(manifest) = self.read_manifest_async(&root).await else {
-            return true;
-        };
-        let agent = manifest.find_agent(&run.agent_id);
-        agent.is_none_or(|found| {
-            let (AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) = found;
-            let by_an_agent = agent.started_by.first();
-            agent.agent_type != "terminal" || by_an_agent.is_some_and(|by| by.starts_with("ag-"))
+        let run = run.await.ok()??;
+        let terminal = self.terminal_of(&run.agent_id).await;
+        Some(
+            terminal
+                .map(Principal::Terminal)
+                .ok_or_else(crate::callers::old_shell),
+        )
+    }
+
+    /// The terminal `id`, unless an agent opened it.
+    async fn terminal_of(&self, id: &str) -> Option<TerminalCaller> {
+        let (root, _) = self.resolve_agent(id, None).await.ok()?;
+        let manifest = self.read_manifest_async(&root?).await.ok()?;
+        let (AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. }) =
+            manifest.find_agent(id)?;
+        let by_an_agent = agent.started_by.first();
+        let is_one =
+            agent.agent_type == "terminal" && !by_an_agent.is_some_and(|by| by.starts_with("ag-"));
+        is_one.then(|| TerminalCaller {
+            agent_id: Some(id.to_owned()),
+            started_by: agent.started_by.clone(),
         })
     }
 

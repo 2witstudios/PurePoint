@@ -273,6 +273,13 @@ struct ConversationModelTests {
             (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),
             (.conversationRetry(agentId: "ag-1"), ["type": "conversation_retry", "agent_id": "ag-1"]),
             (.conversationReviewSources(agentId: "ag-1"), ["type": "conversation_review_sources", "agent_id": "ag-1"]),
+            (
+                .conversationComputer(agentId: "ag-1", after: "7"),
+                ["type": "conversation_computer", "agent_id": "ag-1", "after": "7"]
+            ),
+            (.conversationComputer(agentId: "ag-1", after: nil), ["type": "conversation_computer", "agent_id": "ag-1"]),
+            (.conversationPlan(agentId: "ag-1", requestId: "person:plan:rq-1"),
+             ["type": "conversation_plan", "agent_id": "ag-1", "request_id": "person:plan:rq-1"]),
             // CX-H: AgentConversation.fetchAttachment reads a generated image's bytes this way.
             (.conversationAttachmentRead(agentId: "ag-1", itemId: "img-1", attachmentIndex: 0, offset: 65536),
              ["type": "conversation_attachment_read", "agent_id": "ag-1", "item_id": "img-1",

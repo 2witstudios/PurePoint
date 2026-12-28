@@ -1005,6 +1005,43 @@
   color: var(--settings-error);
 }
 
+.machines-confirm-part {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 16px 13px;
+  border-top: 1px solid var(--settings-border);
+}
+
+.machines-confirm-part label {
+  display: flex;
+  gap: 9px;
+}
+
+.machines-confirm-part input {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--settings-accent);
+}
+
+.machines-confirm-part p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.machines-confirm-member {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.machines-confirm-member small {
+  display: block;
+  margin-top: 1px;
+  color: var(--secondary-text);
+  font-size: 12px;
+}
+
 .machines-text-inline {
   margin: 10px 0 0;
   color: var(--secondary-text);
@@ -1362,4 +1399,199 @@
 .machines-pending small.machines-pending-blocked {
   margin-top: 6px;
   color: inherit;
+}
+
+/* Computer use: the levels, each with its sentence in view, and the person's rules. */
+.computer-use-part {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.computer-use .machines-notice {
+  margin: 0;
+}
+
+.computer-use-level {
+  display: flex;
+  gap: 11px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--settings-border);
+}
+
+.computer-use-level:has(:checked) {
+  background: color-mix(in srgb, var(--settings-accent) 9%, transparent);
+}
+
+.computer-use-level input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--settings-accent);
+}
+
+.computer-use-level input:focus-visible {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: 2px;
+}
+
+.computer-use-level small,
+.computer-use-rule small {
+  display: block;
+  margin-top: 2px;
+  color: var(--secondary-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.computer-use-never-ask .settings-toggle {
+  padding: 9px 16px 2px;
+  font-weight: 600;
+}
+
+.computer-use-never-ask {
+  border-top: 1px solid var(--settings-border);
+}
+
+.computer-use-never-ask small {
+  display: block;
+  padding: 0 16px 11px;
+  color: var(--secondary-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.computer-use-field {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.computer-use-field > span {
+  overflow-wrap: anywhere;
+}
+
+.computer-use-failure {
+  margin: 10px 0 0;
+  color: var(--settings-error);
+}
+
+.computer-use-rule {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 16px;
+  border-top: 1px solid var(--settings-border);
+}
+
+.computer-use-rule > span {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.computer-use-rule .settings-button {
+  align-self: center;
+}
+
+.computer-use-role {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--settings-border);
+}
+
+.computer-use-role-top {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.computer-use-role-top > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.computer-use-role small {
+  display: block;
+  margin-top: 2px;
+  color: var(--secondary-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.computer-use-role-top .settings-select {
+  flex: none;
+  height: 28px;
+  font-size: inherit;
+}
+
+.computer-use-role-fixed,
+.computer-use-role-says {
+  color: var(--secondary-text);
+}
+
+.computer-use-role-says {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.computer-use-role-says strong {
+  color: var(--pp-app-text);
+}
+
+.computer-use-role-says[data-tone='waits'] strong {
+  color: var(--settings-warning);
+}
+
+.computer-use-role-says[data-tone='error'],
+.computer-use-role-says[data-tone='error'] strong {
+  color: var(--settings-error);
+}
+
+.computer-use-role-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+}
+
+.computer-use-role-more:has(details[open]) {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.computer-use-role-more summary {
+  color: var(--secondary-text);
+  font-size: 12px;
+}
+
+.computer-use-role-more ul {
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+}
+
+.computer-use-role-more li {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.computer-use-role-more li[data-answer='allow'] strong,
+.computer-use-rule[data-answer='allow'] strong {
+  color: var(--settings-ok);
+}
+
+.computer-use-role-more li[data-answer='never'] strong,
+.computer-use-rule[data-answer='never'] strong {
+  color: var(--settings-error);
 }
