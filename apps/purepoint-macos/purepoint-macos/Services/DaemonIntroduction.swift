@@ -16,17 +16,13 @@ nonisolated final class DaemonIntroduction: Sendable {
 
     static let service = "dev.purepoint.thirdhand.introduce"
     static let version: Int64 = 1
-    /// Who may hear it: thirdhand, signed for delivery by PurePoint's team.
-    static let listener = """
-        anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
-        and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
-        and certificate leaf[subject.OU] = "M96WTV3CKX" and identifier "dev.purepoint.thirdhand"
-        """
 
     private struct State: @unchecked Sendable {
         var daemon: DaemonProcess?
         var connection: xpc_connection_t?
         var watchesApp = false
+        /// Another try is already due.
+        var waits = false
         var pause = firstPause
     }
 
@@ -61,7 +57,16 @@ nonisolated final class DaemonIntroduction: Sendable {
                 forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil
             ) { [self] _ in queue.async { self.send() } }
         }
-        queue.async { self.send() }
+        queue.async { [self] in
+            // Over the connection there is, thirdhand was told of the daemon before this one.
+            if let before = state.withLock({ $0.connection }) { _ = forget(before) }
+            send()
+        }
+    }
+
+    /// Whether the daemon this app started still runs, and so ends with this app.
+    var hasDaemon: Bool {
+        state.withLock { $0.daemon.map { kill($0.pid, 0) == 0 } ?? false }
     }
 
     /// On `queue`. Nothing to do while a connection stands: that thirdhand was told.
@@ -73,20 +78,12 @@ nonisolated final class DaemonIntroduction: Sendable {
             return
         }
         let connection = xpc_connection_create_mach_service(Self.service, queue, 0)
-        guard xpc_connection_set_peer_code_signing_requirement(connection, Self.listener) == 0 else {
-            DaemonLog.logger.error("thirdhand's signature can't be required; not introducing the daemon")
-            // Released only once it was activated and cancelled.
-            xpc_connection_set_event_handler(connection) { _ in }
-            xpc_connection_activate(connection)
-            xpc_connection_cancel(connection)
-            return
-        }
+        // Who listens there isn't checked: what is said is only the daemon's name, and nobody can do more
+        // with it than with its process ID. thirdhand checks who says it.
         xpc_connection_set_event_handler(connection) { [self] event in
-            // It ended, or isn't there. One that ended is told again; one that isn't there, the next time
-            // the person turns to this app.
-            guard xpc_get_type(event) == XPC_TYPE_ERROR else { return }
-            forget(connection)
-            if xpc_equal(event, XPC_ERROR_CONNECTION_INTERRUPTED) { sendLater() }
+            // It ended, or isn't there, as while it is updated. Nobody may be at this Mac, so it is told
+            // again without them.
+            if xpc_get_type(event) == XPC_TYPE_ERROR, forget(connection) { sendLater() }
         }
         state.withLock { $0.connection = connection }
         xpc_connection_activate(connection)
@@ -102,22 +99,30 @@ nonisolated final class DaemonIntroduction: Sendable {
         }
     }
 
-    private func forget(_ connection: xpc_connection_t) {
+    /// False if it was forgotten already.
+    private func forget(_ connection: xpc_connection_t) -> Bool {
         let was = state.withLock { state in
             guard state.connection === connection else { return false }
             state.connection = nil
             return true
         }
         if was { xpc_connection_cancel(connection) }
+        return was
     }
 
     /// Waits longer each time it ends without an answer, so one that fails at this isn't started forever.
     private func sendLater() {
-        let pause = state.withLock { state in
+        let pause: TimeInterval? = state.withLock { state in
+            guard !state.waits else { return nil }
+            state.waits = true
             defer { state.pause = min(state.pause * 2, Self.longestPause) }
             return state.pause
         }
-        queue.asyncAfter(deadline: .now() + pause) { self.send() }
+        guard let pause else { return }
+        queue.asyncAfter(deadline: .now() + pause) { [self] in
+            state.withLock { $0.waits = false }
+            send()
+        }
     }
 }
 #endif

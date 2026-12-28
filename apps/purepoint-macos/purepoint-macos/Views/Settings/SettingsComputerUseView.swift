@@ -9,6 +9,10 @@ struct SettingsComputerUseView: View {
     /// Full waits for a yes of its own.
     @State private var confirmsFull = false
     @State private var addsRule = false
+    /// The daemon was there before this app, which so can't introduce it to thirdhand.
+    @State private var isAttached = false
+    @State private var confirmsRestart = false
+    @State private var restartFailure: String?
 
     var body: some View {
         let state = appState.computerUseState
@@ -23,6 +27,7 @@ struct SettingsComputerUseView: View {
                 }
                 .accessibilityIdentifier("computer-use-failure")
             }
+            if isAttached, let current = state.current, current.trust != .off { attached }
             WhoseAgentsCard(state: appState.whoseAgentsState)
             if let current = state.current {
                 if let tool = current.unheld { unheld(tool, state) }
@@ -40,6 +45,8 @@ struct SettingsComputerUseView: View {
             }
         }
         .task(id: ObjectIdentifier(state)) { await state.follow() }
+        .task(id: state.current == nil) { await lookWhoStartedIt() }
+        .sheet(isPresented: $confirmsRestart) { ConfirmRestartSheet { await restart() } }
         .task { await appState.refreshMeshRoster() }
         .task { await appState.whoseAgentsState.follow() }
         .sheet(isPresented: $confirmsFull) { ConfirmFullSheet(title: "Let agents use your apps without asking?") { await state.choose(.full) } }
@@ -58,6 +65,37 @@ struct SettingsComputerUseView: View {
                 .disabled(AgentChatAppProof.shared.isChecking)
         }
         .accessibilityIdentifier("app-proof-failure")
+    }
+
+    /// thirdhand puts its questions into chats only for a daemon that this app started.
+    private var attached: some View {
+        SettingsNotice(
+            title: "thirdhand asks on this Mac’s screen, not in the chat",
+            text: "PurePoint’s service was running before PurePoint opened, so thirdhand can’t tell that it’s PurePoint’s. "
+                + "Restart it, and you can answer from any of your devices."
+                + (restartFailure.map { "\nThat didn’t work: \($0)" } ?? ""),
+            tone: .warn
+        ) {
+            Button("Restart PurePoint’s service…") { confirmsRestart = true }
+                .buttonStyle(SettingsButtonStyle()).padding(.top, 4)
+                .accessibilityIdentifier("restart-service")
+        }
+        .accessibilityIdentifier("service-attached")
+    }
+
+    private func lookWhoStartedIt() async {
+        guard DaemonLifecycle.bundledBinary() != nil, appState.computerUseState.current != nil else { return }
+        isAttached = await !DaemonLifecycle.didLaunchDaemon()
+    }
+
+    private func restart() async {
+        do {
+            try await DaemonLifecycle.restart()
+            restartFailure = nil
+        } catch {
+            restartFailure = error.localizedDescription
+        }
+        await lookWhoStartedIt()
     }
 
     // MARK: - The level
@@ -231,6 +269,26 @@ struct AddComputerRuleSheet: View {
         }
         app = (id, url.deletingPathExtension().lastPathComponent)
         failure = nil
+    }
+}
+
+struct ConfirmRestartSheet: View {
+    let confirm: () async -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SettingsSheet(title: "Restart PurePoint’s service?") {
+            Text("Every agent on this Mac stops, in the middle of what it does. Chats stay. From then on the service runs only while PurePoint is open.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Stop Agents and Restart") {
+                dismiss()
+                Task { await confirm() }
+            }
+            .buttonStyle(SettingsButtonStyle(kind: .primary))
+            .accessibilityIdentifier("restart-service-confirm")
+        }
     }
 }
 
