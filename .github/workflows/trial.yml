@@ -1,0 +1,43 @@
+name: Trial
+on:
+  push:
+    branches: ["trial/terminal"]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [workspace, app]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.95"
+          components: rustfmt, clippy
+      - if: matrix.part == 'workspace'
+        run: |
+          cargo clippy --all-targets --workspace -- -D warnings
+          cargo test --locked -p pu-engine --lib
+      - if: matrix.part == 'app'
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/.github/ci/windows-clippy
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo clippy --locked --workspace --bins --lib
+          cargo clippy --locked --manifest-path apps/purepoint-windows/src-tauri/Cargo.toml --lib --bins
+      - if: matrix.part == 'app'
+        working-directory: apps/purepoint-windows/src-tauri
+        run: |
+          mkdir -p ../dist ../ui/dist
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
