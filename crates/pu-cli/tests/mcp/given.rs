@@ -510,7 +510,14 @@ async fn given_a_person_who_is_never_asked_should_let_an_agent_let_others_in() {
     never_ask(true).await;
     // One that the person started outside PurePoint, and one with a role.
     refused_to(&person).await;
-    let hello = json!({"name": "looker", "prompt": "say hello", "role": "full"});
+    let role = "description: Looks after it\npermissions: [read, configure, approve, admin]\n";
+    std::fs::write(roles.join("looker.yaml"), role).unwrap();
+    let looker = person.call("role_approve", json!({"role": "looker"})).await;
+    let by_the_person = json!({"type": "role_approve", "project_root": project.root,
+        "name": "looker", "digest": looker["confirm"]});
+    let answer = ask(&project, by_the_person).await;
+    assert_ne!(answer["type"], "error", "{answer:#}");
+    let hello = json!({"name": "looker", "prompt": "say hello", "role": "looker"});
     let started = person.call("agent_spawn", hello).await;
     let looker = id(&started);
     wait(&person, looker).await;
