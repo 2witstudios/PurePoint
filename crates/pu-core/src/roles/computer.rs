@@ -135,6 +135,9 @@ const LONGEST_TEXT: usize = 1000;
 const LONGEST_HOST: usize = 253;
 /// The end of a website whose pages come without encryption.
 const UNENCRYPTED: &str = ":80";
+/// Why nobody writes a rule that allows `upload`. The server that uses the apps
+/// asks about a file all the same, so such a rule would promise too much.
+const EVERY_FILE: &str = "no rule allows every file: when an agent asks to give a website a file, answer “Always” for its folder and that website";
 /// The most rules of one role.
 const MOST_RULES: usize = 200;
 
@@ -401,6 +404,23 @@ impl About {
         never
     }
 
+    /// The folder whose files it allows for one website, as the server that uses
+    /// the apps words it for the window that opens files, to the letter.
+    fn folder(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Files {
+            folder: String,
+        }
+        let one = |site: &String| site != EVERY && !site.starts_with("*.");
+        self.site.as_ref().filter(|site| one(site))?;
+        let exactly = self.exactly.as_ref()?;
+        let Files { folder } = serde_json::from_str(exactly).ok()?;
+        // With anything else in it, all of it is shown.
+        let same = serde_json::json!({"folder": folder}).to_string() == *exactly;
+        let is_one = self.what == Some(Step::Upload) && folder.ends_with(['/', '\\']);
+        (same && is_one).then_some(folder)
+    }
+
     /// "publish on github.com", for people, in one line. No name in it can go
     /// on as more than a name. What an app or a page chose comes last, so what
     /// follows has to begin a new line.
@@ -425,6 +445,10 @@ impl About {
                 None => format!("{site}{how}"),
             }
         });
+        if let (Some(folder), Some(site)) = (self.folder(), &site) {
+            let folder = quoted(&visible(&folder));
+            return format!("upload files in {folder} to {site}");
+        }
         let there = app.map(|app| format!("in {app}"));
         let there = there.or(site.as_ref().map(|site| format!("on {site}")));
         let what = self.what.map(Step::says);
@@ -552,7 +576,11 @@ impl Rule {
         if self.about.exactly.is_some() {
             return Err("`exactly` only comes from a question that was answered".into());
         }
-        self.check()
+        self.check()?;
+        if self.answer == Answer::Allow && self.about.what == Some(Step::Upload) {
+            return Err(EVERY_FILE.into());
+        }
+        Ok(())
     }
 
     pub fn has_ended(&self, now: DateTime<Utc>) -> bool {
@@ -692,6 +720,12 @@ impl RoleRule {
         Some(self.with(app))
     }
 
+    /// Whether it would allow every file. Such a rule is left out, and the rest
+    /// of its role counts.
+    fn is_left_out(&self) -> bool {
+        self.answer == Answer::Allow && self.what == Some(Step::Upload) && self.control.is_none()
+    }
+
     fn check(&self) -> Result<(), String> {
         let ids = match &self.app {
             Some(App::Ids(ids)) => [&ids.mac, &ids.windows].map(Clone::clone),
@@ -722,6 +756,10 @@ pub struct Computer {
 }
 
 impl Computer {
+    pub(super) fn leave_out(&mut self) {
+        self.rules.retain(|rule| !rule.is_left_out());
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         if self.rules.len() > MOST_RULES {
             return Err(format!("`rules` are at most {MOST_RULES}"));
@@ -732,6 +770,67 @@ impl Computer {
                 .map_err(|error| format!("rule {} of `computer`: {error}", at + 1))?;
         }
         Ok(())
+    }
+}
+
+/// Which rules in the role file `content` are left out, where the first is and
+/// what to do instead. `None`: all of them count.
+pub fn left_out(content: &str) -> Option<String> {
+    let file = serde_yaml_ng::from_str::<super::Role>(content).ok()?;
+    let rules = file.computer?.rules;
+    let more = rules
+        .iter()
+        .filter(|it| it.is_left_out())
+        .count()
+        .checked_sub(1)?;
+    let first = serde_yaml_ng::from_str::<ToFirst>(content).err();
+    let line = first.and_then(|error| error.location()).map(|it| it.line());
+    let line = line.map_or(String::new(), |line| format!("line {line}: "));
+    let more = match more {
+        0 => String::new(),
+        1 => ", like one more".into(),
+        more => format!(", like {more} more"),
+    };
+    Some(format!(
+        "{line}{EVERY_FILE}. This rule is left out{more}, and the others count"
+    ))
+}
+
+/// A role's file, read up to the first rule that is left out: only an error
+/// says on which line it is.
+#[derive(Deserialize)]
+struct ToFirst {
+    #[serde(rename = "computer")]
+    _computer: Option<RulesToFirst>,
+}
+
+#[derive(Deserialize)]
+struct RulesToFirst {
+    #[serde(default, rename = "rules")]
+    _rules: Vec<Counts>,
+}
+
+struct Counts;
+
+impl<'de> Deserialize<'de> for Counts {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        from.deserialize_map(Self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Counts {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a rule")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self, A::Error> {
+        let rule = RoleRule::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+        match rule.is_left_out() {
+            true => Err(serde::de::Error::custom(EVERY_FILE)),
+            false => Ok(self),
+        }
     }
 }
 

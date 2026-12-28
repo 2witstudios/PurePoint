@@ -152,6 +152,9 @@ fn show(role: &RoleInfo) {
     if let Some(problem) = &role.problem {
         println!("  {}", plain(problem));
     }
+    if let Some(why) = &role.left_out {
+        println!("  {}", plain(why));
+    }
     if let Some(by) = &role.approved_by {
         println!("  {}", by_agent(by, role));
     }

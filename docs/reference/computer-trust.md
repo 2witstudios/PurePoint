@@ -41,6 +41,8 @@ For an agent on one machine that uses the apps of another, the layer of the **ot
 
 A rule has `what`, a place, or both, and never `app` and `site` together. With `control`, an `ask` or a `never` can leave out `what`, and then holds whatever the step does. "Only these" is `*` with `never`, and the others with `allow`.
 
+**No rule allows every file.** An agent at `ask` asks before it gives a website a file. "Always" then allows the files of one folder for one website: `upload` with that `site`, the window's button as `control`, and `exactly` as a text that holds JSON, `{"folder":"C:\\Photos\\"}`. PurePoint keeps and sends that text as it came, and shows it as "upload files in “C:\Photos\” to shop.example.org". A rule that allows `upload` without that is refused where it is written. In a role's file it is left out: the role's other rules count, and Settings and `pu role show` name the file and the line.
+
 ### How the layers combine
 
 1. Each layer answers from its level and its rules. Of two rules for the same thing in one layer, the stricter counts. The strictest layer counts.

@@ -124,11 +124,10 @@ private struct ComputerRoleRow: View {
                 }
                 outcome.fixedSize(horizontal: false, vertical: true)
                 if let says = listed.approvedByAgent(computer: "this Mac") {
-                    Label { Text(verbatim: says) } icon: {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("computer-role-by-agent-\(role.name)")
+                    warning(says).accessibilityIdentifier("computer-role-by-agent-\(role.name)")
+                }
+                if let why = role.leftOut {
+                    warning(Roles.plainText(why)).accessibilityIdentifier("computer-role-left-out-\(role.name)")
                 }
                 HStack(spacing: 14) {
                     if !rules.isEmpty {
@@ -162,6 +161,13 @@ private struct ComputerRoleRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("The role \(role.name)")
+    }
+
+    private func warning(_ says: String) -> some View {
+        Label { Text(verbatim: says) } icon: {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
