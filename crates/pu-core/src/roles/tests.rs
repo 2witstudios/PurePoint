@@ -1145,3 +1145,77 @@ fn given_a_rule_for_every_file_should_leave_out_that_one_alone_and_say_where_it_
     let why = Role::parse(&file(broken)).unwrap_err();
     assert!(why.contains("rule 2 of `computer`"), "{why}");
 }
+
+/// Once, what saves on a page was unclear like the rest.
+#[test]
+fn given_a_rule_about_what_is_unclear_should_hold_a_never_for_saving_and_no_allow() {
+    use Answer::{Allow, Ask, Never};
+    let about = |text: &str| serde_json::from_str::<About>(text).unwrap();
+    let keep = r#"{"what":"keep","site":"a.x.com","control":"Save"}"#;
+    let on = |what: &str, site: &str| format!(r#"{{"what":"{what}","site":"{site}"}}"#);
+    let (unclear, keeps) = (r#"{"what":"unclear"}"#, r#"{"what":"keep"}"#);
+    let here = on("unclear", "a.x.com");
+    let button = r#"{"what":"unclear","site":"a.x.com","control":"Save"}"#;
+    let one: &[(&[(Answer, &str)], bool)] = &[
+        // An old "never" covers it, wherever it was for.
+        (&[(Never, unclear)], true),
+        (&[(Never, &here)], true),
+        (&[(Never, &on("unclear", "*"))], true),
+        (&[(Never, button)], true),
+        (&[(Never, &on("unclear", "b.x.com"))], false),
+        // An old "allow" neither covers it nor takes anything back.
+        (&[(Allow, unclear)], false),
+        (&[(Allow, &here), (Never, keeps)], true),
+        (&[(Allow, &here), (Never, &on("keep", "a.x.com"))], true),
+        // The row in the settings, which names no website, lifts no more than its like.
+        (&[(Never, unclear), (Allow, keeps)], false),
+        (&[(Never, &on("unclear", "*")), (Allow, keeps)], true),
+        (&[(Never, &here), (Allow, keeps)], true),
+        (&[(Never, &here), (Allow, &on("keep", "*"))], true),
+        (&[(Never, &here), (Allow, &on("keep", "a.x.com"))], false),
+        (&[(Never, &here), (Ask, &on("keep", "*.x.com"))], false),
+        (
+            &[(Never, &on("unclear", "*")), (Allow, &on("keep", "*"))],
+            false,
+        ),
+        (&[(Never, unclear), (Allow, &on("keep", "b.x.com"))], true),
+        // Neither does what isn't about saving, nor a rule for one button.
+        (&[(Never, &here), (Allow, &on("send", "a.x.com"))], true),
+        (
+            &[
+                (Never, &here),
+                (Ask, r#"{"what":"keep","site":"a.x.com","control":"Save"}"#),
+            ],
+            true,
+        ),
+        (&[(Never, button), (Allow, &on("keep", "a.x.com"))], true),
+        (
+            &[
+                (Never, r#"{"site":"a.x.com"}"#),
+                (Allow, &on("keep", "a.x.com")),
+            ],
+            true,
+        ),
+    ];
+    for (rules, holds) in one {
+        let all = rules
+            .iter()
+            .map(|(answer, it)| Rule::new(*answer, about(it)));
+        let all: Vec<Rule> = all.collect();
+        assert_eq!(forbids(&all, &about(keep)), *holds, "{rules:?}");
+    }
+    // On another port only a rule that names it lifts the "never".
+    let port = about(r#"{"what":"keep","site":"a.x.com:8443"}"#);
+    let never = Rule::new(Never, about(&here));
+    for (site, holds) in [
+        ("a.x.com", true),
+        ("a.x.com:8443", false),
+        ("*.x.com:8443", false),
+    ] {
+        let rules = [never.clone(), Rule::new(Allow, about(&on("keep", site)))];
+        assert_eq!(forbids(&rules, &port), holds, "{site}");
+    }
+    // And the other way round, nothing said of saving is about the rest.
+    let rules = [Rule::new(Never, about(keeps))];
+    assert!(!forbids(&rules, &about(&here)));
+}
