@@ -300,7 +300,7 @@ pu send <agent_id> [text] [--request-id <id>] [--queue | --steer] [--no-enter] [
 | `text` | Text to send (appends Enter by default) |
 | `--request-id <id>` | Provide a chat idempotency key. Reuse it with the identical payload to reconcile a lost receipt. |
 | `--queue` | Wait for the current chat turn to finish before sending. |
-| `--steer` | Ask the adapter for explicit steering. On supported Claude chats, this interrupts and sends next. |
+| `--steer` | Ask the adapter for explicit steering. On Claude chats this interrupts and sends next, but only for you: from an agent, or in a terminal that PurePoint runs, it is the same as an ordinary send. |
 | `--no-enter` | Don't append Enter after text in terminals |
 | `--keys <seq>` | Send control key sequence (e.g., `C-c`, `C-d`) |
 

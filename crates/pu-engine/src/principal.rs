@@ -112,6 +112,16 @@ impl Principal {
         }
     }
 
+    /// Whether its steer may cut off what Claude is doing. An agent's never
+    /// does, nor one from a terminal here, where an agent can type.
+    pub(crate) fn may_cut_off_to_steer(&self) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Terminal(_) | Self::Agent(_) => false,
+            Self::Peer(peer) => peer.within.agent.is_none(),
+        }
+    }
+
     /// Who a process stands for that the daemon starts for this one. A
     /// member's is the person's, there as here, unless an agent of theirs
     /// asked: then it keeps to what that may do.

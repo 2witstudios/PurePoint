@@ -1756,6 +1756,12 @@ impl ChatSession {
         Ok(delivery)
     }
 
+    /// Whether a steer cuts off the agent's turn, where a follow-up would get
+    /// into it too.
+    pub(crate) fn steer_cuts_off(&self) -> bool {
+        self.launch.kind == DriverKind::Claude
+    }
+
     pub(crate) async fn delivery(
         &self,
         request_id: Option<&str>,
@@ -5122,6 +5128,32 @@ impl ChatSession {
         }
         drop(inner);
         let _ = done.send(true);
+        if stopped {
+            self.send_what_came_during_a_stop().await;
+        }
+    }
+
+    /// A message sent while the process was being stopped is held, as that
+    /// can't take it. Whoever stopped it need not wait for its end, so it is
+    /// sent on from here. A stop alone sends nothing: what already waited
+    /// goes with the next message.
+    ///
+    /// Boxed, as it starts the next process, which ends here again.
+    fn send_what_came_during_a_stop(
+        self: &Arc<Self>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        let session = Arc::clone(self);
+        Box::pin(async move {
+            let mut inner = session.inner.lock().await;
+            if inner.dispatch_queue
+                && !inner.shutting_down
+                && inner.process.is_none()
+                && inner.session_switch.is_none()
+                && let Err(error) = session.pump(&mut inner).await
+            {
+                session.fail_queue(&mut inner, &error.to_string());
+            }
+        })
     }
 }
 
@@ -9582,6 +9614,36 @@ done
 
         // then
         assert_eq!(written(dir.path()), ["first", "!s1", "next"]);
+        assert!(chat.snapshot().await.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_message_during_a_stop_should_send_it_once_the_process_is_gone() {
+        // given: Claude takes a while to exit, and nobody waits for that
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("on-stop"),
+            "trap 'touch asked; sleep 0.5; exit 0' TERM",
+        )
+        .unwrap();
+        let (chat, mut updates, _) = steered_in_a_tool(dir.path()).await;
+        let stopping = tokio::spawn({
+            let chat = Arc::clone(&chat);
+            async move { chat.stop().await }
+        });
+        until_true(|| dir.path().join("asked").exists()).await;
+        std::fs::remove_file(dir.path().join("on-stop")).unwrap();
+
+        // when
+        let sent = submit(&chat, "next", "next").await.unwrap();
+        assert_eq!(sent.state, DeliveryState::Queued);
+
+        // then: what Claude had queued goes first, and each of them once
+        completed(&mut updates, "next").await;
+        stopping.await.unwrap();
+        let written = written(dir.path());
+        assert_eq!(written, ["first", "!s1", "s1", "next"]);
         assert!(chat.snapshot().await.queued.is_empty());
         chat.stop().await;
     }

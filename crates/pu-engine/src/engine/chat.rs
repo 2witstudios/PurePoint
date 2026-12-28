@@ -1309,6 +1309,16 @@ impl Engine {
             fingerprint.push_str(":follow-up:");
             fingerprint.push_str(turn);
         }
+        // Only the person cuts off what Claude is doing. Anyone else's steer
+        // goes in like an ordinary message, once the running tool ends.
+        let mode = match mode {
+            crate::chat::SubmitMode::Steer { expected_turn }
+                if session.steer_cuts_off() && !principal.may_cut_off_to_steer() =>
+            {
+                crate::chat::SubmitMode::FollowUp { expected_turn }
+            }
+            mode => mode,
+        };
         message.sender = Some(proven_sender(principal).await.unwrap_or_else(|| {
             Sender::from_source(if ui {
                 SenderSource::Ui
@@ -4214,6 +4224,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_benched_chat_with_a_held_message_should_send_it_when_back_in_play() {
+        // given: benched while a message waits behind its turn, without triggers
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        let chat = engine.chat(&agent_id).await.unwrap();
+        chat.send("again").await.unwrap();
+        engine
+            .handle_request(Request::Suspend {
+                project_root: pr.clone(),
+                target: SuspendTarget::Agent(agent_id.clone()),
+            })
+            .await;
+        assert_eq!(conversation(&engine, &agent_id).await.queued.len(), 1);
+
+        // when
+        let response = engine
+            .handle_request(Request::Resume {
+                project_root: pr.clone(),
+                agent_id: agent_id.clone(),
+                op_id: None,
+            })
+            .await;
+
+        // then
+        assert!(
+            matches!(response, Response::ResumeResult { .. }),
+            "{response:?}"
+        );
+        let sent = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        assert!(sent.queued.is_empty());
+        assert!(sent.items.iter().any(
+            |item| matches!(&item.body, ItemBody::UserMessage { text, .. } if text == "again")
+        ));
+        chat.stop().await;
+    }
+
+    #[tokio::test]
     async fn given_a_chat_agent_in_a_worktree_should_report_what_a_review_can_target() {
         // given: a git project and a chat agent in a new worktree with one
         // uncommitted file
@@ -4858,6 +4906,86 @@ done
         let agent = sender("agent-ui");
         assert_eq!(agent.source, SenderSource::ManagedAgent, "{agent:?}");
         assert_eq!(agent.id.as_deref(), Some(agent_id.as_str()));
+    }
+
+    /// Only the person's steer cuts off Claude's turn.
+    #[tokio::test]
+    async fn given_a_steer_on_claude_should_cut_in_only_for_the_person() {
+        use crate::principal::Principal;
+        const CLAUDE: &str = r#"
+while IFS= read -r frame; do
+  id=${frame#*\"request_id\":\"}; id=${id%%\"*}
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    *'"priority":'*) printf '%s\n' "$frame" >> "$0.steers" ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"s","claude_code_version":"2.1.358","capabilities":["msg_lifecycle_v1","interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"response","content":[{"type":"tool_use","id":"tool","name":"Bash","input":{"command":"echo fixture"}}]}}' ;;
+  esac
+done
+"#;
+        let agent_elsewhere = |member: &str| {
+            let mut peer = crate::test_helpers::unchecked_peer(member);
+            if let Principal::Peer(peer) = &mut peer {
+                peer.within.agent = Some(pu_core::protocol::AddedBy {
+                    agent_id: "ag-there".into(),
+                    name: "there".into(),
+                });
+            }
+            peer
+        };
+        for (who, priority) in [
+            (Principal::Local, "now"),
+            (crate::test_helpers::unchecked_peer("m-mini"), "now"),
+            (crate::test_helpers::agent_caller("ag-1", "/p"), "next"),
+            (Principal::Terminal(Default::default()), "next"),
+            (agent_elsewhere("m-mini"), "next"),
+        ] {
+            // given
+            let (engine, project, tmp) = project().await;
+            let script = tmp.path().join("claude.sh");
+            std::fs::write(&script, CLAUDE).unwrap();
+            let config = format!(
+                "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: claude\n    mode: chat\n",
+                script.display()
+            );
+            std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
+            let agent_id = spawned(&engine, &project, "first").await;
+            until(&engine, &agent_id, |s| {
+                s.capabilities.native_follow_up && s.is_running()
+            })
+            .await;
+
+            // when
+            let message = pu_core::conversation::UserMessage {
+                text: "steer".into(),
+                ..Default::default()
+            };
+            let mode = crate::chat::SubmitMode::Steer {
+                expected_turn: None,
+            };
+            let response = engine
+                .handle_conversation_submit(&agent_id, "s", message, false, mode, None, &who)
+                .await;
+
+            // then
+            assert!(
+                matches!(response, Response::ConversationReceipt { .. }),
+                "{response:?}"
+            );
+            let steers = script.with_extension("sh.steers");
+            let written = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match std::fs::read_to_string(&steers) {
+                        Ok(written) if written.ends_with('\n') => return written,
+                        _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                    }
+                }
+            });
+            let frame: serde_json::Value = serde_json::from_str(&written.await.unwrap()).unwrap();
+            assert_eq!(frame["priority"], priority, "{who:?}");
+        }
     }
 
     #[tokio::test]

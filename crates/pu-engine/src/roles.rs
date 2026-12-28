@@ -239,7 +239,11 @@ impl Roles {
         let agent = match carried(&request) {
             Request::OwnToolSave { .. }
             | Request::OwnToolsBringIn { .. }
-            | Request::OwnToolCall { .. } => crate::engine::own_tools::added_by(caller).await,
+            | Request::OwnToolCall { .. }
+            // It cuts off Claude's turn only for the person.
+            | Request::ConversationSubmitSteered { .. } => {
+                crate::engine::own_tools::added_by(caller).await
+            }
             _ => None,
         };
         // Said only where it matters: a daemon too old to know it still

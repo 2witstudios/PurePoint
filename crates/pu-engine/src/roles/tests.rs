@@ -556,6 +556,23 @@ async fn given_another_machine_should_be_told_of_a_role_and_never_ignore_it() {
         matches!(&sent, Request::Within { agent: Some(agent), .. } if agent.agent_id == "ag-1"),
         "{sent:?}"
     );
+    // Nor does its steer cut off a turn there.
+    let steer = || {
+        let steer = json!({"type": "conversation_submit_steered", "agent_id": "ag-2", "request_id": "r", "text": "x"});
+        request(steer)
+    };
+    let sent = kept
+        .sent(&any, &any.access(), steer(), None, Some("m-here"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&sent, Request::Within { agent: Some(agent), .. } if agent.agent_id == "ag-1")
+    );
+    let sent = kept
+        .sent(&person, &person.access(), steer(), None, Some("m-here"))
+        .await
+        .unwrap();
+    assert!(matches!(sent, Request::ConversationSubmitSteered { .. }));
     let sent = kept
         .sent(&person, &person.access(), change(), None, Some("m-here"))
         .await
