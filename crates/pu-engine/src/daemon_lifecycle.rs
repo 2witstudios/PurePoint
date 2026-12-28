@@ -441,7 +441,12 @@ pub fn renew_log(path: &Path) -> std::io::Result<bool> {
         // Made before anything is emptied: where it can't be, each start would
         // empty the log again. In its place only once that has worked.
         let new = sibling_path(path, "renewed.new");
-        let mut note = File::create(&new)?;
+        // Left by a start that ended in between.
+        match std::fs::remove_file(&new) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let mut note = pu_core::private_fs::create_new_private_file(&new)?;
         note.write_all(b"PurePoint emptied daemon.log once, if an older version had written it. Without this file it does so again.\n")?;
         note.sync_all()?;
         if let Some(log) = &log {
@@ -579,6 +584,14 @@ mod tests {
         assert!(renew_log(&path).is_err());
         assert!(!done.exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "older\n");
+    }
+
+    #[test]
+    fn given_a_start_that_ended_in_between_should_empty_the_log_all_the_same() {
+        let (tmp, path, done) = with_log(Some("older\n"));
+        std::fs::write(tmp.path().join("daemon.log.renewed.new"), "half").unwrap();
+        assert!(renew_log(&path).unwrap());
+        assert!(std::fs::read_to_string(&done).unwrap().contains("once"));
     }
 
     #[test]
