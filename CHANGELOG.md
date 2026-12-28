@@ -129,6 +129,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
+- **Your tools' answers come without their keys.** If a server you added says one of its values back, agents see `[secret]` instead. A folder on the machine or a plain web address stays readable; put other settings that agents have to read, such as a region, in the arguments.
 - **A saved key stays with what its tool runs.** To change what a tool runs while it has a saved key, use the app, or give every value again. In a terminal outside PurePoint on Windows and Linux it works as before, and so does every change of a tool without saved keys. If agents can change what a tool runs, its page says so beside the key.
 
 ### Changed

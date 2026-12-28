@@ -1,7 +1,7 @@
 // The Tools section of the Agents & skills page, against an in-memory daemon for each computer.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { OwnToolInfo, Response } from '../../protocol';
+import type { OwnTool, OwnToolInfo, Response } from '../../protocol';
 import type { ToolPlace } from '../../model/ownTools.ts';
 import { DefinitionsState } from '../../state/definitionsState.ts';
 import { libraryDaemon } from '../../state/library.fixtures.ts';
@@ -416,6 +416,23 @@ describe('a secret that a command fetches', () => {
     await waitFor(() => {
       expect(here.of('own_tool_fetch')).toMatchObject([{ runs: mail.runs }]);
     });
+  });
+
+  it('should name the folder it runs in, where another file could have the same name', async () => {
+    const runs: OwnTool['runs'] = {
+      kind: 'server',
+      command: 'node',
+      args: ['server.js'],
+      env: ['KEY'],
+      folder: '/opt/mail',
+    };
+    await open({ here: [toolInfo({ name: 'mail', runs })] });
+    fireEvent.click(row('mail'));
+    fireEvent.click(detail().getByRole('button', { name: 'Fetch KEY with a command' }));
+    const sheet = within(screen.getByRole('dialog'));
+    const says = 'It is for what mail runs now: node server.js, in /opt/mail';
+    expect(sheet.getByText(says)).toBeInTheDocument();
+    expect(sheet.getByText(/don’t write a key in it/)).toBeInTheDocument();
   });
 
   it('should keep the sheet open with what is wrong', async () => {

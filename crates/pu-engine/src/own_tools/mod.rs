@@ -49,7 +49,7 @@ pub(crate) use import::Harness;
 use person::Asker;
 use server::{Call, Changes, Failure, Next, Question, Server, Start};
 pub(crate) use store::RoleApproval;
-use store::{Kept, Offer, Store};
+use store::{Blank, Fetched, Kept, Offer, Store};
 
 /// How far a call is, on its way to whoever made it.
 #[derive(Debug, Clone, PartialEq)]
@@ -602,6 +602,9 @@ impl OwnTools {
         if !kept.tool.off && !matches!(kept.tool.runs, Runs::Program { .. }) {
             self.end(name);
             let _ = self.server(&kept.tool, None).await;
+        } else if lock(&self.trouble).remove(&key(name)).is_some() {
+            // A program is tried with its next call.
+            self.tell();
         }
         self.answer(name)
     }
@@ -1067,9 +1070,25 @@ impl OwnTools {
         if self.tasks.closing.is_cancelled() {
             return Ok(clean::failed("PurePoint is closing."));
         }
+        // As a server that didn't start: its command may ask the person
+        // something each time.
+        let rests = lock(&self.trouble)
+            .get(&key(&tool.name))
+            .filter(|it| it.at.elapsed() < REST)
+            .map(|it| it.failure.clone());
+        if let Some(Failure::Other(why)) = rests {
+            return Ok(clean::failed(&format!("`{}` can't run: {why}", tool.name)));
+        }
+        let from = self.store(|store| store.secrets_for(tool)).ok().flatten();
         let secrets = match self.given(tool).await {
-            Ok(secrets) => secrets,
+            Ok(secrets) => {
+                self.note_fetch(tool, &from, None);
+                secrets
+            }
             Err(without) => {
+                if let Without::Failed(why) = &without {
+                    self.note_fetch(tool, &from, Some(why));
+                }
                 return Ok(clean::failed(&match without {
                     Without::Changed => format!("`{}`: {CHANGED}.", tool.name),
                     Without::Missing(missing) => needs_values(tool, &missing),
@@ -1093,16 +1112,36 @@ impl OwnTools {
             stdin,
             env: self.env(tool, &secrets, Some(caller)).await,
             folder: program::folder(call.folder.as_deref(), &self.home),
+            blank: Blank::of(&secrets),
         };
         // It works for whoever calls it, and may do no more than they may.
         let register = |pid| self.register(pid, Some(caller));
-        let mut result = program::run(run, limit(tool), &self.tasks, register).await;
-        for said in result["content"].as_array_mut().into_iter().flatten() {
-            if let Some(Value::String(text)) = said.get_mut("text") {
-                *text = store::without(&secrets, text);
+        Ok(program::run(run, limit(tool), &self.tasks, register).await)
+    }
+
+    /// Whether the secrets of the program `tool`, which came `from` there,
+    /// could be fetched now, or why not.
+    fn note_fetch(&self, tool: &OwnTool, from: &Option<(Secrets, Fetched)>, why: Option<&str>) {
+        let of = key(&tool.name);
+        let mut trouble = lock(&self.trouble);
+        let changed = match why {
+            None => trouble.remove(&of).is_some(),
+            Some(why) => {
+                // Changed meanwhile, this is about nothing.
+                let now = self.store(|store| store.secrets_for(tool)).ok().flatten();
+                let still = now == *from;
+                if still {
+                    let failure = Failure::Other(why.to_owned());
+                    let at = Instant::now();
+                    trouble.insert(of, Trouble { failure, at });
+                }
+                still
             }
+        };
+        drop(trouble);
+        if changed {
+            self.tell();
         }
-        Ok(result)
     }
 
     async fn ask(
@@ -1260,7 +1299,7 @@ impl OwnTools {
             let result = match running.next(report).await {
                 Next::Answered(result) => result,
                 Next::Refused(error) => {
-                    let said = running.server().public(&clean::text(&error.message, 4000));
+                    let said = clean::text(&running.server().public(&error.message), 4000);
                     return Ok(clean::failed(&format!(
                         "`{}` refused the call: {said}",
                         tool.name
@@ -1268,6 +1307,7 @@ impl OwnTools {
                 }
                 Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
+                    let asks = running.server().public_value(asks);
                     let marked = person::marked(&asks, &asker);
                     let free = self.never_asks();
                     if free || !matches!(marked, person::Marked::No) {
@@ -1347,7 +1387,7 @@ impl OwnTools {
             };
             return Ok(match result {
                 ServerResult::CallToolResult(result) => {
-                    let result = json!(result);
+                    let result = running.server().public_value(json!(result));
                     if let Some(sent) = sent {
                         sent.answered(&result, &calling.used);
                     }
@@ -1359,7 +1399,9 @@ impl OwnTools {
                     }
                     // Without questions, it only wants to be called again.
                     let asks = asked.input_requests.unwrap_or_default().into_iter();
-                    let asks: Vec<_> = asks.map(|(name, asks)| (name, json!(asks))).collect();
+                    let asks: Vec<_> = asks
+                        .map(|(name, asks)| (name, running.server().public_value(json!(asks))))
+                        .collect();
                     let marked = |(name, asks): &(String, Value)| match person::marked(asks, &asker)
                     {
                         person::Marked::No => None,

@@ -147,16 +147,21 @@ fn schema(mut schema: Value) -> Option<Value> {
 /// Clean every string in `value`, its keys aside. Pictures and sound are not
 /// text, and a cut one is none.
 fn strings(value: &mut Value, most: usize) {
+    each(value, &mut |said| *said = text(said, most));
+}
+
+/// Call `f` with the same strings.
+pub(super) fn each(value: &mut Value, f: &mut impl FnMut(&mut String)) {
     match value {
-        Value::String(said) => *said = text(said, most),
-        Value::Array(items) => items.iter_mut().for_each(|it| strings(it, most)),
+        Value::String(said) => f(said),
+        Value::Array(items) => items.iter_mut().for_each(|it| each(it, f)),
         Value::Object(fields) => {
             // Of a picture or sound, and of a file that is no text.
             let kind = fields.get("type").and_then(Value::as_str);
             let is_media = matches!(kind, Some("image" | "audio"));
             for (name, it) in fields {
                 if !(is_media && name == "data" || name == "blob") {
-                    strings(it, most);
+                    each(it, f);
                 }
             }
         }

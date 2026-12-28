@@ -136,7 +136,7 @@ struct FetchSecretSheet: View {
             )
             .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text(
-                "This doesn’t keep the value from your agents: one that may run commands here can run this one too."
+                "This doesn’t keep the value from your agents: one that may run commands here can run this one too. They can also read the command, so don’t write a key in it."
             )
             .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { ToolSheetError(text: error) }

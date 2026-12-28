@@ -44,8 +44,19 @@ impl Engine {
                 change,
             } => {
                 let by = added_by(principal).await;
-                let person = principal.is_the_person();
-                tools.save(tool, secrets, change.as_deref(), by, person)
+                // A secret may be kept by now that wasn't when it was looked
+                // at whether the app has to prove this.
+                let unproven = self.lacks_proof(principal);
+                let person = principal.is_the_person() && !unproven;
+                match tools.save(tool, secrets, change.as_deref(), by, person) {
+                    Response::Error { code, .. } if unproven && code == "SECRET_KEPT" => {
+                        Response::error(
+                            "APP_ONLY",
+                            "nothing was changed: a key or its command was saved for what the tool runs while this was on its way. Try again",
+                        )
+                    }
+                    answer => answer,
+                }
             }
             Request::OwnToolSwitch { name, on } => tools.switch(&name, on),
             Request::OwnToolRemove { name } => tools.remove(&name),
@@ -96,6 +107,21 @@ impl Engine {
         }
         // What another machine keeps can't be seen from here.
         tool.uses().iter().any(|name| !secrets.contains_key(name))
+    }
+
+    /// Whether the app would have to prove that it asks, for what only the
+    /// person may do, and `principal` didn't.
+    fn lacks_proof(&self, principal: &Principal) -> bool {
+        #[cfg(any(target_os = "macos", test))]
+        let lacks = *principal == Principal::Local
+            && self.app_proofs.get().is_some()
+            && !crate::callers::is_proven();
+        #[cfg(not(any(target_os = "macos", test)))]
+        let lacks = {
+            let _ = principal;
+            false
+        };
+        lacks
     }
 
     fn project_folders(&self) -> Vec<PathBuf> {

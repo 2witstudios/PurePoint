@@ -172,7 +172,7 @@ export function FetchSecretSheet({
       </p>
       <p>
         This doesn’t keep the value from your agents: one that may run commands here can run this
-        one too.
+        one too. They can also read the command, so don’t write a key in it.
       </p>
       {now !== null && (
         <button

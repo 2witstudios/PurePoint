@@ -184,6 +184,11 @@ fn echoed(result: &Value) -> Value {
     serde_json::from_str(said(result)).unwrap()
 }
 
+/// The token that a server has, which its answer has only spelled out.
+fn spelled(echoed: &Value) -> String {
+    echoed["spelled"].as_str().unwrap().replace(' ', "")
+}
+
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..400 {
         if done() {
@@ -211,8 +216,9 @@ async fn given_a_server_of_any_version_should_offer_and_call_its_tools() {
         let before = world.starts();
         let answer = echoed(&world.call("echo", json!({"a": 1})).await);
         assert_eq!(answer["arguments"], json!({"a": 1}));
-        assert_eq!(answer["token"], "sesame-open");
-        assert_eq!(answer["key"], "key-value");
+        assert_eq!(spelled(&answer), "sesame-open");
+        assert_eq!(answer["token"], "[secret]");
+        assert_eq!(answer["key"], "[secret]");
         assert_eq!(answer["pu"], json!([]), "it stands for nobody");
         assert_eq!(world.starts(), before, "{speaks}: one copy serves all");
 
@@ -325,6 +331,67 @@ async fn given_one_that_cannot_start_should_say_why_without_its_secrets() {
     };
     assert!(tool.problem.unwrap().contains("isn't installed"));
     assert!(world.names().await.is_empty());
+}
+
+#[tokio::test]
+async fn given_a_server_that_says_its_secret_should_take_it_out_of_all_it_says() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        let mut tool = world.tool(speaks);
+        if let Runs::Server { args, .. } = &mut tool.runs {
+            args.push("--leaks".into());
+        }
+        world.save(tool);
+        let info = format!("{:?}", world.info().await);
+        assert!(info.contains("Uses [secret]"), "{info}");
+        let catalog = world.tools.catalog(&agent("ag-1"), None, &[]).await;
+        let catalog = serde_json::to_string(&catalog).unwrap();
+        assert!(catalog.contains("Uses [secret]"), "{catalog}");
+
+        let steps = std::sync::Mutex::new(String::new());
+        let ask = async |call: OwnToolCall| {
+            let calling = Calling::default();
+            let mut report =
+                |update: Update| steps.lock().unwrap().push_str(&format!("{update:?}"));
+            let caller = agent("ag-1");
+            let answer = world
+                .tools
+                .call(&caller, call, &mut report, &nobody(), &calling);
+            match answer.await {
+                Response::OwnToolResult { result } => result,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut all = String::new();
+        for refuses in [false, true] {
+            let first = call("leak", json!({ "refuses": refuses }));
+            let mut asked = ask(first.clone()).await;
+            // What it gets back is its own, and stays as it was.
+            let state = asked.as_object_mut().unwrap().remove("requestState");
+            let asks = asked["inputRequests"].as_object().unwrap();
+            let name = asks.keys().next().unwrap().clone();
+            assert!(asked.to_string().contains("Use [secret]?"), "{asked}");
+            let mut next = first;
+            next.answers = Some([(name, json!({"action": "accept", "content": {}}))].into());
+            next.state = state.and_then(|it| it.as_str().map(str::to_owned));
+            let done = ask(next).await;
+            if refuses {
+                assert!(said(&done).contains("not with [secret]"), "{done}");
+            } else {
+                assert_eq!(said(&done), "did it with [secret]");
+                let key = &done["structuredContent"]["with"][0]["key"];
+                assert_eq!(key, "[secret]");
+            }
+            all += &format!("{asked}{done}");
+        }
+        let steps = steps.into_inner().unwrap();
+        assert!(steps.contains("with [secret]"), "{steps}");
+        let offers = world.dir.path().join("kept").join("offers.json");
+        let offers = std::fs::read_to_string(offers).unwrap();
+        assert!(offers.contains("Uses [secret]"), "{offers}");
+        let everything = format!("{info}{catalog}{steps}{offers}{all}");
+        assert!(!everything.contains("sesame-open"), "{everything}");
+    }
 }
 
 #[tokio::test]
@@ -615,7 +682,7 @@ async fn given_a_command_should_fetch_the_secret_each_time_it_starts() {
     assert!(tool.missing.is_empty());
     assert_eq!(tool.fetched.keys().collect::<Vec<_>>(), ["TOKEN"]);
 
-    let token = async || echoed(&world.call("echo", json!({})).await)["token"].clone();
+    let token = async || spelled(&echoed(&world.call("echo", json!({})).await));
     assert_eq!(token().await, "fetched-1");
     let file = |name: &str| {
         let file = world.dir.path().join("kept").join(name);
@@ -696,9 +763,21 @@ async fn given_a_program_should_fetch_its_secret_for_each_call() {
     world.tools.save(tool, Secrets::new(), None, None, true);
     world.fetch("TOKEN", "echo 1234");
     assert_eq!(said(&world.call("run", json!({})).await).trim(), "5");
-    world.fetch("TOKEN", "exit 4");
-    let told = world.call("run", json!({})).await;
-    assert!(said(&told).contains("exit code 4"), "{told}");
+    let ran = world.dir.path().join("ran");
+    world.fetch("TOKEN", &format!("echo x >> {}; exit 4", ran.display()));
+    let times = || std::fs::read_to_string(&ran).unwrap().lines().count();
+    // It may have asked the person something: it isn't run for each call now.
+    for _ in 0..3 {
+        let told = world.call("run", json!({})).await;
+        assert!(said(&told).contains("exit code 4"), "{told}");
+        assert_eq!(times(), 1);
+    }
+    // They can have it tried at once, and another command is.
+    world.info().await;
+    world.call("run", json!({})).await;
+    assert_eq!(times(), 2);
+    world.fetch("TOKEN", "echo 123456");
+    assert_eq!(said(&world.call("run", json!({})).await).trim(), "7");
 }
 
 #[cfg(unix)]
@@ -736,7 +815,7 @@ async fn given_a_change_while_a_command_runs_should_forget_what_it_was_for() {
     };
     assert_eq!(world.tools.info(&kept).problem, None);
     let told = world.call("echo", json!({})).await;
-    assert_eq!(echoed(&told)["token"], "typed-in");
+    assert_eq!(spelled(&echoed(&told)), "typed-in");
 
     // What it prints late counts for nothing once the tool is off or gone.
     let ran = world.dir.path().join("ran");

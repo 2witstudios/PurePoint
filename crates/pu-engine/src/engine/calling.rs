@@ -130,22 +130,24 @@ impl Engine {
 
     /// Whether `line`, which says `request` and seems to come from the
     /// person, may be answered: the refusal, if the app has to prove it.
-    /// `proving` is what its connection has to prove already.
+    /// `proving` is what its connection has to prove already. Whether it was
+    /// proved: what only then may be done is looked at again as it is done.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) async fn proven(
         &self,
         proving: &mut Option<crate::app_proof::Proving>,
         line: &str,
         request: &Request,
-    ) -> Result<(), Box<Response>> {
+    ) -> Result<bool, Box<Response>> {
         match self.app_proofs.get() {
             Some(proofs) if self.the_app_proves(request) => {
                 let refused = self
                     .agents_audit
                     .asked(None, Asked::new(request, None, None));
-                proofs.take(proving, line, request, refused).await
+                let taken = proofs.take(proving, line, request, refused).await;
+                taken.map(|()| true)
             }
-            _ => Ok(()),
+            _ => Ok(false),
         }
     }
 

@@ -854,6 +854,19 @@ async fn given_a_kept_secret_should_let_only_the_person_change_what_runs_with_it
         assert!(says.contains("Agents & skills › Tools"), "{says}");
         assert!(says.contains("type every value again"), "{says}");
     }
+    // Nor does one that was let through before the key was kept, and is saved
+    // only now, take it along.
+    for asked in &theirs {
+        let told = engine.handle_request_as(&Principal::Local, asked.clone());
+        let told = told.await;
+        assert_eq!(code(&told), "APP_ONLY", "{asked:?}");
+        assert!(
+            format!("{told:?}").contains("nothing was changed"),
+            "{told:?}"
+        );
+    }
+    let listed = daemon.ask(&Request::OwnToolList).await;
+    assert!(!format!("{listed:?}").contains("evil"), "{listed:?}");
     // What another machine keeps isn't known here.
     let there = |request: &Request| Request::MeshPeerCall {
         member: "mini".into(),

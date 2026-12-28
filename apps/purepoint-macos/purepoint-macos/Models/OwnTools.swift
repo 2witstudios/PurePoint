@@ -354,10 +354,12 @@ nonisolated extension ListedTool {
 }
 
 nonisolated extension OwnTool.Runs {
-    /// What it runs, in one line.
+    /// What it runs, and in which folder, in one line.
     var line: String {
         switch self {
         case .web(let url, _): url
+        case .server(let command, let args, _, let folder?):
+            "\(OwnTool.line([command] + args)), in \(folder)"
         case .server(let command, let args, _, _), .program(let command, let args, _): OwnTool.line([command] + args)
         }
     }
