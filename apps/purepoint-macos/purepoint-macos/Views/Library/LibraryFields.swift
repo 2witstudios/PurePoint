@@ -94,7 +94,9 @@ struct LibraryAgentFields: View {
     @Binding var def: AgentDefinition
     /// The saved prompts it can run.
     let prompts: [SavedPrompt]
-    /// The names of the roles they can start in, once they are read.
+    /// The project whose roles they can start in; nil while none is open.
+    let rolesRoot: String?
+    /// The names of those roles, once they are read.
     let readRoles: () async -> [String]
     @State fileprivate var roles: [String] = []
 
@@ -121,7 +123,7 @@ struct LibraryAgentFields: View {
                 .fixedSize()
                 .padding(.top, 20)
         }
-        .task(id: def.root) { roles = await readRoles() }
+        .task(id: rolesRoot) { roles = await readRoles() }
     }
 }
 

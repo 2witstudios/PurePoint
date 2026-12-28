@@ -892,10 +892,17 @@ export class AppState implements ProjectStateOwner {
     ];
   }
 
-  /** The active project when it is local: library screens talk to the local daemon only. */
+  /**
+   * The active project when it is local: library screens talk to the local daemon only. A chat in
+   * this PC's Home is in no project.
+   */
   get activeLocalProjectRoot(): string | null {
     const active = this.activeProjectRoot;
-    if (active === null || parseProjectKey(active).machineId !== null) {
+    if (
+      active === null ||
+      parseProjectKey(active).machineId !== null ||
+      active === this.localHome?.projectId
+    ) {
       return this.projects[0]?.projectRoot ?? null;
     }
     return active;

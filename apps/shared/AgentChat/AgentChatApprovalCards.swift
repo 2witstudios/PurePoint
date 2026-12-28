@@ -797,7 +797,7 @@ private extension View {
     /// Keys move the plan's list where the system lets an app move one: from iOS 18 on. Before, it
     /// is moved by touch, or by VoiceOver.
     @ViewBuilder
-    func scrolledByKeys(offset: CGFloat, height: CGFloat) -> some View {
+    func scrolledByKeys(offset: Binding<CGFloat>, height: CGFloat) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
             modifier(AgentChatPlanKeys(offset: offset, height: height))
         } else {
@@ -808,7 +808,8 @@ private extension View {
 
 @available(iOS 18.0, macOS 15.0, *)
 private struct AgentChatPlanKeys: ViewModifier {
-    let offset: CGFloat
+    /// Read only when a key is pressed, so that scrolling doesn't redraw the card.
+    @Binding var offset: CGFloat
     let height: CGFloat
     @State private var position = ScrollPosition(edge: .top)
 
@@ -924,7 +925,7 @@ struct AgentChatPlanQuestionCard: View {
         }
         .coordinateSpace(name: Self.space)
         .frame(height: listHeight)
-        .scrolledByKeys(offset: offset, height: listHeight)
+        .scrolledByKeys(offset: $offset, height: listHeight)
         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         .onChange(of: onLastLine) { _, reached in if reached { sawEnd = true } }
     }

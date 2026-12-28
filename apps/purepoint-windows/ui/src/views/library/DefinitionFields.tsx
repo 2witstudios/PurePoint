@@ -28,6 +28,7 @@ import type { TriggerEvent } from '../../protocol';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import type { AppState } from '../../state/appState.ts';
 import type { DefinitionSession } from '../../state/definitionSession.ts';
+import { NO_PROJECT } from '../../state/definitionsState.ts';
 import type { LibraryState } from '../../state/libraryState.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
@@ -141,7 +142,10 @@ export function AgentFields({
   const prompts = useStore(library.definitions.store, (s) => s.items.prompt);
   const { template, projectRoot } = agent;
   const isMissing = template !== null && promptNamed(prompts, template, projectRoot) === null;
-  const project = app.projects.find((candidate) => candidate.projectRoot === agent.root) ?? null;
+  const activeRoot = useStore(app.store, () => app.activeLocalProjectRoot);
+  // One listed before a project was open starts in the active one, so it takes that one's roles.
+  const root = agent.root === NO_PROJECT ? activeRoot : agent.root;
+  const project = app.projects.find((candidate) => candidate.projectRoot === root) ?? null;
   const source = useMemo(
     () => (project === null ? null : app.rolesAt(project, null)),
     [app, project],
