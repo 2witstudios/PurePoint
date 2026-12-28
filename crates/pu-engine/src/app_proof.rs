@@ -54,6 +54,12 @@ const ARRIVES_WITHIN: Duration = Duration::from_secs(5);
 /// time, all of its files are read.
 const CHECKED_WITHIN: Duration = Duration::from_secs(20);
 
+/// Why a proof isn't taken, for the person: what the Mac itself says of it is
+/// in the daemon's log. Each goes on after "this Mac can't tell that it is
+/// PurePoint".
+const NOTHING_CAME: &str = "it heard nothing from the app";
+const TOO_SLOW: &str = "it took too long to look at the app";
+
 type Hash = [u8; 32];
 
 /// The requests of this daemon that wait for the app's proof.
@@ -240,12 +246,12 @@ impl AppProofs {
                 let wanted = self.wanted();
                 let one = wanted.iter().find(|one| one.proof == *proof);
                 match one.filter(|one| one.until > now) {
-                    None => return Err("its proof came too late".into()),
+                    None => return Err(TOO_SLOW.into()),
                     Some(one) => match &one.state {
                         State::Proven => return Ok(()),
                         State::Unproven(why) => return Err(why.clone()),
-                        State::Wanted => (arrives.min(one.until), "its proof didn't arrive"),
-                        State::Arrived => (one.until, "looking at its signature took too long"),
+                        State::Wanted => (arrives.min(one.until), NOTHING_CAME),
+                        State::Arrived => (one.until, TOO_SLOW),
                     },
                 }
             };

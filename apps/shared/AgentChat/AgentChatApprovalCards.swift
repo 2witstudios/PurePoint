@@ -42,29 +42,50 @@ struct AgentChatRequestCard: View {
 
     @Environment(\.agentChatComputer) private var computer
     @State private var showsAllLines = false
+    @State private var isSettled = false
     /// The sign-in page was opened: the card waits for the browser.
     @State private var openedSignIn = false
     @Environment(\.openURL) private var openURL
 
     private var model: AgentChatApproval { AgentChatApproval(request: request, items: items) }
-    private var enabled: Bool { mayAnswer && !isAnswering }
+    private var enabled: Bool { mayRefuse && !isAnswering }
     /// Why this app's answer wouldn't count.
     private var unproven: String? { canAct && request.isPersonOnly ? AgentChatAppProof.shared.failure : nil }
     /// What the person has to do before this device's answer counts there.
     private var confirmFirst: String? { canAct && request.isPersonOnly ? computer?.confirmFirst : nil }
-    private var mayAnswer: Bool { canAct && unproven == nil && confirmFirst == nil }
+    private var mayAnswer: Bool { mayRefuse && confirmFirst == nil }
+    /// A no counts from a device that isn't confirmed too.
+    private var mayRefuse: Bool { canAct && unproven == nil }
 
     static let previewLines = 12
 
     var body: some View {
+        if request.isPersonOnly {
+            whole
+                .allowsHitTesting(isSettled)
+                .task(id: shown) {
+                    // Whoever clicks right after something moved meant what was there before.
+                    isSettled = false
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if !Task.isCancelled { isSettled = true }
+                }
+        } else {
+            whole
+        }
+    }
+
+    @ViewBuilder private var whole: some View {
         if request.bringsPlan {
             AgentChatPlanQuestionCard(
-                request: request, enabled: enabled, canAct: mayAnswer, unproven: unproven, confirmFirst: confirmFirst,
+                request: request, enabled: enabled, canAct: mayRefuse, unproven: unproven, confirmFirst: confirmFirst,
                 confirming: confirming, fetch: fetchPlan, onDecide: onDecide)
         } else {
             card
         }
     }
+
+    /// What decides where the buttons are, for a question that only the person can answer.
+    private var shown: [String] { [request.id] + (confirming?.offers.map(\.id) ?? []) }
 
     @ViewBuilder private var card: some View {
         let model = self.model
@@ -106,7 +127,9 @@ struct AgentChatRequestCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
                 }
-                if mayAnswer { buttonRow(model.buttons) }
+                if mayRefuse {
+                    buttonRow(confirmFirst == nil ? model.buttons : AgentChatApproval.refusing(model.buttons))
+                }
             case .mcpForm(let mcp, let fields):
                 AgentChatQuestionCard(questions: fields, mcp: mcp, isAnswering: isAnswering, canAct: mayAnswer, onDecide: onDecide)
             case .signIn(let mcp, let url):
@@ -748,10 +771,15 @@ private struct AgentChatConfirmOffers: View {
                 ForEach(offer.notes, id: \.self) {
                     Text(verbatim: $0).font(.system(size: 13)).foregroundStyle(AgentChatTheme.warningText)
                 }
-                Button("It’s Mine") { Task { await confirming.confirm(offer) } }
-                    .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
-                    .disabled(confirming.isWorking)
-                    .accessibilityLabel("It’s mine: \(Roles.plainText(offer.name))")
+                Text(verbatim: offer.means).font(.system(size: 13))
+                HStack(spacing: 8) {
+                    Button("It's Mine") { Task { await confirming.confirm(offer) } }
+                        .accessibilityLabel("It’s mine: \(Roles.plainText(offer.name))")
+                    Button("Not Mine") { Task { await confirming.notMine(offer) } }
+                        .accessibilityLabel("Not mine: \(Roles.plainText(offer.name))")
+                }
+                .buttonStyle(AgentChatButtonStyle(role: .secondary, height: 32))
+                .disabled(confirming.isWorking)
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -783,6 +811,9 @@ struct AgentChatPlanQuestionCard: View {
     @State private var failed = false
     @State private var attempt = 0
     @State private var listHeight: CGFloat = 0
+    /// Where the list is, for the keys that move it.
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var offset: CGFloat = 0
     @State private var sawEnd = false
     /// The lines whose whole text is shown.
     @State private var unfolded: Set<Int> = []
@@ -808,7 +839,7 @@ struct AgentChatPlanQuestionCard: View {
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(AgentChatTheme.textSecondary)
                     .accessibilityAddTraits(.isHeader)
                 list(asked)
-                if canAct, !sawEnd {
+                if canAct, confirmFirst == nil, !sawEnd {
                     hint("There is more below. Scroll to the end to allow this.")
                 }
             } else if failed {
@@ -816,7 +847,7 @@ struct AgentChatPlanQuestionCard: View {
             } else {
                 hint("Loading…")
             }
-            if canAct { buttons(model.buttons) }
+            if canAct { buttons(confirmFirst == nil ? model.buttons : AgentChatApproval.refusing(model.buttons)) }
             if let unproven { AgentChatUnprovenNotice(failure: unproven) }
             if let confirmFirst { AgentChatConfirmFirst(says: confirmFirst) }
             if let confirming { AgentChatConfirmOffers(confirming: confirming) }
@@ -854,11 +885,22 @@ struct AgentChatPlanQuestionCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
                 listHeight = AgentChatPlanQuestion.listHeight(content: frame.height)
+                offset = -frame.minY
                 if AgentChatPlanQuestion.showsEnd(of: frame) { sawEnd = true }
             }
         }
+        .scrollPosition($position)
         .coordinateSpace(name: Self.space)
         .frame(height: listHeight)
+        .focusable()
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            guard let step = AgentChatPlanQuestion.scroll(by: press.key, height: listHeight) else { return .ignored }
+            switch step {
+            case .edge(let edge): position.scrollTo(edge: edge)
+            case .by(let distance): position.scrollTo(y: max(0, offset + distance))
+            }
+            return .handled
+        }
         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         .onChange(of: onLastLine) { _, reached in if reached { sawEnd = true } }
     }

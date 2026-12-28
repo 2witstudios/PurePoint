@@ -759,6 +759,9 @@ export type Request =
       anyway?: boolean;
     }
   | { type: 'mesh_confirm'; members: Array<string> }
+  | { type: 'mesh_not_mine'; member: string }
+  | { type: 'agents_whose' }
+  | { type: 'agents_say_whose'; mine: Array<string>; not_mine: Array<string> }
   | { type: 'mesh_refuse'; member: string }
   | {
       type: 'mesh_join_announce';

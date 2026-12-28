@@ -269,6 +269,7 @@ operations! {
         // The person's.
         Admin, Tool("role_approve"): [RoleApprove];
         Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
+        Admin, Cli("only the person can say which agents are theirs"): [AgentsWhose, AgentsSayWhose];
         Admin, Cli("only the person can say what is run to fetch a secret"): [OwnToolFetch];
         Admin, Tool("project_change"): [
             ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,
@@ -293,7 +294,7 @@ operations! {
             MeshHubSet, MeshPeerAdd, MeshPeerRemove, MeshLeave, MeshJoin, MeshApprove, MeshAddAdmin,
         ];
         Admin, Cli("only the person says which phones and machines are theirs"): [
-            MeshConfirm,
+            MeshConfirm, MeshNotMine,
         ];
         Admin, App("an app asks it before it offers to add an admin, which checks the same"): [
             MeshAdminCheck,

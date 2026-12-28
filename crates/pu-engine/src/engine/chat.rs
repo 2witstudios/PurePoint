@@ -1611,7 +1611,9 @@ impl Engine {
         if pu_core::conversation::is_person_only(request_id) && !principal.is_the_person() {
             return crate::roles::person_only();
         }
+        // A no is taken from whoever may see the question.
         if pu_core::conversation::is_person_only(request_id)
+            && !crate::chat::person::only_refuses(request_id, decision)
             && let Err(refused) = self.may_answer_for_the_person(principal)
         {
             return *refused;

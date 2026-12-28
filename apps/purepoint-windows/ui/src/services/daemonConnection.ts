@@ -757,6 +757,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   agent_def_detail: passthrough(),
   role_list: passthrough(),
   computer_trust: passthrough(),
+  agents_whose: passthrough(),
   conversation_computer: passthrough(),
   own_tools: passthrough(),
   own_tool: passthrough(),

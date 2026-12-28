@@ -772,6 +772,17 @@ pub(crate) fn answers_for_the_person(request: &Request) -> bool {
     )
 }
 
+/// Whether `request` counts only from a phone or a computer that the person
+/// confirmed: all that [`answers_for_the_person`] but a plain no.
+pub(crate) fn needs_the_person_confirmed(request: &Request) -> bool {
+    answers_for_the_person(request)
+        && !matches!(
+            carried(request),
+            Request::ConversationRespond { request_id, decision, .. }
+                if crate::chat::person::only_refuses(request_id, decision)
+        )
+}
+
 /// Whether an agent may do it for a person who chose never to be asked
 /// (HAND-5.12). Not among it is what the choice itself is about: the level,
 /// the rules and that choice. Nor is what shows or takes the recovery key.
@@ -785,16 +796,15 @@ pub(crate) fn is_let_do(request: &Request) -> bool {
     )
 }
 
-/// Whether `agent` does it in the place of the person here: it is the agent
-/// and no tool that runs for it, neither it nor one above it has a role, nobody on another machine is behind it, and none of
-/// them was started from a terminal, where nobody can tell who typed. Whether
-/// a phone behind it is the person's, [`Engine::stands_in`] looks at.
+/// Whether `agent` can do it in the place of the person here, as far as roles
+/// go: it is the agent and no tool that runs for it, neither it nor one above
+/// it has a role, and nobody on another machine is behind it. Who started it
+/// and who had a say in it, [`Engine::stands_in`] looks at.
 pub(crate) fn could_stand_in(agent: &AgentCaller) -> bool {
     let here = |link: &pu_core::roles::Link| link.who == pu_core::roles::Who::NoRole;
     let access = &agent.access;
-    let typed = |by: &String| by == crate::principal::IN_A_TERMINAL;
     let full = access.is_full() && access.chain.iter().all(here);
-    full && !agent.by_a_tool && !agent.started_by.iter().any(typed)
+    full && !agent.by_a_tool
 }
 
 /// Why nobody but the person can ask for `request`, if that is so.
@@ -816,7 +826,8 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
         Request::MeshJoin { .. } | Request::MeshApprove { .. } | Request::MeshAddAdmin { .. } => {
             Some(not_theirs_to_let_in())
         }
-        Request::MeshConfirm { .. } => Some(not_theirs_to_confirm()),
+        Request::MeshConfirm { .. } | Request::MeshNotMine { .. } => Some(not_theirs_to_confirm()),
+        Request::AgentsWhose | Request::AgentsSayWhose { .. } => Some(not_theirs_to_say_whose()),
         // Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }
         | Request::MeshRecover { .. }
@@ -832,7 +843,8 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
 /// Letting a phone or a machine in isn't among them, nor confirming one: a Mac
 /// without a screen joins over SSH. Nor is a "never" for good, which only ever takes away, and
 /// which the app has no page to make. One that ends would take the place of a
-/// rule that doesn't. Nor is being asked again: it only takes away too.
+/// rule that doesn't. Nor is being asked again, or that an agent isn't the
+/// person's: that only takes away too.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn the_app_proves(request: &Request) -> bool {
     match carried(request) {
@@ -840,6 +852,7 @@ pub(crate) fn the_app_proves(request: &Request) -> bool {
             rule.answer != pu_core::roles::Answer::Never || rule.until.is_some()
         }
         Request::NeverAskSet { on } => *on,
+        Request::AgentsSayWhose { .. } => says_mine(request),
         // Fetching it no longer only takes away.
         Request::OwnToolFetch { from, .. } => from.is_some(),
         Request::RoleApprove { .. }
@@ -904,6 +917,33 @@ fn not_theirs_to_confirm() -> Response {
         PERSON_ONLY,
         "only the person can confirm a phone or a machine, since it may then answer for them, and in PurePoint's own terminals an agent could type this too: they do it in the app under Settings › Machines & devices, or in a terminal outside PurePoint",
     )
+}
+
+/// Where the person says that an agent is theirs. No system can tell by its
+/// process alone a terminal of theirs from a program that an agent had the
+/// system start, so none takes a terminal's word.
+pub(crate) const WHERE_TO_SAY_MINE: &str = if cfg!(target_os = "macos") {
+    "in the PurePoint app on this Mac under Settings › Computer use, or on their iPhone or iPad once it is confirmed here"
+} else if cfg!(windows) {
+    "in the PurePoint app on this PC under Settings › Computer use, or on their iPhone or iPad once it is confirmed here"
+} else {
+    "on their iPhone or iPad once it is confirmed here"
+};
+
+/// Saying which agents are the person's, asked from where an agent could be
+/// asking.
+pub(crate) fn not_theirs_to_say_whose() -> Response {
+    Response::error(
+        PERSON_ONLY,
+        format!(
+            "only the person can say which agents are theirs, since those may then act for them, and an agent could run this too: they do it {WHERE_TO_SAY_MINE}"
+        ),
+    )
+}
+
+/// Whether `request` says that an agent is the person's.
+pub(crate) fn says_mine(request: &Request) -> bool {
+    matches!(carried(request), Request::AgentsSayWhose { mine, .. } if !mine.is_empty())
 }
 
 /// What shows or takes the mesh's recovery key, asked from where an agent

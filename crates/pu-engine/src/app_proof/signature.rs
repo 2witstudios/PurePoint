@@ -90,6 +90,15 @@ impl TheApp {
     }
 }
 
+const NOT_OURS: &str = "the app that asked isn't PurePoint as it was released";
+const NOT_LOOKED_AT: &str = "it couldn't look at the app";
+
+/// What a person is told. The Mac's own words are for the log.
+fn because(told: &str, why: impl std::fmt::Display) -> String {
+    tracing::warn!(%why, told, "a program can't be told to be PurePoint's");
+    told.to_owned()
+}
+
 /// The running code of `token`, unless that process has ended or runs another
 /// program by now.
 fn code_of(token: &Token) -> Result<SecCode, String> {
@@ -97,7 +106,7 @@ fn code_of(token: &Token) -> Result<SecCode, String> {
     let mut asked = GuestAttributes::new();
     asked.set_audit_token(token.as_concrete_TypeRef());
     SecCode::copy_guest_with_attribues(None, &asked, Flags::NONE)
-        .map_err(|error| format!("its code can't be found: {error}"))
+        .map_err(|error| because("the app that asked isn't running any more", error))
 }
 
 /// Whether `token` runs code that meets `rule`, hardened, from a bundle that
@@ -105,21 +114,26 @@ fn code_of(token: &Token) -> Result<SecCode, String> {
 fn check(token: &Token, rule: &str) -> Result<(), String> {
     let rule: SecRequirement = rule
         .parse()
-        .map_err(|error| format!("the rule can't be read: {error}"))?;
+        .map_err(|error| because(NOT_LOOKED_AT, error))?;
     let code = code_of(token)?;
     code.check_validity(Flags::NONE, &rule)
-        .map_err(|error| format!("it isn't signed as PurePoint: {error}"))?;
+        .map_err(|error| because(NOT_OURS, error))?;
     if flags_of(&code).is_none_or(|flags| flags & HARDENED == 0) {
-        return Err("it runs without the hardened runtime".to_owned());
+        return Err(because(NOT_OURS, "it runs without the hardened runtime"));
     }
     // The running code says nothing of the files beside it.
     let path = code
         .path(Flags::NONE)
-        .map_err(|error| format!("its place on disk can't be read: {error}"))?;
+        .map_err(|error| because(NOT_LOOKED_AT, error))?;
     let strict = Flags::STRICT_VALIDATE | Flags::CHECK_NESTED_CODE;
     SecStaticCode::from_path(&path, Flags::NONE)
         .and_then(|bundle| bundle.check_validity(strict, &rule))
-        .map_err(|error| format!("it was changed on disk: {error}"))
+        .map_err(|error| {
+            because(
+                "files of the app were changed since it was installed",
+                error,
+            )
+        })
 }
 
 fn flags_of(code: &SecCode) -> Option<i64> {

@@ -101,12 +101,12 @@ fn print(list: List) -> Result<(), CliError> {
         let agents = report.agents.iter().map(system::agent_line);
         let worktrees = report.worktrees.iter().map(system::worktree_line);
         for line in projects.chain(agents).chain(worktrees) {
-            println!("{line}  on {}", machine.name);
+            println!("{line}  on {}", machine.shown());
         }
         if !report.complete {
             eprintln!(
                 "{}'s inventory is incomplete; totals cover readable projects only",
-                machine.name
+                machine.shown()
             );
         }
     }

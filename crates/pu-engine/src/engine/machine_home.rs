@@ -55,6 +55,14 @@ impl Engine {
             .await
     }
 
+    /// The machine Home's scope as it was left, for before it is opened.
+    pub(super) fn home_scope_on_disk(&self) -> Option<PathBuf> {
+        let state = self.machine_home_state.as_ref()?;
+        let owner = std::fs::read(state.join("owner.json")).ok()?;
+        let owner: Owner = serde_json::from_slice(&owner).ok()?;
+        Some(state.join(owner.id))
+    }
+
     pub(super) async fn restore_machine_home(&self) {
         if let Some(state) = &self.machine_home_state
             && tokio::fs::try_exists(state.join("owner.json"))

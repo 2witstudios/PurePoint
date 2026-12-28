@@ -206,6 +206,12 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertTrue(standIn.isPersonOnly)
         XCTAssertTrue(standIn.bringsPlan)
         XCTAssertEqual(AgentChatApproval(request: standIn).buttons.map(\.role), [.deny])
+        XCTAssertEqual(
+            AgentChatApproval.refusing([
+                .init(optionId: "once", label: "Allow once", role: .primary),
+                .init(optionId: "no", label: "Don't allow", role: .deny),
+                .init(optionId: "never", label: "Never", role: .deny),
+            ]).map(\.optionId), ["no"])
         let asked = decode(
             AgentChatPlanQuestion.self,
             """
@@ -215,6 +221,9 @@ final class AgentChatApprovalTests: XCTestCase {
              {"id":"no","label":"Don't allow","kind":"deny"}]}}
             """)
         XCTAssertEqual(asked.plan, ["Replace the description, en-US", "And **de-DE**"])
+        XCTAssertEqual(AgentChatPlanQuestion.scroll(by: .end, height: 200), .edge(.bottom))
+        XCTAssertEqual(AgentChatPlanQuestion.scroll(by: .space, height: 200), .by(160))
+        XCTAssertNil(AgentChatPlanQuestion.scroll(by: .return, height: 200))
         XCTAssertEqual(asked.heading, "What it will do, in the tool's words (2)")
         XCTAssertNil(asked.whole(1), "a plan without longer texts")
         XCTAssertEqual(AgentChatApproval(request: asked.request).buttons.map(\.role), [.primary, .deny])

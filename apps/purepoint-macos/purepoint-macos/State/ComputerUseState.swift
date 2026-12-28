@@ -53,13 +53,13 @@ final class ComputerUseState {
     }
 
     /// Reads it again and again while it is on screen: a phone, a terminal or a card in a chat changes it
-    /// too. A change that failed stays on screen.
+    /// too.
     func follow(every pause: Duration = .seconds(15)) async {
         await load()
         while !Task.isCancelled {
             try? await Task.sleep(for: pause)
             guard !Task.isCancelled else { return }
-            if !isChanging, !isAsking, failure?.isChange != true { await run(.load) }
+            if !isChanging, !isAsking { await run(.load) }
         }
     }
 
@@ -114,9 +114,16 @@ final class ComputerUseState {
             guard case .computerTrust(let answer) = response else { throw AgentControlFailure(response) }
             guard mine == asked else { return }
             if current != answer { current = answer }
-            if failure != nil { failure = nil }
+            // What a change failed with stays on screen until the next one, whatever is read meanwhile.
+            if let last = failure, step != .load || !last.isChange { failure = nil }
         } catch {
             guard mine == asked, !(error is CancellationError) else { return }
+            // Its last time was used, or somebody else took it back: what was wanted is so.
+            if case .remove = step, (error as? AgentControlFailure)?.code == "RULE_GONE" {
+                failure = nil
+                return await run(.load)
+            }
+            if step == .load, failure?.isChange == true { return }
             failure = Failure(step: step, message: error.localizedDescription)
         }
     }
