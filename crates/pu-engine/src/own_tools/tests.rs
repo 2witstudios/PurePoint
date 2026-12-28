@@ -1985,6 +1985,9 @@ async fn given_a_rule_that_ends_should_tell_and_show_it_no_more() {
     tokio::time::sleep(Duration::from_millis(1600)).await;
     assert_eq!(rules().await, json!([]));
     assert!(rules_of(&world.tools).is_empty());
+    // It is gone for good, whatever the clock says later.
+    let kept = std::fs::read_to_string(world.dir.path().join("kept/computer.json")).unwrap();
+    assert!(!kept.contains("x.com"), "{kept}");
 }
 
 #[tokio::test]
@@ -2266,6 +2269,14 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
     std::fs::remove_file(new.path().join("kept/computer.json")).unwrap();
     assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
     assert_eq!(trust(&open(new.path(), &callers)), Trust::Off);
+    // What they choose for a role still reaches an agent that runs since
+    // before, however often they had done that.
+    let tools = open(new.path(), &callers);
+    let mut access = (*held_to(&[None], "").access()).clone();
+    access.chain[0].as_of = 1_000;
+    let held = pu_core::roles::Who::role_here("held");
+    tools.lower_role(held, Trust::Off).unwrap();
+    assert_eq!(tools.held(&access).unwrap().computer(), Trust::Off);
 
     // One that can't be read counts for nothing, and is not written over.
     std::fs::write(
@@ -2281,6 +2292,9 @@ async fn given_a_machine_that_has_the_tool_already_should_ask_and_a_new_one_be_o
         "{refused:?}"
     );
     assert_eq!(code(&tools.set_computer(Trust::Full)), "IO_ERROR");
+    // It keeps nobody without a role from another computer.
+    assert!(tools.held(&access).is_err());
+    assert!(tools.held(&Access::full()).is_ok());
     assert_eq!(set(new.path()).as_deref(), Some("{\"level\":\"fullest\"}"));
 }
 

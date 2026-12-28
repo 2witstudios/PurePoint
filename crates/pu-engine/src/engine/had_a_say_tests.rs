@@ -1216,6 +1216,29 @@ mod ways_in {
         no_error(&engine.handle_request_as(&tool, send(&to)).await);
     }
 
+    /// What a role may do is kept there too; without one nothing of it counts.
+    #[tokio::test]
+    async fn given_tools_that_cannot_be_read_should_still_start_an_agent_without_a_role() {
+        for file in ["tools.json", "secrets.json", "computer.json"] {
+            let state = tempfile::tempdir().unwrap();
+            let socket = state.path().join("daemon.sock");
+            let kept = crate::engine_state::state_dir_for_socket(&socket).join("own-tools");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::write(kept.join(file), "{ not it").unwrap();
+            let engine = Engine::new().with_own_tools_for(&socket);
+            let (root, _tmp) = project(&engine).await;
+            start(&engine, &Principal::Local, &root, json!({})).await;
+            let with_a_role = json!({"type": "spawn", "project_root": root, "prompt": "",
+                "root": true, "name": "Two", "agent": "fake", "role": "tester"});
+            let refused = engine.handle_request(ask(with_a_role)).await;
+            assert!(
+                matches!(&refused, Response::Error { code, message, .. }
+                    if code == "IO_ERROR" && message.contains(file)),
+                "{refused:?}"
+            );
+        }
+    }
+
     /// The manifest is a file of the project, which an agent can change. Here
     /// it says of each that the person started it.
     #[tokio::test]

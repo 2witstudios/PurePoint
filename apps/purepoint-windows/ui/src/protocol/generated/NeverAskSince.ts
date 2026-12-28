@@ -13,4 +13,8 @@ export type NeverAskSince = {
    * on this computer.
    */
   device?: string;
+  /**
+   * Its member ID: anybody can have a name.
+   */
+  device_id?: string;
 };

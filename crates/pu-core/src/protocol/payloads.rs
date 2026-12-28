@@ -55,6 +55,10 @@ pub struct NeverAskSince {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub device: Option<String>,
+    /// Its member ID: anybody can have a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub device_id: Option<String>,
 }
 
 /// An agent that approved a role for a person who chose never to be asked.

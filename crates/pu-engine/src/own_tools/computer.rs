@@ -341,9 +341,9 @@ impl OwnTools {
     }
 
     /// The person chose whether anything here may ask them. Whoever calls this
-    /// made sure that it was them, and says the name of their `device`, if it
-    /// was one.
-    pub fn set_never_ask(&self, on: bool, device: Option<String>) -> Response {
+    /// made sure that it was them, and says the ID and the name of their
+    /// `device`, if it was one.
+    pub fn set_never_ask(&self, on: bool, device: Option<(String, String)>) -> Response {
         match self.store(|store| store.set_never_ask(on, device)) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return super::failed(error),
@@ -535,6 +535,11 @@ impl OwnTools {
     /// `access` as another computer has to hear of it: kept to what the person
     /// allows its role by now.
     pub(crate) fn held(&self, access: &Access) -> Result<Access, Refusal> {
+        // Without a role there is nothing to hold it to: what can't be read
+        // keeps the person from no other computer.
+        if access.is_full() {
+            return Ok(access.clone());
+        }
         self.store(|store| access.held(&store.computer().lowered))
     }
 

@@ -585,11 +585,14 @@ impl Engine {
         let by = &launched_by;
         // Before its role is read: what is chosen from here on counts for it.
         // Once a choice is counted, what the file said before isn't approved.
+        // Without a role none of it counts, and what can't be read there stops
+        // nobody.
+        let role_name = role.as_deref();
         let lowerings = match self.own_tools().lowerings() {
             Ok(lowerings) => lowerings,
+            Err(_) if role_name.is_none() && by.access.is_full() => 0,
             Err(refused) => return *refused,
         };
-        let role_name = role.as_deref();
         let settled = roles::settle(&self.roles, &project_root, role_name, by, shell, lowerings);
         let access = match settled.await {
             Ok(access) => access,

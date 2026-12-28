@@ -177,12 +177,22 @@ pub fn print(response: &Response) {
     println!("`pu computer remove <ID>` takes one back.");
 }
 
-/// ` since 2026-12-27 18:04, turned on from “Phone”`.
-fn since(NeverAskSince { at, device }: &NeverAskSince) -> String {
+/// ` since 2026-12-27 18:04, turned on from “Phone” (d-1a2b3c)`.
+fn since(
+    NeverAskSince {
+        at,
+        device,
+        device_id,
+    }: &NeverAskSince,
+) -> String {
     let at = DateTime::from_timestamp(*at, 0).unwrap_or_default();
     let at = at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M");
     let from = match device {
-        Some(device) => format!("“{device}”"),
+        Some(device) => {
+            let id = device_id.as_deref().map(|id| format!(" ({id})"));
+            let name = pu_core::mesh::store::printable(device);
+            format!("“{name}”{}", id.unwrap_or_default())
+        }
         None => "this machine".into(),
     };
     format!(" since {at}, turned on from {from}")

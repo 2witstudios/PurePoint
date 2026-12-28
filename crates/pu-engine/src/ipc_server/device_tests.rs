@@ -528,6 +528,7 @@ async fn given_the_rules_for_the_apps_here_should_show_them_only_to_a_device_tha
     };
     // The computer says when that was, and from where.
     assert_eq!(since.device.as_deref(), Some("phone"));
+    assert!(since.device_id.is_some_and(|id| id.starts_with("d-")));
     assert!((chrono::Utc::now().timestamp() - since.at).abs() < 60);
     for (ops, projects, kind) in [
         (everything.as_slice(), None, device),

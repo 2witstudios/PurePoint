@@ -2018,7 +2018,7 @@ impl Engine {
                         return *refused;
                     }
                     let device = principal.peer_member_id();
-                    let device = device.map(|id| self.machine_name(Some(id)));
+                    let device = device.map(|id| (id.to_owned(), self.machine_name(Some(id))));
                     self.own_tools().set_never_ask(on, device)
                 }
                 false => crate::roles::not_the_persons_choice(),
