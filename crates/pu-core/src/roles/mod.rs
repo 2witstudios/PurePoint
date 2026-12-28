@@ -468,9 +468,14 @@ impl Access {
 
     /// Whether `other` may do all that this one may.
     pub fn is_within(&self, other: &Self) -> bool {
-        // Whose role a limit is of is no limit.
+        // Whose role a limit is of is no limit, and one that starts nobody has
+        // nobody it may start, whatever its role says.
         let held = |access: &Self| Self {
             chain: Vec::new(),
+            may_start: match access.allows(Permission::Start) {
+                true => access.may_start.clone(),
+                false => Some(BTreeSet::new()),
+            },
             ..access.clone()
         };
         let has = |rules: &[RoleRule]| self.chain.iter().any(|link| link.rules == rules);

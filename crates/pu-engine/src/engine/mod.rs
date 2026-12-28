@@ -55,6 +55,7 @@ mod launch;
 mod locations;
 mod mirror;
 mod opencode_server;
+mod reach;
 mod read;
 mod session_repair;
 mod skills;
@@ -1130,6 +1131,12 @@ impl Engine {
         principal.settle_claims(&mut request);
         if let Some(refusal) = self.refuse_unregistered_root(principal, &request) {
             return refusal;
+        }
+        if let Err(refusal) = self.may_act_through(principal, &request).await {
+            return *refusal;
+        }
+        if let Err(refusal) = self.may_leave_for_others(principal, &request).await {
+            return *refusal;
         }
         if let Err(refusal) = self.may_change_for_others(principal, &request).await {
             return *refusal;
