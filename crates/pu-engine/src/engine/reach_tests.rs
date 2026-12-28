@@ -255,6 +255,15 @@ async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
             "triggers": [trigger], "scope": "local"}),
         check(true),
         check(false),
+        json!({"type": "update_agent_config", "project_root": root, "agent_name": "claude",
+            "launch_args": null}),
+        json!({"type": "update_global_agent_settings", "agent_tools": true}),
+    ];
+    let in_purepoints_place = [
+        json!({"type": "register_app", "path": "/x/PurePoint.app", "version": "1.0.0",
+            "can_update": true}),
+        json!({"type": "daemon_update", "version": "0.20.0"}),
+        json!({"type": "mesh_update", "member": "m-1", "version": "0.20.0"}),
     ];
     let open = [
         json!({"type": "own_tool_switch", "name": "x", "on": false}),
@@ -264,6 +273,8 @@ async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
         json!({"type": "delete_template", "project_root": root, "name": "x", "scope": "local"}),
         json!({"type": "delete_agent_def", "project_root": root, "name": "x", "scope": "local"}),
         json!({"type": "commit_checks_get", "project_root": root}),
+        json!({"type": "daemon_update"}),
+        json!({"type": "mesh_update", "member": "m-1"}),
     ];
     let by = lead(&root, access(LEAD));
     for request in &persons {
@@ -273,12 +284,18 @@ async fn given_a_role_should_leave_to_the_person_what_every_agent_gets() {
         assert!(says.starts_with("your role `tester` can't "), "{says}");
         assert!(says.contains("Ask the person to do it, in "), "{says}");
     }
+    for request in &in_purepoints_place {
+        let answer = engine.may_leave_for_others(&by, &asks(request)).await;
+        let (code, says) = said(answer);
+        assert_eq!(code, ROLE_REFUSED, "{request}");
+        assert!(says.starts_with("your role `tester` can't "), "{says}");
+    }
     for request in &open {
         let answer = engine.may_leave_for_others(&by, &asks(request)).await;
         assert_eq!(said(answer), Default::default(), "{request}");
     }
     for by in [lead(&root, Arc::default()), Principal::Local] {
-        for request in persons.iter().chain(&open) {
+        for request in persons.iter().chain(&in_purepoints_place).chain(&open) {
             let answer = engine.may_leave_for_others(&by, &asks(request)).await;
             assert_eq!(said(answer), Default::default(), "{request}");
         }

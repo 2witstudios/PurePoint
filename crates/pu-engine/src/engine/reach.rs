@@ -77,8 +77,29 @@ fn left_to_the_person(what: ForOthers) -> Option<(&'static str, &'static str)> {
             "turn a commit check on or off: it runs as the person. A new or changed one is off until they turn it on",
             "in Settings, or with `pu gate on` and `pu gate off`",
         ),
-        ForOthers::Agent | ForOthers::Swarm | ForOthers::Start => return None,
+        ForOthers::Start => (
+            "change how agents are started: every new one would start that way",
+            "in the app under Settings › Agents",
+        ),
+        ForOthers::Agent | ForOthers::Swarm => return None,
     })
+}
+
+/// What runs in the place of PurePoint itself, and holds nobody to a role: an
+/// app that the daemon opens for an update, and an older release.
+fn in_purepoints_place(request: &Request) -> Option<&'static str> {
+    match request {
+        Request::RegisterApp { .. } => Some(
+            "say which app updates PurePoint: PurePoint would open it. The PurePoint app does that itself when the person opens it",
+        ),
+        Request::DaemonUpdate { version: Some(_) }
+        | Request::MeshUpdate {
+            version: Some(_), ..
+        } => Some(
+            "choose the version of an update: an older one may not hold agents to their roles. Leave the version out for the latest, or ask the person to do it",
+        ),
+        _ => None,
+    }
 }
 
 /// The names of the agents that `request` saves or has in what it replaces,
@@ -135,6 +156,14 @@ impl Engine {
         if mine.is_full() {
             return Ok(());
         }
+        let refuse = |why: String| {
+            let role = &mine.role;
+            let text = format!("your role `{role}` can't {why}");
+            Err(Box::new(Response::error(ROLE_REFUSED, text)))
+        };
+        if let Some(what) = in_purepoints_place(request) {
+            return refuse(what.to_owned());
+        }
         let what = match request {
             // Off, it no longer holds others back.
             Request::CommitCheckSet { .. } => ForOthers::Check,
@@ -142,11 +171,6 @@ impl Engine {
                 Some(what) => what,
                 None => return Ok(()),
             },
-        };
-        let refuse = |why: String| {
-            let role = &mine.role;
-            let text = format!("your role `{role}` can't {why}");
-            Err(Box::new(Response::error(ROLE_REFUSED, text)))
         };
         if let Some((what, how)) = left_to_the_person(what) {
             return refuse(format!("{what}. Ask the person to do it, {how}"));

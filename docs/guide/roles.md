@@ -84,11 +84,13 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 | `browser_script` | Run code in its pages |
 | `simulator` | Use simulators |
 | `automate` | Set up triggers and loops¹ |
-| `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours |
+| `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours, and so do how agents are started, which app updates PurePoint, and choosing the version of an update: it may update to the latest³ |
 
 ¹ Only on an agent that may do no more than the one with the role: it would act with that agent's rights. So also not in a terminal that you opened. The refusal tells the agent to leave it to you, or to ask an agent that may do as much.
 
 ² Only in this project, and only agents in a role that may do no more than its own, in the new one and in the one it replaces. Prompts, trigger presets, your tools, your own skills and commit checks stay with you: they are used by agents that may do more. It may still turn a tool off, and remove any of these.
+
+³ An older version may not hold agents to their roles.
 
 ### `configure` comes with a shell
 
