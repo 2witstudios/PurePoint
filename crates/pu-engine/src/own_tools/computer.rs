@@ -280,7 +280,7 @@ pub(super) fn runs_it(tool: &OwnTool) -> bool {
             .any(|arg| is_it(arg) || arg.split([' ', '\t', '\n', '"', '\'', ';', '=']).any(is_it))
 }
 
-pub(super) fn is_it(word: &str) -> bool {
+fn is_it(word: &str) -> bool {
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
     let name = name.to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name) == PROGRAM

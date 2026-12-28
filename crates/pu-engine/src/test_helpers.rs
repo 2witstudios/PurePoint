@@ -416,6 +416,7 @@ impl MeshComputer {
 
     /// A phone that this computer lets into the mesh. A computer that joins
     /// after it knows it too.
+    #[cfg(unix)]
     pub(crate) fn phone(&self, name: &str) -> crate::principal::Principal {
         use pu_core::identity::MachineIdentity as _;
         use pu_core::mesh::join::MeshJoinRequest;

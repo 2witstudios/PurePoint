@@ -868,7 +868,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         matches!(result, Some(Response::OwnToolResult { .. })),
         "{result:?}"
     );
-    let told = format!("`apps` asks you on the screen of {named} now, for 60 s.");
+    let told = format!("`apps` has a question on {named}'s screen, because ");
     let after = until(engine, &mine, |it| says(it, &told)).await;
     assert!(says(&after, "hasn't introduced it yet"));
 

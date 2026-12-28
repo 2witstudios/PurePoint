@@ -740,13 +740,12 @@ impl OwnTools {
         chat: Option<(&str, &Principal)>,
     ) -> Result<Arc<Server>, Failure> {
         let of = key(&tool.name);
-        // One that doesn't trust this daemon takes a connection for the agent:
-        // a yes for this job would count for all who share it.
-        #[cfg(unix)]
-        let joins = self.thirdhand.is_some() && thirdhand::is_it(tool);
-        #[cfg(not(unix))]
-        let joins = false;
-        let chat = chat.filter(|_| tool.per_chat || joins);
+        // One that uses the apps may take a connection for the agent: a yes for
+        // this job would count for all who share it. So that isn't the
+        // person's to choose.
+        let apart = self.store(|store| store.asks_by_connection(tool));
+        let apart = tool.per_chat || apart.unwrap_or(true);
+        let chat = chat.filter(|_| apart);
         let whose = (of.clone(), chat.map(|(chat, _)| chat.to_owned()));
         let copy = Arc::clone(lock(&self.copies).entry(whose).or_insert_with(|| {
             Arc::new(Copy {
@@ -1476,6 +1475,8 @@ impl OwnTools {
                     let only: Vec<_> = asks.iter().filter_map(marked).collect();
                     let free = self.never_asks();
                     if !only.is_empty() || (free && !asks.is_empty()) {
+                        // Also when the agent is stopped meanwhile.
+                        let open = running.question();
                         if !only.is_empty() && only.len() != asks.len() {
                             return Ok(clean::failed(&format!(
                                 "`{}` asks the person something together with questions that anyone may answer, so they weren't asked, which means no.",
@@ -1565,6 +1566,7 @@ impl OwnTools {
                                 return Ok(clean::failed(&server.public(&lost(tool, &server))));
                             }
                         };
+                        open.answered();
                         continue;
                     }
                     let clean = |(name, asks)| Some((name, clean::question(asks, &tool.name)?));

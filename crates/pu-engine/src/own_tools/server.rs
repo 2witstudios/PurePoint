@@ -541,6 +541,12 @@ impl Server {
         }
     }
 
+    async fn cancelled(&self, id: RequestId) {
+        let why = "nobody waits for it any more".to_owned();
+        let told = CancelledNotificationParam::new(Some(id), Some(why));
+        let _ = self.peer.notify_cancelled(told).await;
+    }
+
     pub fn last_words(&self) -> String {
         self.last_words.text(&self.shared.blank)
     }
@@ -633,6 +639,31 @@ struct End {
     answered: AtomicBool,
 }
 
+/// A question that a server put in its answer to a request, which so is over,
+/// and its window may stand there still. Dropped before the call goes on, it
+/// tells the server that nobody answers any more.
+pub(super) struct Open {
+    server: Arc<Server>,
+    id: Option<RequestId>,
+}
+
+impl Open {
+    /// The call goes on.
+    pub fn answered(mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        let server = Arc::clone(&self.server);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { server.cancelled(id).await });
+        }
+    }
+}
+
 impl Drop for End {
     fn drop(&mut self) {
         let (server, token) = (Arc::clone(&self.server), self.token.clone());
@@ -648,9 +679,7 @@ impl Drop for End {
         runtime.spawn(async move {
             server.shared.calls.lock().await.remove(&token);
             if let Some(id) = cancel {
-                let why = "nobody waits for it any more".to_owned();
-                let told = CancelledNotificationParam::new(Some(id), Some(why));
-                let _ = server.peer.notify_cancelled(told).await;
+                server.cancelled(id).await;
             }
         });
     }
@@ -694,6 +723,14 @@ impl Call {
 
     pub fn server(&self) -> &Arc<Server> {
         &self.end.server
+    }
+
+    /// The question it was answered with.
+    pub fn question(&self) -> Open {
+        Open {
+            server: Arc::clone(&self.end.server),
+            id: Some(self.end.id.clone()),
+        }
     }
 }
 

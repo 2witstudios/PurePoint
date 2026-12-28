@@ -459,7 +459,7 @@ impl ChatSession {
         let crate::own_tools::Window { why, seconds } = window;
         let why = crate::own_tools::one_line(why);
         let text = format!(
-            "`{entry}` asks you on the screen of {machine} now, for {seconds} s. No answer there is a no. It can't ask here in the chat: {why}"
+            "`{entry}` has a question on {machine}'s screen, because {why}. Answer it there within {seconds} s; no answer is a no."
         );
         let mut inner = self.inner.lock().await;
         let snapshot = inner.conversation.snapshot();

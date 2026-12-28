@@ -25,7 +25,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::time::Instant;
 
-use super::{clean, computer};
+use super::clean;
 
 /// How long its process may take to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
@@ -47,11 +47,14 @@ pub(super) struct Thirdhand {
     is_it: Arc<dyn Fn(&UnixStream) -> Fallible + Send + Sync>,
 }
 
-/// Whether `tool` is thirdhand itself. One that runs it some other way, as
-/// over SSH on another computer, is a server like any other.
+/// Where it is installed.
+pub(super) const PROGRAM: &str = "/Applications/thirdhand.app/Contents/MacOS/thirdhand";
+
+/// Whether `tool` is the thirdhand that is installed here. One from anywhere
+/// else, as the person built it or over SSH, is a server like any other.
 pub(super) fn is_it(tool: &OwnTool) -> bool {
     matches!(&tool.runs, Runs::Server { command, args, .. }
-        if computer::is_it(command) && args.as_slice() == ["mcp"])
+        if command == PROGRAM && args.as_slice() == ["mcp"])
 }
 
 impl Thirdhand {

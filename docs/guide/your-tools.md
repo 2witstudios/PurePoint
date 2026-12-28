@@ -69,7 +69,7 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 
 An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
-On a Mac, thirdhand's questions come only in the agent's chat, on any of your devices, so nobody has to be at the Mac. That takes PurePoint's app there: it tells thirdhand which program is PurePoint. If the app didn't start PurePoint's service itself, as after `pu daemon start` or on a Mac that runs without the app, thirdhand asks on that Mac's screen for a minute instead. The chat then says so, and why.
+On a Mac, thirdhand's questions come in the agent's chat, on any of your devices, so nobody has to be at the Mac. That takes thirdhand in Applications, with the tool entry `/Applications/thirdhand.app/Contents/MacOS/thirdhand mcp` (one you built or keep elsewhere asks as it did before), and PurePoint's app there: it tells thirdhand which program is PurePoint. If the app didn't start PurePoint's service itself, as after `pu daemon start` or on a Mac that runs without the app, thirdhand asks on that Mac's screen for a minute instead. The chat then says so, and why.
 
 On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 

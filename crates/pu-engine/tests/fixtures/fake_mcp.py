@@ -87,6 +87,7 @@ class Chat:
         self.answers = {}
         self.asked = itertools.count(1)
         self.cancelled = set()
+        self.calls = {}
 
     def notify(self, method, params):
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -118,7 +119,7 @@ class Chat:
             why = {"why": "PurePoint's app hasn't introduced it yet", "seconds": 60}
             of = params.get("_meta", {}).get("progressToken")
             meta = {"dev.purepoint/asked-in-window": why}
-            self.notify("notifications/progress", {"progressToken": of, "progress": 0, "_meta": meta})
+            self.notify("notifications/progress", {"progressToken": of, "progress": 1, "_meta": meta})
             # As long as nobody answers there.
             time.sleep(0.5)
             return text("no")
@@ -254,8 +255,11 @@ class Chat:
             self.answers[id].put(message.get("result"))
             return
         log(f"{method} {params.get('name', '')}".strip())
+        if method == "tools/call":
+            self.calls[id] = params["name"]
         if method == "notifications/cancelled":
             self.cancelled.add(params["requestId"])
+            log(f"cancelled {self.calls.get(params['requestId'])}")
         if id is None:
             return
         new = params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion") == NEW

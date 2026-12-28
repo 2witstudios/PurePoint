@@ -3734,8 +3734,7 @@ impl Stays {
         };
         world.tools.set_computer(Trust::Full);
         let runs_it = Runs::Server {
-            // Were it started, it would fail.
-            command: "/nowhere/thirdhand".into(),
+            command: thirdhand::PROGRAM.into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             folder: None,
@@ -3893,12 +3892,73 @@ fn given_an_entry_should_join_thirdhand_only_where_it_is_the_one_here() {
             },
         ))
     };
-    let app = "/Applications/thirdhand.app/Contents/MacOS/thirdhand";
-    assert!(runs(app, &["mcp"]));
-    assert!(runs("thirdhand", &["mcp"]));
+    assert!(runs(thirdhand::PROGRAM, &["mcp"]));
+    assert!(!runs(thirdhand::PROGRAM, &["mcp", "--more"]));
+    // One the person built, or found by its name alone, stays as they set it.
+    assert!(!runs(
+        "/src/thirdhand.app/Contents/MacOS/thirdhand",
+        &["mcp"]
+    ));
+    assert!(!runs("thirdhand", &["mcp"]));
     // On another computer.
     assert!(!runs("ssh", &["laptop", "thirdhand", "mcp"]));
-    assert!(!runs("fourthhand", &["mcp"]));
+}
+
+/// Its answer has the question, so the request itself is over by then.
+#[tokio::test]
+async fn given_an_agent_stopped_while_the_person_is_asked_should_tell_the_server() {
+    for speaks in ["new", "old"] {
+        let world = World::new();
+        world.save(world.tool(speaks));
+        let (person, mut asked) = tokio::sync::mpsc::channel::<person::Ask>(1);
+        let agent = agent("ag-1");
+        let calls = world.call_with(&agent, call("only_the_person", json!({})), &person);
+        let mut ask = tokio::select! {
+            ask = asked.recv() => ask.unwrap(),
+            ended = calls => panic!("{speaks}: {ended}"),
+        };
+        // The call went with that, as when who made it hangs up.
+        ask.answer.closed().await;
+        world.logged("cancelled only_the_person").await;
+        // One from before 2026-07-28 may hear a no first.
+        let log = world.log();
+        let mut got = log.iter().filter(|line| line.starts_with("got "));
+        assert!(got.all(|line| line.contains("cancel")), "{log:?}");
+    }
+}
+
+#[tokio::test]
+async fn given_an_answer_should_not_tell_the_server_that_nobody_waits() {
+    let world = World::new();
+    world.save(world.tool("new"));
+    let (got, _, _) = with_the_person(&world, json!({}), &[PersonAnswer::Once]).await;
+    assert_eq!(got[0]["action"], "accept");
+    // What it was told before this, it has by then.
+    world.call("echo", json!({})).await;
+    assert!(!world.log().iter().any(|it| it.starts_with("cancelled")));
+}
+
+/// One agent's yes for its job would else be everyone's.
+#[tokio::test]
+async fn given_a_tool_that_uses_the_apps_should_give_each_agent_its_own() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    let tool = uses_the_computer(&world, "new");
+    assert!(!tool.per_chat, "as it is unless the person chooses it");
+    world.save(tool);
+    // By then it has said that it uses them.
+    world.tools.try_out("fake").await;
+    let mut pids = Vec::new();
+    for id in ["ag-1", "ag-2", "ag-1"] {
+        let echo = OwnToolCall {
+            chat: id.into(),
+            ..call("echo", json!({}))
+        };
+        let result = world.call_as(&agent(id), echo).await;
+        pids.push(echoed(&result)["pid"].as_i64().unwrap());
+    }
+    assert_ne!(pids[0], pids[1]);
+    assert_eq!(pids[0], pids[2]);
 }
 
 /// Only a tool that uses the apps has a window that the chat tells of.
