@@ -628,11 +628,36 @@ def as_before():
     print(LOG.read_text()[-3000:])
 
 
+def children():
+    """What the new daemon starts: a terminal, a server and a program of one's own. Each has only what it is given."""
+    def only_its_own(said):
+        given = said.split("GIVEN ", 1)[1].split(" END", 1)[0].split()
+        print(given)
+        return {one.split(":")[0] for one in given} == {"0", "1", "2"}
+
+    fds = HERE / "fds.py"
+    said = json.loads(run(PU, "spawn", "--root", "--command", f"/usr/bin/python3 {fds} stay", "--json"))
+    terminal = said.get("agent_id") or said["agent"]["id"]
+    until(lambda: " END" in run(PU, "read", terminal).replace("\n", " "), 40)
+    shown = " ".join(run(PU, "read", terminal).split())
+    check("a new terminal starts and shows what runs in it", True)
+    check("and got only its terminal", only_its_own(shown), shown[-600:])
+    print(run(PU, "tool", "add", "fds", "--program", "--", "/usr/bin/python3", fds))
+    answer = ask("fds__run", {})()
+    check("an agent can use a program that was added now", '"offered": true' in answer and " END" in answer, answer)
+    check("and it got only its three", only_its_own(answer), answer)
+    answer = ask("plain__echo", {"text": "children"})()
+    server = json.loads(json.loads(answer)["said"]["content"][0]["text"])["pid"]
+    held = [line.split()[3] for line in run("lsof", "-nP", "-a", "-p", str(server), "-d", "0-1024").splitlines()[1:]]
+    check("a server of one's own holds only its three", {one.rstrip("urw") for one in held} == {"0", "1", "2"}, str(held))
+
+
 PROJECT.mkdir()
 step("1 old-runs", old_one_runs)
 if not failed:
     step("2 by-sparkle", by_sparkle)
 if not failed and not os.environ.get("ONLY_OFFER"):
     step("3 as-before", as_before)
+    step("4 children", children)
 print("\nFAILED: " + "; ".join(failed) if failed else "\nALL PASSED")
 sys.exit(bool(failed))
