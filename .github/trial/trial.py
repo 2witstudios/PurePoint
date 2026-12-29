@@ -91,7 +91,7 @@ def ask(tool, arguments):
 
 def settings():
     if there("id=settings-close").startswith("not there"):
-        drive("press", "AXMenuItem:Settings")
+        drive("press", "AXButton:=Settings")
     drive("press", "id=settings-section-computerUse")
     drive("wait", "id=computer-use-never-ask", "30")
 
