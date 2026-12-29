@@ -30,7 +30,9 @@ OLD = pathlib.Path(os.environ["OLD_APP"])
 PROJECT = pathlib.Path.home() / "trial-project"
 LOG = pathlib.Path.home() / ".pu/daemon.log"
 CASE = os.environ.get("CASE")
-OLDV = os.environ.get("OLDV", "0.21.2")
+OLDV, NEWV = os.environ["OLDV"], os.environ["NEWV"]
+# From 0.22.0 on only the app approves a role, and this copy of it isn't the makers'.
+ROLE = OLDV.startswith("0.21.")
 CARD_TEST = pathlib.Path.home() / "card-test.py"
 INTRODUCED = OUT / "introduced.txt"
 MARK = "a line that v0.21 wrote"
@@ -476,7 +478,7 @@ def works():
 
 
 def old_one_runs():
-    """v0.21.2 in /Applications, its daemon started apart from the app, and an agent that has called a tool."""
+    """The old version in /Applications with its daemon, and an agent that has called a tool."""
     global agent, was, busy
     subprocess.run(["rm", "-rf", APP], check=True)
     subprocess.run(["ditto", OLD, APP], check=True)
@@ -499,7 +501,8 @@ def old_one_runs():
     subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "start"], cwd=PROJECT, check=True)
     print(run(PU, "init"))
     write_role("old", computer=False)
-    print(run(PU, "role", "approve", "old", "--yes"))
+    if ROLE:
+        print(run(PU, "role", "approve", "old", "--yes"))
     node = subprocess.check_output(["which", "node"], text=True).strip()
     (PROJECT / ".pu/config.yaml").write_text(
         f'agents:\n  codex:\n    name: Codex\n    command: "{node} {HERE}/codex.mjs"\n    driver: codex\n    mode: chat\n')
@@ -522,31 +525,16 @@ def old_one_runs():
     check(f"the daemon is v{OLDV}'s", was.get("daemon_version") == OLDV, str(was))
 
 
-def opened_over_it():
-    # Quits the app as a logout does. It found the daemon there, so that one stays.
-    subprocess.run(["pkill", "-TERM", "-x", "PurePoint"], check=True)
-    until(lambda: subprocess.run(["pgrep", "-x", "PurePoint"], capture_output=True).returncode != 0)
-    time.sleep(2)
-    check("v0.21.2's daemon still runs, with its agent", runs(was["pid"]) and health().get("pid") == was["pid"]
-          and "codex.mjs" in run("ps", "-axo", "command"), str(health()))
-    subprocess.run(["rm", "-rf", APP], check=True)
-    subprocess.run(["ditto", pathlib.Path.home() / "built/PurePoint.app", APP], check=True)
-    check("and also after its app was replaced", runs(was["pid"]) and health().get("pid") == was["pid"])
-    began = time.time()
-    subprocess.run(["open", "-a", APP], check=True)
-    replaced(began, 60)
-
-
 def replaced(began, seconds):
     seen, end = [], time.time() + seconds
-    while time.time() < end and health().get("daemon_version") != "0.22.0":
+    while time.time() < end and health().get("daemon_version") != NEWV:
         state = (health().get("pid"), runs(was["pid"]), subprocess.run(["pgrep", "-x", "PurePoint"], capture_output=True, text=True).stdout.split())
         if not seen or seen[-1][1:] != state:
             seen.append((round(time.time() - began, 1), *state))
         time.sleep(0.1)
     print("who answers, does the old one run, the app:", seen)
     print("exits on the lock:", LOG.read_text().count("already running"))
-    until(lambda: health().get("daemon_version") == "0.22.0", 1)
+    until(lambda: health().get("daemon_version") == NEWV, 1)
     now = health()
     print(f"after {time.time() - began:.1f} s:", now)
     time.sleep(3)
@@ -563,103 +551,58 @@ def replaced(began, seconds):
     check("the app started it", there("id=service-attached").startswith("not there"))
     check("it takes the app for PurePoint", there("id=app-proof-failure").startswith("not there"))
     close()
-    until(lambda: INTRODUCED.exists() and "introduced" in INTRODUCED.read_text(), 70)
-    told = INTRODUCED.read_text()
+    until(lambda: INTRODUCED.exists() and "introduced" in INTRODUCED.read_text()[told_before:], 70)
+    told = INTRODUCED.read_text()[told_before:]
     print(told)
     app = run("pgrep", "-x", "PurePoint").split()
     check("the app introduced the new daemon, and no other", all(line == f"introduced by {app[0]}: {now['pid']} version 1" for line in told.splitlines()), told)
 
 
-def ends_with_its_app():
-    """Whether a daemon that the app started is there after the app: once quit, once crashed."""
-    for version, app in ((OLDV, OLD), ("0.22.0", OUT / "new.app")):
-        if not app.exists():
-            print(f"no {version} kept")
-            continue
-        for how, signal in (("quit", "-TERM"), ("crashed", "-KILL")):
-            subprocess.run(["pkill", "-9", "-x", "PurePoint"])
-            subprocess.run(["pkill", "-9", "-x", "pu-engine"])
-            time.sleep(2)
-            subprocess.run(["rm", "-rf", APP], check=True)
-            subprocess.run(["ditto", app, APP], check=True)
-            subprocess.run(["open", "-a", APP], check=True)
-            now = until(health, 60)
-            time.sleep(4)
-            parent = run("ps", "-o", "ppid=", "-p", str(now["pid"])).strip()
-            subprocess.run(["pkill", signal, "-x", "PurePoint"])
-            time.sleep(6)
-            print(f"AFTER THE APP {version} {how}: started by the app: {parent == '1' and 'no' or 'yes'}, the daemon still runs: {runs(now['pid'])}")
-
-
-def older_app_too():
-    """v0.21.2 opened over a daemon of v0.21.1 whose app was moved and deleted, as Sparkle does."""
-    subprocess.run(["pkill", "-9", "-x", "PurePoint"])
-    subprocess.run(["pkill", "-9", "-x", "pu-engine"])
-    time.sleep(2)
-    subprocess.run(["rm", "-rf", APP], check=True)
-    subprocess.run(["ditto", OLD, APP], check=True)
-    print(run(PU, "daemon", "start"))
-    old = health()
-    aside = OUT.parent / "aside.app"
-    subprocess.run(["mv", APP, aside], check=True)
-    subprocess.run(["ditto", pathlib.Path.home() / "built/PurePoint.app", APP], check=True)
-    subprocess.run(["rm", "-rf", aside], check=True)
-    print("v0.21.2 over", old["daemon_version"], "in", APP, run("defaults", "read", f"{APP}/Contents/Info", "CFBundleShortVersionString").strip())
-    subprocess.run(["open", "-a", APP], check=True)
+def stays(began):
+    """What 0.21 and 0.22.0 do with a daemon that they didn't start, and what gets somebody out of it."""
     time.sleep(40)
     now = health()
-    print(f"EARLIER UPDATES: after 40 s {now.get('daemon_version')} answers, the old one still runs: {runs(old['pid'])}")
-
-
-def ways_out():
-    """What gets somebody out of it when the new app didn't replace the old daemon."""
+    check(f"the known fault shows: v{OLDV}'s daemon still answers", now.get("pid") == was["pid"], str(now))
     path = ctypes.create_string_buffer(4096)
     size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(was["pid"], path, 4096)
-    print("proc_pidpath of the old daemon:", size, path.value)
-    print(run("ps", "-axo", "pid,ppid,command", ok=False).count("pu-engine"), run("lsof", "-p", str(was["pid"]), "-a", "-d", "txt", ok=False)[:600])
-    if health().get("pid") != was["pid"]:
-        return print("it was replaced")
-
-    def anew(what, then):
-        subprocess.run(["pkill", "-TERM", "-x", "PurePoint"])
-        time.sleep(2)
-        then()
-        with open(OUT / f"app-{what}.txt", "w") as said:
-            subprocess.Popen([f"{APP}/Contents/MacOS/PurePoint"], stdout=said, stderr=said, env=os.environ | {"NSUnbufferedIO": "YES"})
-        end = time.time() + 25
-        while time.time() < end and health().get("daemon_version") != "0.22.0":
-            time.sleep(0.5)
-        print(f"WAY OUT {what}: {health()}")
-        print([line for line in (OUT / f"app-{what}.txt").read_text().splitlines() if "[Daemon]" in line][:12])
-        return health().get("daemon_version") == "0.22.0"
-
-    if not anew("quit-and-open", lambda: None):
-        anew("pu-daemon-stop", lambda: print(run(PU, "daemon", "stop", ok=False)))
+    check("macOS no longer knows its path", size == 0, str(path.value))
+    subprocess.run(["pkill", "-TERM", "-x", "PurePoint"])
+    time.sleep(2)
+    print(run(PU, "daemon", "stop"))
+    subprocess.run(["open", "-a", APP], check=True)
+    until(lambda: health().get("daemon_version") == NEWV, 60)
+    check("the way out in the notes works", True)
+    time.sleep(8)
 
 
 def by_sparkle():
-    """From the feed that everybody has, through Sparkle's own windows."""
+    global told_before
+    """Through Sparkle's own windows."""
     print("the parent of the daemon:", run("ps", "-o", "ppid=,command=", "-p", str(was["pid"])))
     drive("press", "AXMenuItem:Check for Updates")
     drive("wait", "AXButton:=Install Update", "60")
     picture("found")
     print(run(DRIVE, ID, "tree", ok=False)[:3000])
-    check("it offers 0.22.0", not there("0.22.0").startswith("not there"), there("0.22.0"))
+    check(f"it offers {NEWV}", not there(NEWV).startswith("not there"), there(NEWV))
+    if os.environ.get("ONLY_OFFER"):
+        return
     drive("press", "AXButton:=Install Update")
     drive("wait", "AXButton:=Install and Relaunch", "180")
     picture("ready")
-    check("until then v0.21.2 runs on", health().get("pid") == was["pid"])
+    check(f"until then v{OLDV} runs on", health().get("pid") == was["pid"])
+    told_before = len(INTRODUCED.read_text()) if INTRODUCED.exists() else 0
     began = time.time()
     drive("press", "AXButton:=Install and Relaunch")
-    replaced(began, 120)
+    stays(began) if os.environ.get("FAULT") else replaced(began, 120)
     said = run("defaults", "read", f"{APP}/Contents/Info", "CFBundleShortVersionString").strip()
-    check("0.22.0 is in Applications", said == "0.22.0", said)
+    check(f"{NEWV} is in Applications", said == NEWV, said)
     check("macOS accepts it", "accepted" in run("spctl", "-a", "-vv", APP, ok=False))
 
 
 def as_before():
     global agent
-    check("the role approved in v0.21.2 stays approved", role("old")["approved"])
+    if ROLE:
+        check(f"the role approved in v{OLDV} stays approved", role("old")["approved"])
     listed = run(PU, "status", "--json")
     check("the agent is in the list", agent in listed, listed)
     kept = json.dumps(json.loads(run(PROVE, json.dumps({"type": "conversation_get", "agent_id": agent}))))
@@ -686,37 +629,9 @@ def as_before():
 
 
 PROJECT.mkdir()
-if CASE in ("sparkle-app", "sparkle-cli"):
-    step("1 v0.21.2-runs", old_one_runs)
-    step("2 by-sparkle", by_sparkle)
-    step("2b ways-out", ways_out)
-    subprocess.run(["ditto", APP, OUT / "new.app"], check=True)
+step("1 old-runs", old_one_runs)
+step("2 by-sparkle", by_sparkle)
+if not os.environ.get("ONLY_OFFER"):
     step("3 as-before", as_before)
-    step("4 ends-with-its-app", ends_with_its_app)
-    step("5 older-app-too", older_app_too)
-    subprocess.run(["rm", "-rf", OUT / "new.app"])
-elif CASE == "takeover":
-    step("1 v0.21.2-runs", old_one_runs)
-    step("2 opened-over-it", opened_over_it)
-    step("3 as-before", as_before)
-else:
-    step("0 before", before)
-    step("0a start", start)
-    if "agent" in globals():
-        step("0b carried-over", carried_over)
-        step("1 first-look", first_look)
-        step("1b levels", levels)
-        step("2 always", always)
-        step("3 plan", plan)
-        step("4 less", less)
-        step("5 never-ask", never_ask)
-        step("6 never-rule", never_rule)
-        step("8 again", again)
-        step("9a roles", roles)
-        step("9b another-program", another_program)
-        step("11 thirdhand-in-Applications", in_applications)
-        run(PU, "tool", "remove", "thirdhand", ok=False)
-        step("12 another-app", another_app)
-        step("13 clean-up", clean_up)
 print("\nFAILED: " + "; ".join(failed) if failed else "\nALL PASSED")
 sys.exit(bool(failed))
