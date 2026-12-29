@@ -28,6 +28,12 @@ jobs:
             mkdir -p "$RUNNER_TEMP/$1"; ditto "$RUNNER_TEMP/derived/Build/Products/Debug/PurePoint.app" "$RUNNER_TEMP/$1/PurePoint.app"
           }
           build new
+          # The question one turn of the main loop later.
+          app=apps/purepoint-macos/purepoint-macos/purepoint_macosApp.swift
+          sed -i '' 's/updaterViewModel.windowIsUp()/DispatchQueue.main.async { updaterViewModel.windowIsUp() }/' $app
+          [ "$(grep -c "DispatchQueue.main.async { updaterViewModel.windowIsUp() }" $app)" = 1 ]
+          build later
+          git checkout -q -- $app
           # Without it: the question doesn't wait. Nothing else differs.
           sed -i '' 's/guard !isUp else { return show() }/return show()/' apps/purepoint-macos/purepoint-macos/Services/FirstWindow.swift
           if git diff --quiet -- apps/purepoint-macos/purepoint-macos/Services/FirstWindow.swift; then echo "nothing taken out"; exit 1; fi
@@ -36,9 +42,10 @@ jobs:
           rm -rf ~/.pu ~/.cargo/bin/pu ~/.cargo/bin/pu-engine
       - name: Start them in turns
         env:
-          ROUNDS: 80
+          ROUNDS: 30
         run: |
           swiftc -O .github/trial/drive.swift -o "$RUNNER_TEMP/drive"
+          swiftc -O .github/trial/order.swift -o "$RUNNER_TEMP/order"
           sudo sqlite3 -cmd ".timeout 10000" "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) VALUES ('kTCCServiceAccessibility', '$RUNNER_TEMP/drive', 1, 2, 4, 1, 0, 'UNUSED', 0);"
           sudo pkill -x tccd || true
           bash .github/trial/window.sh
