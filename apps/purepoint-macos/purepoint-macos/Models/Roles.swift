@@ -69,6 +69,8 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
     /// Nil when `problem` says why the file can't be used.
     var role: Role? = nil
     var problem: String? = nil
+    /// Which of its rules for the apps on a computer don't count, and why. The rest of the role does.
+    var leftOut: String? = nil
     /// The person approved exactly this, or it is built in.
     var approved: Bool
     /// What the person approved of this name before, when it is not this.
@@ -100,6 +102,7 @@ nonisolated struct RoleInfo: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case name, place, role, problem, approved, digest, content, path, rules
+        case leftOut = "left_out"
         case approvedBefore = "approved_before"
         case approvedBy = "approved_by"
     }
