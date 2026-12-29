@@ -1,0 +1,50 @@
+name: Trial of the first window
+on:
+  push:
+    branches: [trial/window]
+concurrency:
+  group: trial-window
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build it with and without the mend
+        run: |
+          bash .github/scripts/checkout-tree-sitter.sh
+          bash .github/scripts/prepare-tree-sitter-packages.sh
+          build() {
+            xcodebuild build -quiet -project apps/purepoint-macos/purepoint-macos.xcodeproj -scheme purepoint-macos \
+              -configuration Debug -onlyUsePackageVersionsFromResolvedFile -destination platform=macOS \
+              -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=
+            mkdir -p "$RUNNER_TEMP/$1"; ditto "$RUNNER_TEMP/derived/Build/Products/Debug/PurePoint.app" "$RUNNER_TEMP/$1/PurePoint.app"
+          }
+          build new
+          # Without it: the question doesn't wait. Nothing else differs.
+          sed -i '' 's/guard !isUp else { return show() }/return show()/' apps/purepoint-macos/purepoint-macos/Services/FirstWindow.swift
+          if git diff --quiet -- apps/purepoint-macos/purepoint-macos/Services/FirstWindow.swift; then echo "nothing taken out"; exit 1; fi
+          build old
+          if cmp -s "$RUNNER_TEMP/old/PurePoint.app/Contents/MacOS/PurePoint.debug.dylib" "$RUNNER_TEMP/new/PurePoint.app/Contents/MacOS/PurePoint.debug.dylib"; then echo "the same app twice"; exit 1; fi
+          rm -rf ~/.pu ~/.cargo/bin/pu ~/.cargo/bin/pu-engine
+      - name: Start them in turns
+        env:
+          ROUNDS: 80
+        run: |
+          swiftc -O .github/trial/drive.swift -o "$RUNNER_TEMP/drive"
+          sudo sqlite3 -cmd ".timeout 10000" "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) VALUES ('kTCCServiceAccessibility', '$RUNNER_TEMP/drive', 1, 2, 4, 1, 0, 'UNUSED', 0);"
+          sudo pkill -x tccd || true
+          bash .github/trial/window.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window
+          path: /tmp/trial
+          retention-days: 3
