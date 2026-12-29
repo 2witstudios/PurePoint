@@ -38,6 +38,12 @@ function connect(server) {
 }
 
 async function turn(text) {
+  // Works for long, as an agent does that is in the middle of something, and doesn't end when it is asked to.
+  if (text.startsWith('WORK') && tools) {
+    process.on('SIGTERM', () => log({ asked_to_end: process.pid }));
+    log({ working: process.pid });
+    return new Promise((done) => setTimeout(() => done('Worked'), 1_200_000));
+  }
   const [, name, json] = /CALL (\S+) (\{.*\})/.exec(text) ?? [];
   if (!name) return 'Nothing to call';
   // The short session that names the chat has none. The sender's own line comes after ours, so `.` stays on it.

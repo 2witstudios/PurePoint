@@ -2,12 +2,12 @@
 # Everything after the app is in /Applications, so that a queued run takes it as the branch is then.
 set -euo pipefail
 [ "$RUNNER_ENVIRONMENT" = github-hosted ]
-T="$RUNNER_TEMP"; export OLD_APP="$T/old/PurePoint.app"
+T="$RUNNER_TEMP"; export OLDV="${OLDV:-0.21.1}"; export OLD_APP="$T/old/PurePoint.app"
 if [ ! -x "$T/drive" ]; then
 (git clone -q --depth 1 https://github.com/2witstudios/thirdhand.git "$T/thirdhand"
  cd "$T/thirdhand" && git log -1 --oneline && SIGN_IDENTITY=- ./build.sh) &
 hand=$!
-(gh release download v0.21.2 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$T/old"; mkdir "$T/m"
+(gh release download "v$OLDV" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$T/old"; mkdir "$T/m"
  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$T/m" "$T"/old/*.dmg
  ditto "$T/m/PurePoint.app" "$OLD_APP"; hdiutil detach -quiet "$T/m") &
 old=$!
