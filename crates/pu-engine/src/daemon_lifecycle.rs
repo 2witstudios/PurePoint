@@ -436,11 +436,12 @@ pub fn renew_log(path: &Path) -> std::io::Result<bool> {
         Err(_) if is_done => return Ok(false),
         log => log?,
     };
+    // Whatever becomes of the rest. A failure is told at the end: it is no
+    // reason not to empty the log.
     #[cfg(unix)]
-    if let Some(log) = &log {
-        use std::os::unix::fs::PermissionsExt;
-        log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
+    let kept_to_owner = log.as_ref().map_or(Ok(()), |log| {
+        log.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+    });
     let mut emptied = false;
     if !is_done {
         // Made before anything is emptied: where it can't be, each start would
@@ -461,6 +462,8 @@ pub fn renew_log(path: &Path) -> std::io::Result<bool> {
         }
         pu_core::fs_retry::rename(&new, &done)?;
     }
+    #[cfg(unix)]
+    kept_to_owner?;
     Ok(emptied)
 }
 
