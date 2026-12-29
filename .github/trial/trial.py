@@ -444,24 +444,124 @@ def in_applications():
     add_card_test()
 
 
+def health():
+    said = run(PU, "health", "--json", ok=False)
+    try:
+        return json.loads(said)
+    except ValueError:
+        return {}
+
+
+def runs(pid):
+    return subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
+
+
+def old_one_runs():
+    """v0.21.2 in /Applications, its daemon started apart from the app, and an agent that has called a tool."""
+    global agent, was
+    subprocess.run(["rm", "-rf", APP], check=True)
+    subprocess.run(["ditto", OLD, APP], check=True)
+    subprocess.run(["ditto", THIRDHAND / "thirdhand.app", "/Applications/thirdhand.app"], check=True)
+    print(run("/Applications/thirdhand.app/Contents/MacOS/thirdhand", "install", ok=False))
+    print(run(PU, "daemon", "start"))
+    subprocess.run(["git", "init", "-q"], cwd=PROJECT, check=True)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "start"], cwd=PROJECT, check=True)
+    print(run(PU, "init"))
+    write_role("old", computer=False)
+    print(run(PU, "role", "approve", "old", "--yes"))
+    node = subprocess.check_output(["which", "node"], text=True).strip()
+    (PROJECT / ".pu/config.yaml").write_text(
+        f'agents:\n  codex:\n    name: Codex\n    command: "{node} {HERE}/codex.mjs"\n    driver: codex\n    mode: chat\n')
+    print(run(PU, "tool", "add", "plain", "--", "/usr/bin/python3", "-u", REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py", "--speaks", "new"))
+    subprocess.run(["open", "-a", APP], check=True)
+    time.sleep(8)
+    said = json.loads(run(PU, "spawn", "--root", "--agent", "codex", "--chat", "--json"))
+    agent = said.get("agent_id") or said["agent"]["id"]
+    time.sleep(3)
+    answer = ask("plain__echo", {"text": "before"})()
+    print(answer[:300])
+    check("under v0.21.2 the agent works", '"offered": true' in answer and '"isError": true' not in answer, answer)
+    was = health()
+    print(was)
+    check("the daemon is v0.21.2's", was.get("daemon_version") == "0.21.2", str(was))
+
+
+def opened_over_it():
+    global log
+    # Quits the app as a logout does. It found the daemon there, so that one stays.
+    subprocess.run(["pkill", "-TERM", "-x", "PurePoint"], check=True)
+    until(lambda: subprocess.run(["pgrep", "-x", "PurePoint"], capture_output=True).returncode != 0)
+    time.sleep(2)
+    check("v0.21.2's daemon still runs, with its agent", runs(was["pid"]) and health().get("pid") == was["pid"]
+          and "codex.mjs" in run("ps", "-axo", "command"), str(health()))
+    subprocess.run(["rm", "-rf", APP], check=True)
+    subprocess.run(["ditto", pathlib.Path.home() / "built/PurePoint.app", APP], check=True)
+    check("and also after its app was replaced", runs(was["pid"]) and health().get("pid") == was["pid"])
+    log = open(OUT / "macos.log", "w")
+    subprocess.Popen(["log", "stream", "--level", "info", "--predicate", 'subsystem == "dev.purepoint.app"'], stdout=log, stderr=log)
+    time.sleep(1)
+    began = time.time()
+    subprocess.run(["open", "-a", APP], check=True)
+    until(lambda: health().get("daemon_version") == "0.22.0", 60)
+    now = health()
+    print(f"after {time.time() - began:.1f} s:", now)
+    time.sleep(3)
+    check("the old daemon is gone", now["pid"] != was["pid"] and not runs(was["pid"]))
+    engines = run("pgrep", "-x", "pu-engine").split()
+    check("one daemon runs, the new one", engines == [str(now["pid"])], str(engines))
+    check("it is the signed one", "TeamIdentifier=M96WTV3CKX" in daemon()[1])
+    settings()
+    check("the app started it", there("id=service-attached").startswith("not there"))
+    check("it takes the app for PurePoint", there("id=app-proof-failure").startswith("not there"))
+    close()
+    told = until(lambda: [line for line in (OUT / "macos.log").read_text().splitlines() if "introduce" in line], 70)
+    print(told[:3])
+    check("the app introduced it to thirdhand", "answered" in told[0], told[0])
+
+
+def as_before():
+    check("the role approved in v0.21.2 stays approved", role("old")["approved"])
+    listed = run(PU, "status", "--json")
+    check("the agent is in the list", agent in listed, listed)
+    kept = json.dumps(json.loads(run(PROVE, json.dumps({"type": "conversation_get", "agent_id": agent}))))
+    check("with its chat from before", "plain__echo" in kept, kept[:400])
+    drive("wait", "id=workspaceNameLabel", "30")
+    drive("click", "id=workspaceNameLabel")
+    drive("wait", "plain__echo", "30")
+    answer = ask("plain__echo", {"text": "after"})()
+    print(answer[:300])
+    check("and goes on: it answers and has its tools", '"offered": true' in answer and '"isError": true' not in answer, answer)
+    settings()
+    drive("press", "id=computer-use-ask")
+    until(lambda: "[selected]" in there("id=computer-use-ask"))
+    check("a level chosen in the app is taken", trust() == "ask")
+    close()
+    print(LOG.read_text()[-3000:])
+
+
 PROJECT.mkdir()
-step("0 before", before)
-step("0a start", start)
-if "agent" in globals():
-    step("0b carried-over", carried_over)
-    step("1 first-look", first_look)
-    step("1b levels", levels)
-    step("2 always", always)
-    step("3 plan", plan)
-    step("4 less", less)
-    step("5 never-ask", never_ask)
-    step("6 never-rule", never_rule)
-    step("8 again", again)
-    step("9a roles", roles)
-    step("9b another-program", another_program)
-    step("11 thirdhand-in-Applications", in_applications)
-    run(PU, "tool", "remove", "thirdhand", ok=False)
-    step("12 another-app", another_app)
-    step("13 clean-up", clean_up)
+if os.environ.get("CASE") == "takeover":
+    step("1 v0.21.2-runs", old_one_runs)
+    step("2 opened-over-it", opened_over_it)
+    step("3 as-before", as_before)
+else:
+    step("0 before", before)
+    step("0a start", start)
+    if "agent" in globals():
+        step("0b carried-over", carried_over)
+        step("1 first-look", first_look)
+        step("1b levels", levels)
+        step("2 always", always)
+        step("3 plan", plan)
+        step("4 less", less)
+        step("5 never-ask", never_ask)
+        step("6 never-rule", never_rule)
+        step("8 again", again)
+        step("9a roles", roles)
+        step("9b another-program", another_program)
+        step("11 thirdhand-in-Applications", in_applications)
+        run(PU, "tool", "remove", "thirdhand", ok=False)
+        step("12 another-app", another_app)
+        step("13 clean-up", clean_up)
 print("\nFAILED: " + "; ".join(failed) if failed else "\nALL PASSED")
 sys.exit(bool(failed))
