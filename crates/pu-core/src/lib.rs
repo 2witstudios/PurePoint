@@ -56,4 +56,6 @@ mod ts_export;
 pub mod engine_binary;
 pub mod roles;
 #[cfg(windows)]
+pub mod run_key;
+#[cfg(windows)]
 pub mod win_security;
