@@ -1,8 +1,12 @@
 // The Agents & skills page against the fixture daemon: create a prompt and spawn from it, create a
-// `terminal` agent definition, and run a two-agent swarm of it. Only `terminal` agents run, so
-// nothing calls a real AI. Each step is checked in the UI and in `pu.exe --json` listings.
+// `terminal` agent definition, run a two-agent swarm of it, and spawn an agent saved with a role.
+// Only `terminal` agents and the scripted Codex server run, so nothing calls a real AI. Each step
+// is checked in the UI and in `pu.exe --json` listings.
 
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
+import { useScriptedCodex } from '../fixtures/codexChat.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import {
   closeLibrary,
@@ -57,6 +61,19 @@ async function launch(title: string): Promise<string[]> {
     .split(',')
     .map((id) => id.trim())
     .filter((id) => id !== '');
+}
+
+/** The agent `id` as `pu status` reports it, wherever in the listing it is. */
+async function reported(id: string): Promise<Record<string, unknown> | null> {
+  const left: unknown[] = [await puJson(['status'])];
+  while (left.length > 0) {
+    const value = left.pop();
+    if (value === null || typeof value !== 'object') continue;
+    const record = value as Record<string, unknown>;
+    if (record.id === id) return record;
+    left.push(...Object.values(record));
+  }
+  return null;
 }
 
 async function statusText(): Promise<string> {
@@ -165,6 +182,32 @@ describe('Agents & skills page', () => {
       .filter((wt) => started.some((id) => Object.hasOwn(wt.agents, id)))
       .map((wt) => wt.name);
     expect(worktree).toEqual(['e2e-pair-0']);
+  });
+
+  it('spawns a saved agent in the role it was saved with', async () => {
+    await useScriptedCodex(fixture);
+    const roles = join(fixture.projectRoot, '.pu', 'roles');
+    await mkdir(roles, { recursive: true });
+    await writeFile(join(roles, 'e2e-reader.yaml'), 'permissions: [read]\n');
+    await fixture.pu(['role', 'approve', 'e2e-reader', '--yes']);
+
+    await openLibrary();
+    await newItem('Agent', 'e2e-in-role', 'e2e-project');
+    await field(libraryDetail(), 'Agent type').selectByAttribute('value', 'codex');
+    const role = field(libraryDetail(), 'Role');
+    await role.$('option[value="e2e-reader"]').waitForExist();
+    await role.selectByAttribute('value', 'e2e-reader');
+    await writeText('Say hello.');
+    await saveItem();
+
+    const [agentId] = await launch('Spawn');
+    expect(agentId).toMatch(/^ag-/);
+    await browser.waitUntil(async () => (await reported(String(agentId))) !== null, {
+      timeout: 30_000,
+      timeoutMsg: `pu status never listed ${String(agentId)}`,
+    });
+    // One that started as Full has no role there.
+    expect((await reported(String(agentId)))?.role).toBe('e2e-reader');
   });
 
   after(async () => {

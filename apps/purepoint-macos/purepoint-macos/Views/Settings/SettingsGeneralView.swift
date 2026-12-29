@@ -37,7 +37,7 @@ struct SettingsGeneralView: View {
                 #if os(macOS)
                 Divider()
 
-                Toggle("Launch at login", isOn: $settings.launchAtLogin)
+                LaunchAtLoginRow()
                     .padding(.vertical, 8)
                 #endif
             }
