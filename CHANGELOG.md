@@ -135,6 +135,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **On a Mac, PurePoint's window comes up also when it asks "Check for updates automatically?"** Sometimes only the question came up, after an update or at any other start, and a click in the Dock didn't bring the window until it was answered.
+- **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
 
 ## [0.22.1] — 2026-12-29
 
