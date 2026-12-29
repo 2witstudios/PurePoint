@@ -39,7 +39,7 @@ jobs:
       - name: Built before
         id: built
         if: steps.which.outputs.run == ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/built
           key: trial-app-${{ hashFiles('crates/**', 'apps/shared/**', 'apps/purepoint-macos/**', 'Cargo.lock') }}
@@ -54,37 +54,19 @@ jobs:
           mkdir -p ~/built
           ditto "$RUNNER_TEMP/derived/Build/Products/Debug/PurePoint.app" ~/built/PurePoint.app
           rm -rf ~/.pu ~/.cargo/bin/pu ~/.cargo/bin/pu-engine
+      - name: Keep it for the next try
+        if: steps.which.outputs.run == '' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/built
+          key: ${{ steps.built.outputs.cache-primary-key }}
       - if: steps.which.outputs.run == ''
         run: ditto ~/built/PurePoint.app /Applications/PurePoint.app
-      - name: thirdhand of today
-        run: |
-          git clone -q --depth 1 https://github.com/2witstudios/thirdhand.git "$RUNNER_TEMP/thirdhand"
-          cd "$RUNNER_TEMP/thirdhand" && git log -1 --oneline && SIGN_IDENTITY=- ./build.sh
-      - name: The release before
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.21.2 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$RUNNER_TEMP/old"
-          mkdir "$RUNNER_TEMP/m"; hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/m" "$RUNNER_TEMP"/old/*.dmg
-          ditto "$RUNNER_TEMP/m/PurePoint.app" "$RUNNER_TEMP/old/PurePoint.app"; hdiutil detach "$RUNNER_TEMP/m"
-      - name: Let the trial use the apps here
-        run: |
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ]
-          swiftc -O .github/trial/drive.swift -o "$RUNNER_TEMP/drive" &
-          swiftc -O -parse-as-library .github/trial/prove.swift \
-            apps/purepoint-macos/purepoint-macos/Services/AppProof.swift -o "$RUNNER_TEMP/prove" & wait
-          db="/Library/Application Support/com.apple.TCC/TCC.db"
-          for who in "dev.purepoint.thirdhand|0" "$RUNNER_TEMP/drive|1"; do
-            sudo sqlite3 -cmd ".timeout 10000" "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) VALUES ('kTCCServiceAccessibility', '${who%|*}', ${who#*|}, 2, 4, 1, 0, 'UNUSED', 0);"
-          done
-          sudo pkill -x tccd || true
-          mkdir -p /tmp/trial
-          git config --global user.name trial && git config --global user.email trial@example.invalid
       - name: The steps
         env:
-          OLD_APP: ${{ runner.temp }}/old/PurePoint.app
+          GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ steps.which.outputs.run != '' && '1' || '0' }}
-        run: python3 -u .github/trial/trial.py "$RUNNER_TEMP/drive" "$RUNNER_TEMP/prove" "$RUNNER_TEMP/thirdhand/build"
+        run: bash .github/trial/run.sh
       - name: What the daemon said
         if: always()
         run: |
