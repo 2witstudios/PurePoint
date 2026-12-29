@@ -54,6 +54,13 @@ const LONGEST_LINE: usize = 16 * 1024 * 1024;
 /// How long the person has at a window of the tool's own: five minutes while
 /// they are at it, and some for what is left to do then.
 const AT_THE_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 6 * 60 });
+
+/// The same for `window`, which may stay open longer.
+fn at_the_window(window: &Window) -> Duration {
+    let its = Duration::from_secs(u64::from(window.seconds) + 60);
+    AT_THE_WINDOW.max(its)
+}
+
 /// In the `_meta` of a call's progress: its server asks the person in a window
 /// of its own, and why not in the chat.
 const ASKED_IN_WINDOW: &str = "dev.purepoint/asked-in-window";
@@ -701,9 +708,9 @@ impl Call {
                     // Of no other tool the chat says that.
                     let told = self.windows < MOST_WINDOWS && self.end.server.uses_computer();
                     update.window = update.window.filter(|_| told);
-                    if update.window.is_some() {
+                    if let Some(window) = &update.window {
                         self.windows += 1;
-                        let answered = Instant::now() + AT_THE_WINDOW;
+                        let answered = Instant::now() + at_the_window(window);
                         let until = answered.max(due.deadline());
                         due.as_mut().reset(until);
                     }
