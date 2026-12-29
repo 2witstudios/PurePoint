@@ -373,9 +373,10 @@ def another_app():
         drive("press", "id=computer-use-off")
         drive("wait", NOT_THE_APP, "30")
         check("a level from the copy without our signature is refused", trust() == "ask")
-        close()
+        # The words about the level can still stand there: the role's are one more.
+        told = run(DRIVE, ID, "tree").count(NOT_THE_APP)
         approve_in_settings("three")
-        drive("wait", NOT_THE_APP, "30")
+        until(lambda: run(DRIVE, ID, "tree").count(NOT_THE_APP) > told)
         check("a role from it is refused", not role("three")["approved"])
         picture("role-refused")
         drive("press", "AXButton:=Close")
