@@ -208,7 +208,8 @@ private actor DaemonLauncher {
         // Poll for death (up to 3s, 100ms intervals)
         for _ in 0..<30 {
             try? await Task.sleep(nanoseconds: 100_000_000)
-            if kill(pid, 0) != 0 { return }
+            // Its number may be another program's by then.
+            if !Self.isLiveDaemon(pid) { return }
         }
 
         kill(pid, SIGKILL)
