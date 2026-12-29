@@ -1,6 +1,8 @@
 """#815's steps in the app at /Applications/PurePoint.app, on a hosted Mac that is thrown away.
 
-trial.py <driver> <build folder of thirdhand>. Prints each check, and fails if one did.
+trial.py <driver> <prover> <build folder of thirdhand>. Prints each check, and fails if one did.
+With SIGNED=1 the app is one that was signed for delivery, and what isn't it must be refused. A
+development app's daemon asks nobody for a proof, so there the same must go through.
 """
 
 import json
@@ -11,7 +13,8 @@ import sys
 import time
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
-DRIVE, THIRDHAND = sys.argv[1], pathlib.Path(sys.argv[2])
+DRIVE, PROVE, THIRDHAND = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+SIGNED = os.environ.get("SIGNED") == "1"
 APP = "/Applications/PurePoint.app"
 ID = "com.2witstudios.PurePoint"
 PU = f"{APP}/Contents/MacOS/pu"
@@ -106,6 +109,11 @@ PLAN = {"says": ["Replace the page?"], "offers": ["once"], "mark": {"dev.purepoi
 ASKS = "card-test__only_the_person"
 
 
+def add_card_test():
+    print(run(PU, "tool", "add", "card-test", "--", "/usr/bin/python3", "-u",
+              REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py", "--speaks", "new", "--computer", "--log", ASKED))
+
+
 def start():
     global agent
     subprocess.run(["open", "-a", APP], check=True)
@@ -118,8 +126,7 @@ def start():
     node = subprocess.check_output(["which", "node"], text=True).strip()
     (PROJECT / ".pu/config.yaml").write_text(
         f'agents:\n  codex:\n    name: Codex\n    command: "{node} {HERE}/codex.mjs"\n    driver: codex\n    mode: chat\n')
-    print(run(PU, "tool", "add", "card-test", "--", "/usr/bin/python3", "-u",
-              REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py", "--speaks", "new", "--computer", "--log", ASKED))
+    add_card_test()
     settings()
     drive("wait", "id=computer-use-ask", "30")
     shown = there("id=computer-use-ask")
@@ -233,11 +240,109 @@ def again():
     check("the card is back, and a no is a no", "decline" in said or "refus" in said.lower() or "said no" in said.lower(), said)
 
 
+def role(name):
+    found = json.loads(run(PROVE, json.dumps({"type": "role_list", "project_root": str(PROJECT)})))
+    return next(one for one in found["roles"] if one["name"] == name)
+
+
+def write_role(name):
+    folder = PROJECT / ".pu/roles"
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}.yaml").write_text("description: For the trial\npermissions: [read]\ncomputer:\n  level: ask\n")
+
+
+def approve_in_settings(name):
+    settings()
+    drive("press", f"id=computer-role-look-{name}", "30")
+    drive("wait", "id=computer-role-approve")
+    picture("role")
+    drive("press", "id=computer-role-approve")
+
+
+def roles():
+    write_role("one")
+    check("a new role isn't approved", not role("one")["approved"])
+    approve_in_settings("one")
+    until(lambda: role("one")["approved"])
+    check("the role is approved in the app", True)
+    drive("gone", "id=computer-role-approve")
+    close()
+
+
+def trust():
+    return json.loads(run(PROVE, '{"type": "computer_trust"}'))["trust"]
+
+
+def refused(what, request):
+    said = run(PROVE, json.dumps(request))
+    print(said)
+    last = json.loads(said.splitlines()[-1])
+    ok = last.get("code") == "APP_ONLY" and bool((last.get("detail") or {}).get("unproven"))
+    check(f"{what} from another program, with the right proof: " + ("refused" if SIGNED else "taken"), ok == SIGNED, said)
+
+
+def another_program():
+    write_role("two")
+    answer = ask(ASKS, SEND)
+    chat = {"type": "conversation_get", "agent_id": agent}
+
+    def asked():
+        got = json.loads(run(PROVE, json.dumps(chat)))
+        return next((one["id"] for one in (got.get("snapshot") or got)["requests"] if one["status"] == "pending"), None)
+
+    wanted = until(asked)
+    refused("An answer", {"type": "conversation_respond", "agent_id": agent, "request_id": wanted, "decision": {"option_id": "once"}})
+    refused("A level", {"type": "computer_trust_set", "trust": "full"})
+    refused("A role", {"type": "role_approve", "project_root": str(PROJECT), "name": "two", "digest": role("two")["digest"]})
+    if SIGNED:
+        check("nothing came of it", trust() == "ask" and not role("two")["approved"] and asked() == wanted)
+        for command in (["computer", "full"], ["role", "approve", "two"]):
+            said = run(PU, *command, ok=False)
+            check(f"pu {' '.join(command)} is refused", trust() == "ask" and not role("two")["approved"], said)
+        drive("press", "AXButton:Don")
+    print(answer())
+
+
+def daemon():
+    pid = json.loads(run(PU, "health", "--json"))["pid"]
+    return pid, run("codesign", "-dv", f"+{pid}", ok=False)
+
+
+def another_app():
+    """The same app, but for its signature: made anew with none of the makers'."""
+    write_role("three")
+    before = daemon()
+    print(before)
+    subprocess.run(["pkill", "-9", "-x", "PurePoint"], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", APP], check=True)
+    subprocess.run(["open", "-a", APP], check=True)
+    until(lambda: "isn't running" not in run(DRIVE, ID, "tree", ok=False), 60)
+    time.sleep(8)
+    settings()
+    after = daemon()
+    if SIGNED:
+        check("the daemon is still the signed one", "TeamIdentifier=M96WTV3CKX" in after[1], after[1])
+        drive("wait", "id=app-proof-failure", "30")
+        print(there("id=app-proof-failure"))
+        drive("press", "id=computer-use-off")
+        drive("wait", "id=computer-use-failure", "30")
+        check("the level stays", trust() == "ask")
+        close()
+        approve_in_settings("three")
+        time.sleep(5)
+        check("the role stays unapproved", not role("three")["approved"])
+        picture("role-refused")
+    else:
+        drive("press", "id=computer-use-off")
+        until(lambda: trust() == "off")
+
+
 def clean_up():
     print(run(PU, "tool", "remove", "card-test"))
 
 
 def old_thirdhand():
+    run(PU, "tool", "remove", "card-test")
     print(run(PU, "tool", "add", "thirdhand", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
     settings()
     drive("wait", "id=computer-use-as-it-is", "30")
@@ -261,6 +366,7 @@ def in_applications():
     time.sleep(2)
     print(level())
     close()
+    add_card_test()
 
 
 PROJECT.mkdir()
@@ -273,8 +379,12 @@ if "agent" in globals():
     step("5 never-ask", never_ask)
     step("6 never-rule", never_rule)
     step("8 again", again)
-    step("10 clean-up", clean_up)
-    step("11 thirdhand-elsewhere", old_thirdhand)
-    step("12 thirdhand-in-Applications", in_applications)
+    step("9a roles", roles)
+    step("9b another-program", another_program)
+    step("10 thirdhand-elsewhere", old_thirdhand)
+    step("11 thirdhand-in-Applications", in_applications)
+    run(PU, "tool", "remove", "thirdhand", ok=False)
+    step("12 another-app", another_app)
+    step("13 clean-up", clean_up)
 print("\nFAILED: " + "; ".join(failed) if failed else "\nALL PASSED")
 sys.exit(bool(failed))

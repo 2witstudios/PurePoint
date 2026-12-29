@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # As the branch is once a Mac is free, not as it was when the run was queued.
+          ref: trial/signed-app
       - id: which
         run: echo "run=$(tr -cd 0-9 < .github/trial/candidate-run)" >> "$GITHUB_OUTPUT"
       - name: Take the signed candidate
@@ -61,7 +63,9 @@ jobs:
       - name: Let the trial use the apps here
         run: |
           [ "$RUNNER_ENVIRONMENT" = github-hosted ]
-          swiftc -O .github/trial/drive.swift -o "$RUNNER_TEMP/drive"
+          swiftc -O .github/trial/drive.swift -o "$RUNNER_TEMP/drive" &
+          swiftc -O -parse-as-library .github/trial/prove.swift \
+            apps/purepoint-macos/purepoint-macos/Services/AppProof.swift -o "$RUNNER_TEMP/prove" & wait
           db="/Library/Application Support/com.apple.TCC/TCC.db"
           for who in "dev.purepoint.thirdhand|0" "$RUNNER_TEMP/drive|1"; do
             sudo sqlite3 -cmd ".timeout 10000" "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) VALUES ('kTCCServiceAccessibility', '${who%|*}', ${who#*|}, 2, 4, 1, 0, 'UNUSED', 0);"
@@ -70,7 +74,9 @@ jobs:
           mkdir -p /tmp/trial
           git config --global user.name trial && git config --global user.email trial@example.invalid
       - name: The steps
-        run: python3 -u .github/trial/trial.py "$RUNNER_TEMP/drive" "$RUNNER_TEMP/thirdhand/build"
+        env:
+          SIGNED: ${{ steps.which.outputs.run != '' && '1' || '0' }}
+        run: python3 -u .github/trial/trial.py "$RUNNER_TEMP/drive" "$RUNNER_TEMP/prove" "$RUNNER_TEMP/thirdhand/build"
       - name: What the daemon said
         if: always()
         run: |
