@@ -776,7 +776,7 @@ pub(crate) fn answers_for_the_person(request: &Request) -> bool {
     matches!(
         carried(request),
         Request::ConversationRespond { request_id, .. } if is_person_only(request_id)
-    )
+    ) || matches!(carried(request), Request::ConversationSign { .. })
 }
 
 /// Whether `request` counts only from a phone or a computer that the person
@@ -788,6 +788,8 @@ pub(crate) fn needs_the_person_confirmed(request: &Request) -> bool {
             Request::ConversationRespond { request_id, decision, .. }
                 if crate::chat::person::only_refuses(request_id, decision)
         )
+        // The signature says that it is theirs.
+        && !matches!(carried(request), Request::ConversationSign { .. })
 }
 
 /// Whether an agent may do it for a person who chose never to be asked

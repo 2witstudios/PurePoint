@@ -1470,3 +1470,6 @@ async fn given_a_program_that_left_its_run_should_still_not_be_the_person() {
         drop(known);
     }
 }
+
+#[path = "signed_tests.rs"]
+mod signed;

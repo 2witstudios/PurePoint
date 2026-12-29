@@ -38,6 +38,15 @@ export const requestInputs: Request[] = [
     offset: 0,
   },
   { type: 'conversation_plan', agent_id: 'ag-abc', request_id: 'person:plan:rq-1' },
+  { type: 'conversation_signed', agent_id: 'ag-abc', request_id: 'person:signed:rq-1' },
+  {
+    type: 'conversation_sign',
+    agent_id: 'ag-abc',
+    request_id: 'person:signed:rq-1',
+    allow: 'once',
+    key: 'BK_z',
+    signature: 'rnpv',
+  },
   {
     type: 'conversation_send',
     agent_id: 'ag-abc',
@@ -504,6 +513,15 @@ export const requestOutputs: Request[] = [
     offset: 0,
   },
   { type: 'conversation_plan', agent_id: 'ag-abc', request_id: 'person:plan:rq-1' },
+  { type: 'conversation_signed', agent_id: 'ag-abc', request_id: 'person:signed:rq-1' },
+  {
+    type: 'conversation_sign',
+    agent_id: 'ag-abc',
+    request_id: 'person:signed:rq-1',
+    allow: 'once',
+    key: 'BK_z',
+    signature: 'rnpv',
+  },
   {
     type: 'conversation_send',
     agent_id: 'ag-abc',
@@ -1645,6 +1663,13 @@ export const responseOutputs: Response[] = [
     },
     plan: ['Replace the description, en-US'],
     texts: [{ line: 1, text: 'A page\nfor everyone' }],
+  },
+  {
+    type: 'conversation_signed',
+    question: 'eyJ2IjoxfQ',
+    keys: ['kau9L4tyjceMnbE_P56Mu6VyD1sHl-f5yoYT5T0_PPI'],
+    entry: 'thirdhand',
+    machine: 'Office PC',
   },
   {
     type: 'conversation_items',

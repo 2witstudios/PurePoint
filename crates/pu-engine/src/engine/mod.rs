@@ -1736,6 +1736,24 @@ impl Engine {
                 self.handle_conversation_plan(principal, &agent_id, &request_id)
                     .await
             }
+            Request::ConversationSigned {
+                agent_id,
+                request_id,
+            } => {
+                self.handle_conversation_signed(&agent_id, &request_id)
+                    .await
+            }
+            Request::ConversationSign {
+                agent_id,
+                request_id,
+                allow,
+                key,
+                signature,
+            } => {
+                let yes = (&*allow, &*key, &*signature);
+                self.handle_conversation_sign(principal, &agent_id, &request_id, yes)
+                    .await
+            }
             Request::ConversationSetModel { agent_id, model } => {
                 self.handle_conversation_set_model(&agent_id, &model).await
             }

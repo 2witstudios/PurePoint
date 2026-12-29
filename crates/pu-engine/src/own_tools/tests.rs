@@ -3135,7 +3135,7 @@ async fn given_a_server_that_the_store_does_not_know_should_not_call_it() {
     world.save(tool.clone());
     let caller = agent("ag-1");
     told(&world, &caller).await;
-    let server = world.tools.server(&tool, None).await.unwrap();
+    let server = world.tools.server(&tool, None, false).await.unwrap();
     let mut other = tool.clone();
     if let Runs::Server { args, .. } = &mut other.runs {
         args.retain(|arg| arg != "--computer");

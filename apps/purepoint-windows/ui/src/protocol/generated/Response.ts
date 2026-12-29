@@ -454,6 +454,23 @@ export type Response =
        */
       texts?: Array<PlanText>;
     }
+  | {
+      type: 'conversation_signed';
+      /**
+       * The question as the tool wrote it, in base64url: the signature is
+       * for just these bytes.
+       */
+      question: string;
+      /**
+       * The IDs of the keys that can sign: SHA-256 of each, in base64url.
+       */
+      keys: Array<string>;
+      /**
+       * What PurePoint says itself: which tool asks, and on which machine.
+       */
+      entry: string;
+      machine: string;
+    }
   | { type: 'data_chunk'; part: DataPart; data_base64: string }
   | {
       type: 'inventory_rows';

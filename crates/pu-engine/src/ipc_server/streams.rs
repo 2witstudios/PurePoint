@@ -1322,7 +1322,9 @@ pub(super) async fn handle_tool_call(
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
     let entry = call.entry.clone();
-    let calling = engine.calling(principal).await;
+    let (phones, mut for_phones) = tokio::sync::mpsc::channel(1);
+    let mut calling = engine.calling(principal).await;
+    calling.phones = engine.has_a_chat(principal).then_some(phones);
     // For the chat of the agent that called, here or there.
     let app = engine.own_tools().app_of(&principal.access(), &call);
     let _in_use = match (principal, app) {
@@ -1345,6 +1347,7 @@ pub(super) async fn handle_tool_call(
         // Its question to the person, in the chat here or where the agent is.
         let mut why = WhyGone::default();
         let mut here = std::pin::pin!(None);
+        let mut at_the_phones = std::pin::pin!(None);
         let mut there: Option<(String, tokio::sync::oneshot::Sender<PersonAnswer>)> = None;
         let result = loop {
             tokio::select! {
@@ -1399,6 +1402,14 @@ pub(super) async fn handle_tool_call(
                     // There is no chat to ask in, which it hears from this.
                     _ => drop(ask),
                 },
+                Some(ask) = for_phones.recv() => {
+                    if let Some(agent) = principal.agent() {
+                        at_the_phones.set(Some(engine.ask_the_phones(&agent.agent_id, ask)));
+                    }
+                }
+                () = async { at_the_phones.as_mut().as_pin_mut().expect("checked").await }, if at_the_phones.is_some() => {
+                    at_the_phones.set(None);
+                }
                 // The person said yes to everything meanwhile.
                 () = async { there.as_mut().expect("checked").1.closed().await }, if there.is_some() => {
                     let (person_question, _) = there.take().expect("checked");

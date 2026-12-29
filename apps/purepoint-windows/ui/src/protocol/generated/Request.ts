@@ -317,6 +317,24 @@ export type Request =
       offset: number;
     }
   | { type: 'conversation_plan'; agent_id: string; request_id: string }
+  | { type: 'conversation_signed'; agent_id: string; request_id: string }
+  | {
+      type: 'conversation_sign';
+      agent_id: string;
+      request_id: string;
+      /**
+       * One of the answers that the question offers: `once`.
+       */
+      allow: string;
+      /**
+       * The phone's public key: the point, 65 bytes in base64url.
+       */
+      key: string;
+      /**
+       * Over P-256 and SHA-256, r and s: 64 bytes in base64url.
+       */
+      signature: string;
+    }
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }
   | { type: 'conversation_set_effort'; agent_id: string; effort: string }

@@ -91,6 +91,7 @@ impl Engine {
             answers: crate::audit::Answers::of(&self.agents_audit, principal),
             stopped: Default::default(),
             confirm_first: Default::default(),
+            phones: None,
         }
     }
 
@@ -200,6 +201,22 @@ impl Engine {
             let kept = kept.await.is_ok_and(|kept| kept == said);
             chat.note_for_good(&question, said, kept).await;
         });
+    }
+
+    /// Whether a question that a phone answers with a signature can be put to
+    /// the person for `principal`: it has a chat here.
+    pub(crate) fn has_a_chat(&self, principal: &Principal) -> bool {
+        let agent = principal.agent();
+        agent.is_some_and(|agent| self.live_chat(&agent.agent_id).is_some())
+    }
+
+    /// Put a question to the person's phones, in the chat of `agent_id`, which
+    /// called the tool here.
+    pub(crate) async fn ask_the_phones(&self, agent_id: &str, ask: crate::own_tools::signed::Ask) {
+        let Some(chat) = self.live_chat(agent_id) else {
+            return;
+        };
+        chat.ask_signed(ask, &self.machine_name(None)).await;
     }
 
     /// What the person says to `question`, about something on `machine`.

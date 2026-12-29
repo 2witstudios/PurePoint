@@ -902,6 +902,8 @@ request_classes! {
         ConversationDelivery,
         ConversationAttachmentRead,
         ConversationPlan,
+        ConversationSigned,
+        ConversationSign,
         ConversationSetModel,
         ConversationSetMode,
         ConversationSetEffort,

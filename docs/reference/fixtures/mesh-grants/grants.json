@@ -189,7 +189,12 @@
     ],
     "diff": ["worktree_changes"],
     "delete_worktree": ["host_branch"],
-    "conversation_get": ["agent_triggers_get", "conversation_plan"],
+    "conversation_get": [
+      "agent_triggers_get",
+      "conversation_plan",
+      "conversation_signed",
+      "conversation_sign"
+    ],
     "conversation_submit": [
       "list_templates",
       "get_template",
@@ -243,6 +248,8 @@
     "conversation_set_mode",
     "conversation_set_model",
     "conversation_set_setting",
+    "conversation_sign",
+    "conversation_signed",
     "conversation_steer",
     "conversation_steer_tracked",
     "conversation_submit",

@@ -229,3 +229,17 @@ Agents run as the person's own user. One with a shell and full access that sets 
 - change or replace the tool, the daemon or their files. A daemon that was built on this Mac, not delivered with the app, has no signature to go by, and doesn't ask the app for proof.
 
 A role with `commands` closes the first and the last two, and keeps the agent from other programs. What closes them for every agent is a sandbox (ROLE-10). See [who is calling](../architecture/daemon-engine.md).
+
+## 7. A question that a phone signs
+
+On Windows a tool can't tell that the daemon speaks for the person. So the person's phone signs the answer, and the tool checks that itself. PurePoint only carries both: it can hold them back, and it can't make a yes. thirdhand's [`docs/questions.md`](https://github.com/2witstudios/thirdhand/blob/main/docs/questions.md), part 7, has the bytes. This is what PurePoint does with them.
+
+- **It names `dev.purepoint/signed-question`** to a tool that says it uses the apps, on a connection that belongs to one chat on the same machine. A terminal, and an agent on another machine, get a connection without it.
+- **The question** is an `elicitation/create` in an `input_required` result, alone in it, with `dev.thirdhand/question` and `dev.thirdhand/keys` in its `_meta`. It goes to the phone byte for byte. If it is longer than 16,384 bytes, isn't clean base64url, names no key or more than 16, or would have to have a saved value taken out, the tool gets `{"action": "cancel"}` and nobody is asked. In the middle of a call, or on a connection without the extension, it gets the same.
+- **No agent gets it**, and "Never ask me" doesn't answer it. It counts towards the 16 of a call.
+- **In the chat** stands only that there is a question: which tool asks, on which machine, and where to answer. Its one answer there is "Don't allow", which any of the person's apps can give. The tool gets `{"action": "decline"}`.
+- **A yes** comes from a phone, confirmed in PurePoint or not: the signature decides. The daemon checks it first, so that a wrong one leaves the question open. The tool gets `{"action": "accept", "content": {"allow": "once"}, "_meta": {"dev.thirdhand/signed": {"key": "…", "signature": "…"}}}`, without PurePoint's word on who answered.
+- **When the tool says that it is over** (`notifications/dev.thirdhand/ended`), the question goes from the chat and the phone, with the reason. The daemon calls the tool once more with `{"action": "cancel", "_meta": {"dev.thirdhand/ended": "…"}}`, with the rules as they are then, and the agent gets that result.
+- **After `time`, `stopped` or `locked` the call is over**, whatever comes back. If no result does, the agent hears from PurePoint why the question ended, that nothing was done at that step, and that the steps before it may have been done. It hears the same if the connection goes while the question waits.
+- **An answer that the tool refuses** (an error with `"dev.thirdhand/refused": true` in its `data`) doesn't end a question that is still open. The agent hears nothing of it, and its call waits until the tool says that the question is over.
+- **When the agent stops waiting**, the tool gets `notifications/cancelled` for the request that brought the question.

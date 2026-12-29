@@ -180,6 +180,7 @@ operations! {
         ];
         Read, Tool("agent_read"): [
             Read, ConversationGet, ConversationPoll, ConversationAttachmentRead, ConversationPlan,
+            ConversationSigned,
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
         Read, Tool("worktree_diff"): [WorktreeChanges];
@@ -241,6 +242,7 @@ operations! {
             OwnToolSignIn, OwnToolSignedIn, OwnToolSignOut,
         ];
         Approve, Tool("agent_respond"): [ConversationRespond];
+        Approve, App("the person signs it on their phone"): [ConversationSign];
         TerminalInput, App("the apps' terminals"): [SpawnShell, ClaimSize, Resize];
         Delete, Tool("worktree_remove"): [DeleteWorktreeLocal, DeleteWorktree];
         Automate, Tool("trigger_change"): [

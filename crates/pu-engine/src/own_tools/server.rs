@@ -12,8 +12,8 @@ use pu_core::protocol::own_tools::{Secrets, fill};
 use pu_core::protocol::{OwnTool, Runs};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
-    ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation, MetaObject, NotificationMetaObject,
+    ClientConfig, ClientRequest, CustomNotification, ElicitRequestParams, ElicitResult,
+    ElicitationAction, ElicitationCapability, Implementation, MetaObject, NotificationMetaObject,
     ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, RequestMetaObject,
     RequestParamsMeta as _, ServerResult, SubscriptionFilter,
 };
@@ -85,6 +85,8 @@ pub(super) struct Start<'a> {
     pub secrets: &'a Secrets,
     pub env: Vec<(String, String)>,
     pub home: &'a Path,
+    /// It is for a chat whose person can answer on their phone.
+    pub signs: bool,
     /// It is thirdhand, which is joined instead of started.
     #[cfg(unix)]
     pub thirdhand: Option<&'a Thirdhand>,
@@ -114,6 +116,9 @@ struct Follower {
 struct Shared {
     calls: tokio::sync::Mutex<HashMap<ProgressToken, Follower>>,
     tools_changed: Notify,
+    signs: bool,
+    /// What it said of questions for a phone.
+    over: super::signed::Over,
     /// Takes what it started with out of what it says.
     blank: Blank,
 }
@@ -122,6 +127,7 @@ impl Shared {
     fn of(start: &Start<'_>) -> Arc<Self> {
         Arc::new(Self {
             blank: Blank::of(start.secrets),
+            signs: start.signs,
             ..Self::default()
         })
     }
@@ -146,9 +152,10 @@ impl ClientHandler for Handler {
                 .with_form(Default::default())
                 .with_url(Default::default()),
         );
-        let can = [super::person::MARK, super::person::PLANS];
+        let can = [super::person::MARK, super::person::PLANS].into_iter();
+        let can = can.chain(self.0.signs.then_some(super::signed::SIGNS));
         let can = can.map(|name| (name.to_owned(), Default::default()));
-        capabilities.extensions = Some(can.into());
+        capabilities.extensions = Some(can.collect());
         let me = Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint");
         ClientConfig::new(capabilities, me)
     }
@@ -201,6 +208,16 @@ impl ClientHandler for Handler {
         tokio::select! {
             answer = answered => Ok(answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel))),
             () = context.ct.cancelled() => Ok(ElicitResult::new(ElicitationAction::Cancel)),
+        }
+    }
+
+    async fn on_custom_notification(
+        &self,
+        said: CustomNotification,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if self.0.signs && said.method == super::signed::ENDED_NOW {
+            self.0.over.note(said.params.as_ref());
         }
     }
 
@@ -421,6 +438,16 @@ impl Server {
     pub fn public_value(&self, mut said: Value) -> Value {
         self.shared.blank.value(&mut said);
         said
+    }
+
+    /// Whether it was told that the person can answer on their phone.
+    pub fn signs(&self) -> bool {
+        self.shared.signs
+    }
+
+    /// Which of those questions are over.
+    pub fn over(&self) -> &super::signed::Over {
+        &self.shared.over
     }
 
     pub fn has_ended(&self) -> bool {

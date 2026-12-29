@@ -483,6 +483,24 @@ pub enum Request {
         agent_id: String,
         request_id: String,
     },
+    /// The question that a request stands in for, whose ID says that a phone
+    /// signs the answer ([`crate::conversation::PERSON_SIGNED`]).
+    ConversationSigned {
+        agent_id: String,
+        request_id: String,
+    },
+    /// The person's yes to that question, signed on their phone. A no is an
+    /// ordinary answer.
+    ConversationSign {
+        agent_id: String,
+        request_id: String,
+        /// One of the answers that the question offers: `once`.
+        allow: String,
+        /// The phone's public key: the point, 65 bytes in base64url.
+        key: String,
+        /// Over P-256 and SHA-256, r and s: 64 bytes in base64url.
+        signature: String,
+    },
     /// Change the agent's model. Needs `set_model`.
     ConversationSetModel {
         agent_id: String,
@@ -2623,6 +2641,16 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         texts: Vec<PlanText>,
+    },
+    ConversationSigned {
+        /// The question as the tool wrote it, in base64url: the signature is
+        /// for just these bytes.
+        question: String,
+        /// The IDs of the keys that can sign: SHA-256 of each, in base64url.
+        keys: Vec<String>,
+        /// What PurePoint says itself: which tool asks, and on which machine.
+        entry: String,
+        machine: String,
     },
     /// Bytes of a `fs_read_result`, `git_exec_result` or
     /// `conversation_attachment_data` that follows. The pieces of one part

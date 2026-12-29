@@ -2652,6 +2652,8 @@ pub(crate) fn addressed_agent(request: &Request) -> Option<&str> {
         | Request::ConversationDelivery { agent_id, .. }
         | Request::ConversationAttachmentRead { agent_id, .. }
         | Request::ConversationPlan { agent_id, .. }
+        | Request::ConversationSigned { agent_id, .. }
+        | Request::ConversationSign { agent_id, .. }
         | Request::ConversationSetModel { agent_id, .. }
         | Request::ConversationSetMode { agent_id, .. }
         | Request::ConversationSetEffort { agent_id, .. }

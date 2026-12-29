@@ -18,6 +18,7 @@ pub(crate) mod person;
 mod program;
 mod server;
 mod sign_in;
+pub(crate) mod signed;
 mod store;
 #[cfg(unix)]
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -162,6 +163,8 @@ struct Copy {
     server: Arc<tokio::sync::Mutex<Option<Arc<Server>>>>,
     /// The chat it is for, which it stands for too.
     of: Option<Principal>,
+    /// That chat can have questions that a phone answers with a signature.
+    signs: bool,
     /// What to say of it. That `server` is held doesn't tell: whoever wants
     /// it holds it for a moment.
     now: Mutex<Now>,
@@ -665,7 +668,7 @@ impl OwnTools {
         };
         if !kept.tool.off && !matches!(kept.tool.runs, Runs::Program { .. }) {
             self.end(name);
-            let _ = self.server(&kept.tool, None).await;
+            let _ = self.server(&kept.tool, None, false).await;
         } else if lock(&self.trouble).remove(&key(name)).is_some() {
             // A program is tried with its next call.
             self.tell();
@@ -718,7 +721,7 @@ impl OwnTools {
             let off = me.trust(&Access::full(), &kept.tool);
             let off = !matches!(off, Ok(None | Some(Trust::Ask | Trust::Full)));
             if runs && !kept.tool.off && !off && !known.unwrap_or(true) {
-                let _ = me.server(&kept.tool, None).await;
+                let _ = me.server(&kept.tool, None, false).await;
             }
         });
     }
@@ -757,16 +760,18 @@ impl OwnTools {
         &self,
         tool: &OwnTool,
         chat: Option<(&str, &Principal)>,
+        signs: bool,
     ) -> Result<Arc<Server>, Failure> {
         // One that uses the apps may take a connection for the agent: a yes for
         // this job would count for all who share it. So that isn't the
         // person's to choose.
         let apart = self.store(|store| store.asks_by_connection(tool));
+        let known = signs && apart.as_ref().is_ok_and(|uses_apps| *uses_apps);
         let apart = tool.per_chat || apart.unwrap_or(true);
-        let server = self.copy(tool, chat.filter(|_| apart)).await?;
+        let server = self.copy(tool, chat.filter(|_| apart), known).await?;
         // It may say so only now: brought up to date, or never asked before.
         if !apart && chat.is_some() && server.uses_computer() {
-            return self.copy(tool, chat).await;
+            return self.copy(tool, chat, signs).await;
         }
         Ok(server)
     }
@@ -776,13 +781,22 @@ impl OwnTools {
         &self,
         tool: &OwnTool,
         chat: Option<(&str, &Principal)>,
+        signs: bool,
     ) -> Result<Arc<Server>, Failure> {
         let of = key(&tool.name);
-        let whose = (of.clone(), chat.map(|(chat, _)| chat.to_owned()));
+        // An agent that went on in a terminal gets a connection that doesn't
+        // promise what only a chat can do.
+        let signs = signs && chat.is_some();
+        let whose = chat.map(|(chat, _)| match signs {
+            true => format!("signs/{chat}"),
+            false => chat.to_owned(),
+        });
+        let whose = (of.clone(), whose);
         let copy = Arc::clone(lock(&self.copies).entry(whose).or_insert_with(|| {
             Arc::new(Copy {
                 server: Arc::default(),
                 of: chat.map(|(_, principal)| principal.clone()),
+                signs,
                 now: Mutex::default(),
             })
         }));
@@ -817,7 +831,7 @@ impl OwnTools {
             return Err(trouble.failure.clone());
         }
         *lock(&copy.now) = Now::Starts;
-        let started = self.start(tool, copy.of.as_ref()).await;
+        let started = self.start(tool, copy.of.as_ref(), copy.signs).await;
         // Removed, changed or tried again meanwhile, this is about nothing.
         // Held until that is written down.
         let copies = lock(&self.copies);
@@ -858,7 +872,12 @@ impl OwnTools {
         started
     }
 
-    async fn start(&self, tool: &OwnTool, of: Option<&Principal>) -> Result<Arc<Server>, Failure> {
+    async fn start(
+        &self,
+        tool: &OwnTool,
+        of: Option<&Principal>,
+        signs: bool,
+    ) -> Result<Arc<Server>, Failure> {
         let secrets = self.given(tool).await.map_err(|without| {
             Failure::Other(match without {
                 Without::Changed => CHANGED.into(),
@@ -870,7 +889,7 @@ impl OwnTools {
         })?;
         let old = self.store(|store| store.offer(tool).is_some_and(|offer| offer.old));
         let old = old.unwrap_or_default();
-        let started = self.start_with(tool, of, &secrets, old).await;
+        let started = self.start_with(tool, (of, signs), &secrets, old).await;
         started.map_err(|failure| match failure {
             Failure::Other(why) => Failure::Other(store::without(&secrets, &why)),
             failure => failure,
@@ -880,7 +899,7 @@ impl OwnTools {
     async fn start_with(
         &self,
         tool: &OwnTool,
-        of: Option<&Principal>,
+        (of, signs): (Option<&Principal>, bool),
         secrets: &Secrets,
         old: bool,
     ) -> Result<Arc<Server>, Failure> {
@@ -891,6 +910,7 @@ impl OwnTools {
             secrets,
             env: Vec::new(),
             home: &self.home,
+            signs,
             #[cfg(unix)]
             thirdhand: self.thirdhand.as_ref().filter(|_| thirdhand::is_it(tool)),
             old,
@@ -1332,7 +1352,8 @@ impl OwnTools {
                 let server = if other {
                     Err("This answers another call than the one that asked. Send it with the same tool and the same arguments.".to_owned())
                 } else {
-                    match self.server(tool, Some((&chat, caller))).await {
+                    let signs = calling.phones.is_some();
+                    match self.server(tool, Some((&chat, caller)), signs).await {
                         Ok(server) if server.calls() >= MOST_CALLS => Err(format!(
                             "`{}` has {MOST_CALLS} calls to finish first. Try again in a moment.",
                             tool.name
@@ -1381,9 +1402,42 @@ impl OwnTools {
                 }
             }
         };
+        // The last question that a phone could answer.
+        let mut phoned: Option<signed::Put> = None;
         loop {
-            let result = match running.next(report).await {
+            let next = running.next(report).await;
+            let put = phoned.as_ref();
+            let how = put.and_then(|put| running.server().over().how(&put.id));
+            if let Some(why) = how.and_then(signed::How::ends_the_call)
+                && !matches!(next, Next::Answered(ServerResult::CallToolResult(_)))
+            {
+                return Ok(clean::failed(&why));
+            }
+            let result = match next {
                 Next::Answered(result) => result,
+                // The question is still open, so the call waits as well.
+                Next::Refused(error)
+                    if how.is_none()
+                        && signed::is_refusal(&error)
+                        && let Some(put) = put =>
+                {
+                    let open = running.question();
+                    let server = Arc::clone(running.server());
+                    let Some(said) = unless(server.gone(), put.ended(server.over())).await else {
+                        return Ok(clean::failed(&server.public(&lost(tool, &server))));
+                    };
+                    let mut params = CallToolRequestParams::new(call.tool.clone())
+                        .with_arguments(arguments.clone());
+                    params.input_responses = Some([(put.name.clone(), said)].into());
+                    params.request_state = put.state.clone();
+                    let went = self.again((caller, calling), tool, &server, params, sent);
+                    let Some(went) = went.await? else {
+                        return Ok(clean::failed(&put.lost(server.over())));
+                    };
+                    (running, sent) = went;
+                    open.answered();
+                    continue;
+                }
                 Next::Refused(error) => {
                     let said = clean::text(&running.server().public(&error.message), 4000);
                     return Ok(clean::failed(&format!(
@@ -1393,6 +1447,11 @@ impl OwnTools {
                 }
                 Next::Asks(Question { asks, mut answer }) => {
                     let asks = json!({"method": "elicitation/create", "params": asks});
+                    // It doesn't say for which call, so nobody is asked.
+                    if signed::is_one(&asks) {
+                        let _ = answer.send(person::result(signed::cancel()));
+                        continue;
+                    }
                     let asks = running.server().public_value(asks);
                     let marked = person::marked(&asks, &asker);
                     let free = self.never_asks();
@@ -1493,6 +1552,11 @@ impl OwnTools {
                             tool.name
                         )));
                     }
+                    // As it came: whoever signs for it signs for all of it.
+                    let for_a_phone = asks
+                        .iter()
+                        .map(|(name, asks)| (name.clone(), json!(asks)))
+                        .find(|(_, asks)| signed::is_one(asks));
                     // Without questions, it only wants to be called again.
                     let asks: Vec<_> = asks
                         .into_iter()
@@ -1506,22 +1570,52 @@ impl OwnTools {
                     };
                     let only: Vec<_> = asks.iter().filter_map(marked).collect();
                     let free = self.never_asks();
-                    if !only.is_empty() || (free && !asks.is_empty()) {
+                    if for_a_phone.is_some() || !only.is_empty() || (free && !asks.is_empty()) {
                         // Also when the agent is stopped meanwhile.
                         let open = running.question();
-                        if !only.is_empty() && only.len() != asks.len() {
+                        let mixed = match for_a_phone {
+                            Some(_) => asks.len() > 1,
+                            None => !only.is_empty() && only.len() != asks.len(),
+                        };
+                        if mixed {
                             return Ok(clean::failed(&format!(
                                 "`{}` asks the person something together with questions that anyone may answer, so they weren't asked, which means no.",
                                 tool.name
                             )));
                         }
+                        // “Never ask me” answers none that is for a phone.
+                        let free = free && for_a_phone.is_none();
                         let room = told.room(&tool.name, asks.len(), free);
                         if room == person::Room::End {
                             return Ok(kept_asking(tool));
                         }
                         let mut answers = BTreeMap::new();
                         let mut for_them = Vec::new();
-                        if only.is_empty() {
+                        if let Some((name, asks)) = for_a_phone {
+                            let server = running.server();
+                            let question = match room {
+                                person::Room::Yes => self.for_a_phone(tool, &asks, server, told),
+                                _ => None,
+                            };
+                            let said = match question {
+                                Some(question) => {
+                                    let put = phoned.insert(signed::Put {
+                                        id: question.id().to_owned(),
+                                        name: name.clone(),
+                                        state: asked.request_state.clone(),
+                                    });
+                                    let phones = calling.phones.as_ref();
+                                    let said = signed::put(phones, question, server.over());
+                                    let Some(said) = unless(server.gone(), said).await else {
+                                        let why = put.lost(server.over());
+                                        return Ok(clean::failed(&why));
+                                    };
+                                    said
+                                }
+                                None => signed::cancel(),
+                            };
+                            answers.insert(name, said);
+                        } else if only.is_empty() {
                             for (name, asks) in asks {
                                 if room == person::Room::No {
                                     answers.insert(name, person::too_many());
@@ -1586,18 +1680,11 @@ impl OwnTools {
                         params.input_responses = Some(answers);
                         params.request_state = asked.request_state;
                         let server = Arc::clone(running.server());
-                        // The person may have changed it meanwhile.
-                        let meta;
-                        let known = params.request_state.is_some();
-                        let goes_on = sent.map(|sent| GoesOn { sent, known });
-                        let told = self.told_of(caller, tool, &server, calling, goes_on)?;
-                        (meta, sent) = told.unzip();
-                        running = match server.call(params, meta, limit(tool)).await {
-                            Ok(running) => running,
-                            Err(_) => {
-                                return Ok(clean::failed(&server.public(&lost(tool, &server))));
-                            }
+                        let went = self.again((caller, calling), tool, &server, params, sent);
+                        let Some(went) = went.await? else {
+                            return Ok(clean::failed(&server.public(&lost(tool, &server))));
                         };
+                        (running, sent) = went;
                         open.answered();
                         continue;
                     }
@@ -1706,6 +1793,42 @@ impl OwnTools {
             _ => told.answered(&question.says, answer),
         }
         (answer, for_them)
+    }
+
+    /// Go on with a call that asked something, now that `params` answers it.
+    /// `None` if its server is gone.
+    async fn again(
+        &self,
+        (caller, calling): (&Principal, &Calling),
+        tool: &OwnTool,
+        server: &Arc<Server>,
+        params: CallToolRequestParams,
+        sent: Option<computer::Sent>,
+    ) -> Result<Option<(server::Call, Option<computer::Sent>)>, Refusal> {
+        let known = params.request_state.is_some();
+        let goes_on = sent.map(|sent| GoesOn { sent, known });
+        // The person may have changed it meanwhile.
+        let told = self.told_of(caller, tool, server, calling, goes_on)?;
+        let (meta, sent) = told.unzip();
+        let running = server.call(params, meta, limit(tool)).await;
+        Ok(running.ok().map(|running| (running, sent)))
+    }
+
+    /// The question in `asks`, which the person answers on their phone or in
+    /// the window of `tool`, if it can be put to them.
+    fn for_a_phone(
+        &self,
+        tool: &OwnTool,
+        asks: &Value,
+        server: &Server,
+        told: &mut person::Heard,
+    ) -> Option<signed::Question> {
+        let is_public = |text: &str| server.public(text) == text;
+        let question = match server.signs() {
+            true => signed::question(asks, &tool.name, is_public),
+            false => Err("this connection has no phone that could answer".to_owned()),
+        };
+        question.inspect_err(|why| told.wrong(&tool.name, why)).ok()
     }
 
     /// What `tool` gets for `asks`, a question that anyone may answer, from a

@@ -665,6 +665,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::FsReadResult { .. }
         | Response::ConversationAttachmentData { .. }
         | Response::ConversationPlan { .. }
+        | Response::ConversationSigned { .. }
         | Response::ConversationItems { .. }
         | Response::DataChunk { .. }
         | Response::InventoryRows { .. }

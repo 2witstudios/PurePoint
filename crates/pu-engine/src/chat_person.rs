@@ -19,7 +19,7 @@ use super::{ChatError, ChatSession, DriverError, Effect, Inner};
 use crate::own_tools::person::{AGAIN_WITHIN, WITHIN};
 
 /// The most that one chat asks at a time.
-const MOST: usize = 8;
+pub(super) const MOST: usize = 8;
 
 /// One that waits for its answer. Whoever takes it out of
 /// [`Inner::person_questions`] says what came of it.
@@ -128,6 +128,7 @@ pub(super) fn may_show(inner: &Inner, request: &RuntimeRequest) -> bool {
             .person_questions
             .iter()
             .any(|asked| asked.request == *request)
+        || inner.signed_questions.iter().any(|asked| asked.is(request))
 }
 
 fn request(
@@ -203,7 +204,7 @@ pub(crate) fn shown_on(request: &mut RuntimeRequest, device: &str) {
 }
 
 /// The answer that only refuses, for now.
-const NO: &str = "no";
+pub(super) const NO: &str = "no";
 /// The answers that make a rule.
 const ALWAYS: &str = "always";
 const NEVER: &str = "never";
@@ -245,7 +246,7 @@ fn lasts(lasting: &Lasting) -> String {
 
 /// What a card says of when it ends by itself. In this computer's time, so it
 /// also says how long that is.
-fn ends(within: Duration) -> String {
+pub(super) fn ends(within: Duration) -> String {
     let at = chrono::Local::now() + within;
     let minutes = within.as_secs() / 60;
     format!(
@@ -307,7 +308,9 @@ impl ChatSession {
         let (answer, answered) = oneshot::channel();
         let (mut withdraws, within) = {
             let mut inner = self.inner.lock().await;
-            if inner.shutting_down || inner.person_questions.len() >= MOST {
+            if inner.shutting_down
+                || inner.person_questions.len() + inner.signed_questions.len() >= MOST
+            {
                 return PersonAnswer::Withdrawn;
             }
             let snapshot = inner.conversation.snapshot();
@@ -630,7 +633,7 @@ impl ChatSession {
         Self::notice(&request.id, request.turn_id.clone(), text)
     }
 
-    fn notice(of: &str, turn_id: Option<String>, text: String) -> Effect {
+    pub(super) fn notice(of: &str, turn_id: Option<String>, text: String) -> Effect {
         let mut item = pu_core::conversation::Item::new(
             format!("note:{of}"),
             turn_id,
@@ -647,6 +650,7 @@ impl ChatSession {
     /// Withdraw what the chat no longer shows: the turn it was asked in is
     /// over, or the chat went on with another session.
     pub(super) fn withdraw_unseen(&self, inner: &mut Inner) {
+        self.withdraw_unseen_signed(inner);
         if inner.person_questions.is_empty() {
             return;
         }
