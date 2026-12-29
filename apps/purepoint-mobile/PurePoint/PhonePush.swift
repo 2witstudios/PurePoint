@@ -21,6 +21,7 @@ import UserNotifications
     private var held: PushRoute?
     private let defaults: UserDefaults
     private let config: PushConfig?
+    private let tickets: PushTickets
     /// Seconds a machine has to answer, so one that doesn't can't hold up the others.
     private let replyLimit: Double
     private var token: Data?
@@ -30,19 +31,17 @@ import UserNotifications
     private var machines: AnyCancellable?
     /// What each machine was last told in this session: a registration, or nil to forget this phone.
     private var told: [String: (device: PushDeviceRegistration?, taken: Bool, at: Date)] = [:]
-    private var ticketTried = Date.distantPast
     private var syncing = false
     /// Something changed while the machines were being told.
     private var syncAgain = false
     /// Wait this long before asking a machine that refused, or the relay, again.
     private static let retryAfter: TimeInterval = 60
-    private static let ticketKey = "PP_push_ticket"
-    private static let ticketTokenKey = "PP_push_ticket_token"
 
     init(defaults: UserDefaults = .standard, config: PushConfig? = .main, replyLimit: Double = 10) {
         self.defaults = defaults
         self.replyLimit = replyLimit
         self.config = config
+        tickets = PushTickets(defaults: defaults, retryAfter: Self.retryAfter)
         super.init()
     }
 
@@ -98,7 +97,7 @@ import UserNotifications
             }
             var registration: ((String) -> PushDeviceRegistration)?
             if settings.wantsPush {
-                guard let token, let ticket = await ticket(for: token, config: config),
+                guard let token, let ticket = await tickets.ticket(for: token, config: config),
                     let key = PushKeys.previewKey(accessGroup: config.keychainGroup)
                 else { return }
                 let previewKey = PushKeys.publicKeyBase64(key)
@@ -125,19 +124,6 @@ import UserNotifications
         PushDeviceRegistration(
             deviceID: PushDeviceRegistration.deviceID(member: member), label: UIDevice.current.name, relay: relay, ticket: ticket, previewKey: previewKey,
             hostTag: machine, kinds: settings.kinds, previews: settings.previews)
-    }
-
-    private func ticket(for token: Data, config: PushConfig) async -> String? {
-        let hex = PushRelay.hex(token)
-        if defaults.string(forKey: Self.ticketTokenKey) == hex, let saved = defaults.string(forKey: Self.ticketKey) {
-            return saved
-        }
-        guard ticketTried.timeIntervalSinceNow < -Self.retryAfter else { return nil }
-        ticketTried = Date()
-        guard let ticket = try? await PushRelay.register(config, token: token) else { return nil }
-        defaults.set(ticket, forKey: Self.ticketKey)
-        defaults.set(hex, forKey: Self.ticketTokenKey)
-        return ticket
     }
 
     /// The machine that sent a push, by the tag it was registered with: its member ID.
@@ -198,7 +184,7 @@ struct PhonePushSection: View {
     @AppStorage(PushSettings.permissionKey) private var permission = true
     @AppStorage(PushSettings.finishedKey) private var finished = false
     @AppStorage(PushSettings.errorKey) private var error = false
-    @AppStorage(PushSettings.previewsKey) private var previews = true
+    @AppStorage(PushSettings.previewsKey) private var previews = false
 
     var body: some View {
         if PhonePush.shared.isAvailable {
@@ -211,7 +197,7 @@ struct PhonePushSection: View {
                     Toggle("Errors", isOn: $error)
                     Toggle("Show previews", isOn: $previews)
                 }.disabled(!enabled)
-            } header: { Text("Notifications") }
+            } header: { Text("Notifications") } footer: { Text(PushSettings.explanation) }
             .listRowBackground(Theme.surface)
             .onChange(of: [enabled, question, permission, finished, error, previews]) { _, _ in PhonePush.shared.refresh() }
         }

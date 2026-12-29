@@ -22,6 +22,10 @@
 	<string>Scan a mesh invite QR code on your machine to join without typing.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to PurePoint on your machine over your Wi-Fi or Tailscale network.</string>
+	<key>PPPushKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(PUSH_KEYCHAIN_GROUP)</string>
+	<key>PPPushRelayURL</key>
+	<string>$(PUSH_RELAY_URL)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -9,7 +9,7 @@ struct PushSettingsGroup: View {
     @AppStorage(PushSettings.permissionKey) private var permission = true
     @AppStorage(PushSettings.finishedKey) private var finished = false
     @AppStorage(PushSettings.errorKey) private var error = false
-    @AppStorage(PushSettings.previewsKey) private var previews = true
+    @AppStorage(PushSettings.previewsKey) private var previews = false
 
     var body: some View {
         if PushRegistrar.shared.isAvailable {
@@ -24,7 +24,7 @@ struct PushSettingsGroup: View {
                         Toggle("Show previews", isOn: $previews)
                     }
                     .disabled(!enabled)
-                    Text("Each machine's daemon sends these through the PurePoint relay. Previews are encrypted on the machine for this device; the relay and Apple see only that an agent needs you.")
+                    Text(PushSettings.explanation)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)

@@ -26,7 +26,7 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 
 ! [PUSH-001] The daemon is the only sender. A push never resolves, reads or answers anything, and notifications have no action buttons. The signal state stays the truth; a tap re-reads it.
 
-! [PUSH-002] Previews are end-to-end encrypted to a per-device key. In the clear, a push carries only the generic alert ("An agent has a question."), the app's host tag, the agent id, the kind and an opaque event id (a SHA-256 prefix). Previews can be turned off per device.
+! [PUSH-002] Previews are end-to-end encrypted to a per-device key. In the clear, a push carries only the generic alert ("An agent has a question."), the app's host tag, the agent id, the kind and an opaque event id (a SHA-256 prefix). Previews are off until the person turns them on, per device: a command that waits for permission can hold a secret.
 
 ! [PUSH-003] Tickets are stateless, with no App Attest and no rate limiting. A ticket reaches only the device that asked for it, and Apple throttles per device.
 
@@ -63,7 +63,7 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 
 ### Apps
 
-- REQ-PUSH-012: Given push on in the app (the default in builds that name a relay), should ask for notification permission, get an APNs token, get a ticket from the relay named in the build's `PPPushRelayURL`, and register with every machine whose daemon speaks protocol 22 or later. An iPhone or iPad in a mesh registers as `device-<its member ID>` with every machine in it whose grants include push, through its open device session.
+- REQ-PUSH-012: Given push on in the app (the default in builds that name a relay), should ask for notification permission, get an APNs token, get a new ticket at each launch from the relay named in the build's `PPPushRelayURL` (the last one stands in while that relay can't be reached), and register with every machine whose daemon speaks protocol 22 or later. An iPhone or iPad in a mesh registers as `device-<its member ID>` with every machine in it whose grants include push, through its open device session.
 - REQ-PUSH-013: Given push turned off, or the device revoked on its machine, should unregister the device from every machine, including machines that were offline at the time.
 - REQ-PUSH-014: Given a tap, should connect the machine named by the host tag if needed and open the agent on that machine, also when the tap launches the app. For a mesh machine the tag is its member ID. If the open session can't reach that machine, should open one to it directly.
 - REQ-PUSH-015: Given a machine that pushes to this device, should not also post local notifications for it (iPad). Given a push while the app is open, should show it unless that agent is on screen.
@@ -82,12 +82,12 @@ daemon ──signal change──► event ──sealed preview──► relay /v
 | `push_devices` | — | devices without their tickets |
 | `push_test` | `device_id` | the outcome: `sent`, `gone`, `retry` or `failed`, with a reason |
 
-App settings are kept in `UserDefaults`: `PP_push_enabled`, `PP_push_question`, `PP_push_permission`, `PP_push_finished`, `PP_push_error`, `PP_push_previews`. The preview key is in the Keychain (service `dev.purepoint.push-preview`, readable after first unlock, this device only), shared with the extension through the `PPPushKeychainGroup` access group.
+App settings are kept in `UserDefaults`: `PP_push_enabled`, `PP_push_question`, `PP_push_permission`, `PP_push_finished`, `PP_push_error`, `PP_push_previews`, and the last ticket with its token and relay as `PP_push_ticket`, `PP_push_ticket_token` and `PP_push_ticket_relay`. The preview key is in the Keychain (service `dev.purepoint.push-preview`, readable after first unlock, this device only), shared with the extension through the `PPPushKeychainGroup` access group.
 
 ## Verification
 
 - Rust: event selection, dedup and gone handling (`crates/pu-engine/src/push/`); the `pp1` seal against the shared vector `seal_vector.txt`; the direct sender against a relay-issued ticket and a loopback HTTP/2 server.
 - Relay: `npm test` in `services/push-relay` (mocked APNs).
-- Swift: `apps/shared/Notifications/check-push.sh` opens the daemon's vector with CryptoKit and typechecks the extension. `PushPayloadTests` covers routing, previews and config.
+- Swift: `apps/shared/Notifications/check-push.sh` opens the daemon's vector with CryptoKit, renews tickets and typechecks the extension. `PushPayloadTests` covers routing, previews and config.
 - iPhone: `PhonePushTests` covers the registration and who is told. iPad: `TabletMeshTests` covers those and the tap.
 - On-device proof (locked and terminated iPhone and iPad, tap to open, revoke stops pushes) is the owner's.

@@ -52,8 +52,8 @@ missing its configuration `503`.
    | `TICKET_SECRET_PREVIOUS` | optional: the old secret while rotating |
    | `APNS_TOPICS` | optional: comma-separated bundle ids, defaults to the two apps |
 
-4. Deploy, and note the deployment URL. Apps name it in their Info.plist
-   (`PPPushRelayURL`, the https base with no `/v1`) and pass it to each daemon
+4. Deploy, and note the deployment URL. The apps name it in the
+   build setting `PUSH_RELAY_URL` (the https base with no `/v1`) and pass it to each daemon
    when they register, so daemons need no relay setting.
 
 Changing `TICKET_SECRET` invalidates every ticket. To rotate, move the old value

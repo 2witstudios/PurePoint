@@ -11,7 +11,9 @@ Push is on by default in builds that support it. The first time the app connects
 
 Questions and permission requests are on by default. Finished turns and errors are off; turn them on there if you want them. The app registers itself with every machine it is connected to, and with any machine it connects to later. The iPhone registers through its paired machine.
 
-**Show previews** puts the agent, project and question in the notification. Previews are encrypted on the machine for your device alone, so the PurePoint relay and Apple see only that an agent needs you. Turn previews off to get just "An agent has a question."
+A notification says only "An agent has a question." at first. Turn on **Show previews** to see the agent, its project and the question, or the command that needs permission. They can then show on the lock screen too, and a command can hold a secret; iOS decides that under Settings › Notifications › **Show Previews**.
+
+Previews are encrypted on the machine for your device alone. With or without them, the PurePoint relay and Apple see the kind of event, the IDs of the agent and the machine, the device it goes to and the time. The relay also sees the network address of the machine that sent it.
 
 Machines need PurePoint with daemon protocol 22 or later. An older machine is skipped until it is updated.
 
@@ -73,4 +75,4 @@ To go back to the relay, delete `sender.yaml` (or set `sender: relay`) and resta
 
 - **No push settings in the app:** this build doesn't name a relay (`PPPushRelayURL`). Push is available only in builds that set one.
 - **`pu push devices` is empty:** open the app on the device with push turned on, and check that it's connected to this machine.
-- **Pushes stop after a relay secret change:** changing `TICKET_SECRET` invalidates every ticket. Apps register again the next time they open.
+- **Pushes stop after a relay secret change:** changing `TICKET_SECRET` invalidates every ticket. Apps get a new ticket each time they start, so close the app and open it again.
