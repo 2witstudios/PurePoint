@@ -37,6 +37,8 @@ sudo pkill -x tccd || true
 git config --global user.name trial; git config --global user.email trial@example.invalid
 # From the beginning, also when this Mac has had a try before.
 pkill -9 -x PurePoint || true; pkill -9 -x pu-engine || true; pkill -9 -x thirdhand || true; pkill -9 -x "System Settings" || true
+# And a prompt of macOS that an earlier try left in front of everything.
+pkill -9 -x UserNotificationCenter || true
 rm -rf ~/.pu ~/trial-project /tmp/trial /Applications/PurePoint.app /Applications/thirdhand.app "$T/old" "$T/feed/web" ~/Library/Caches/com.2witstudios.PurePoint
 defaults delete com.2witstudios.PurePoint >/dev/null 2>&1 || true
 mkdir -p /tmp/trial
