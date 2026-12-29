@@ -274,7 +274,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 result, output = self.run_version_step(tag, event)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(output, f"raw={raw}\nbuild_number={number}\n")
-        for tag in ("v0.22", "v0.22.0-1", "vcandidate-0.22.0-1", "candidate-0.22.0", "candidate-v0.22.0-1", "candidate-0.22-1",
+        for tag in ("V0.22.0", "0.22.0", "vv0.22.0", "v0.21.01", "v00.21.1", "v0.22.0\n", "v0.22", "v0.22.0-1", "vcandidate-0.22.0-1", "candidate-0.22.0", "candidate-v0.22.0-1", "candidate-0.22-1",
                     "candidate-0.22.0-", "candidate-0.22.0-1-2", "candidate-0.22.0-a", "candidate-0.22.0-1;id",
                     "candidate-0.21.01-1", "candidate-00.21.1-1", "candidate-0.021.1-1", "candidate-0.22.0-01"):
             with self.subTest(tag=tag):
@@ -323,17 +323,28 @@ if args[:2] == ["release", "create"]:
     save(); sys.exit(0)
 assert args[0] == "api", args
 if os.environ.get("FAKE_FAULT") == "offline": sys.exit(1)
-path = next(a for a in args if a.startswith("repos/")); tail = path.split("/releases")[1]
+path = next(a for a in args if a.startswith("repos/"))
+if "/commits/" in path:
+    assert path == "repos/o/r/commits/tags/v9.8.7", path
+    shas = os.environ["FAKE_TAG"].split(); seen = pathlib.Path(os.environ["FAKE_LOG"] + ".tag")
+    asked = len(seen.read_text()) if seen.exists() else 0; seen.write_text("x" * (asked + 1))
+    sha = shas[min(asked, len(shas) - 1)]
+    if sha == "gone": sys.exit(1)
+    answer({"sha": sha})
+tail = path.split("/releases")[1]
 if tail.startswith("?"): answer(releases)
 one = next(r for r in releases if r["id"] == int(tail[1:]))
 if "DELETE" in args: note(f"delete {one['id']}"); releases.remove(one); save(); sys.exit(0)
 if "PATCH" in args:
-    assert "draft=false" in args; note(f"public {one['id']}"); one["draft"] = False; save()
+    latest = next(a for a in args if a.startswith("make_latest="))
+    assert "draft=false" in args; note(f"public {one['id']} {latest}"); one["draft"] = False; save()
 answer(one)
 """
 
-    def run_create_step(self, releases=(), fault=""):
-        """Run "Create GitHub Release" against a stand-in for GitHub: how it ended, and what it did there."""
+    def run_create_step(self, releases=(), fault="", tag="ours"):
+        """Run "Create GitHub Release" against a stand-in for GitHub: how it ended, and what it did there.
+
+        `tag`: the commit the tag is at each time it is asked for. The last item says whether the feeds are next."""
         create = next(step["run"] for step in steps(self.jobs["publish"]) if step["name"] == "Create GitHub Release")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -349,9 +360,14 @@ answer(one)
             result = subprocess.run(["bash", "-e", "-c", create], cwd=root, capture_output=True, text=True, env={
                 **os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "VERSION": "9.8.7", "GH_REPO": "o/r",
                 "RELEASE_NOTES": "notes", "GH_TOKEN": "none", "FAKE_STATE": str(root / "releases.json"),
-                "FAKE_LOG": str(root / "log"), "FAKE_FAULT": fault,
+                "FAKE_LOG": str(root / "log"), "FAKE_FAULT": fault, "FAKE_TAG": tag, "GITHUB_SHA": "ours",
+                "GITHUB_OUTPUT": str(root / "output"),
             })
-            return result, (root / "log").read_text().splitlines()
+            done = (root / "log").read_text().splitlines()
+            # The next step runs only when this one succeeded.
+            if result.returncode == 0:
+                done.append((root / "output").read_text().strip())
+            return result, done
 
     @staticmethod
     def a_release(draft, author="github-actions[bot]", names=("a.dmg", "b.zip"), tag="v9.8.7", number=5):
@@ -362,7 +378,7 @@ answer(one)
         other = self.a_release(False, tag="v9.8.6", number=4)
         result, done = self.run_create_step([other])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(done, ["create --draft --verify-tag", "public 77"])
+        self.assertEqual(done, ["create --draft --verify-tag", "public 77 make_latest=true", "newest=true"])
         for fault in ("upload", "lost"):
             with self.subTest(fault=fault):
                 result, done = self.run_create_step([other], fault)
@@ -378,7 +394,7 @@ answer(one)
     def test_a_draft_left_by_an_earlier_try_is_made_anew_and_a_persons_is_left_alone(self):
         result, done = self.run_create_step([self.a_release(True, names=("a.dmg",))])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(done, ["delete 5", "create --draft --verify-tag", "public 77"])
+        self.assertEqual(done, ["delete 5", "create --draft --verify-tag", "public 77 make_latest=true", "newest=true"])
         result, done = self.run_create_step([self.a_release(True, author="somebody")])
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(done, [])
@@ -387,13 +403,41 @@ answer(one)
         # Re-signing changes the DMG, so a name-only check could publish an
         # appcast signature for bytes that were never released.
         result, done = self.run_create_step([self.a_release(False)])
-        self.assertEqual((result.returncode, done), (0, []), result.stderr)
+        self.assertEqual((result.returncode, done), (0, ["newest=true"]), result.stderr)
         changed = self.a_release(False)
         changed["assets"][0]["digest"] = "sha256:" + "0" * 64
         for release in (changed, self.a_release(False, names=("a.dmg",)), self.a_release(False, names=("a.dmg", "b.zip", "c"))):
             result, done = self.run_create_step([release])
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(done, [])
+
+    def test_latest_and_the_feeds_never_go_back_to_an_older_version(self):
+        upload = next(step for step in steps(self.jobs["publish"]) if step["name"] == "Upload appcast")
+        self.assertEqual(upload["if"], "steps.release.outputs.newest == 'true'")
+        public = lambda *tags: [self.a_release(False, tag=tag, number=n) for n, tag in enumerate(tags, 10)]
+        # By number, not by letter; a higher version's draft and other tags don't count.
+        below = [*public("v9.8.6", "v9.7.10", "appcast", "v99.0.0-1"), self.a_release(True, tag="v10.0.0", number=9)]
+        for others, newest in ((below, "true"), (public("v9.8.10"), "false"), (public("v9.8.6", "v10.0.0"), "false")):
+            with self.subTest(others=[other["tag_name"] for other in others]):
+                result, done = self.run_create_step(others)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(done, ["create --draft --verify-tag", f"public 77 make_latest={newest}", f"newest={newest}"])
+                # A re-run, when it is out already.
+                result, done = self.run_create_step([*others, self.a_release(False)])
+                self.assertEqual((result.returncode, done), (0, [f"newest={newest}"]), result.stderr)
+
+    def test_a_tag_that_moved_since_the_build_is_not_published(self):
+        for tag in ("other", "gone"):
+            for releases in ((), (self.a_release(True),), (self.a_release(False),)):
+                with self.subTest(tag=tag, releases=len(releases)):
+                    result, done = self.run_create_step(releases, tag=tag)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("these files are from ours", result.stdout)
+                    self.assertEqual(done, [])
+            # While the files were on their way.
+            result, done = self.run_create_step(tag=f"ours {tag}")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(done, ["create --draft --verify-tag"])
 
     def test_only_checked_files_are_published(self):
         check, publish = self.jobs["check-release"], self.jobs["publish"]
@@ -430,6 +474,16 @@ answer(one)
                 env = self.jobs[job]["env"]
                 self.assertEqual(env["VERSION"], "${{ needs.version.outputs.raw }}")
                 self.assertEqual(env["BUILD_NUMBER"], "${{ needs.version.outputs.build_number }}")
+
+    def test_the_finished_dmg_must_be_from_our_own_team(self):
+        check = (ROOT / ".github/scripts/check-macos-dmg.sh").read_text()
+        team = re.search(r"^team=(\w+)$", check, re.M).group(1)
+        export = (ROOT / "apps/purepoint-macos/ExportOptions.plist").read_text()
+        self.assertIn(f"<key>teamID</key>\n\t<string>{team}</string>", export)
+        self.assertEqual(set(re.findall(r"DEVELOPMENT_TEAM = (\w+);", PBXPROJ.read_text())), {team})
+        self.assertIn('certificate leaf[subject.OU] = \\"$team\\""', check)
+        for line in ('check "$signer" "$dmg"', 'check "$signer and identifier'):
+            self.assertIn(line, check)
 
     def test_artifacts_outlive_an_environment_approval_wait(self):
         for name in ("build-macos", "sign-macos"):
@@ -474,7 +528,7 @@ answer(one)
 
     def test_nothing_is_published_before_it_is_signed_and_attested(self):
         self.assertTrue({"sign-macos", "sign-linux", "sign-windows", "attest", "sbom"} <= set(self.jobs["publish"]["needs"]))
-        self.assertTrue({"sign-macos", "linux", "sign-windows", "sbom"} <= set(self.jobs["attest"]["needs"]))
+        self.assertTrue({"sign-macos", "linux", "sign-windows", "sbom", "check-release"} <= set(self.jobs["attest"]["needs"]))
 
     def test_every_release_binary_has_provenance_and_sbom_attestations(self):
         attests = [step for step in steps(self.jobs["attest"]) if step.get("uses", "").startswith("actions/attest@")]
