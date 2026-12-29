@@ -198,6 +198,8 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 | `own_tools_bring_in` (`names`) | `own_tools` |
 | `own_tool_sign_in` (`name`, `return_to`) | `{"type": "own_tool_sign_in_at", "url": "…"}`. `return_to` is where the person's browser goes afterwards |
 | `own_tool_signed_in` (`name`, `address`), `own_tool_sign_out` (`name`) | `own_tool`. `address` is the whole address the browser went to |
+| `own_tool_phone_connect` (`entry`, `key`, `name`) | `{"type": "own_tool_phone", "connected": false, "kept": false, "why": "not-open"}`, once the person has looked at the phone's code at that computer: up to 5 minutes. `key` is the phone's public key, 65 bytes in base64url, and `name` has at most 40 characters. Only the person, on a phone that may answer in every project. See [part 7](person-only-questions.md#7-a-question-that-a-phone-signs) |
+| `own_tool_phones` (`entry`) | `{"type": "own_tool_phones", "keys": ["…"]}`: the IDs of the keys that can sign for it now. The same people |
 | `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
 | `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. A question that [only the person can answer](person-only-questions.md) isn't sent to the caller: the daemon asks it in the chat. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
 
@@ -250,10 +252,12 @@ Both are the person's alone: `PERSON_ONLY` for an agent and in PurePoint's termi
 
 How a daemon sends another machine a request of an agent with a role, one that names a role, or one of any agent that changes or calls the person's tools. `agent` says who that is: such a change is then treated as an agent's there too. `job` comes with a call: the turn of its chat. `access` applies to `request`, to what follows on the connection and to what it starts. `approved` are the roles approved where it comes from. Accepted from a machine's daemon only, never from a device.
 
-Two more say what only that daemon can know, and are left out when false:
+Three more say what only that daemon can know, and are left out when false:
 
 - `"person": true`: the person there sends this themselves. It comes with an answer to a question that only they can answer (`conversation_respond` with a `request_id` that begins with `person:`), which is refused without it (`PERSON_ONLY`).
 - `"asks": true`: with every `own_tool_call` of an agent. When the tool asks what only the person can answer, the answer to the call streams `{"type": "own_tool_asks", "question": {"id": "pq-…", "entry": "…", "says": "…", "app": "…", "for_job": true}}`. The daemon there asks its person and sends one line back on the same channel: `{"person_question": "pq-…", "answer": "once"}`, or `job`, `no`, `timeout`, `withdrawn` or `nobody`. If the question no longer waits for an answer, because the person has chosen never to be asked, `{"type": "own_tool_asked", "person_question": "pq-…"}` withdraws it, and the call goes on. It passes on nothing that the agent sends after its call. The answer to a call that names an app also streams `{"type": "own_tool_uses", "app": "Safari"}`, for the chat's header there; the agent doesn't see that line. Neither does it see `{"type": "own_tool_window", "why": "…", "seconds": 60}`: the tool asks on its own computer's screen, and the chat there says so.
+
+- `"signs": true`: with the `own_tool_call` of an agent in a chat. When the tool asks what a phone signs, the answer to the call streams `{"type": "own_tool_signs", "question": "…", "keys": ["…"]}`, and the daemon there sends back `{"phone_question": "<the question's id>", "said": {"yes": {"allow": "once", "key": "<key ID>", "signature": "…"}}}`, or `"said": "no"` or `"nobody"`. `{"type": "own_tool_signed", "phone_question": "…", "how": "window"}` says that the question is over: also `time`, `stopped`, `locked` or `gone`. The agent sees neither.
 
 ### MachineStats / SubscribeMachineStats
 

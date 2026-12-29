@@ -173,7 +173,9 @@ nonisolated enum MeshGrants {
         ],
         "diff": ["worktree_changes"],
         "delete_worktree": ["host_branch"],
-        "conversation_get": ["agent_triggers_get", "conversation_plan"],
+        "conversation_get": [
+            "agent_triggers_get", "conversation_plan", "conversation_signed", "conversation_sign",
+        ],
         "conversation_submit": [
             "list_templates", "get_template", "agent_trigger_add", "agent_trigger_add_preset",
             "agent_trigger_update", "agent_trigger_set", "agent_trigger_remove", "agent_trigger_report",

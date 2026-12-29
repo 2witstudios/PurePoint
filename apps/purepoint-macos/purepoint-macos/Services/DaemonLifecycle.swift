@@ -195,7 +195,7 @@ private actor DaemonLauncher {
 
     /// True if `pid` is a running pu-engine.
     private static func isLiveDaemon(_ pid: pid_t) -> Bool {
-        pid > 0 && kill(pid, 0) == 0 && isDaemonProcess(pid)
+        pid > 0 && kill(pid, 0) == 0 && DaemonCompatibility.isEngine(pid: pid)
     }
 
     /// Stop the daemon `pid` (`DaemonCompatibility.stopAction` chose it). The socket is left
@@ -208,19 +208,12 @@ private actor DaemonLauncher {
         // Poll for death (up to 3s, 100ms intervals)
         for _ in 0..<30 {
             try? await Task.sleep(nanoseconds: 100_000_000)
-            if kill(pid, 0) != 0 { return }
+            // Its number may be another program's by then.
+            if !Self.isLiveDaemon(pid) { return }
         }
 
         kill(pid, SIGKILL)
         try? await Task.sleep(nanoseconds: 200_000_000)
-    }
-
-    /// True if `pid` is a pu-engine. A daemon killed outright leaves its PID file
-    /// behind, and the pid may since have been reused by an unrelated process.
-    private static func isDaemonProcess(_ pid: pid_t) -> Bool {
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
-        return URL(fileURLWithPath: String(cString: buffer)).lastPathComponent == "pu-engine"
     }
 
     /// Returns whether the daemon that answers is the one started here.

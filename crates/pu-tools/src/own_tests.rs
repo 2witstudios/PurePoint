@@ -116,7 +116,7 @@ fn given_any_name_should_make_one_that_every_harness_takes() {
 }
 
 /// A daemon that answers each request by `answer`, a line for each value.
-/// None of them: it never does.
+/// None of them: it never does. It hears `hung_up` when a connection ends.
 fn daemon(
     answer: impl Fn(&Value) -> Vec<Value> + Send + Sync + 'static,
 ) -> (tempfile::TempDir, OwnTools) {
@@ -141,6 +141,7 @@ fn daemon(
                         let _ = writer.write_all(line.as_bytes()).await;
                     }
                 }
+                answer(&json!({"type": "hung_up"}));
             });
         }
     });
@@ -194,6 +195,34 @@ async fn given_a_call_should_pass_on_progress_the_answer_and_where_it_works() {
     assert_eq!(sent["folder"], json!(dir.path()));
     assert_eq!(*lock(&seen), [Some("half".to_owned())]);
     assert!(tools.call(call("db__nothing")).await.is_err());
+}
+
+/// Its question to the person goes then, and a later yes does nothing.
+#[tokio::test]
+async fn given_a_call_that_the_agent_ends_should_hang_up_on_the_daemon() {
+    let (tell, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let (_dir, tools) = daemon(move |request| {
+        let what = request["type"].as_str().unwrap();
+        let _ = tell.send(what.to_owned());
+        match what {
+            "own_tool_catalog" if request["after"].is_null() => {
+                catalog("1", &[set("db", false, &["query"])])
+            }
+            _ => Vec::new(),
+        }
+    });
+    let name = tools.tools(&Caller::default()).await.unwrap()[0]
+        .name
+        .to_string();
+    let called = tokio::spawn(async move { tools.call(call(&name)).await });
+    let mut until = async |what: &str| {
+        let comes = async { while heard.recv().await.is_some_and(|it| it != what) {} };
+        let comes = tokio::time::timeout(std::time::Duration::from_secs(5), comes);
+        comes.await.unwrap_or_else(|_| panic!("no {what}"));
+    };
+    until("own_tool_call").await;
+    called.abort();
+    until("hung_up").await;
 }
 
 /// A call may have been done when its answer is lost, so it is made once.

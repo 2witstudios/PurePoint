@@ -240,6 +240,17 @@ nonisolated enum DaemonCompatibility {
         return [bundled, home + "/.pu/bin/pu-engine"].map(real).contains(real(path))
     }
 
+    /// True if `pid` is a pu-engine. A daemon killed outright leaves its PID file
+    /// behind, and the pid may since have been reused by an unrelated process.
+    ///
+    /// By the name it was started under, not by its file's path: an update moves the old app aside and
+    /// deletes it, and macOS then has no path for a daemon that still runs from it.
+    static func isEngine(pid: pid_t) -> Bool {
+        var name = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+        guard proc_name(pid, &name, UInt32(name.count)) > 0 else { return false }
+        return String(cString: name) == "pu-engine"
+    }
+
     // MARK: - Reading identities
 
     /// Identity of the file at `path` now.

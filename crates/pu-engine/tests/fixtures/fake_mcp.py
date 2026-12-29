@@ -79,7 +79,13 @@ def used(arguments):
     return {"_meta": {"dev.purepoint/used": arguments["used"], "else": 1}} if "used" in arguments else {}
 
 
+class Refused(Exception):
+    """No end of the question that it is about, as thirdhand says."""
+
+
 class Chat:
+    phones = []
+
     """One client: `send` takes a message to it."""
 
     def __init__(self, send):
@@ -164,6 +170,8 @@ class Chat:
                     } | used(arguments)
                 return text(f"{params['requestState']} {json.dumps(answers['which'])}") | used(arguments)
             return text(json.dumps(self.ask(question))) | used(arguments)
+        if name == "signed":
+            return self.signed(id, params, arguments)
         if name == "only_the_person":
             return self.only_the_person(params, arguments, new)
         if name == "ask_plainly":
@@ -251,6 +259,39 @@ class Chat:
         end = {"used": {}} if "forgets" in arguments else arguments
         return text(json.dumps(got)) | used(end)
 
+    def signed(self, id, params, arguments):
+        """Asks `question` as thirdhand does for a phone, with `keys`, and tells what it got. After a moment it says that
+        `id` is over, by `how`. It refuses the first answer or every one, as `refuses` says, or ends with the question open.
+        It holds the request with a yes for `holds` seconds, as for a wrong one, or says the end just before it refuses it (`crosses`)."""
+        log("signs " + str("dev.purepoint/signed-question" in json.dumps(params.get("_meta", {}))))
+        if "inputResponses" in params:
+            said = params["inputResponses"]["allow"]
+            log("said " + json.dumps(said))
+            if params.get("requestState") != "signed":
+                raise ValueError("not the newest state")
+            if said["action"] == "accept" and "crosses" in arguments:
+                self.notify("notifications/dev.thirdhand/ended", {"id": arguments["id"], "how": "window"})
+                raise Refused("not now")
+            if said["action"] == "accept":
+                time.sleep(arguments.get("holds", 0))
+            if arguments.get("refuses") == "all" or arguments.get("refuses") == "yes" and said["action"] == "accept":
+                raise Refused("not now")
+            return text(json.dumps(said))
+        log(f"asked in {id}")
+        if "ends" in arguments:
+            threading.Timer(0.3, os._exit, [3]).start()
+        if "how" in arguments:
+            ended = {"id": arguments["id"], "how": arguments["how"]}
+            threading.Timer(arguments.get("after", 0.3), self.notify, ["notifications/dev.thirdhand/ended", ended]).start()
+        asks = {
+            "mode": "form",
+            "message": "An agent needs your leave.",
+            "requestedSchema": {"type": "object", "properties": {"allow": {"type": "string", "enum": ["once"]}}, "required": ["allow"]},
+            "_meta": {"dev.thirdhand/question": arguments["question"], "dev.thirdhand/keys": arguments["keys"]},
+        }
+        asks = {"allow": {"method": "elicitation/create", "params": asks}}
+        return {"resultType": "input_required", "inputRequests": asks, "requestState": "signed"}
+
     def answer(self, message):
         method, id, params = message.get("method"), message.get("id"), message.get("params") or {}
         if method is None:
@@ -262,6 +303,7 @@ class Chat:
         if method == "notifications/cancelled":
             self.cancelled.add(params["requestId"])
             log(f"cancelled {self.calls.get(params['requestId'])}")
+            log(f"withdrawn {params['requestId']}")
         if id is None:
             return
         new = params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion") == NEW
@@ -283,6 +325,14 @@ class Chat:
                 }
             elif method == "tools/list":
                 result = {"tools": list(tools), "ttlMs": 0, "cacheScope": "private"}
+            elif method == "dev.thirdhand/connect":
+                # A name decides, since nobody is here to look at a code.
+                fits = params["name"] == "Mine"
+                if fits:
+                    self.phones.append(params["key"])
+                result = {"connected": True, "kept": False} if fits else {"connected": False, "why": "not-open"}
+            elif method == "dev.thirdhand/phones":
+                result = {"keys": self.phones}
             elif method == "tools/call":
                 result = self.call(id, params, new)
                 if result is None:
@@ -302,6 +352,8 @@ class Chat:
             if new or method == "server/discover":
                 result.setdefault("resultType", "complete")
             self.send(reply | {"result": result})
+        except Refused as error:
+            self.send(reply | {"error": {"code": -32602, "message": str(error), "data": {"dev.thirdhand/refused": True}}})
         except LookupError as error:
             self.send(reply | {"error": {"code": -32601, "message": str(error)}})
         except ValueError as error:
