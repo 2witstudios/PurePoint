@@ -19,11 +19,16 @@ final class CheckForUpdatesViewModel: ObservableObject {
 
     let updater: SPUUpdater
     private let driver = UpdateUserDriver()
+    private let installs = UpdateInstalls()
+    /// Whether this app quits to be replaced: the person agreed to that already, here or on another machine.
+    var isInstalling: Bool { installs.hasBegun }
+    /// The quit for it was cancelled, so the next one is an ordinary one.
+    func quitWasCancelled() { installs.hasBegun = false }
     /// Whether Sparkle can update this app.
     private(set) var isStarted = false
 
     init(startingUpdater: Bool = true) {
-        updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: nil)
+        updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: installs)
         updater.publisher(for: \.canCheckForUpdates)
             .assign(to: &$canCheckForUpdates)
         if startingUpdater { start() }
@@ -64,5 +69,13 @@ final class CheckForUpdatesViewModel: ObservableObject {
         driver.update = update
         return update
     }
+}
+
+private final class UpdateInstalls: NSObject, SPUUpdaterDelegate {
+    var hasBegun = false
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) { hasBegun = true }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) { hasBegun = false }
 }
 #endif

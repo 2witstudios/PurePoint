@@ -435,11 +435,18 @@ impl Engine {
                 is_approved && by.digest == digest && by.name == role.name && by.root == at
             });
             let level = parsed.as_ref().map_or(Some(Trust::Off), computer_level);
+            let path = role.path(Some(std::path::Path::new(project_root)));
+            let path = path.map(|path| path.display().to_string());
+            let left_out = parsed.is_ok().then(|| roles::left_out(&role.content));
+            let left_out = left_out.flatten().map(|why| match &path {
+                Some(path) => format!("{path}, {why}"),
+                None => why,
+            });
             listed.push(RoleInfo {
                 digest,
                 approved_by: by.map(|by| approver(by, level)),
-                path: (role.path(Some(std::path::Path::new(project_root))))
-                    .map(|path| path.display().to_string()),
+                path,
+                left_out,
                 rules: (parsed.iter().filter_map(|role| role.computer.as_ref()))
                     .flat_map(|computer| computer.rules.iter().map(Into::into))
                     .collect(),
