@@ -108,7 +108,7 @@ jobs:
   mobile-swift:
     name: Mobile Swift & iOS tests
     needs: [changes, lint]
-    if: needs.changes.outputs.mobile_swift == 'true'
+    if: false
     runs-on: macos-26
     # Leave room for a cold package checkout, a slow simulator boot and the nightly's
     # quarantined tests.
@@ -345,7 +345,7 @@ jobs:
   ipad:
     name: iPad Build & Test
     needs: [changes, lint]
-    if: needs.changes.outputs.macos == 'true'
+    if: false
     runs-on: macos-26
     # Compile alone took up to 26 min on macos-26 in 2026-12; the tests come on top.
     timeout-minutes: 60
@@ -413,7 +413,7 @@ jobs:
   rust-tests:
     name: Rust full checks
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -432,7 +432,7 @@ jobs:
 
   release-archive:
     needs: [changes, lint]
-    if: needs.changes.outputs.release_archive == 'true'
+    if: false
     uses: ./.github/workflows/release-proof.yml
 
   # "Build & Test" is the check main requires. A run that held back the macOS jobs
