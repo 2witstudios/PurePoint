@@ -68,6 +68,12 @@ nonisolated final class DaemonIntroduction: Sendable {
         answers && binary == bundled
     }
 
+    /// Whether thirdhand could be told of the daemon, but isn't, since this app didn't start that one. Only
+    /// then does it help to restart it: a thirdhand anywhere else is never told.
+    func isMissed(startedDaemon: Bool) -> Bool {
+        !startedDaemon && isInstalled()
+    }
+
     static func message(token: Data) -> xpc_object_t {
         let message = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_int64(message, "version", version)

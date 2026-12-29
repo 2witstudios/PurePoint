@@ -371,6 +371,8 @@ Owner: the current user. `check_private` accepts the user, SYSTEM or Administrat
 | Status | installed when the value exists; `StartupApproved\Run` disabled ⇒ reported as "disabled in Startup apps" |
 | Optional | COM `TASK_TRIGGER_LOGON` task with `UserId = DOMAIN\user`, `LogonType = InteractiveToken`, `RunLevel = LUA`, used only if restart-on-failure is needed |
 
+The app's own value is `PurePoint`, with the quoted path of the running program. **Launch at login** in Settings › General writes and deletes it (`launch_at_login.rs`), and shows it as on only where it opens this very program. The app never changes what the person chose in Startup apps. The uninstaller deletes both.
+
 ### Install layout
 
 | Path | Contents |

@@ -10,14 +10,15 @@
 // - hotkeys → `useKeyBindingStore` (state/keyBindingStore.ts), edited by the Hotkeys pane;
 // - agent notifications → the `PP_signal_<kind>Notifications` keys that
 //   services/agentSignalNotifications.ts reads on every alert, so a change applies to the next one.
-// The rest (restore projects, launch at login, palette order, grid gap) live in this store under
+// The rest (restore projects, palette order, grid gap) live in this store under
 // the Mac's `PP_` keys. The command palette reads `commandPaletteOrder` from here
 // (`PP_commandPaletteOrder`, the key state/commandPalettePreferences.ts uses too).
+//
+// Windows itself keeps "Launch at login" (services/launchAtLogin.ts).
 //
 // Differences from Swift:
 // - The Mac stores `restoreProjectsOnLaunch` and `gridGap` without anything reading them; they
 //   are kept and persisted the same way here.
-// - `launchAtLogin` is only stored here. On the Mac it is macOS's own login item.
 // - Notification defaults are Windows' (attention kinds on, finished turns off; WIN-7.7), and
 //   the per-kind sound toggles are not ported: the toast plays Windows' default sound.
 import { useStore } from 'zustand';
@@ -51,7 +52,6 @@ export const signalNotificationsKey = (kind: SignalKind): string =>
   `PP_signal_${kind}Notifications`;
 
 export const RESTORE_PROJECTS_KEY = 'PP_restoreProjectsOnLaunch';
-export const LAUNCH_AT_LOGIN_KEY = 'PP_launchAtLogin';
 export const GRID_GAP_KEY = 'PP_gridGap';
 
 /** Swift's Display slider ranges. */
@@ -60,7 +60,6 @@ export const GRID_GAP_SLIDER = { min: 0, max: 8 } as const;
 
 export interface SettingsFields {
   readonly restoreProjectsOnLaunch: boolean;
-  readonly launchAtLogin: boolean;
   readonly commandPaletteOrder: readonly string[];
   readonly signalNotifications: Readonly<Record<SignalKind, boolean>>;
   readonly gridGap: number;
@@ -68,7 +67,6 @@ export interface SettingsFields {
 
 export interface SettingsActions {
   setRestoreProjectsOnLaunch: (value: boolean) => void;
-  setLaunchAtLogin: (value: boolean) => void;
   setCommandPaletteOrder: (order: readonly string[]) => void;
   /** Swap visible neighbours while retaining preferences for entries unavailable here. */
   moveCommandPaletteItem: (
@@ -130,7 +128,6 @@ export function loadSettings(storage: PreferenceStorage | null): SettingsFields 
   const gap = read(storage, GRID_GAP_KEY);
   return {
     restoreProjectsOnLaunch: readBool(storage, RESTORE_PROJECTS_KEY, true),
-    launchAtLogin: readBool(storage, LAUNCH_AT_LOGIN_KEY, false),
     commandPaletteOrder: readOrder(read(storage, COMMAND_PALETTE_ORDER_KEY)),
     signalNotifications: Object.fromEntries(
       SIGNAL_KINDS.map((kind) => [kind, signalNotificationsEnabled(storage, kind)]),
@@ -164,10 +161,6 @@ export function createSettingsStore(options: SettingsStoreOptions = {}) {
     setRestoreProjectsOnLaunch(value) {
       write(storage, RESTORE_PROJECTS_KEY, String(value));
       set({ restoreProjectsOnLaunch: value });
-    },
-    setLaunchAtLogin(value) {
-      write(storage, LAUNCH_AT_LOGIN_KEY, String(value));
-      set({ launchAtLogin: value });
     },
     setCommandPaletteOrder(order) {
       const next = [...order];

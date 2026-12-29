@@ -188,7 +188,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/GitService.swift` | 891 | `src-tauri/src/git/{service,review,pr,patch,runner,model,commands}.rs`, `ui/src/services/git.ts` | WIN-8.1 | ported | — |
 | `Services/HotkeyMonitor+iOS.swift` | 136 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/HotkeyMonitor.swift` | 49 | `ui/src/services/hotkeys.ts` (one window `keydown` handler runs every action, menu commands included; bubble phase, so a control that handled a key keeps it; WebView2 browser keys and zoom off in every build, `src-tauri/src/webview.rs`) | WIN-7.6 | ported | — |
-| `Services/LaunchAtLogin.swift` | 53 | — | — | excluded | macOS's login items. |
+| `Services/LaunchAtLogin.swift` | 53 | `ui/src/services/launchAtLogin.ts`, `src-tauri/src/launch_at_login.rs` | WIN-8.11 | ported | HAND-ISSUE.17: Windows' Run value instead of macOS's login items |
 | `Services/LaunchSnapshot.swift` | 185 | — | — | excluded | PERF-LAUNCH-1: macOS-only launch perf path that draws the last session from the local daemon's files before it answers; Windows has its own startup perf work |
 | `Services/MachineConnection.swift` | 220 | `src-tauri/src/daemon/mesh.rs` and `machine.rs` (`health` probe through the mesh), `ui/src/services/machines.ts` (`MachineConnection` supervision) | WIN-8.14 | ported | — |
 | `Services/MachineConnectivity.swift` | 63 | `src-tauri/src/daemon/gate.rs`, `src-tauri/src/subscriptions/status.rs` | WIN-8.14 | ported | — |
@@ -333,7 +333,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/PaneGrid/WorkspacePersistence.swift` | 562 | `ui/src/model/workspacePersistence.ts`, `ui/src/model/swiftJson.ts`, `ui/src/model/workspaceSelection.ts` | WIN-6.3 | ported | — |
 | `Views/PresentedControlDefaults.swift` | 17 | — | — | excluded | DEC-11: unreferenced |
 | `Views/Settings/DeviceQRScanner+iOS.swift` | 108 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Settings/LaunchAtLoginRow.swift` | 31 | — | — | excluded | See `Services/LaunchAtLogin.swift`. |
+| `Views/Settings/LaunchAtLoginRow.swift` | 31 | `ui/src/views/settings/LaunchAtLoginRow.tsx` | WIN-8.11 | ported | See `Services/LaunchAtLogin.swift` |
 | `Views/Settings/MachineComputerUse+iOS.swift` | 73 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MachineDetail.swift` | 401 | `ui/src/views/settings/MachineDetail.tsx`, `ui/src/views/settings/MeshDialogs.tsx` | WIN-9.5 | ported | V5, V5.1: a machine, this machine, a phone or tablet |
 | `Views/Settings/MachineParts.swift` | 300 | `ui/src/views/settings/settingsParts.tsx`, `ui/src/views/settings/MachineDetail.tsx` | WIN-9.5 | ported | V5: the list, the detail header and the connection card, shared with the iPad |
@@ -492,7 +492,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshDeviceSessionTests.swift` | all | — | — | excluded | Tests `MeshDeviceKeys` and `MeshDeviceSession`, excluded device-session files. |
 | `DeviceMuxTests.swift` | all | — | — | excluded | Tests `DeviceMux`, an excluded device-session file. The Rust side reads the same `docs/reference/fixtures/mux` frames (`crates/pu-transport/src/mux/frame.rs`). |
 | `HomeReopeningTests.swift` | all | — | — | excluded | The button for what the Mac app paused in Home as it quit. The Windows app pauses only what runs in projects; for an ended terminal it has the button (`PaneCellView.tsx`). |
-| `LaunchAtLoginTests.swift` | all | — | — | excluded | See `Services/LaunchAtLogin.swift`; quitting is the Mac app's too. |
+| `LaunchAtLoginTests.swift` | all | `ui/src/views/settings/LaunchAtLoginRow.test.tsx`, `src-tauri/src/launch_at_login.rs` | WIN-8.11 | ported | Its tests of quitting are the Mac app's alone |
 | `MuxDaemon.swift` | all | — | — | excluded | The scripted daemon and in-memory pipe the device-session tests share. |
 | `MeshFleet.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `MeshEnrollmentFixtures.swift` | all | — | — | excluded | Certificates and keys for `MeshEnrollmentTests.swift`, which tests excluded device-enrolment files. |
