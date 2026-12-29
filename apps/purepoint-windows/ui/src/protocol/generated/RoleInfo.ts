@@ -16,6 +16,11 @@ export type RoleInfo = {
   role?: Role;
   problem?: string;
   /**
+   * Which of its rules for the apps on a computer don't count, and why. The
+   * rest of the role does.
+   */
+  left_out?: string;
+  /**
    * The person approved exactly this, or it is built in.
    */
   approved: boolean;
