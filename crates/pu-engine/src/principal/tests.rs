@@ -972,7 +972,9 @@ fn given_the_phones_requests_should_all_be_granted_by_manage() {
                 | "computer_trust"
                 | "never_ask_set"
                 | "agents_whose"
-                | "agents_say_whose" => "conversation_respond",
+                | "agents_say_whose"
+                | "own_tool_phone_connect"
+                | "own_tool_phones" => "conversation_respond",
                 // The most a skill change takes; a project's is `fs_write`.
                 "skill_create" | "skill_duplicate" | "skill_delete" | "skill_resolve_conflict" => {
                     "machine_home"

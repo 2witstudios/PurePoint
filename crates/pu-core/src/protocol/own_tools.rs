@@ -396,6 +396,28 @@ pub struct PersonAnswered {
     pub answer: PersonAnswer,
 }
 
+/// What that daemon sends back for a question that the person's phone signs
+/// (`OwnToolSigns`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneAnswered {
+    /// The question's own `id`.
+    pub phone_question: String,
+    pub said: PhoneSaid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneSaid {
+    /// With the ID of the phone's key. The tool checks the signature.
+    Yes {
+        allow: String,
+        key: String,
+        signature: String,
+    },
+    No,
+    Nobody,
+}
+
 /// Without what it says: arguments and answers may hold anything.
 impl std::fmt::Debug for OwnToolCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

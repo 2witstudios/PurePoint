@@ -1607,6 +1607,44 @@ impl Engine {
         }
     }
 
+    /// The question that a phone shows for `request_id`, and signs for.
+    pub(super) async fn handle_conversation_signed(
+        &self,
+        agent_id: &str,
+        request_id: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => match session.signed(request_id).await {
+                Ok((question, machine)) => Response::ConversationSigned {
+                    question: question.text,
+                    keys: question.keys,
+                    entry: question.entry,
+                    machine,
+                },
+                Err(e) => chat_error(e),
+            },
+            Err(e) => e,
+        }
+    }
+
+    /// A phone's signed yes. Whose it is, the signature says: the phone needn't
+    /// be confirmed here.
+    pub(super) async fn handle_conversation_sign(
+        &self,
+        principal: &Principal,
+        agent_id: &str,
+        request_id: &str,
+        yes: (&str, &str, &str),
+    ) -> Response {
+        if !principal.is_the_person() {
+            return crate::roles::person_only();
+        }
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.sign(request_id, yes).await),
+            Err(e) => e,
+        }
+    }
+
     pub(crate) async fn handle_conversation_respond(
         &self,
         principal: &Principal,

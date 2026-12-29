@@ -37,6 +37,8 @@ use crate::chat_revision::RevisionWindow;
 pub(crate) mod person;
 #[path = "chat_sessions.rs"]
 mod sessions;
+#[path = "chat_signed.rs"]
+pub(crate) mod signed;
 #[cfg(all(test, unix))]
 pub(crate) use sessions::tests::CODEX as FAKE_CODEX;
 #[path = "chat_transfer.rs"]
@@ -529,6 +531,8 @@ struct Inner {
     session_picker: Option<sessions::SessionPicker>,
     /// What only the person can answer, for as long as it is open.
     person_questions: Vec<person::Asked>,
+    /// The same, of what a phone answers with a signature.
+    signed_questions: Vec<signed::Asked>,
     /// What wasn't allowed since the person last wrote here.
     person_refused: person::Refused,
     native_list: Option<sessions::SessionListReply>,
@@ -1222,6 +1226,7 @@ impl ChatSession {
                 history: BTreeMap::new(),
                 session_picker: None,
                 person_questions: Vec::new(),
+                signed_questions: Vec::new(),
                 person_refused: person::Refused::default(),
                 native_list: None,
                 pending_actions: BTreeMap::new(),
@@ -3234,6 +3239,9 @@ impl ChatSession {
         decision: &Decision,
     ) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        if pu_core::conversation::is_person_signed(request_id) {
+            return self.refuse_signed(&mut inner, request_id, decision);
+        }
         if pu_core::conversation::is_person_only(request_id) {
             return self.answer_question(&mut inner, request_id, decision);
         }

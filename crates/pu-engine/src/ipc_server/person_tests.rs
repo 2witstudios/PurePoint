@@ -208,6 +208,7 @@ async fn given_an_agent_that_tries_every_way_should_leave_the_answer_to_the_pers
             person: true,
             asks: true,
             plans: true,
+            signs: false,
             job: None,
             request: Box::new(answer),
         };
@@ -925,16 +926,12 @@ async fn given_a_question_without_an_always_should_offer_the_never_alone() {
     assert_eq!(got, PersonAnswer::Never);
 }
 
-/// A tool on one machine, called by an agent on another.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
+/// The socket on `here` that leads to `there`, for as long as the rest is held.
+async fn socket_to(there: &MeshComputer, here: &MeshComputer) -> (std::path::PathBuf, impl Sized) {
     use std::net::{IpAddr, Ipv4Addr};
 
     use crate::mesh::edge::{Limits, ListenConfig, Listener};
 
-    let there = MeshComputer::create();
-    let (phone, tablet) = (there.phone("phone"), there.phone("tablet"));
-    let here = MeshComputer::join(&there, "here");
     let listener = Listener::start(
         there.engine.clone(),
         ListenConfig {
@@ -947,13 +944,7 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     );
     let address = listener.bound().await[0].to_string();
     here.store.add_peer(&there.member_id, &address).unwrap();
-    give_the_tool(&there.engine);
-    let (dir, dir_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mine = chat(&here.engine, dir.path(), "").await;
-    let theirs = chat(&there.engine, dir_there.path(), "").await;
-    let credential = run_of(&here.engine, RUN, &mine);
-
-    let _sockets = machines::VirtualSockets::start(
+    let sockets = machines::VirtualSockets::start(
         here.engine.clone(),
         Arc::new(Semaphore::new(8)),
         PeerIdentity::is_same_user,
@@ -964,6 +955,21 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     while pu_transport::connect(&endpoint).await.is_err() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    (path, (listener, sockets))
+}
+
+/// A tool on one machine, called by an agent on another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
+    let there = MeshComputer::create();
+    let (phone, tablet) = (there.phone("phone"), there.phone("tablet"));
+    let here = MeshComputer::join(&there, "here");
+    give_the_tool(&there.engine);
+    let (dir, dir_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mine = chat(&here.engine, dir.path(), "").await;
+    let theirs = chat(&there.engine, dir_there.path(), "").await;
+    let credential = run_of(&here.engine, RUN, &mine);
+    let (path, _held) = socket_to(&there, &here).await;
 
     // What the person says here doesn't count there yet.
     let mut calling = Client::dial(&path).await;
@@ -1470,3 +1476,6 @@ async fn given_a_program_that_left_its_run_should_still_not_be_the_person() {
         drop(known);
     }
 }
+
+#[path = "signed_tests.rs"]
+mod signed;

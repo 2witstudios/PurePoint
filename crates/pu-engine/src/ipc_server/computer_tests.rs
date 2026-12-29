@@ -200,6 +200,7 @@ async fn given_an_agent_that_raises_its_own_trust_should_refuse_it_and_say_so() 
                 person: true,
                 asks: false,
                 plans: false,
+                signs: false,
                 job: None,
                 request: Box::new(wanted.clone()),
             },

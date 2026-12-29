@@ -3,9 +3,9 @@ use std::sync::Arc;
 use crate::chat::person::{Gone, WhyGone};
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
-use crate::own_tools::MOST_WINDOWS;
+use crate::own_tools::{MOST_WINDOWS, signed};
 use crate::principal::Principal;
-use pu_core::protocol::{PersonAnswer, PersonAnswered, Request, Response};
+use pu_core::protocol::{PersonAnswer, PersonAnswered, PhoneAnswered, Request, Response};
 use pu_transport::budget::{Charge, Opening};
 use tokio::io::AsyncWriteExt;
 
@@ -1322,7 +1322,14 @@ pub(super) async fn handle_tool_call(
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
     let entry = call.entry.clone();
-    let calling = engine.calling(principal).await;
+    let (phones, mut for_phones) = tokio::sync::mpsc::channel(1);
+    let mut calling = engine.calling(principal).await;
+    let machine = engine.machine_name(None);
+    let has_a_chat = match principal {
+        Principal::Peer(peer) => peer.within.asks && peer.within.signs,
+        _ => engine.has_a_chat(principal),
+    };
+    calling.phones = has_a_chat.then_some(phones);
     // For the chat of the agent that called, here or there.
     let app = engine.own_tools().app_of(&principal.access(), &call);
     let _in_use = match (principal, app) {
@@ -1345,6 +1352,8 @@ pub(super) async fn handle_tool_call(
         // Its question to the person, in the chat here or where the agent is.
         let mut why = WhyGone::default();
         let mut here = std::pin::pin!(None);
+        let mut at_the_phones = std::pin::pin!(None);
+        let mut phones_there: Option<signed::Ask> = None;
         let mut there: Option<(String, tokio::sync::oneshot::Sender<PersonAnswer>)> = None;
         let result = loop {
             tokio::select! {
@@ -1356,7 +1365,6 @@ pub(super) async fn handle_tool_call(
                 }
                 Some(window) = windows.recv() => match principal {
                     Principal::Agent(agent) => {
-                        let machine = engine.machine_name(None);
                         engine.say_window(&agent.agent_id, &entry, &machine, &window).await;
                     }
                     Principal::Peer(peer) if peer.within.asks => {
@@ -1399,6 +1407,37 @@ pub(super) async fn handle_tool_call(
                     // There is no chat to ask in, which it hears from this.
                     _ => drop(ask),
                 },
+                Some(ask) = for_phones.recv() => match principal {
+                    Principal::Agent(agent) => {
+                        let asks = engine.ask_the_phones(&agent.agent_id, ask, &machine);
+                        at_the_phones.set(Some(asks));
+                    }
+                    // Whether what is said there counts doesn't matter: the
+                    // signature does.
+                    _ => {
+                        let signed::Question { text, keys, .. } = &ask.question;
+                        let (question, keys) = (text.clone(), keys.clone());
+                        phones_there = Some(ask);
+                        let asks = Response::OwnToolSigns { question, keys };
+                        if write_response(writer, &asks).await.is_err() {
+                            break None;
+                        }
+                    }
+                },
+                () = async { phones_there.as_mut().expect("checked").answer.closed().await }, if phones_there.is_some() => {
+                    let ask = phones_there.take().expect("checked");
+                    let how = ask.how.get().copied().unwrap_or(signed::How::Gone);
+                    let over = Response::OwnToolSigned {
+                        phone_question: ask.question.id().to_owned(),
+                        how: how.word().to_owned(),
+                    };
+                    if write_response(writer, &over).await.is_err() {
+                        break None;
+                    }
+                }
+                () = async { at_the_phones.as_mut().as_pin_mut().expect("checked").await }, if at_the_phones.is_some() => {
+                    at_the_phones.set(None);
+                }
                 // The person said yes to everything meanwhile.
                 () = async { there.as_mut().expect("checked").1.closed().await }, if there.is_some() => {
                     let (person_question, _) = there.take().expect("checked");
@@ -1422,6 +1461,13 @@ pub(super) async fn handle_tool_call(
                             && counts(engine, principal, &calling)
                         {
                             let _ = answer.send(said.answer);
+                        }
+                        if let Ok(said) = serde_json::from_str::<PhoneAnswered>(line.trim())
+                            && let Some(ask) =
+                                phones_there.take_if(|ask| ask.question.id() == said.phone_question)
+                        {
+                            let said = ask.question.answered(said.said);
+                            let _ = ask.answer.send(said);
                         }
                     }
                     Ok(Frame::Eof) | Err(_) => break None,
