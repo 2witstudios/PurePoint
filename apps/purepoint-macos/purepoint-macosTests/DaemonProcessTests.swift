@@ -62,6 +62,15 @@ struct DaemonProcessTests {
         #expect(!DaemonIntroduction.isDue(from: "/b/pu-engine", bundled: nil, answers: true))
     }
 
+    /// Where it isn't, a restart would stop the agents for nothing.
+    @Test(arguments: [(false, true, true), (false, false, false), (true, true, false), (true, false, false)])
+    func givenADaemonThatWasThereShouldOfferARestartOnlyWithThirdhandInItsPlace(
+        startedDaemon: Bool, isInstalled: Bool, isMissed: Bool
+    ) {
+        let introduction = DaemonIntroduction(isInstalled: { isInstalled })
+        #expect(introduction.isMissed(startedDaemon: startedDaemon) == isMissed)
+    }
+
     @Test func givenATokenShouldSayItAsAgreedWithThirdhand() {
         let message = DaemonIntroduction.message(token: Data(0..<32))
         #expect(xpc_dictionary_get_count(message) == 2)
