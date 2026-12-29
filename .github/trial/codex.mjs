@@ -39,7 +39,7 @@ function connect(server) {
 
 async function turn(text) {
   // Works for long, as an agent does that is in the middle of something, and doesn't end when it is asked to.
-  if (text.startsWith('WORK') && tools) {
+  if (text.includes('WORK for long') && tools) {
     process.on('SIGTERM', () => log({ asked_to_end: process.pid }));
     log({ working: process.pid });
     return new Promise((done) => setTimeout(() => done('Worked'), 1_200_000));
