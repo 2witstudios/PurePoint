@@ -300,11 +300,20 @@ async fn slow_answers(to: SocketAddr, late: Duration) -> SocketAddr {
             let (mut near_read, mut near_write) = near.into_split();
             let (mut far_read, mut far_write) = far.into_split();
             tokio::spawn(async move { tokio::io::copy(&mut near_read, &mut far_write).await });
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             tokio::spawn(async move {
                 let mut answer = vec![0u8; 64 * 1024];
                 while let Ok(read @ 1..) = far_read.read(&mut answer).await {
-                    tokio::time::sleep(late).await;
-                    if near_write.write_all(&answer[..read]).await.is_err() {
+                    let due = tokio::time::Instant::now() + late;
+                    if tx.send((due, answer[..read].to_vec())).is_err() {
+                        return;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                while let Some((due, answer)) = rx.recv().await {
+                    tokio::time::sleep_until(due).await;
+                    if near_write.write_all(&answer).await.is_err() {
                         return;
                     }
                 }
@@ -314,19 +323,25 @@ async fn slow_answers(to: SocketAddr, late: Duration) -> SocketAddr {
     address
 }
 
-/// MESH-ISSUE.131: to the hub a member is linked before the member knows it. One
-/// that ends the hub just then is the only one who can tell it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn given_a_hub_ended_by_a_member_still_linking_should_tell_the_hub() {
+/// X and the hub H, both admins, at the moment when H has X's link and X is
+/// still linking: to the hub a member is linked before the member knows it.
+async fn still_linking() -> (MeshComputer, MeshComputer) {
     let x = MeshComputer::create();
     let hub = MeshComputer::join(&x, "hotel");
-    let hub_address = slow_answers(listen(&hub).await, Duration::from_millis(300)).await;
+    let hub_address = slow_answers(listen(&hub).await, Duration::from_millis(600)).await;
     set_hub(&x, &hub, hub_address, &[&hub]).await;
+    let both_admins = hub.recover(&x);
+    hub.engine.invalidate_mesh_edge();
+    x.engine.apply_mesh_policy(&both_admins).await.unwrap();
     start_link(&x);
     until("the hub has the link", || {
         hub.engine.mesh_hub_links().is_linked(&x.member_id)
     })
     .await;
+    (x, hub)
+}
+
+async fn end_the_hub(x: &MeshComputer) {
     assert!(
         x.engine.mesh_link().linked().is_none(),
         "X is still linking"
@@ -339,7 +354,39 @@ async fn given_a_hub_ended_by_a_member_still_linking_should_tell_the_hub() {
         })
         .await;
     assert!(matches!(off, Response::MeshPolicyResult { .. }), "{off:?}");
+}
+
+/// MESH-ISSUE.131: a member that ends the hub while still linking to it is the
+/// only one who can tell it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_ended_by_a_member_still_linking_should_tell_the_hub() {
+    let (x, hub) = still_linking().await;
+    end_the_hub(&x).await;
     until("the hub has the policy", || version(&hub) == version(&x)).await;
+}
+
+/// The hub's admin signed at the same time: X hears of that from the hub's
+/// answer, and each notes the conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_ended_while_its_admin_signs_too_should_note_the_conflict_on_both() {
+    let (x, hub) = still_linking().await;
+    hub.store
+        .rename(&hub.member_id, "harbour", crate::mesh::unix_now())
+        .unwrap();
+    hub.engine.invalidate_mesh_edge();
+    end_the_hub(&x).await;
+    assert!(
+        x.engine
+            .mesh_standing()
+            .forks_from(&hub.engine.mesh_standing())
+    );
+    for (one, other) in [(&hub, &x), (&x, &hub)] {
+        until("each notes the other's policy", || {
+            one.engine
+                .is_noted_conflict(&other.engine.mesh_standing().digest)
+        })
+        .await;
+    }
 }
 
 #[test]

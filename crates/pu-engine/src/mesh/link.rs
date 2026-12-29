@@ -768,8 +768,11 @@ async fn serve_member(
 
 /// Hand the policy in force to `hub`, which it no longer names, before the
 /// link to it closes: so it, and every member linked to it, learn of the move.
+/// Then ask for the hub's: it handles lines in order, so once it sends the same
+/// one, it has ours. Another one may have been on its way before, or be the
+/// hub's side of a conflict: taken like any from a link.
 async fn tell_the_old_hub(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     hub: &str,
     lines: &mut mpsc::Receiver<Line>,
     write: &mut pu_transport::mux::MuxWriter,
@@ -781,19 +784,21 @@ async fn tell_the_old_hub(
         write_json(write, &Control::Policy { envelope })
             .await
             .ok()?;
-        // The hub handles lines in order: its answer to this one says that it
-        // has handled what came before.
         write_json(write, &Control::PolicyGet).await.ok()?;
         loop {
             let line = lines.recv().await?;
-            if let Ok(Control::Policy { envelope }) = serde_json::from_str(line.trim()) {
-                return envelope.standing().ok();
+            let Ok(Control::Policy { envelope }) = serde_json::from_str(line.trim()) else {
+                continue;
+            };
+            let theirs = envelope.standing().ok()?;
+            super::spread::take(engine, envelope).await;
+            engine.mesh_spread().note(hub, &theirs);
+            if theirs == engine.mesh_standing() {
+                return Some(());
             }
         }
     };
-    if let Ok(Some(theirs)) = tokio::time::timeout(HANDOVER_GRACE, tell).await {
-        engine.mesh_spread().note(hub, &theirs);
-    }
+    let _ = tokio::time::timeout(HANDOVER_GRACE, tell).await;
 }
 
 /// This computer's bound edge addresses, as it reports them (at most
