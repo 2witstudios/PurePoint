@@ -648,8 +648,12 @@ def children():
     check("and it got only its three", only_its_own(answer), answer)
     answer = ask("plain__echo", {"text": "children"})()
     server = json.loads(json.loads(answer)["said"]["content"][0]["text"])["pid"]
-    held = [line.split()[3] for line in run("lsof", "-nP", "-a", "-p", str(server), "-d", "0-1024").splitlines()[1:]]
-    check("a server of one's own holds only its three", {one.rstrip("urw") for one in held} == {"0", "1", "2"}, str(held))
+    lines = [line.split() for line in run("lsof", "-nP", "-a", "-p", str(server), "-d", "0-1024").splitlines()[1:]]
+    held = {one[3].rstrip("urw"): " ".join([one[4], one[-1]]) for one in lines}
+    print(held)
+    # Python opens that one itself, also where no PurePoint is.
+    own = [number for number, what in held.items() if what == "CHR /dev/urandom"]
+    check("a server of one's own holds only its three, and what it opened itself", len(own) <= 1 and set(held) - set(own) == {"0", "1", "2"}, str(held))
 
 
 PROJECT.mkdir()
