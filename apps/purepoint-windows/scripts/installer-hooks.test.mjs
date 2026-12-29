@@ -135,11 +135,12 @@ test('an update deletes the removed phone bridge, only from our own install', ()
 });
 
 test('an uninstall leaves nothing that starts at login, and an update leaves it all', () => {
-  const [before, after] = macro('NSIS_HOOK_PREUNINSTALL').split('${If} $UpdateMode <> 1');
-  assert.doesNotMatch(before, /DeleteRegValue/);
-  const deleted = [...after.matchAll(/DeleteRegValue HKCU "\$\{(\w+)\}" "(.+)"/g)].map((match) =>
-    match.slice(1).join(' '),
-  );
+  const guarded = /\$\{If\} \$UpdateMode <> 1\n([^]*?)\$\{EndIf\}/;
+  const hook = macro('NSIS_HOOK_PREUNINSTALL');
+  assert.doesNotMatch(hook.replace(guarded, ''), /DeleteReg/);
+  const deleted = [
+    ...guarded.exec(hook)[1].matchAll(/DeleteRegValue HKCU "\$\{(\w+)\}" "(.+)"/g),
+  ].map((match) => match.slice(1).join(' '));
   // Tauri's template deletes the Run value `${PRODUCTNAME}`.
   assert.deepEqual(deleted, [
     'PUREPOINT_RUN_KEY PurePoint Engine',
