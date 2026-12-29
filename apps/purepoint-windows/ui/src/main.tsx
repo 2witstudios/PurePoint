@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import './theme/tokens.css';
 import './styles.css';
+import { takeOverLaunchAtLogin } from './services/launchAtLogin.ts';
 import { createAppState, removeScheduleColors, startApp } from './views/shell/bootstrap.ts';
 import { removeChannelStorage } from './state/channelStorageRemoval.ts';
 import { removePointGuardStorage } from './state/pointGuardStorageRemoval.ts';
@@ -13,6 +14,7 @@ removeScheduleColors(localStorage);
 removeChannelStorage(browserStorage());
 removePointGuardStorage(browserStorage());
 removeSshMachineStorage(browserStorage());
+void takeOverLaunchAtLogin(browserStorage());
 const app = createAppState();
 startApp(app);
 

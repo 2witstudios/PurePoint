@@ -6,20 +6,37 @@ name: Release
 # attestations come from a job that runs no repository code. Only the final
 # publish job can write to the repository, and it runs no build code either.
 #
-# A manual run (workflow_dispatch, on any branch) is a Windows dry run: it builds
-# version 0.0.0 for both Windows architectures and runs sign-windows with no
-# environment and no secrets (its unsigned path). The macOS and Linux jobs,
-# attest and publish run only for a `v*` tag push, so a dry run publishes,
-# uploads and pushes nothing.
+# Three things start it:
+#
+# - A `vX.Y.Z` tag is a release: every job runs but sign-candidate, and publish
+#   puts it out at once.
+# - A `candidate-X.Y.Z-N` tag makes a signed and notarized Mac app to try before
+#   a release. Only version, build-macos and sign-candidate run. sign-candidate
+#   runs in the `release` environment, with the Apple credentials alone: no
+#   update key, so no installed app can be offered a candidate. No release is
+#   made, but it isn't secret either: its DMG is an artifact of the run for 3
+#   days, and as this repository is public, anyone signed in to GitHub can
+#   download it and open it without a warning. It counts as version X.Y.Z for
+#   good: read DIST-010 (docs/architecture/distribution.md) before you tag.
+# - A manual run (workflow_dispatch, on any branch) is a Windows dry run: it
+#   builds version 0.0.0 for both Windows architectures and runs sign-windows
+#   with no environment and no secrets (its unsigned path). It signs and
+#   publishes nothing.
+#
+# Linux, Windows, SBOMs, attest and publish never run for a candidate.
+# .github/scripts/test_release_workflow.py works out which jobs run for each of
+# the three, and fails if that changes.
 
 on:
   push:
     tags:
       - 'v*'
+      - 'candidate-*'
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.event_name == 'push' && 'release' || format('release-dry-run-{0}', github.ref) }}
+  # A new run cancels one that waits in its group, so only releases share one.
+  group: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'release' || format('unpublished-{0}', github.ref) }}
   cancel-in-progress: false
 
 permissions: {}
@@ -40,7 +57,8 @@ jobs:
         id: version
         # The tag reaches the shell only through the environment, and must be a
         # plain X.Y.Z: later jobs interpolate the extracted version. A dry run
-        # (workflow_dispatch) builds 0.0.0, which no release ever carries.
+        # (workflow_dispatch) builds 0.0.0, which no release ever carries. A
+        # candidate has the version of the release it is for.
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
@@ -50,6 +68,17 @@ jobs:
             echo "raw=0.0.0" >> "$GITHUB_OUTPUT"
             echo "build_number=0" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [[ "$RELEASE_TAG" == candidate-* ]]; then
+            # No leading zeros: 0.21.01 would pass for 0.21.1, whose tag it isn't.
+            NUMBER='(0|[1-9][0-9]*)'
+            if ! printf '%s' "$RELEASE_TAG" | grep -Eq "^candidate-$NUMBER\.$NUMBER\.$NUMBER-$NUMBER\$"; then
+              echo "::error::candidate tag must be candidate-X.Y.Z-N without leading zeros, got: $RELEASE_TAG"
+              exit 1
+            fi
+            echo "::notice::$RELEASE_TAG is a candidate; no release is made, but anyone signed in to GitHub can download its DMG from this run"
+            RELEASE_TAG="${RELEASE_TAG#candidate-}"
+            RELEASE_TAG="v${RELEASE_TAG%-*}"
           fi
           TAG="${RELEASE_TAG#v}"
           if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -62,8 +91,29 @@ jobs:
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Version: ${TAG} (build_number=${BUILD_NUMBER})"
 
+      # A second app of a version that is out could pass for it. Asked again
+      # right before the candidate can be downloaded, since the release can come
+      # while it is built. Without an answer (2 is "no such tag"), it ends here.
+      - &no-release-yet
+        name: Refuse a candidate of a version that is out
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/candidate-')
+        env:
+          CANDIDATE_TAG: ${{ github.ref_name }}
+        run: |
+          RELEASE_TAG="${CANDIDATE_TAG#candidate-}"
+          RELEASE_TAG="v${RELEASE_TAG%-*}"
+          FOUND=0
+          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$RELEASE_TAG" || FOUND=$?
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error::$RELEASE_TAG has a release already; a candidate is for a version that has none"
+            exit 1
+          elif [ "$FOUND" -ne 2 ]; then
+            echo "::error::could not tell whether $RELEASE_TAG has a release"
+            exit 1
+          fi
+
       - name: Checkout changelog
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -71,9 +121,10 @@ jobs:
       # The release notes are the tagged changelog's section for this version,
       # followed by every "Upgrading from" notice, for upgrades that skip
       # releases. Every feed and the GitHub release use them. A tag without
-      # its own changelog section fails here, before anything is built.
+      # its own changelog section fails here, before anything is built. A
+      # candidate needs none: its changes can still be under [Unreleased].
       - name: Read release notes
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         id: notes
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.raw }}
@@ -105,7 +156,7 @@ jobs:
   build-macos:
     name: Build macOS app (unsigned)
     needs: version
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/candidate-'))
     runs-on: macos-26
     # The universal archive alone takes 43-45 minutes on these runners (v0.16.3, v0.16.4), and
     # up to 70 on a busy one.
@@ -214,26 +265,30 @@ jobs:
       SPARKLE_VERSION: 2.9.0
       SPARKLE_SHA256: 01e0f0ebf6614061ea816d414de50f937d64ffa6822ad572243031ca3676fe19
       # create-dmg v1.3.0, fetched by commit so the archive can't move with the tag.
-      CREATE_DMG_COMMIT: a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f
-      CREATE_DMG_SHA256: 36577b966f16c12dd78d5bb5107c2ae3d069b044226b6ebbffa6a434ce142d0a
+      CREATE_DMG_COMMIT: &create-dmg-commit a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f
+      CREATE_DMG_SHA256: &create-dmg-sha256 36577b966f16c12dd78d5bb5107c2ae3d069b044226b6ebbffa6a434ce142d0a
     steps:
-      - name: Set signing paths
+      - &signing-paths
+        name: Set signing paths
         run: |
           echo "KEYCHAIN_PATH=$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
           echo "CERT_PATH=$RUNNER_TEMP/certificate.p12" >> "$GITHUB_ENV"
 
-      - name: Checkout
+      - &signing-checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Download unsigned app
+      - &download-unsigned
+        name: Download unsigned app
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-app-unsigned
           path: build
 
-      - name: Unpack unsigned app
+      - &unpack-unsigned
+        name: Unpack unsigned app
         run: |
           mkdir -p build/export
           tar -xf build/PurePoint-unsigned.tar -C build/export
@@ -251,7 +306,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sparkle"
           tar -xf "$ARCHIVE" -C "$RUNNER_TEMP/sparkle"
 
-      - name: Install create-dmg
+      - &install-create-dmg
+        name: Install create-dmg
         run: |
           ARCHIVE="$RUNNER_TEMP/create-dmg.tar.gz"
           curl -fsSL --proto '=https' \
@@ -262,7 +318,8 @@ jobs:
 
       # The key is not extractable (-x) and only codesign may use it (-T). The
       # keychain locks itself after 15 idle minutes; signing steps unlock it.
-      - name: Install Apple certificate
+      - &install-certificate
+        name: Install Apple certificate
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -281,12 +338,14 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
 
-      - name: Sign app
+      - &sign-app
+        name: Sign app
         run: |
           bash .github/scripts/sign-macos-app.sh "$APP_PATH" "Developer ID Application"
           security lock-keychain "$KEYCHAIN_PATH"
 
-      - name: Notarize app
+      - &notarize-app
+        name: Notarize app
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
@@ -307,7 +366,8 @@ jobs:
       # A non-zero exit is tolerated only when a complete, verifiable DMG was
       # still written (create-dmg reports some Finder layout steps that way);
       # anything else fails the release.
-      - name: Create DMG
+      - &create-dmg
+        name: Create DMG
         run: |
           STATUS=0
           "$RUNNER_TEMP/create-dmg-${CREATE_DMG_COMMIT}/create-dmg" \
@@ -332,7 +392,8 @@ jobs:
           ls -la "$DMG_PATH"
 
       # Last use of the signing identity: the keychain is deleted right after.
-      - name: Sign DMG
+      - &sign-dmg
+        name: Sign DMG
         env:
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
@@ -341,7 +402,8 @@ jobs:
             --options runtime "$DMG_PATH"
           security delete-keychain "$KEYCHAIN_PATH"
 
-      - name: Notarize DMG
+      - &notarize-dmg
+        name: Notarize DMG
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
@@ -418,11 +480,54 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Cleanup signing material
+      - &cleanup-signing
+        name: Cleanup signing material
         if: always()
         run: |
           security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
           rm -f "$CERT_PATH"
+
+  # A candidate: the app and the DMG signed and notarized by sign-macos's own
+  # steps (the same nodes, by YAML alias), and nothing after that. A job of its
+  # own, so that no step of it, run or skipped, names the Sparkle update key.
+  # Nothing needs this job, so nothing goes on from here.
+  sign-candidate:
+    name: Sign and notarize macOS candidate
+    needs: [version, build-macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/candidate-')
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    env:
+      APP_PATH: build/export/PurePoint.app
+      # Named after the tag, so nobody takes it for the release's.
+      DMG_PATH: build/PurePoint-${{ github.ref_name }}.dmg
+      CREATE_DMG_COMMIT: *create-dmg-commit
+      CREATE_DMG_SHA256: *create-dmg-sha256
+    steps:
+      - *signing-paths
+      - *signing-checkout
+      - *download-unsigned
+      - *unpack-unsigned
+      - *install-create-dmg
+      - *install-certificate
+      - *sign-app
+      - *notarize-app
+      - *create-dmg
+      - *sign-dmg
+      - *notarize-dmg
+      - *no-release-yet
+      # Anyone signed in to GitHub can download it from here, so not for long.
+      - name: Upload candidate DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-candidate-dmg
+          path: ${{ env.DMG_PATH }}
+          if-no-files-found: error
+          retention-days: 3
+      - *cleanup-signing
 
   # Static pu + pu-engine for Linux servers (installed by scripts/install.sh).
   # Built natively per arch against musl, so no glibc version floor applies.
@@ -626,6 +731,7 @@ jobs:
   windows:
     name: Build Windows (${{ matrix.arch }})
     needs: version
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     strategy:
       fail-fast: false
       matrix:

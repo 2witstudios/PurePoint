@@ -290,6 +290,90 @@ async fn given_what_an_agents_command_left_running_should_still_be_the_agent() {
     }
 }
 
+/// One that has ended and isn't collected, and what it left running.
+#[cfg(unix)]
+async fn over_at_once() -> (Started, u32) {
+    let mut run = start(Command::new("sh").args(["-c", "(sleep 30 & echo $!)"]));
+    let left = printed(&mut run);
+    let started = std::time::Instant::now();
+    while !crate::os::is_zombie(run.pid().cast_signed()) {
+        assert!(started.elapsed() < Duration::from_secs(20), "never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    (run, left)
+}
+
+/// On a busy machine a short command can be over before the daemon registers it.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_command_that_ended_before_it_was_registered_should_still_know_what_it_left() {
+    for collected in [false, true] {
+        let (mut run, left) = over_at_once().await;
+        if collected {
+            run.0.wait().unwrap();
+        }
+        let callers = Arc::new(Callers::default());
+        callers.accepted("r-ag-1", subject("ag-1", &[]));
+        let asker = crate::test_helpers::agent_caller("ag-1", "/work");
+        let registered = callers.register(run.pid(), &asker);
+        let lives = registered.lives();
+        let known = callers.by_process(Some(left)).await;
+        let while_registered = agent_of(known.map(|known| known.caller));
+        let _ = run.0.try_wait();
+        drop(registered);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let known = callers.by_process(Some(left)).await;
+        let after = agent_of(known.map(|known| known.caller));
+        // SAFETY: a plain kill of the process this test made.
+        unsafe { libc::kill(left.cast_signed(), libc::SIGKILL) };
+        assert!(!lives);
+        assert_eq!(while_registered.as_deref(), Some("ag-1"), "{collected}");
+        assert_eq!(after.as_deref(), Some("ag-1"), "{collected}");
+    }
+}
+
+/// What it left can also ask before that, and has to wait.
+#[cfg(unix)]
+#[tokio::test]
+async fn given_what_an_ended_command_left_asks_before_it_is_registered_should_wait_for_that() {
+    let (run, left) = over_at_once().await;
+    let callers = Arc::new(Callers::default());
+    callers.accepted("r-ag-1", subject("ag-1", &[]));
+    let asker = crate::test_helpers::agent_caller("ag-1", "/work");
+    let register = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        callers.register(run.pid(), &asker)
+    };
+    let (known, _registered) = tokio::join!(callers.by_process(Some(left)), register);
+    let agent = agent_of(known.map(|known| known.caller));
+    let nobodys = Callers::default().by_process(Some(left)).await;
+    // SAFETY: a plain kill of the process this test made.
+    unsafe { libc::kill(left.cast_signed(), libc::SIGKILL) };
+    assert_eq!(agent.as_deref(), Some("ag-1"));
+    assert!(refusal(nobodys).contains("PurePoint itself"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn given_a_process_that_has_ended_should_say_the_same_of_it_as_while_it_ran() {
+    let mut run = waits();
+    let ran = Process::of(run.pid()).unwrap();
+    // SAFETY: a plain kill of the process this test made.
+    unsafe { libc::kill(run.pid().cast_signed(), libc::SIGKILL) };
+    let started = std::time::Instant::now();
+    while !crate::os::is_zombie(run.pid().cast_signed()) {
+        assert!(started.elapsed() < Duration::from_secs(20), "never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ended = Process::just_started(run.pid());
+    assert_eq!(
+        (ended.started, ended.parent, ended.group),
+        (ran.started, ran.parent, ran.group)
+    );
+    run.0.wait().unwrap();
+    assert_eq!(Process::even_ended(run.pid()), None);
+}
+
 /// It names the agent's own run also from a command inside a command, whose
 /// own ID nothing knows once it is over.
 #[tokio::test]

@@ -90,6 +90,21 @@ pub async fn listed(mcp: &Mcp, arguments: Value) -> Vec<String> {
     agents.map(|agent| id(agent).to_owned()).collect()
 }
 
+/// Return once `agent` is the one that works. One that was just started takes
+/// a while to on a busy machine.
+async fn works(mcp: &Mcp, agent: &str) {
+    let started = std::time::Instant::now();
+    while listed(mcp, json!({"state": "working"})).await != [agent] {
+        if started.elapsed() > Duration::from_secs(20) {
+            panic!(
+                "never worked: {:#}",
+                mcp.call("agent_list", json!({})).await
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn given_a_task_should_delegate_it_and_get_the_answer() {
     let (project, mcp) = project().await;
@@ -289,6 +304,7 @@ async fn p7_given_a_cancelled_wait_should_stop_only_the_waiting() {
     let spawn = json!({"name": "agent_spawn", "arguments": arguments, "_meta": meta});
     let started = mcp.ask("tools/call", spawn).await["result"]["structuredContent"].clone();
     let agent = id(&started).to_owned();
+    works(&mcp, &agent).await;
     let notes = mcp.notes();
     assert!(!notes.is_empty());
     let mut last = 0.0;
@@ -324,6 +340,7 @@ async fn p6_given_a_closed_stdin_during_a_wait_should_end_soon() {
     let started = mcp
         .call("agent_spawn", json!({"name": "hold", "prompt": "do-hold"}))
         .await;
+    works(&mcp, id(&started)).await;
     let wait = json!({"name": "agent_wait", "arguments": {"ids": [id(&started)]}});
     let _answer = mcp.begin(&mcp.request("tools/call", wait)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;

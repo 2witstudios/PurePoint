@@ -7,7 +7,7 @@
 //! backgrounded or detached child does not outlive its run.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::guardian::sweep::{self, Member, RunTree};
@@ -36,14 +36,16 @@ struct Tracked {
 type Gone = Box<dyn FnOnce() + Send>;
 
 static RUNS: Mutex<Option<HashMap<String, Tracked>>> = Mutex::new(None);
-static SCANNER: Once = Once::new();
+/// The thread that scans, to wake it from [`LEFT_SCAN`]'s long pause.
+static SCANNER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
 fn runs() -> std::sync::MutexGuard<'static, Option<HashMap<String, Tracked>>> {
     RUNS.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Start learning `run_id`'s members; `root` leads its own session.
+/// Start learning `run_id`'s members; `root` leads its own session. If it has
+/// ended already, no scan sees it, and what it left is known by its ID.
 pub fn track(run_id: &str, root: Member) {
     let tree = RunTree {
         root: Some(root),
@@ -55,21 +57,60 @@ pub fn track(run_id: &str, root: Member) {
         run_id.to_string(),
         Tracked {
             tree,
-            leaders: HashSet::new(),
+            leaders: HashSet::from([root]),
             gone: None,
         },
     );
-    SCANNER.call_once(|| {
-        let _ = std::thread::Builder::new()
-            .name("pu-run-members".into())
-            .spawn(|| {
-                loop {
-                    std::thread::sleep(if only_left_overs() { LEFT_SCAN } else { SCAN });
-                    scan();
-                }
-            });
+    let scanner = SCANNER.get_or_init(|| {
+        let looks = || loop {
+            std::thread::park_timeout(if only_left_overs() { LEFT_SCAN } else { SCAN });
+            scan();
+        };
+        let thread = std::thread::Builder::new().name("pu-run-members".into());
+        Some(thread.spawn(looks).ok()?.thread().clone())
     });
+    if let Some(scanner) = scanner {
+        scanner.unpark();
+    }
     scan();
+}
+
+/// The root `pid` of `run_id` ended before anything could be told of it. What
+/// it left in its session or group is the run's all the same. An ID that a
+/// group or session still has is given to nobody else, so if a process has
+/// `pid` now, the root left nothing there and the ID is that one's. From here
+/// on each is named by its own ID and start time, never by `pid`: what one of
+/// them starts just before it ends itself is missed.
+pub fn track_left_by(run_id: &str, pid: u32) {
+    // The table leaves out other users' processes on macOS, and this doesn't.
+    // SAFETY: signal 0 only asks.
+    let taken = unsafe { libc::kill(pid.cast_signed(), 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    if taken && !crate::os::is_zombie(pid.cast_signed()) {
+        return;
+    }
+    let table = table::snapshot();
+    let led = RunTree {
+        root: Some((pid, 0)),
+        pgid: Some(pid),
+        sid: Some(pid),
+        ..RunTree::new(run_id)
+    };
+    let left = sweep::members(&led, &table, sweep::current_uid(), &sweep::own_ids(), None);
+    if left.is_empty() {
+        return;
+    }
+    runs().get_or_insert_with(HashMap::new).insert(
+        run_id.to_string(),
+        Tracked {
+            tree: RunTree {
+                known: left.clone(),
+                ..RunTree::new(run_id)
+            },
+            leaders: left,
+            gone: None,
+        },
+    );
 }
 
 /// The runs that the process `own` belongs to: it is a member itself, or one

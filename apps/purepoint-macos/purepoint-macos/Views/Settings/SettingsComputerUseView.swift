@@ -9,7 +9,7 @@ struct SettingsComputerUseView: View {
     /// Full waits for a yes of its own.
     @State private var confirmsFull = false
     @State private var addsRule = false
-    /// The daemon was there before this app, which so can't introduce it to thirdhand.
+    /// The daemon was there before this app, which so can't introduce it to the thirdhand there is.
     @State private var isAttached = false
     @State private var confirmsRestart = false
     @State private var restartFailure: String?
@@ -86,7 +86,7 @@ struct SettingsComputerUseView: View {
 
     private func lookWhoStartedIt() async {
         guard DaemonLifecycle.bundledBinary() != nil, appState.computerUseState.current != nil else { return }
-        isAttached = await !DaemonLifecycle.didLaunchDaemon()
+        isAttached = await DaemonIntroduction.shared.isMissed(startedDaemon: DaemonLifecycle.didLaunchDaemon())
     }
 
     private func restart() async {
