@@ -218,7 +218,9 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
-    timeout-minutes: 40
+    # With the run-lifetime proofs and no Rust cache it took 40 min on 2026-12-29 (#834):
+    # every test had passed, and saving the cache went over a limit of 40.
+    timeout-minutes: 60
     env:
       SCHEME: purepoint-macos
       PROJECT: apps/purepoint-macos/purepoint-macos.xcodeproj
