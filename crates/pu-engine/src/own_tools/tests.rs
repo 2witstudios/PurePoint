@@ -3767,6 +3767,8 @@ struct Stays {
     /// What each connection wanted.
     wanted: Arc<Mutex<Vec<String>>>,
     runs: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// The name and version that it gives from its next connection on.
+    is: Arc<Mutex<String>>,
 }
 
 impl Stays {
@@ -3775,11 +3777,25 @@ impl Stays {
         Self::known(is_it, Arc::new(AtomicBool::new(true)))
     }
 
+    /// One of this version.
+    fn version(version: &str) -> Self {
+        Self::being(version, || Ok(()), Arc::new(AtomicBool::new(true)))
+    }
+
     /// One that is started only while launchd knows it.
     fn known(
         is_it: impl Fn() -> Result<(), String> + Send + Sync + 'static,
         known: Arc<AtomicBool>,
     ) -> Self {
+        Self::being("0.3.0", is_it, known)
+    }
+
+    fn being(
+        version: &str,
+        is_it: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+        known: Arc<AtomicBool>,
+    ) -> Self {
+        let is = Arc::new(Mutex::new(format!("thirdhand={version}")));
         let registers = known.clone();
         let dir = tempfile::tempdir().unwrap();
         let callers = Arc::<Callers>::default();
@@ -3789,7 +3805,7 @@ impl Stays {
         let starts = {
             let runtime = tokio::runtime::Handle::current();
             let (at, log) = (at.clone(), dir.path().join("log"));
-            let (wanted, runs) = (wanted.clone(), runs.clone());
+            let (wanted, runs, is) = (wanted.clone(), runs.clone(), is.clone());
             move || {
                 if !known.load(Ordering::Relaxed) {
                     return Err("launchd doesn't know it".into());
@@ -3801,7 +3817,7 @@ impl Stays {
                 }
                 let _entered = runtime.enter();
                 let listener = tokio::net::UnixListener::bind(&at).unwrap();
-                let serves = serves(listener, log.clone(), wanted.clone());
+                let serves = serves(listener, log.clone(), wanted.clone(), is.clone());
                 *runs = Some(runtime.spawn(serves));
                 Ok(())
             }
@@ -3835,6 +3851,7 @@ impl Stays {
             world,
             wanted,
             runs,
+            is,
         }
     }
 
@@ -3847,12 +3864,17 @@ impl Stays {
     }
 }
 
-async fn serves(listener: tokio::net::UnixListener, log: PathBuf, wanted: Arc<Mutex<Vec<String>>>) {
+async fn serves(
+    listener: tokio::net::UnixListener,
+    log: PathBuf,
+    wanted: Arc<Mutex<Vec<String>>>,
+    is: Arc<Mutex<String>>,
+) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     // Dropped with this, they end.
     let mut connections = tokio::task::JoinSet::new();
     while let Ok((mut socket, _)) = listener.accept().await {
-        let (log, wanted) = (log.clone(), wanted.clone());
+        let (log, wanted, is) = (log.clone(), wanted.clone(), is.clone());
         connections.spawn(async move {
             let mut line = Vec::new();
             while let Ok(byte) = socket.read_u8().await
@@ -3870,8 +3892,9 @@ async fn serves(listener: tokio::net::UnixListener, log: PathBuf, wanted: Arc<Mu
             lock(&wanted).push(want);
             let answer = b"{\"ok\":true,\"text\":\"\"}\n";
             socket.write_all(answer).await.unwrap();
+            let is = format!("--is={}", lock(&is));
             let mut serves = tokio::process::Command::new("python3")
-                .args(["-u", FAKE, "--speaks", "new", "--computer", "--log"])
+                .args(["-u", FAKE, "--speaks", "new", "--computer", &is, "--log"])
                 .arg(log)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -3920,6 +3943,31 @@ async fn given_thirdhand_should_join_its_process_and_start_it_when_none_answers(
     .await;
     let again = echoed(&hand.world.call("echo", json!({})).await);
     assert_ne!(again["pid"], told["pid"]);
+}
+
+/// The one that is joined is held to the same version as one that is started.
+#[tokio::test]
+async fn given_an_older_thirdhand_that_is_joined_should_call_nothing_until_it_is_updated() {
+    let hand = Stays::version("0.2.0");
+    let refused = hand.world.call("echo", json!({})).await;
+    assert_eq!(refused["isError"], true);
+    let why = "PurePoint works with 0.3.0 and newer, and this one is 0.2.0";
+    assert!(said(&refused).contains(why), "{refused}");
+    // It was the one that is joined that said so.
+    assert!(!lock(&hand.wanted).is_empty());
+    let log = hand.world.log();
+    assert!(!log.iter().any(|it| it.starts_with("tools/call")));
+
+    // The person updates it, and changes nothing here but to try it again:
+    // what didn't start is left alone for a while.
+    *lock(&hand.is) = "thirdhand=0.3.0".into();
+    hand.ends().await;
+    let Response::OwnTool { tool } = hand.world.tools.try_out("fake").await else {
+        panic!("it isn't there any more")
+    };
+    assert_eq!(tool.problem, None);
+    let told = echoed(&hand.world.call("echo", json!({})).await);
+    assert!(told["pid"].is_i64(), "{told}");
 }
 
 /// It may keep a yes for as long as a connection lasts.
