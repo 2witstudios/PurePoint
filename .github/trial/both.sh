@@ -9,7 +9,11 @@ one() { # <old version> <case> [VAR=value]...
   cp ~/.pu/daemon.log /tmp/trial/ || true
   mkdir -p /tmp/trial; mv /tmp/trial "/tmp/kept/$name"
 }
-if [ "$(tr -cd a-z0-9.- < .github/trial/candidate-run)" = v0.22.0 ]; then
+run="$(tr -cd a-z0-9.- < .github/trial/candidate-run)"
+if [ "$run" = v0.22.1 ]; then
+  # Released: unchanged apps, from the real feed.
+  for old in 0.21.2 0.22.0; do one "$old" sparkle-app REAL=1; one "$old" sparkle-cli REAL=1; done
+elif [ "$run" = v0.22.0 ]; then
   # 0.22.0 has the fault that 0.22.1 mends: this way of trying has to show it.
   one 0.21.2 sparkle-cli FAULT=1
   one 0.21.2 sparkle-app
