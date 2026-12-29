@@ -244,10 +244,10 @@ def always():
 
 def plan():
     answer = ask(ASKS, PLAN)
-    drive("wait", "Line 30", "30")
+    drive("wait", "=30., Line 30", "30")
     check("Allow once waits for the end of the plan", drive("enabled", "AXButton:=Allow once") == "false")
     check("Don't allow doesn't", drive("enabled", "AXButton:Don") == "true")
-    drive("wheel", "Line 5", "-60")
+    drive("wheel", "=5., Line 5", "-60")
     until(lambda: drive("enabled", "AXButton:=Allow once") == "true", 10)
     drive("press", "AXButton:=Allow once")
     said = answer()
@@ -256,7 +256,7 @@ def plan():
 
 def less():
     answer = ask(ASKS, PLAN)
-    drive("wait", "Line 30", "30")
+    drive("wait", "=30., Line 30", "30")
     settings()
     drive("press", "id=computer-use-off")
     said = answer()
@@ -268,7 +268,7 @@ def less():
     drive("press", "id=computer-use-ask")
     until(lambda: "[selected]" in there("id=computer-use-ask"))
     close()
-    check("the card is gone", there("Line 30").startswith("not there"))
+    check("the card is gone", there("=30., Line 30").startswith("not there"))
 
 
 def never_ask():
@@ -411,6 +411,8 @@ def another_app():
         picture("role-refused")
         drive("press", "AXButton:=Close")
         close()
+        # It was started anew, with nothing open.
+        drive("click", "id=workspaceNameLabel")
         ask(ASKS, SEND | {"says": ["Send “Later” in Slack?"]})
         wanted = until(asked)
         drive("wait", "Later", "30")
