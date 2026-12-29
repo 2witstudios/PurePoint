@@ -1020,15 +1020,27 @@ impl Engine {
                 }
             });
         }
-        // Together: on a disk that hangs, one limit for all, not one each.
-        futures_util::future::join_all(chats.iter().map(|chat| chat.retire())).await;
-        for chat in chats {
-            self.chats
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&chat.agent_id);
-            self.checks.stop(std::slice::from_ref(&chat.agent_id)).await;
-        }
+        // Each a task of its own: begun, it finishes, whether or not this
+        // request is still there to wait (a device's session may close). And
+        // together: on a disk that hangs, one limit for all, not one each.
+        let retiring = chats.into_iter().map(|chat| {
+            let map = self.chats.clone();
+            let checks = self.checks.clone();
+            tokio::spawn(async move {
+                chat.retire().await;
+                {
+                    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+                    if map
+                        .get(&chat.agent_id)
+                        .is_some_and(|it| Arc::ptr_eq(it, &chat))
+                    {
+                        map.remove(&chat.agent_id);
+                    }
+                }
+                checks.stop(std::slice::from_ref(&chat.agent_id)).await;
+            })
+        });
+        futures_util::future::join_all(retiring.collect::<Vec<_>>()).await;
     }
 
     /// Stop chat agents' processes, keeping their conversations.
@@ -4584,6 +4596,93 @@ mod tests {
             matches!(&waited, Err(Response::Error { code, .. }) if code == "CHAT_SAVING"),
             "{waited:?}"
         );
+
+        // Once the save is done: the project is added, the chat opened.
+        let agent_id = chat.agent_id.clone();
+        drop(chat);
+        settles(&engine, &pr, &agent_id).await;
+    }
+
+    /// Within a few seconds: the chat out of the map, its last save done and
+    /// its last change on disk, the project added again and the chat opened.
+    async fn settles(engine: &Engine, pr: &str, agent_id: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while (engine.live_chat(agent_id).is_some()
+            || engine.await_late_writers(pr, Some(agent_id)).await.is_err())
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(engine.live_chat(agent_id).is_none(), "still in the map");
+        engine.await_late_writers(pr, Some(agent_id)).await.unwrap();
+        let stored = crate::chat::disk::read(&Engine::chat_store(Path::new(pr), agent_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.host_state.get("k"),
+            Some(&1.into()),
+            "its last change"
+        );
+        let added = engine
+            .handle_request(Request::ReopenProject {
+                project_root: pr.to_owned(),
+            })
+            .await;
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        let opened = engine.chat(agent_id).await.unwrap();
+        assert_eq!(opened.host_state("k").await, Some(1.into()));
+    }
+
+    /// Retiring cut off while a chat's process is slow to stop, before its
+    /// writer was told to end: the retirement still finishes by itself.
+    #[tokio::test]
+    async fn given_a_retire_cut_off_while_a_process_stops_should_still_finish() {
+        let (engine, pr, tmp) = project().await;
+        let asked = tmp.path().join("asked-to-stop");
+        std::fs::write(
+            tmp.path().join("agent.sh"),
+            format!(
+                r#"
+trap 'touch '{}'; sleep 2; exit 0' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+  esac
+done
+"#,
+                asked.display()
+            ),
+        )
+        .unwrap();
+        let agent_id = spawned(&engine, &pr, "").await;
+        let opened = until(&engine, &agent_id, |s| s.thread.native_session_id.is_some()).await;
+        saved(&engine, &agent_id, &opened).await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        assert!(chat.pid().await.is_some(), "its process runs");
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        drop(chat);
+
+        // The request goes at the end of this block, as a cut off one does.
+        let cut = {
+            let retiring = engine.retire_project_chats(&pr);
+            tokio::pin!(retiring);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    () = &mut retiring => false,
+                    () = async {
+                        while !asked.exists() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    } => true,
+                }
+            })
+            .await
+            .unwrap()
+        };
+        assert!(cut, "cut off while the process stops");
+
+        settles(&engine, &pr, &agent_id).await;
     }
 
     /// Chats retire together: on a disk that hangs, the project's lock is held
@@ -4596,7 +4695,8 @@ mod tests {
         let started = std::time::Instant::now();
         engine.retire_project_chats(&pr).await;
         let took = started.elapsed();
-        assert!(took < crate::chat::RETIRE_LIMIT * 3 / 2, "{took:?}");
+        // One after the other takes at least twice the limit.
+        assert!(took < crate::chat::RETIRE_LIMIT * 2, "{took:?}");
     }
 
     /// A project removed while a chat's last save still hangs: it isn't added
