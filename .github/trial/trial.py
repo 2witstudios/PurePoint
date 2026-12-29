@@ -343,7 +343,7 @@ def clean_up():
 
 def old_thirdhand():
     run(PU, "tool", "remove", "card-test")
-    print(run(PU, "tool", "add", "thirdhand", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
+    print(run(PU, "tool", "add", "thirdhand", "--bound", "true", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
     settings()
     drive("wait", "id=computer-use-as-it-is", "30")
     print(level())
