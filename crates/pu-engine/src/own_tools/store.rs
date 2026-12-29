@@ -479,6 +479,16 @@ impl Store {
         computer::runs_it(tool) || self.offer(tool).is_some_and(|offer| offer.computer)
     }
 
+    /// Whether each chat gets a process or connection of its own: of a tool that
+    /// says it uses the apps, and of thirdhand before it was asked. An older
+    /// thirdhand, which doesn't say so, is as any tool.
+    pub fn asks_by_connection(&self, tool: &OwnTool) -> bool {
+        match self.offer(tool) {
+            Some(offer) => offer.computer,
+            None => computer::runs_it(tool),
+        }
+    }
+
     pub fn all(&self) -> impl Iterator<Item = &Kept> {
         self.kept.values()
     }

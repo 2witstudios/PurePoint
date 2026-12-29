@@ -53,3 +53,15 @@ export async function spawnCodexChat(fixture: DaemonFixture, name: string): Prom
   if (!agentId) throw new Error(`Expected a fixture agent ID: ${stdout}`);
   return { agentId, separateId, worktreeId };
 }
+
+/** Every `codex` agent of the fixture's project is the scripted server, as a chat. */
+export async function useScriptedCodex(fixture: DaemonFixture): Promise<void> {
+  const directory = join(fixture.projectRoot, '.pu');
+  const script = fileURLToPath(new URL('./codex-chat.mjs', import.meta.url));
+  await copyFile(script, join(directory, 'codex-chat.mjs'));
+  const command = `"${process.execPath.replaceAll('\\', '/')}" .pu/codex-chat.mjs`;
+  await writeFile(
+    join(directory, 'config.yaml'),
+    `agents:\n  codex:\n    name: Codex\n    command: ${JSON.stringify(command)}\n    driver: codex\n    mode: chat\n`,
+  );
+}

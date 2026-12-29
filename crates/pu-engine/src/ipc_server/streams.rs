@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
+use crate::own_tools::MOST_WINDOWS;
 use crate::principal::Principal;
 use pu_core::protocol::{PersonAnswer, PersonAnswered, Request, Response};
 use pu_transport::budget::{Charge, Opening};
@@ -1303,7 +1304,14 @@ pub(super) async fn handle_tool_call(
     call: pu_core::protocol::OwnToolCall,
 ) -> bool {
     let (send, mut updates) = tokio::sync::mpsc::channel(16);
+    let (shows, mut windows) = tokio::sync::mpsc::channel(MOST_WINDOWS);
+    // A call can take several requests, each with windows of its own.
+    let mut told = 0;
     let mut report = move |update: crate::own_tools::Update| {
+        if let Some(window) = update.window.filter(|_| told < MOST_WINDOWS) {
+            told += 1;
+            let _ = shows.try_send(window);
+        }
         // What comes faster than it is read is left out.
         let _ = send.try_send(Response::OwnToolProgress {
             progress: update.progress,
@@ -1312,6 +1320,7 @@ pub(super) async fn handle_tool_call(
         });
     };
     let (asks, mut asked) = tokio::sync::mpsc::channel(1);
+    let entry = call.entry.clone();
     let calling = engine.calling(principal).await;
     // For the chat of the agent that called, here or there.
     let app = engine.own_tools().app_of(&principal.access(), &call);
@@ -1343,6 +1352,20 @@ pub(super) async fn handle_tool_call(
                         break None;
                     }
                 }
+                Some(window) = windows.recv() => match principal {
+                    Principal::Agent(agent) => {
+                        let machine = engine.machine_name(None);
+                        engine.say_window(&agent.agent_id, &entry, &machine, &window).await;
+                    }
+                    Principal::Peer(peer) if peer.within.asks => {
+                        let crate::own_tools::Window { why, seconds } = window;
+                        let window = Response::OwnToolWindow { why, seconds };
+                        if write_response(writer, &window).await.is_err() {
+                            break None;
+                        }
+                    }
+                    _ => {}
+                },
                 result = &mut call => break Some(result),
                 Some(ask) = asked.recv() => match principal {
                     Principal::Agent(agent) => {
