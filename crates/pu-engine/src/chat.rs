@@ -7,7 +7,7 @@
 //! disposable: it is stopped when idle and reopened from the agent's own
 //! session ID on the next message.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Stdio;
@@ -953,6 +953,8 @@ pub struct ChatSession {
     pub agent_id: String,
     pub project_root: String,
     summary: StdMutex<Summary>,
+    /// Open questions that the person had a notification for before: which.
+    asked_again: StdMutex<HashMap<String, String>>,
     launch: Launch,
     store: Option<Store>,
     control: StdMutex<Option<Control>>,
@@ -1194,6 +1196,7 @@ impl ChatSession {
             agent_id: agent_id.to_owned(),
             project_root: project_root.to_owned(),
             summary: StdMutex::new(Summary::of(conversation.snapshot())),
+            asked_again: StdMutex::default(),
             launch,
             store,
             control: StdMutex::new(None),

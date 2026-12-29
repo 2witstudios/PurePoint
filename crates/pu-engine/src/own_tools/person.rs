@@ -30,6 +30,9 @@ const WHY: &str = "dev.purepoint/why";
 
 /// How long they have. After that it is a no.
 pub(crate) const WITHIN: Duration = Duration::from_secs(10 * 60);
+/// How long, once nobody answered the same question. They get no second
+/// notification for it.
+pub(crate) const AGAIN_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// Whoever asks them keeps that time. This is for one that never comes back.
 const AT_MOST: Duration = Duration::from_secs(10 * 60 + 15);
 
@@ -553,7 +556,9 @@ fn told(says: &str, answer: PersonAnswer) -> String {
         PersonAnswer::Once | PersonAnswer::Job | PersonAnswer::Always => return String::new(),
         PersonAnswer::No => "and said no",
         PersonAnswer::Never => "and said no, now and from now on",
-        PersonAnswer::Timeout => "and didn't answer in 10 minutes, which means no",
+        PersonAnswer::Timeout => {
+            "and nobody answered in time, which means no: they may not be there"
+        }
         PersonAnswer::Withdrawn => {
             "and the question was withdrawn before an answer, which means no"
         }

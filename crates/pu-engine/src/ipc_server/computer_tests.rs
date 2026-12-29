@@ -553,10 +553,36 @@ async fn given_a_call_that_is_given_up_should_write_down_the_rules_it_used() {
     calling.say(&Request::OwnToolCall { call }).await;
     question(engine, &mine).await;
     drop(calling);
-    until(engine, &mine, |it| says(it, "withdrawn")).await;
+    until(engine, &mine, |it| {
+        says(it, "stopped waiting for your answer")
+    })
+    .await;
     let expected = format!("{}:1,so-far", rules[0].kept.id);
     let entry = written_down(engine, &mine, |_| true).await;
     assert_eq!(entry.fields["used"], expected, "{entry:?}");
+}
+
+/// The agent goes on waiting, so the chat doesn't say that it stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_lower_level_with_a_question_open_should_not_blame_the_agent() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_computer(engine);
+    daemon.ask(&set(Trust::Ask)).await;
+    known(engine).await;
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let credential = run_with(engine, RUN, &mine, "permissions: [read]");
+    let mut calling = daemon.dial().await;
+    calling.say(&with_credential(credential)).await;
+    calling.say(&asks()).await;
+    question(engine, &mine).await;
+    daemon.ask(&set(Trust::Off)).await;
+    let after = until(engine, &mine, |it| {
+        says(it, "This question ended before you answered it")
+    })
+    .await;
+    assert!(open(&after).is_none());
+    says_nothing_wrong(&after);
 }
 
 /// What nobody was asked is written down with all that a card would have said,

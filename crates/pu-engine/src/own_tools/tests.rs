@@ -1738,7 +1738,7 @@ async fn given_a_question_for_the_person_alone_should_give_the_server_their_answ
                 "cancel",
                 "unanswered",
                 "timeout",
-                "10 minutes",
+                "nobody answered in time",
             ),
             (
                 PersonAnswer::Withdrawn,

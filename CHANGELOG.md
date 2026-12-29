@@ -133,12 +133,13 @@ relaunch. If recovery already ran, you're done.
 
 ### Added
 
-- **Say yes to thirdhand from any of your devices.** On a Mac, what thirdhand wants to know before it does something in your apps now comes in the agent's chat, on your phone and your other computers too, so nobody has to sit at that Mac. PurePoint's app has to be open there. If it can't ask in the chat, it asks on that Mac's screen, and the chat says so at once.
+- **Say yes to thirdhand from any of your devices.** On a Mac, what thirdhand wants to know before it does something in your apps now comes in the agent's chat, on your phone and your other computers too, so nobody has to sit at that Mac. PurePoint's app has to be open there. If it can't ask in the chat, it asks on that Mac's screen, and the chat says so at once. A Gemini chat waits 10 minutes for the whole call, the steps before the question included, so it can stop waiting before you answer. Then nothing more is done, and the chat says so. If an agent asks the same again after nobody answered, you get no second notification.
 - **Settings › Computer use says why thirdhand asks on the Mac’s screen**, if PurePoint’s service was running before PurePoint opened, and restarts it for you.
 
 ### Fixed
 
 - **On a Mac, an update of the app replaces PurePoint's service also when the app hadn't started it**, for example when `pu` had. The old one went on running after the update, and Settings › Computer use couldn't be read. If you are in that now, updating to this version gets you out of it.
+- **A long question from a tool on another machine comes in the chat.** One with a list or long texts in it was never shown where the agent is, so nobody could answer it and it ended as a no.
 - thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything.
 
 ## [0.22.0] — 2026-12-29

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::chat::person::{Gone, WhyGone};
 use crate::engine::{AttachmentCursor, Engine, NeedsRoom, OutputRoom, PtySize};
 use crate::output_buffer::OutputBuffer;
 use crate::own_tools::MOST_WINDOWS;
@@ -1342,9 +1343,10 @@ pub(super) async fn handle_tool_call(
         let call = tools.call(principal, call, &mut report, &asks, &calling);
         tokio::pin!(call);
         // Its question to the person, in the chat here or where the agent is.
+        let mut why = WhyGone::default();
         let mut here = std::pin::pin!(None);
         let mut there: Option<(String, tokio::sync::oneshot::Sender<PersonAnswer>)> = None;
-        loop {
+        let result = loop {
             tokio::select! {
                 biased;
                 Some(update) = updates.recv() => {
@@ -1369,7 +1371,9 @@ pub(super) async fn handle_tool_call(
                 result = &mut call => break Some(result),
                 Some(ask) = asked.recv() => match principal {
                     Principal::Agent(agent) => {
-                        here.set(Some(engine.ask_the_person(&agent.agent_id, ask)));
+                        // Of this question alone.
+                        why = WhyGone::default();
+                        here.set(Some(engine.ask_the_person(&agent.agent_id, ask, Arc::clone(&why))));
                     }
                     Principal::Peer(peer)
                         if peer.within.asks && !counts(engine, principal, &calling) =>
@@ -1427,7 +1431,12 @@ pub(super) async fn handle_tool_call(
                     }
                 }
             }
+        };
+        if result.is_none() {
+            // For the question that goes with this.
+            let _ = why.set(Gone::HungUp);
         }
+        result
     };
     if let (Principal::Agent(agent), Some(why)) = (principal, calling.stopped.get()) {
         engine.say_stopped(&agent.agent_id, why).await;
