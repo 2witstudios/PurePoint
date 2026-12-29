@@ -1230,6 +1230,8 @@ describe('AgentChatView: approvals', () => {
       answers = true;
       fireEvent.click(again);
       expect(await screen.findByText('Replace the page?')).toBeInTheDocument();
+      await scrollsToTheEnd();
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled();
     });
   });
 
