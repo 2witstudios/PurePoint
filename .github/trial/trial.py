@@ -423,7 +423,7 @@ def in_applications():
     run(PU, "tool", "remove", "card-test")
     subprocess.run(["pkill", "-x", "thirdhand"], check=False)
     subprocess.run(["ditto", THIRDHAND / "thirdhand.app", "/Applications/thirdhand.app"], check=True)
-    print(run(PU, "tool", "add", "thirdhand", "--", "/Applications/thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
+    print(run(PU, "tool", "add", "thirdhand", "--", "/Applications/thirdhand.app/Contents/MacOS/thirdhand", "mcp", ok=False))
     said = ask("thirdhand__look", {})()
     print(said[:600])
     check("one of one's own in /Applications is refused", "can't be told to be thirdhand" in said or "can't be told again" in said, said)

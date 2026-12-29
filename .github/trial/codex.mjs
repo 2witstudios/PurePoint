@@ -38,9 +38,9 @@ function connect(server) {
 }
 
 async function turn(text) {
-  const [, name, json] = /CALL (\S+) (\{.*\})/s.exec(text) ?? [];
+  const [, name, json] = /CALL (\S+) (\{.*\})/.exec(text) ?? [];
   if (!name) return 'Nothing to call';
-  // The short session that names the chat has none.
+  // The short session that names the chat has none. The sender's own line comes after ours, so `.` stays on it.
   if (!tools) return 'Trial';
   const late = (what, seconds) => new Promise((_, no) => setTimeout(() => no(new Error(`${what} took ${seconds} s`)), seconds * 1000));
   log({ asked: name });
