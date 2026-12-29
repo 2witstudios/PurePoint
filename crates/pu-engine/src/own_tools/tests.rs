@@ -2757,6 +2757,90 @@ async fn given_a_thirdhand_that_names_no_level_should_say_so_and_only_switch_it_
     assert!(world.names().await.is_empty());
 }
 
+/// As after an update from a version that asked in its own window. A yes for a
+/// job counts for the connection.
+#[tokio::test]
+async fn given_a_server_that_says_only_now_that_it_uses_the_apps_should_share_no_connection() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    let tool = uses_the_computer(&world, "new");
+    let offer = Offer {
+        of: tool.runs.clone(),
+        old: false,
+        computer: false,
+        tools: vec![json!({"name": "echo", "inputSchema": {"type": "object"}})],
+    };
+    // Nobody looks at it in the background first.
+    let saved = world.tools.store(|store| {
+        store
+            .save(Kept::new(tool, None, 0), secrets(), None)
+            .unwrap();
+        store.set_offer("fake", offer)
+    });
+    assert!(saved.unwrap());
+    let (one, two) = (agent("ag-1"), agent("ag-2"));
+    let echo = |chat: &str| OwnToolCall {
+        chat: chat.into(),
+        ..call("echo", json!({}))
+    };
+    let (first, second) = tokio::join!(
+        world.call_as(&one, echo("ag-1")),
+        world.call_as(&two, echo("ag-2"))
+    );
+    let pids = [first, second].map(|it| echoed(&it)["pid"].as_i64().unwrap());
+    assert_ne!(pids[0], pids[1]);
+    // Each its own, beside the one that said so.
+    assert_eq!(world.starts(), 3);
+}
+
+/// Another computer's daemon says which agent calls. What that agent says of
+/// itself is no way into another's connection.
+#[tokio::test]
+async fn given_two_agents_of_another_computer_that_name_one_chat_should_share_no_connection() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "new"));
+    let mut pids = Vec::new();
+    for id in ["ag-1", "ag-2", "ag-1"] {
+        let Principal::Peer(mut there) = crate::test_helpers::unchecked_peer("m-other") else {
+            panic!()
+        };
+        there.within.agent = Some(pu_core::protocol::AddedBy {
+            agent_id: id.into(),
+            name: "One".into(),
+        });
+        let echo = OwnToolCall {
+            chat: "the same".into(),
+            ..call("echo", json!({}))
+        };
+        let result = world.call_as(&Principal::Peer(there), echo).await;
+        pids.push(echoed(&result)["pid"].as_i64().unwrap());
+    }
+    assert_eq!(pids[0], pids[2]);
+    assert_ne!(pids[0], pids[1]);
+}
+
+/// An agent can type in a terminal of the person's.
+#[tokio::test]
+async fn given_a_terminal_that_names_an_agent_should_not_get_its_connection() {
+    let world = World::new();
+    world.tools.set_computer(Trust::Full);
+    world.save(uses_the_computer(&world, "new"));
+    let terminal = Principal::Terminal(Default::default());
+    let mut pids = Vec::new();
+    for caller in [&agent("ag-1"), &terminal, &Principal::Local] {
+        let echo = OwnToolCall {
+            chat: "ag-1".into(),
+            ..call("echo", json!({}))
+        };
+        let result = world.call_as(caller, echo).await;
+        pids.push(echoed(&result)["pid"].as_i64().unwrap());
+    }
+    pids.dedup();
+    assert_eq!(pids.len(), 3, "{pids:?}");
+    assert_ne!(pids[0], pids[2]);
+}
+
 #[tokio::test]
 async fn given_a_server_that_nobody_knows_yet_should_be_told_no_before_the_first_call() {
     let world = World::new();
@@ -3928,6 +4012,20 @@ fn given_an_entry_should_join_thirdhand_only_where_it_is_the_one_here() {
     assert!(!runs("thirdhand", &["mcp"]));
     // On another computer.
     assert!(!runs("ssh", &["laptop", "thirdhand", "mcp"]));
+}
+
+/// Nothing is started, and nothing is looked for elsewhere.
+#[tokio::test]
+async fn given_no_thirdhand_in_applications_should_say_that_it_is_not_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let hand = thirdhand::Thirdhand::at(
+        &dir.path().join("hand.sock"),
+        || panic!("it was started"),
+        || panic!("it was mended"),
+        |_| panic!("nobody was joined"),
+    );
+    let why = hand.missing().join().await.unwrap_err();
+    assert!(why.starts_with("it isn't installed: there is no "), "{why}");
 }
 
 /// As after an update that was cut off, with nobody at the computer.
