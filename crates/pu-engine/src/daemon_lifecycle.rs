@@ -416,6 +416,102 @@ pub fn ensure_stderr_log() {
     unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
 }
 
+/// Empty the daemon's log at `path` once, at the first start of a version that
+/// does this, and say whether there was anything in it: what an older one wrote
+/// can have a key in it that stood in the address of one of the person's tools
+/// (HAND-ISSUE.3). A file beside it says that it is done, also where there was
+/// nothing to empty. And only its owner may read the log. For the one daemon
+/// that has the lock of this home.
+///
+/// It is emptied in place: who has it open to add to it, as this daemon's
+/// stderr is, goes on doing so. Only a plain file with this one name is
+/// touched, since anything else can be more than this log. Until it is one,
+/// each start fails here.
+pub fn renew_log(path: &Path) -> std::io::Result<bool> {
+    let done = sibling_path(path, "renewed");
+    // Nothing is emptied where that can't be known.
+    let is_done = done.try_exists()?;
+    let log = match open_plain(path) {
+        // It isn't about the log of an older version any more.
+        Err(_) if is_done => return Ok(false),
+        log => log?,
+    };
+    // Whatever becomes of the rest. A failure is told at the end: it is no
+    // reason not to empty the log.
+    #[cfg(unix)]
+    let kept_to_owner = log.as_ref().map_or(Ok(()), |log| {
+        log.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+    });
+    let mut emptied = false;
+    if !is_done {
+        // Made before anything is emptied: where it can't be, each start would
+        // empty the log again. In its place only once that has worked.
+        let new = sibling_path(path, "renewed.new");
+        // Left by a start that ended in between.
+        match std::fs::remove_file(&new) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let mut note = pu_core::private_fs::create_new_private_file(&new)?;
+        note.write_all(b"PurePoint emptied daemon.log once, if an older version had written it. Without this file it does so again.\n")?;
+        note.sync_all()?;
+        drop(note);
+        if let Some(log) = &log {
+            emptied = log.metadata()?.len() > 0;
+            log.set_len(0)?;
+        }
+        pu_core::fs_retry::rename(&new, &done)?;
+    }
+    #[cfg(unix)]
+    kept_to_owner?;
+    Ok(emptied)
+}
+
+/// The file at `path`, if there is one and it is a plain file with one name.
+fn open_plain(path: &Path) -> std::io::Result<Option<File>> {
+    let other = || std::io::Error::other("it is a link or no plain file, so it was left alone");
+    match path.symlink_metadata() {
+        Ok(it) if it.is_symlink() => return Err(other()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut options = OpenOptions::new();
+    options.write(true);
+    // It can have become a link by now, and a pipe would be waited for.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let log = options.open(path)?;
+    let opened = log.metadata()?;
+    #[cfg(unix)]
+    let one_name = std::os::unix::fs::MetadataExt::nlink(&opened) == 1;
+    #[cfg(windows)]
+    let one_name = names(&log)? == 1;
+    match opened.is_file() && one_name {
+        true => Ok(Some(log)),
+        false => Err(other()),
+    }
+}
+
+/// How many names the open file has.
+#[cfg(windows)]
+fn names(file: &File) -> std::io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: the struct is plain integers, for which all zeroes is valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is an open handle and `info` outlives the call.
+    match unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(info.nNumberOfLinks),
+    }
+}
+
 /// Block until process `pid` exits (returns at once if it already has or
 /// cannot be opened): `--parent-pid` waits on the parent's handle.
 #[cfg(windows)]
@@ -454,6 +550,131 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// A folder with a daemon's log in it, and the file that says it was renewed.
+    fn with_log(log: Option<&str>) -> (TempDir, PathBuf, PathBuf) {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("daemon.log");
+        if let Some(log) = log {
+            std::fs::write(&path, log).unwrap();
+        }
+        let done = tmp.path().join("daemon.log.renewed");
+        (tmp, path, done)
+    }
+
+    #[test]
+    fn given_a_log_of_an_older_version_should_empty_it_once_and_leave_it_usable() {
+        let (_tmp, path, done) = with_log(Some("error for url (https://x.com/?key=made-up)\n"));
+        let read = || std::fs::read_to_string(&path).unwrap();
+        // As the launcher opened it for this daemon.
+        let mut held = OpenOptions::new().append(true).open(&path).unwrap();
+        assert!(renew_log(&path).unwrap());
+        assert!(done.exists());
+        writeln!(held, "it goes on").unwrap();
+        assert_eq!(read(), "it goes on\n");
+        assert!(!renew_log(&path).unwrap());
+        writeln!(held, "and on").unwrap();
+        assert_eq!(read(), "it goes on\nand on\n");
+        // As a log rotation cuts it, or makes a new one.
+        for cut in ["and on\n", "a new one\n"] {
+            std::fs::write(&path, cut).unwrap();
+            assert!(!renew_log(&path).unwrap());
+            assert_eq!(read(), cut);
+        }
+    }
+
+    #[test]
+    fn given_nothing_to_empty_should_never_empty_what_comes_later() {
+        for log in [None, Some("")] {
+            let (_tmp, path, done) = with_log(log);
+            assert!(!renew_log(&path).unwrap());
+            assert!(done.exists());
+            assert_eq!(path.exists(), log.is_some());
+            std::fs::write(&path, "later\n").unwrap();
+            assert!(!renew_log(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "later\n");
+        }
+    }
+
+    #[test]
+    fn given_no_way_to_say_that_it_is_done_should_not_empty_the_log() {
+        let (tmp, path, done) = with_log(Some("older\n"));
+        std::fs::create_dir(tmp.path().join("daemon.log.renewed.new")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+        assert!(renew_log(&path).is_err());
+        assert!(!done.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "older\n");
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600, "its owner's all the same");
+    }
+
+    #[test]
+    fn given_a_start_that_ended_in_between_should_empty_the_log_all_the_same() {
+        let (tmp, path, done) = with_log(Some("older\n"));
+        std::fs::write(tmp.path().join("daemon.log.renewed.new"), "half").unwrap();
+        assert!(renew_log(&path).unwrap());
+        assert!(std::fs::read_to_string(&done).unwrap().contains("once"));
+    }
+
+    #[test]
+    fn given_a_folder_in_the_logs_place_should_leave_it_alone() {
+        let (_tmp, path, done) = with_log(None);
+        std::fs::create_dir(&path).unwrap();
+        assert!(renew_log(&path).is_err());
+        assert!(!done.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_log_that_others_can_read_should_keep_it_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, path, _) = with_log(Some("older\n"));
+        for _ in 0..2 {
+            let shared = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&path, shared).unwrap();
+            renew_log(&path).unwrap();
+            assert_eq!(mode(&path), 0o600);
+        }
+    }
+
+    #[test]
+    fn given_a_log_that_can_be_more_than_this_one_should_leave_it_alone() {
+        let (tmp, path, done) = with_log(None);
+        let other = tmp.path().join("other");
+        std::fs::write(&other, "of several programs\n").unwrap();
+        #[cfg(unix)]
+        let rights = mode(&other);
+        let links: &[fn(&Path, &Path) -> std::io::Result<()>] = &[
+            #[cfg(unix)]
+            |other, path| std::os::unix::fs::symlink(other, path),
+            |other, path| std::fs::hard_link(other, path),
+        ];
+        for link in links {
+            link(&other, &path).unwrap();
+            let told = renew_log(&path).unwrap_err().to_string();
+            assert!(told.contains("left alone"), "{told}");
+            assert!(!done.exists(), "it is looked at again");
+            let left = std::fs::read_to_string(&other).unwrap();
+            assert_eq!(left, "of several programs\n");
+            #[cfg(unix)]
+            assert_eq!(mode(&other), rights);
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_log_that_is_a_pipe_should_not_wait_for_it() {
+        let (_tmp, path, done) = with_log(None);
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(renew_log(&path)));
+        let told = told.recv_timeout(Duration::from_secs(5));
+        assert!(told.expect("it waits").is_err());
+        assert!(!done.exists());
     }
 
     #[cfg(unix)]
