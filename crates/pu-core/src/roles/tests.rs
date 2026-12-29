@@ -1008,6 +1008,9 @@ fn given_the_shared_samples_should_mark_what_nobody_sees() {
     let cases = samples["cases"].as_array().unwrap();
     assert!(cases.len() > 10);
     for case in cases {
-        assert_eq!(visible(case["text"].as_str().unwrap()), case["seen"].as_str().unwrap());
+        assert_eq!(
+            visible(case["text"].as_str().unwrap()),
+            case["seen"].as_str().unwrap()
+        );
     }
 }
