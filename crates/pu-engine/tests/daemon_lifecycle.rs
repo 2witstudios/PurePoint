@@ -154,6 +154,11 @@ async fn given_an_older_log_should_empty_it_at_the_first_start_only() {
         daemon.kill().await.unwrap();
         read()
     };
+    // Nor does one beside it, on a socket of its own.
+    let beside = home.path().join(".pu/beside.sock");
+    let mut daemon = engine(home.path(), &beside).spawn().unwrap();
+    wait_healthy(&beside, &mut daemon).await;
+    daemon.kill().await.unwrap();
     assert!(fails().await.starts_with("older\n"));
     let first = runs().await;
     assert!(!first.contains("older\n"), "{first}");

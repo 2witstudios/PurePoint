@@ -167,7 +167,9 @@ async fn daemon_run() {
     let owned_home = global_dir
         .as_deref()
         .filter(|dir| socket.parent() == Some(*dir));
-    if let (Some(_), Ok(log)) = (owned_home, paths::daemon_log_path()) {
+    // The log is that of the daemon on the usual socket, whose lock this one then has.
+    let usual = paths::daemon_socket_path().is_ok_and(|usual| usual == socket);
+    if let (true, Ok(log)) = (usual, paths::daemon_log_path()) {
         match daemon_lifecycle::renew_log(&log) {
             Ok(true) => tracing::info!(
                 "emptied the daemon's log once: an older version could write a tool's key into it"

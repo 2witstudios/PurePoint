@@ -22,7 +22,7 @@ Check the daemon log:
 cat ~/.pu/daemon.log
 ```
 
-Don't post a copy from v0.21 anywhere if the web address of one of your tools had a key in it: the key can be in the log. The first start of a newer version empties the log once.
+Don't post a copy from v0.21 anywhere if the web address of one of your tools had a key in it: the key can be in the log. The first start of a newer version empties the log once. If it can't, the log says so in a line with `the daemon's log isn't as it should be`, and what was in it is still there. Look through any log before you share it.
 
 Common causes:
 - **Already running**: `pu-engine already running for ~/.pu/daemon.sock; exiting` in the log is normal. Only one daemon may own the socket (it holds an exclusive lock on `~/.pu/daemon.sock.lock`), and extra launches exit. A stale socket or PID file from a crashed daemon needs no cleanup: the kernel releases the lock when a daemon dies, and the next daemon replaces both files.

@@ -436,6 +436,11 @@ pub fn renew_log(path: &Path) -> std::io::Result<bool> {
         Err(_) if is_done => return Ok(false),
         log => log?,
     };
+    #[cfg(unix)]
+    if let Some(log) = &log {
+        use std::os::unix::fs::PermissionsExt;
+        log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     let mut emptied = false;
     if !is_done {
         // Made before anything is emptied: where it can't be, each start would
@@ -455,11 +460,6 @@ pub fn renew_log(path: &Path) -> std::io::Result<bool> {
             log.set_len(0)?;
         }
         pu_core::fs_retry::rename(&new, &done)?;
-    }
-    #[cfg(unix)]
-    if let Some(log) = &log {
-        use std::os::unix::fs::PermissionsExt;
-        log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(emptied)
 }
@@ -485,11 +485,27 @@ fn open_plain(path: &Path) -> std::io::Result<Option<File>> {
     let opened = log.metadata()?;
     #[cfg(unix)]
     let one_name = std::os::unix::fs::MetadataExt::nlink(&opened) == 1;
-    #[cfg(not(unix))]
-    let one_name = true;
+    #[cfg(windows)]
+    let one_name = names(&log)? == 1;
     match opened.is_file() && one_name {
         true => Ok(Some(log)),
         false => Err(other()),
+    }
+}
+
+/// How many names the open file has.
+#[cfg(windows)]
+fn names(file: &File) -> std::io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: the struct is plain integers, for which all zeroes is valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is an open handle and `info` outlives the call.
+    match unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(info.nNumberOfLinks),
     }
 }
 
@@ -582,9 +598,14 @@ mod tests {
     fn given_no_way_to_say_that_it_is_done_should_not_empty_the_log() {
         let (tmp, path, done) = with_log(Some("older\n"));
         std::fs::create_dir(tmp.path().join("daemon.log.renewed.new")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
         assert!(renew_log(&path).is_err());
         assert!(!done.exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "older\n");
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600, "its owner's all the same");
     }
 
     #[test]
@@ -616,23 +637,26 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn given_a_log_that_can_be_more_than_this_one_should_leave_it_alone() {
         let (tmp, path, done) = with_log(None);
         let other = tmp.path().join("other");
         std::fs::write(&other, "of several programs\n").unwrap();
+        #[cfg(unix)]
         let rights = mode(&other);
-        for link in [
-            |other: &Path, path: &Path| std::os::unix::fs::symlink(other, path),
-            |other: &Path, path: &Path| std::fs::hard_link(other, path),
-        ] {
+        let links: &[fn(&Path, &Path) -> std::io::Result<()>] = &[
+            #[cfg(unix)]
+            |other, path| std::os::unix::fs::symlink(other, path),
+            |other, path| std::fs::hard_link(other, path),
+        ];
+        for link in links {
             link(&other, &path).unwrap();
             let told = renew_log(&path).unwrap_err().to_string();
             assert!(told.contains("left alone"), "{told}");
             assert!(!done.exists(), "it is looked at again");
             let left = std::fs::read_to_string(&other).unwrap();
             assert_eq!(left, "of several programs\n");
+            #[cfg(unix)]
             assert_eq!(mode(&other), rights);
             std::fs::remove_file(&path).unwrap();
         }
