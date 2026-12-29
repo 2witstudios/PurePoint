@@ -138,6 +138,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **On a Mac, an update of the app replaces PurePoint's service also when the app hadn't started it**, for example when `pu` had. The old one went on running after the update, and Settings › Computer use couldn't be read. If you are in that now, updating to this version gets you out of it.
 - thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything.
 
 ## [0.22.0] — 2026-12-29
