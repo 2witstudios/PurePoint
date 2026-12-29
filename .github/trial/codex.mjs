@@ -40,10 +40,17 @@ function connect(server) {
 async function turn(text) {
   const [, name, json] = /CALL (\S+) (\{.*\})/s.exec(text) ?? [];
   if (!name) return 'Nothing to call';
-  if (!tools) return 'RESULT no tools were given to this chat';
-  await tools.ready;
+  // The short session that names the chat has none.
+  if (!tools) return 'Trial';
+  const late = (what, seconds) => new Promise((_, no) => setTimeout(() => no(new Error(`${what} took ${seconds} s`)), seconds * 1000));
+  log({ asked: name });
+  await Promise.race([tools.ready, late('opening the tools', 30)]);
+  log({ opened: name });
   const offered = (await tools.ask('tools/list', {})).result?.tools?.map((tool) => tool.name) ?? [];
-  const said = await tools.ask('tools/call', { name, arguments: JSON.parse(json) });
+  log({ listed: offered.filter((one) => one.includes('__')) });
+  // So that one that never answers doesn't hold up all that comes after it.
+  const said = await Promise.race([tools.ask('tools/call', { name, arguments: JSON.parse(json) }), late(name, name.startsWith('thirdhand') ? 35 : 120)])
+    .catch((error) => ({ error: { code: 'NO_ANSWER', message: String(error) } }));
   log({ call: name, offered: offered.includes(name), others: offered.filter((one) => one.includes('__')), said: said.result ?? said.error });
   return `RESULT ${JSON.stringify(said.result ?? said.error)}`;
 }
@@ -54,7 +61,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   if (method === 'thread/start' || method === 'thread/resume') {
     threadId = params?.threadId ?? threadId;
     const given = Object.entries(params?.config ?? {}).filter(([key]) => key.startsWith('mcp_servers'));
-    log({ given: given.map(([key, one]) => [key, one.command, one.args]) });
+    log({ pid: process.pid, method, given: given.map(([key, one]) => [key, one.command, one.args]) });
     const [server] = given.map(([key, one]) => (key === 'mcp_servers' ? Object.values(one)[0] : one));
     if (server && !tools) tools = connect(server);
     send({ id, result: { thread: { id: threadId, turns: [] }, model: 'trial' } });

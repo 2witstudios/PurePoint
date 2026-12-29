@@ -10,6 +10,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
@@ -112,6 +113,22 @@ PLAN = {"says": ["Replace the page?"], "offers": ["once"], "mark": {"dev.purepoi
 ASKS = "card-test__only_the_person"
 
 
+def straight(what, command):
+    """Calls `look` of the MCP server `command` with nothing of PurePoint between."""
+    lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+              "clientInfo": {"name": "trial", "version": "1"}}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "look", "arguments": {}}}]
+    began = time.time()
+    server = subprocess.Popen([str(one) for one in command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    server.stdin.write("".join(json.dumps(one) + "\n" for one in lines))
+    server.stdin.flush()
+    threading.Timer(35, server.kill).start()
+    said = next((line for line in server.stdout if '"id":2' in line.replace(" ", "")), "NO ANSWER")
+    server.kill()
+    print(f"{what}, after {time.time() - began:.1f} s: {said[:500]}", flush=True)
+
+
 def add_card_test():
     print(run(PU, "tool", "add", "card-test", "--", "/usr/bin/python3", "-u",
               REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py", "--speaks", "new", "--computer", "--log", ASKED))
@@ -127,6 +144,7 @@ def before():
     write_role("old", computer=False)
     print(run(old, "role", "approve", "old", "--yes"))
     print(run(old, "tool", "add", "thirdhand", "--bound", "true", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
+    straight("thirdhand itself", [THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"])
     print(run(old, "tool", "list"))
     print(run(old, "daemon", "stop"))
     time.sleep(2)
@@ -162,15 +180,20 @@ def start():
     print(spawned)
     said = json.loads(spawned)
     agent = said.get("agent_id") or said["agent"]["id"]
+    drive("wait", "id=workspaceNameLabel", "30")
+    drive("click", "id=workspaceNameLabel")
     time.sleep(3)
     print(run(DRIVE, ID, "tree", ok=False))
 
 
 def carried_over():
-    said = ask("thirdhand__look", {})()
-    print(said[:600])
-    check("and works for agents as before", '"isError": true' not in said and '"code"' not in said, said)
-    print(run(PU, "tool", "remove", "thirdhand"))
+    try:
+        said = ask("thirdhand__look", {})(60)
+        print(said[:600])
+        check("and works for agents as before", '"isError": true' not in said and '"code"' not in said, said)
+    finally:
+        print(CALLS.read_text()[-3000:])
+        print(run(PU, "tool", "remove", "thirdhand"))
 
 
 def first_look():
