@@ -999,22 +999,30 @@ impl Engine {
     }
 
     pub(super) async fn retire_project_chats(&self, root: &str) {
-        for chat in self.project_chats(root) {
-            if let Some(late) = chat.retire().await {
-                let writers = self.late_writers.clone();
-                let id = chat.agent_id.clone();
-                writers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(id.clone(), (root.to_owned(), late.clone()));
-                tokio::spawn(async move {
-                    late.ended().await;
-                    writers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id);
-                });
-            }
+        let chats = self.project_chats(root);
+        // Each writer is in the map before anything waits for it, and goes
+        // when it has ended: a request cut off while retiring loses none.
+        for chat in &chats {
+            let Some(writer) = chat.writer() else {
+                continue;
+            };
+            let writers = self.late_writers.clone();
+            let id = chat.agent_id.clone();
+            writers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), (root.to_owned(), writer.clone()));
+            tokio::spawn(async move {
+                writer.ended().await;
+                let mut writers = writers.lock().unwrap_or_else(|e| e.into_inner());
+                if writers.get(&id).is_some_and(|(_, it)| it.same(&writer)) {
+                    writers.remove(&id);
+                }
+            });
+        }
+        // Together: on a disk that hangs, one limit for all, not one each.
+        futures_util::future::join_all(chats.iter().map(|chat| chat.retire())).await;
+        for chat in chats {
             self.chats
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -4544,6 +4552,51 @@ mod tests {
             })
             .await;
         assert!(matches!(response, Response::Error { .. }), "{response:?}");
+    }
+
+    /// A chat of `engine`'s, opened in `pr`, with its process stopped and its
+    /// saves hanging.
+    async fn hanging(engine: &Engine, pr: &str) -> std::sync::Arc<crate::chat::ChatSession> {
+        let agent_id = spawned(engine, pr, "").await;
+        let opened = until(engine, &agent_id, |s| s.thread.native_session_id.is_some()).await;
+        saved(engine, &agent_id, &opened).await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        chat.stop().await;
+        chat.slow_saves(3000);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        chat
+    }
+
+    /// Retiring a project's chats cut off while it waits for their last
+    /// saves, as a closing session's request is: each is still waited for.
+    #[tokio::test]
+    async fn given_a_retire_cut_off_while_it_waits_should_keep_the_writer() {
+        let (engine, pr, _tmp) = project().await;
+        let chat = hanging(&engine, &pr).await;
+        let cut =
+            tokio::time::timeout(Duration::from_millis(150), engine.retire_project_chats(&pr))
+                .await;
+        assert!(cut.is_err(), "it was still waiting");
+
+        let waited = engine.await_late_writers(&pr, Some(&chat.agent_id)).await;
+        assert!(
+            matches!(&waited, Err(Response::Error { code, .. }) if code == "CHAT_SAVING"),
+            "{waited:?}"
+        );
+    }
+
+    /// Chats retire together: on a disk that hangs, the project's lock is held
+    /// for one limit, not one per chat.
+    #[tokio::test]
+    async fn given_chats_whose_saves_hang_should_retire_them_together() {
+        let (engine, pr, _tmp) = project().await;
+        let _first = hanging(&engine, &pr).await;
+        let _second = hanging(&engine, &pr).await;
+        let started = std::time::Instant::now();
+        engine.retire_project_chats(&pr).await;
+        let took = started.elapsed();
+        assert!(took < crate::chat::RETIRE_LIMIT * 3 / 2, "{took:?}");
     }
 
     /// A project removed while a chat's last save still hangs: it isn't added

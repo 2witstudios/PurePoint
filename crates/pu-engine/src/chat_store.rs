@@ -467,22 +467,30 @@ impl Writer {
 /// The changes file, open at its end; `None` if it is gone or isn't as long
 /// as the writer left it.
 fn open_append(path: &Path, known: u64) -> io::Result<Option<std::fs::File>> {
-    // Never made here: a changes file is made whole, by a rename.
+    // Never made here: a changes file is made whole, by a rename. Neither a
+    // link followed nor a pipe waited on.
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::libc::O_NOFOLLOW);
+        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
     }
-    let mut file = match options.open(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        file => file?,
+    // Anything there that can't be opened as the file left is replaced by a
+    // whole write.
+    let opened = options.open(path).and_then(|file| {
+        let regular = file.metadata()?.is_file();
+        pu_core::private_fs::check_private_file(&file, path)?;
+        Ok(regular.then_some(file))
+    });
+    let mut file = match opened {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            tracing::info!(path = %path.display(), %error, "a chat's changes can't be opened: writing it whole");
+            return Ok(None);
+        }
     };
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
-    pu_core::private_fs::check_private_file(&file, path)?;
     let len = file.metadata()?.len();
     if len != known {
         tracing::info!(path = %path.display(), len, known, "a chat's changes were changed by someone else: writing it whole");
@@ -1058,6 +1066,32 @@ mod tests {
         let saved = writer.save(&Arc::new(copy(&stored)));
         assert!(matches!(saved, Ok(Written::Whole(_))), "{saved:?}");
         assert!(!path.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(reread(&path), json(&stored));
+    }
+
+    /// A named pipe in the changes file's place holds no save: it is written
+    /// whole, at once.
+    #[cfg(unix)]
+    #[test]
+    fn given_a_pipe_in_place_of_the_changes_file_should_write_it_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let mut stored = chat(400, 1000);
+        let mut writer = Writer::new(path.clone());
+        save(&mut writer, &stored);
+        turn(&mut stored, 1);
+        assert!(matches!(save(&mut writer, &stored), Written::Line(_)));
+        std::fs::remove_file(changes_path(&path)).unwrap();
+        nix::unistd::mkfifo(&changes_path(&path), nix::sys::stat::Mode::S_IRWXU).unwrap();
+
+        turn(&mut stored, 2);
+        let next = Arc::new(copy(&stored));
+        let (done, saved) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(writer.save(&next).map_err(|e| e.to_string()));
+        });
+        let saved = saved.recv_timeout(std::time::Duration::from_secs(5));
+        assert!(matches!(saved, Ok(Ok(Written::Whole(_)))), "{saved:?}");
         assert_eq!(reread(&path), json(&stored));
     }
 

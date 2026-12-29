@@ -69,7 +69,7 @@ const SAVE_RETRY: Duration = Duration::from_millis(300);
 #[cfg(not(test))]
 const RETIRE_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(test)]
-const RETIRE_LIMIT: Duration = Duration::from_millis(500);
+pub(crate) const RETIRE_LIMIT: Duration = Duration::from_millis(500);
 /// What a daemon shutting down keeps back from stopping a chat agent, so its
 /// conversation can still be saved: the save debounce, then the write.
 pub(crate) const FLUSH_RESERVE: Duration = Duration::from_millis(400);
@@ -971,62 +971,60 @@ struct Store {
     forgotten: Arc<AtomicBool>,
     /// Tells the writer to make its last save and end.
     retiring: Arc<tokio::sync::Notify>,
-    /// The writer, until [`Store::close`] waits for it.
-    writer: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Closes when the writer has ended: its sender goes with the task.
+    ended: watch::Receiver<()>,
     /// How long each save waits before it writes, in tests, as a hung disk.
     #[cfg(test)]
     slow: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Store {
+    /// The writer, to wait for: while it runs, nothing may read or write the
+    /// chat's files anew.
+    fn writer(&self) -> LateWriter {
+        LateWriter {
+            ended: self.ended.clone(),
+            forgotten: self.forgotten.clone(),
+        }
+    }
+
     /// End the writer, after a last save at once if one is owed (a change not
-    /// written yet, or a save that failed). `None` once it has ended: nothing
-    /// of this chat writes its files again. Else, past [`RETIRE_LIMIT`] (a disk
-    /// that hangs), the writer that still runs: nothing may read or write the
-    /// chat's files anew until it has ended.
-    async fn close(&self, agent_id: &str) -> Option<LateWriter> {
+    /// written yet, or a save that failed), and wait for it, at most
+    /// [`RETIRE_LIMIT`]. Whether it has ended: else (a disk that hangs) it
+    /// still runs, and [`Self::writer`] is what to wait for.
+    async fn close(&self, agent_id: &str) -> bool {
         self.retiring.notify_one();
-        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let mut writer = writer?;
-        if tokio::time::timeout(RETIRE_LIMIT, &mut writer)
-            .await
-            .is_ok()
-        {
-            return None;
+        if self.writer().wait(RETIRE_LIMIT).await {
+            return true;
         }
         tracing::warn!(agent = %agent_id, "a chat's last save did not finish in time: it can't be opened anew until it has");
-        let (ended_tx, ended) = watch::channel(false);
-        tokio::spawn(async move {
-            let _ = writer.await;
-            let _ = ended_tx.send(true);
-        });
-        Some(LateWriter {
-            ended,
-            forgotten: self.forgotten.clone(),
-        })
+        false
     }
 }
 
-/// The writer of a retired chat that hadn't ended within [`RETIRE_LIMIT`].
+/// The writer of a chat, to wait for once the chat is retired.
 #[derive(Clone)]
 pub(crate) struct LateWriter {
-    ended: watch::Receiver<bool>,
+    ended: watch::Receiver<()>,
     forgotten: Arc<AtomicBool>,
 }
 
 impl LateWriter {
     /// Wait, at most `within`, for the writer to end. Whether it has.
     pub(crate) async fn wait(&self, within: Duration) -> bool {
-        let mut ended = self.ended.clone();
-        let done = ended.wait_for(|ended| *ended);
-        // A closed channel means the task that watched it is gone with it.
-        tokio::time::timeout(within, done).await.is_ok()
+        tokio::time::timeout(within, self.ended()).await.is_ok()
     }
 
     /// Resolves once the writer has ended.
     pub(crate) async fn ended(&self) {
+        // Its sender closes as the writer ends.
         let mut ended = self.ended.clone();
-        let _ = ended.wait_for(|ended| *ended).await;
+        while ended.changed().await.is_ok() {}
+    }
+
+    /// Whether `other` is the same chat's writer.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.ended.same_channel(&other.ended)
     }
 
     /// The agent was killed: the writer removes both files when it gets there.
@@ -1321,7 +1319,10 @@ impl ChatSession {
                 slow: slow.clone(),
             };
             let ending = retiring.clone();
-            let writer = tokio::spawn(async move {
+            // Closes when the writer has ended, also with a panic.
+            let (ended_tx, ended) = watch::channel(());
+            tokio::spawn(async move {
+                let _ended = ended_tx;
                 let mut writer = None;
                 let mut failed = false;
                 loop {
@@ -1366,7 +1367,7 @@ impl ChatSession {
                 saved,
                 frames,
                 retiring,
-                writer: StdMutex::new(Some(writer)),
+                ended,
                 #[cfg(test)]
                 slow,
             }
@@ -3593,24 +3594,32 @@ impl ChatSession {
         self.inner.lock().await.process.is_some()
     }
 
-    /// Invalidate older holders of this session after its project is removed,
-    /// without discarding the saved conversation or native resume key.
     /// Make every save of this chat wait `ms` before it writes, as a disk
-    /// that hangs.
-    #[cfg(test)]
+    /// that hangs. For the engine's tests, which are built on Unix alone.
+    #[cfg(all(test, unix))]
     pub(crate) fn slow_saves(&self, ms: u64) {
         if let Some(store) = &self.store {
             store.slow.store(ms, Ordering::SeqCst);
         }
     }
 
-    /// Stop the chat for good, and end its writer (see [`Store::close`]), so
-    /// that a chat opened anew reads and writes its files alone. The writer
-    /// if it still runs, for the engine to wait for.
-    pub(crate) async fn retire(&self) -> Option<LateWriter> {
+    /// Invalidate older holders of this session after its project is removed,
+    /// without discarding the saved conversation or native resume key. Its
+    /// writer ends too (see [`Store::close`]), so that a chat opened anew
+    /// reads and writes its files alone: whether it has, within the limit.
+    pub(crate) async fn retire(&self) -> bool {
         self.inner.lock().await.shutting_down = true;
         self.stop().await;
-        self.store.as_ref()?.close(&self.agent_id).await
+        match &self.store {
+            Some(store) => store.close(&self.agent_id).await,
+            None => true,
+        }
+    }
+
+    /// This chat's writer, to wait for once the chat is retired. None without
+    /// a store.
+    pub(crate) fn writer(&self) -> Option<LateWriter> {
+        self.store.as_ref().map(Store::writer)
     }
 
     pub(crate) async fn stop_for_shutdown(&self) {
@@ -12326,7 +12335,8 @@ mod store_tests {
         tokio::time::sleep(SAVE_DEBOUNCE * 2).await;
 
         let started = Instant::now();
-        let late = chat.retire().await.expect("the writer still runs");
+        let late = chat.writer().unwrap();
+        assert!(!chat.retire().await, "the writer still runs");
         let took = started.elapsed();
         assert!(took < RETIRE_LIMIT * 2, "{took:?}");
         assert!(!late.wait(Duration::from_millis(100)).await);
