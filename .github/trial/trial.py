@@ -325,7 +325,8 @@ def refused(what, request):
 
 def another_program():
     write_role("two")
-    answer = ask(ASKS, SEND)
+    # Another question: one they said no to isn't asked again.
+    answer = ask(ASKS, SEND | {"says": ["Send “Goodbye” in Slack?"]})
     chat = {"type": "conversation_get", "agent_id": agent}
 
     def asked():
