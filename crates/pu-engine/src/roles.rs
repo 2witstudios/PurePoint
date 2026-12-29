@@ -292,6 +292,7 @@ impl Roles {
             person,
             asks,
             plans: asks,
+            signs: false,
             job: job.filter(|_| asks),
             request: Box::new(request),
         })
@@ -776,7 +777,7 @@ pub(crate) fn answers_for_the_person(request: &Request) -> bool {
     matches!(
         carried(request),
         Request::ConversationRespond { request_id, .. } if is_person_only(request_id)
-    )
+    ) || matches!(carried(request), Request::ConversationSign { .. })
 }
 
 /// Whether `request` counts only from a phone or a computer that the person
@@ -788,6 +789,8 @@ pub(crate) fn needs_the_person_confirmed(request: &Request) -> bool {
             Request::ConversationRespond { request_id, decision, .. }
                 if crate::chat::person::only_refuses(request_id, decision)
         )
+        // The signature says that it is theirs.
+        && !matches!(carried(request), Request::ConversationSign { .. })
 }
 
 /// Whether an agent may do it for a person who chose never to be asked
@@ -834,6 +837,9 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
             Some(not_theirs_to_let_in())
         }
         Request::MeshConfirm { .. } | Request::MeshNotMine { .. } => Some(not_theirs_to_confirm()),
+        Request::OwnToolPhoneConnect { .. } | Request::OwnToolPhones { .. } => {
+            Some(not_the_persons_choice())
+        }
         Request::AgentsWhose | Request::AgentsSayWhose { .. } => Some(not_theirs_to_say_whose()),
         // Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }

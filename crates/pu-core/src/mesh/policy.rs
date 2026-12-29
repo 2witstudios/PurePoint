@@ -208,8 +208,14 @@ pub const IMPLIED: &[(&str, &[&str])] = &[
     ("delete_worktree", &["host_branch"]),
     (
         "conversation_get",
-        // Part of the chat: what a request in it stands in for.
-        &["agent_triggers_get", "conversation_plan"],
+        // Part of the chat: what a request in it stands in for, and the answer
+        // that a phone signs, which counts by its signature alone.
+        &[
+            "agent_triggers_get",
+            "conversation_plan",
+            "conversation_signed",
+            "conversation_sign",
+        ],
     ),
     (
         "conversation_submit",

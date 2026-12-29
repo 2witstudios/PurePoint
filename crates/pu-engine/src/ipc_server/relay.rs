@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use pu_core::protocol::{
-    ErrorDetail, PersonAnswer, PersonAnswered, PersonQuestion, Request, Response,
+    ErrorDetail, PersonAnswer, PersonAnswered, PersonQuestion, PhoneAnswered, Request, Response,
 };
 use pu_transport::budget::{Charge, Opening};
 use pu_transport::mux::ChannelAccount;
@@ -42,8 +42,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_util::either::Either;
 
 use super::{IpcReader, IpcWriter, write_response};
+use crate::chat::person::{Gone, WhyGone};
 use crate::engine::Engine;
 use crate::mesh::peer::{PeerError, send_request_line};
+use crate::own_tools::signed;
 use crate::principal::Principal;
 
 /// How long a relay whose channel ended unexpectedly (or with its session)
@@ -130,7 +132,7 @@ pub(super) async fn relay(
         Err(refusal) => return write_response(writer, &refusal).await.is_ok(),
     };
     let here = engine.own_member_id();
-    let sent = match engine
+    let mut sent = match engine
         .roles()
         .sent(caller, &held, sent, job, here.as_deref())
         .await
@@ -138,6 +140,10 @@ pub(super) async fn relay(
         Ok(sent) => sent,
         Err(error) => return write_response(writer, &error).await.is_ok(),
     };
+    if let Request::Within { asks, signs, .. } = &mut sent {
+        // A phone shows it with the chat, which an agent in a terminal lacks.
+        *signs = *asks && engine.has_a_chat(caller);
+    }
     let needs_roles = matches!(sent, Request::Within { .. });
     let detail = || Detail {
         needs_roles,
@@ -297,12 +303,15 @@ pub(super) async fn relay(
             Request::OwnToolCall { call } => call.entry.as_str(),
             _ => "",
         };
+        let why = WhyGone::default();
         let questions = async {
             let asks = Questions {
                 engine,
                 agent,
                 machine: &machine,
                 entry,
+                account: Some(&held_for),
+                why: Arc::clone(&why),
             };
             let _ = asks.pass(from, to, &mut remote_write).await;
             std::future::pending::<()>().await;
@@ -314,6 +323,7 @@ pub(super) async fn relay(
                 let passed = bytes.len();
                 reader.consume(passed);
             }
+            let _ = why.set(Gone::HungUp);
         };
         // The member was told what the agent's role allowed until now. It
         // isn't known here whether that tool uses the apps there, so any ends.
@@ -362,12 +372,16 @@ pub(super) async fn relay(
 
 /// Asks the person here what a tool on another machine wants to know from
 /// them, for the agent that called it.
-struct Questions<'a> {
-    engine: &'a Arc<Engine>,
-    agent: &'a str,
-    machine: &'a str,
+pub(super) struct Questions<'a> {
+    pub(super) engine: &'a Arc<Engine>,
+    pub(super) agent: &'a str,
+    pub(super) machine: &'a str,
     /// The tool that is called.
-    entry: &'a str,
+    pub(super) entry: &'a str,
+    /// What a long question is charged to while it is read.
+    pub(super) account: Option<&'a ChannelAccount>,
+    /// Why an open one is withdrawn, where that is known here.
+    pub(super) why: WhyGone,
 }
 
 impl Questions<'_> {
@@ -375,7 +389,7 @@ impl Questions<'_> {
     /// for the chat here, and the questions, whose answers go to `answers`.
     /// One that is open when `from` ends is withdrawn, and so is one that
     /// another follows or that nobody waits for any more.
-    async fn pass(
+    pub(super) async fn pass(
         &self,
         from: impl tokio::io::AsyncRead + Unpin,
         mut to: impl tokio::io::AsyncWrite + Unpin,
@@ -384,15 +398,43 @@ impl Questions<'_> {
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         let mut whole = true;
+        let mut long = false;
+        let mut _room: Option<Charge> = None;
         let mut open = std::pin::pin!(None);
+        // And one for the person's phones, with why it is over.
+        let mut signs = std::pin::pin!(None);
+        let mut signed = (String::new(), Arc::default());
         let mut asked = String::new();
         // Until the call ends.
         let mut _in_use = None;
         let mut windows = 0;
         loop {
             tokio::select! {
-                read = read_part(&mut from, &mut line, super::SHORT_LINE) => {
+                read = read_part(&mut from, &mut line, match long {
+                    true => LONGEST_QUESTION,
+                    false => super::SHORT_LINE,
+                }) => {
                     read?;
+                    // One with a list or long texts in it is as much a question.
+                    if !long
+                        && whole
+                        && line.len() == super::SHORT_LINE
+                        && !line.ends_with(b"\n")
+                        && (line.starts_with(ASKS) || line.starts_with(SIGNS))
+                    {
+                        long = true;
+                        if let Some(account) = self.account {
+                            _room = Some(account.reserve(LONGEST_QUESTION).await);
+                        }
+                        continue;
+                    }
+                    if long && !line.ends_with(b"\n") {
+                        return match line.len() {
+                            LONGEST_QUESTION => self.too_long(to).await,
+                            // It broke off.
+                            _ => Ok(()),
+                        };
+                    }
                     if line.is_empty() {
                         return Ok(());
                     }
@@ -407,6 +449,21 @@ impl Questions<'_> {
                         Some(ForThisDaemon::Asked(question)) => {
                             if question == asked {
                                 open.set(None);
+                            }
+                        }
+                        Some(ForThisDaemon::Signs(question, keys)) => {
+                            let read = signed::read(&question, keys, self.entry, |_| true);
+                            // One that can't be read ends in the tool's window.
+                            if let Ok(question) = read {
+                                signed = (question.id().to_owned(), Arc::default());
+                                let how = Arc::clone(&signed.1);
+                                signs.set(Some(self.sign(question, how)));
+                            }
+                        }
+                        Some(ForThisDaemon::Signed(question, how)) => {
+                            if question == signed.0 {
+                                let _ = signed.1.set(how);
+                                signs.set(None);
                             }
                         }
                         Some(ForThisDaemon::Uses(app)) => {
@@ -426,9 +483,20 @@ impl Questions<'_> {
                         }
                     }
                     line.clear();
+                    if std::mem::take(&mut long) {
+                        line.shrink_to(super::SHORT_LINE);
+                        _room = None;
+                    }
                 }
                 said = async { open.as_mut().as_pin_mut().expect("checked").await }, if open.is_some() => {
                     open.set(None);
+                    let mut said: Vec<u8> = serde_json::to_vec(&said)?;
+                    said.push(b'\n');
+                    answers.write_all(&said).await?;
+                    answers.flush().await?;
+                }
+                said = async { signs.as_mut().as_pin_mut().expect("checked").await }, if signs.is_some() => {
+                    signs.set(None);
                     let mut said: Vec<u8> = serde_json::to_vec(&said)?;
                     said.push(b'\n');
                     answers.write_all(&said).await?;
@@ -438,12 +506,55 @@ impl Questions<'_> {
         }
     }
 
+    /// Ends the call over a question that no daemon reads: nothing of it is the
+    /// agent's to see, and the chat says that there was one.
+    async fn too_long(&self, mut to: impl tokio::io::AsyncWrite + Unpin) -> std::io::Result<()> {
+        let (entry, machine) = (self.entry, self.machine);
+        let why = format!(
+            "`{entry}` on {machine} had a question for you that is too long to be shown here, so nobody was asked and it did nothing more. It can only ask it in the chat of an agent on {machine}."
+        );
+        self.engine.say_stopped(self.agent, &why).await;
+        let result = crate::own_tools::ended(&format!(
+            "`{entry}` had to ask the person something that is too long to be sent from {machine}. They weren't asked, which means no, and the call ended there: a part of it may have been done. Say so, and don't look for another way to do it."
+        ));
+        let mut said = serde_json::to_vec(&result)?;
+        said.push(b'\n');
+        to.write_all(&said).await?;
+        to.flush().await
+    }
+
+    async fn sign(
+        &self,
+        question: signed::Question,
+        how: Arc<std::sync::OnceLock<signed::How>>,
+    ) -> PhoneAnswered {
+        let phone_question = question.id().to_owned();
+        let (answer, mut said) = tokio::sync::oneshot::channel();
+        let ask = signed::Ask {
+            question,
+            answer,
+            how,
+        };
+        let engine = self.engine;
+        engine.ask_the_phones(self.agent, ask, self.machine).await;
+        let said = said.try_recv().unwrap_or(signed::Said::Nobody).into();
+        PhoneAnswered {
+            phone_question,
+            said,
+        }
+    }
+
     async fn ask(&self, question: PersonQuestion) -> PersonAnswered {
         let id = question.id.clone();
         let answer = match crate::own_tools::person::checked(question) {
             Some(question) => {
                 self.engine
-                    .answer_of_the_person(self.agent, &question, self.machine)
+                    .answer_of_the_person(
+                        self.agent,
+                        &question,
+                        self.machine,
+                        Arc::clone(&self.why),
+                    )
                     .await
             }
             // It can't be shown for what it is.
@@ -456,12 +567,23 @@ impl Questions<'_> {
     }
 }
 
+/// How a [`Response::OwnToolAsks`] begins.
+const ASKS: &[u8] = br#"{"type":"own_tool_asks""#;
+/// And a [`Response::OwnToolSigns`].
+const SIGNS: &[u8] = br#"{"type":"own_tool_signs""#;
+/// The longest line with one in it: as long as any that a daemon reads.
+const LONGEST_QUESTION: usize = super::MAX_MESSAGE_SIZE as usize;
+
 /// What the daemon at the other end says to this one, and not to the agent.
 enum ForThisDaemon {
     /// A question to the person.
     Asks(Box<PersonQuestion>),
     /// Nobody waits for that one any more.
     Asked(String),
+    /// One that a phone signs the answer to, and the phones that can.
+    Signs(String, Vec<String>),
+    /// That one is over.
+    Signed(String, signed::How),
     /// The app that the call uses.
     Uses(String),
     /// The tool asks at the screen there.
@@ -474,6 +596,11 @@ fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
         Ok(Response::OwnToolAsked { person_question }) => {
             Some(ForThisDaemon::Asked(person_question))
         }
+        Ok(Response::OwnToolSigns { question, keys }) => Some(ForThisDaemon::Signs(question, keys)),
+        Ok(Response::OwnToolSigned {
+            phone_question,
+            how,
+        }) => Some(ForThisDaemon::Signed(phone_question, signed::How::of(&how))),
         Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
         Ok(Response::OwnToolWindow { why, seconds }) => {
             let window = crate::own_tools::Window::new(why, seconds.into());

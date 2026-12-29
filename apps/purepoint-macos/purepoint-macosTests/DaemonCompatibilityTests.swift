@@ -194,6 +194,46 @@ final class DaemonCompatibilityTests: XCTestCase {
         XCTAssertNil(cache.digest(for: EngineFileStamp(path: "/f", device: 1, inode: 2, size: 3, modified: 4)))
     }
 
+    // MARK: - Telling an engine
+
+    /// As Sparkle replaces the app: a daemon taken for dead then would never be stopped, and stay for good.
+    func testGivenAnEngineWhoseAppAnUpdateMovedAndDeletedShouldStillTellIt() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = dir.appendingPathComponent("PurePoint.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Both before one runs: macOS may keep a running app's folder from being changed.
+        for name in ["pu-engine", "another"] {
+            let program = app.appendingPathComponent(name)
+            try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: program.path)
+            // macOS 27 kills a copy of its own programs that still has Apple's signature.
+            let sign = try Process.run(
+                URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["-f", "-s", "-", program.path])
+            sign.waitUntilExit()
+            XCTAssertEqual(sign.terminationStatus, 0)
+        }
+        func start(_ name: String) throws -> Process {
+            try Process.run(app.appendingPathComponent(name), arguments: ["60"])
+        }
+        let engine = try start("pu-engine")
+        defer { engine.terminate() }
+        let other = try start("another")
+        defer { other.terminate() }
+        XCTAssertTrue(DaemonCompatibility.isEngine(pid: engine.processIdentifier))
+
+        let aside = dir.appendingPathComponent("old.app")
+        try FileManager.default.moveItem(at: app, to: aside)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try Data().write(to: app.appendingPathComponent("pu-engine"))
+        try FileManager.default.removeItem(at: aside)
+
+        XCTAssertTrue(DaemonCompatibility.isEngine(pid: engine.processIdentifier))
+        XCTAssertFalse(DaemonCompatibility.isEngine(pid: other.processIdentifier))
+        engine.terminate()
+        engine.waitUntilExit()
+        XCTAssertFalse(DaemonCompatibility.isEngine(pid: engine.processIdentifier))
+    }
+
     // MARK: - Reading identities
 
     func testGivenRunningProcessShouldReadItsImageAsTheFileItStartedFrom() throws {

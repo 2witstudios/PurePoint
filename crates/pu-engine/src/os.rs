@@ -338,7 +338,7 @@ pub fn process_command(pid: u32) -> Option<String> {
     {
         return Some(cmdline_to_command(&bytes));
     }
-    let out = std::process::Command::new("ps")
+    let out = pu_core::process::command("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
         .stdin(std::process::Stdio::null())
         .output()

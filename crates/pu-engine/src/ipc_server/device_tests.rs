@@ -597,6 +597,7 @@ async fn given_a_computer_that_relays_should_not_show_the_rules_for_the_apps_her
         person: true,
         asks: false,
         plans: false,
+        signs: false,
         job: None,
         request: Box::new(Request::ComputerTrust),
     };
@@ -1417,6 +1418,7 @@ async fn given_a_device_that_speaks_for_an_agent_should_refuse_it() {
         person: true,
         asks: true,
         plans: true,
+        signs: false,
         job: None,
         request: Box::new(inner.clone()),
     };

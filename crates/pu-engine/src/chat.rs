@@ -7,7 +7,7 @@
 //! disposable: it is stopped when idle and reopened from the agent's own
 //! session ID on the next message.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Stdio;
@@ -37,6 +37,8 @@ use crate::chat_revision::RevisionWindow;
 pub(crate) mod person;
 #[path = "chat_sessions.rs"]
 mod sessions;
+#[path = "chat_signed.rs"]
+pub(crate) mod signed;
 #[cfg(all(test, unix))]
 pub(crate) use sessions::tests::CODEX as FAKE_CODEX;
 #[path = "chat_transfer.rs"]
@@ -529,6 +531,8 @@ struct Inner {
     session_picker: Option<sessions::SessionPicker>,
     /// What only the person can answer, for as long as it is open.
     person_questions: Vec<person::Asked>,
+    /// The same, of what a phone answers with a signature.
+    signed_questions: Vec<signed::Asked>,
     /// What wasn't allowed since the person last wrote here.
     person_refused: person::Refused,
     native_list: Option<sessions::SessionListReply>,
@@ -953,6 +957,8 @@ pub struct ChatSession {
     pub agent_id: String,
     pub project_root: String,
     summary: StdMutex<Summary>,
+    /// Open questions that the person had a notification for before: which.
+    asked_again: StdMutex<HashMap<String, String>>,
     launch: Launch,
     store: Option<Store>,
     control: StdMutex<Option<Control>>,
@@ -1194,6 +1200,7 @@ impl ChatSession {
             agent_id: agent_id.to_owned(),
             project_root: project_root.to_owned(),
             summary: StdMutex::new(Summary::of(conversation.snapshot())),
+            asked_again: StdMutex::default(),
             launch,
             store,
             control: StdMutex::new(None),
@@ -1219,6 +1226,7 @@ impl ChatSession {
                 history: BTreeMap::new(),
                 session_picker: None,
                 person_questions: Vec::new(),
+                signed_questions: Vec::new(),
                 person_refused: person::Refused::default(),
                 native_list: None,
                 pending_actions: BTreeMap::new(),
@@ -3231,6 +3239,9 @@ impl ChatSession {
         decision: &Decision,
     ) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        if pu_core::conversation::is_person_signed(request_id) {
+            return self.refuse_signed(&mut inner, request_id, decision);
+        }
         if pu_core::conversation::is_person_only(request_id) {
             return self.answer_question(&mut inner, request_id, decision);
         }
@@ -5566,13 +5577,13 @@ pub(crate) fn agent_command(
                  started (set macosResponsibility: off to run it attributed to the daemon)",
             )
         })?;
-        let mut cmd = Command::new(trampoline);
+        let mut cmd = Command::from(pu_core::process::command(trampoline));
         cmd.args(["responsible-exec", "--"]).arg(program).args(args);
         return Ok(cmd);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = disclaim;
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::from(pu_core::process::command(program));
     cmd.args(args);
     Ok(cmd)
 }

@@ -500,7 +500,7 @@ pub fn commit_binding(
 // stall the shared scan and withdraw every launch at the two-second deadline.
 #[cfg(unix)]
 fn codex_lsof_command(pids: &str, fields: &str) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new("lsof");
+    let mut command = tokio::process::Command::from(pu_core::process::command("lsof"));
     command.args(["-nP", "-a", "-p", pids, fields]);
     command
 }

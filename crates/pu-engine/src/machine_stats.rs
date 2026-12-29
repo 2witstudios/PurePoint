@@ -163,7 +163,7 @@ pub fn heavy_builds(lock: &Path) -> u32 {
 /// it can't be told.
 #[cfg(target_os = "macos")]
 fn on_battery() -> Option<bool> {
-    let mut child = std::process::Command::new("/usr/bin/pmset")
+    let mut child = pu_core::process::command("/usr/bin/pmset")
         .args(["-g", "ps"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

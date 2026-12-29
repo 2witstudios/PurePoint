@@ -559,6 +559,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::OwnToolCatalog { .. }
         | Response::OwnToolProgress { .. }
         | Response::OwnToolAsks { .. }
+        | Response::OwnToolSigns { .. }
+        | Response::OwnToolSigned { .. }
         | Response::OwnToolAsked { .. }
         | Response::OwnToolUses { .. }
         | Response::OwnToolWindow { .. }
@@ -665,6 +667,9 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::FsReadResult { .. }
         | Response::ConversationAttachmentData { .. }
         | Response::ConversationPlan { .. }
+        | Response::ConversationSigned { .. }
+        | Response::OwnToolPhone { .. }
+        | Response::OwnToolPhones { .. }
         | Response::ConversationItems { .. }
         | Response::DataChunk { .. }
         | Response::InventoryRows { .. }

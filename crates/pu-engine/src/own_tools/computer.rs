@@ -82,6 +82,9 @@ pub struct Calling {
     /// Set once its question reached nobody because the computer that calls
     /// isn't confirmed here: what the person has to do first.
     pub confirm_first: Arc<OnceLock<String>>,
+    /// Where its questions go that a phone answers with a signature, if the
+    /// agent has a chat.
+    pub phones: Option<super::signed::Asks>,
 }
 
 /// Which rules a call went by, and how often.
