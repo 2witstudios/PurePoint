@@ -1230,6 +1230,10 @@ describe('AgentChatView: approvals', () => {
       answers = true;
       fireEvent.click(again);
       expect(await screen.findByText('Replace the page?')).toBeInTheDocument();
+      // Until it watches for its end: it would ask for what is unstubbed by then.
+      await waitFor(() => {
+        expect(seen).not.toHaveLength(0);
+      });
     });
   });
 

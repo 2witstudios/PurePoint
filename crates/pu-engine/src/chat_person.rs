@@ -3,7 +3,8 @@
 //! process never hears of them, and can neither ask, change nor answer one.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use pu_core::conversation::{
     Decision, Event, ItemBody, ItemStatus, NoticeLevel, OptionKind, PERSON_ONLY, PERSON_PLAN,
@@ -12,11 +13,13 @@ use pu_core::conversation::{
 use pu_core::protocol::{Lasting, PersonAnswer, PersonQuestion, PlanText};
 use pu_core::roles::visible;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use super::{ChatError, ChatSession, DriverError, Effect, Inner};
+use crate::own_tools::person::{AGAIN_WITHIN, WITHIN};
 
 /// The most that one chat asks at a time.
-const MOST: usize = 8;
+pub(super) const MOST: usize = 8;
 
 /// One that waits for its answer. Whoever takes it out of
 /// [`Inner::person_questions`] says what came of it.
@@ -29,7 +32,47 @@ pub(super) struct Asked {
     texts: Vec<PlanText>,
     /// What the card says of itself, without when it ends.
     said: Card,
+    since: Instant,
+    /// Asked again after nobody answered, so that they get no second
+    /// notification: the ID of the one they got it for.
+    again: Option<String>,
+    /// Why nobody waits for the answer any more, if that is known.
+    gone: Option<Gone>,
+    /// Nobody waits for it, whether or not it is known why.
+    dropped: bool,
     answer: oneshot::Sender<PersonAnswer>,
+}
+
+/// Why nobody waits for an answer any more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gone {
+    /// The agent ended its call.
+    HungUp,
+    /// The person turned on “Never ask me” on this machine.
+    NeverAsks,
+}
+
+/// Set before a question is dropped, where it is known.
+pub(crate) type WhyGone = Arc<OnceLock<Gone>>;
+
+/// A question that ran out: nobody answered in time, or the agent gave up
+/// before that.
+#[derive(Default)]
+struct RanOut {
+    /// The last one that they got a notification for.
+    notified: String,
+    times: u8,
+    open: Duration,
+    /// Also once more without a notification.
+    over: bool,
+}
+
+impl RanOut {
+    /// Whether they had their chance to see it. One that an agent gave up at
+    /// once has shown them nothing yet.
+    fn was_seen(&self) -> bool {
+        self.times > 1 || self.open >= AGAIN_WITHIN
+    }
 }
 
 /// What wasn't allowed since the person's message `since`. An agent that asks
@@ -40,6 +83,8 @@ pub(super) struct Refused {
     since: Option<String>,
     /// By what the card says, all of it.
     cards: HashMap<Card, PersonAnswer>,
+    /// Until they answer anything here.
+    ran_out: HashMap<Card, RanOut>,
 }
 
 /// The title, the details, the plan and the texts behind it.
@@ -61,14 +106,16 @@ pub(super) fn last_from(inner: &Inner) -> Option<String> {
 struct Withdraws {
     chat: Arc<ChatSession>,
     id: Option<String>,
+    why: WhyGone,
 }
 
 impl Drop for Withdraws {
     fn drop(&mut self) {
         let Some(id) = self.id.take() else { return };
         let chat = Arc::clone(&self.chat);
+        let why = self.why.get().copied();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { chat.end_question(&id, PersonAnswer::Withdrawn).await });
+            runtime.spawn(async move { chat.no_longer_awaited(&id, why).await });
         }
     }
 }
@@ -81,6 +128,7 @@ pub(super) fn may_show(inner: &Inner, request: &RuntimeRequest) -> bool {
             .person_questions
             .iter()
             .any(|asked| asked.request == *request)
+        || inner.signed_questions.iter().any(|asked| asked.is(request))
 }
 
 fn request(
@@ -156,7 +204,7 @@ pub(crate) fn shown_on(request: &mut RuntimeRequest, device: &str) {
 }
 
 /// The answer that only refuses, for now.
-const NO: &str = "no";
+pub(super) const NO: &str = "no";
 /// The answers that make a rule.
 const ALWAYS: &str = "always";
 const NEVER: &str = "never";
@@ -198,8 +246,9 @@ fn lasts(lasting: &Lasting) -> String {
 
 /// What a card says of when it ends by itself. In this computer's time, so it
 /// also says how long that is.
-fn ends(at: chrono::DateTime<chrono::Local>) -> String {
-    let minutes = crate::own_tools::person::WITHIN.as_secs() / 60;
+pub(super) fn ends(within: Duration) -> String {
+    let at = chrono::Local::now() + within;
+    let minutes = within.as_secs() / 60;
     format!(
         "\nOpen until: {}, for {minutes} minutes. No answer by then is a no",
         at.format("%H:%M")
@@ -243,11 +292,13 @@ impl ChatSession {
     }
 
     /// Ask the person `question`, about something on `machine`, and wait for
-    /// what they say. Dropped, the question is withdrawn.
+    /// what they say. Dropped, the question is withdrawn, and the chat says
+    /// `why` as far as that is known.
     pub(crate) async fn ask_person(
         self: &Arc<Self>,
         question: &PersonQuestion,
         machine: &str,
+        why: WhyGone,
     ) -> PersonAnswer {
         let is = match question.plan.is_empty() {
             true => PERSON_ONLY,
@@ -255,9 +306,11 @@ impl ChatSession {
         };
         let id = format!("{is}{}", crate::engine_state::new_id("rq"));
         let (answer, answered) = oneshot::channel();
-        let mut withdraws = {
+        let (mut withdraws, within) = {
             let mut inner = self.inner.lock().await;
-            if inner.shutting_down || inner.person_questions.len() >= MOST {
+            if inner.shutting_down
+                || inner.person_questions.len() + inner.signed_questions.len() >= MOST
+            {
                 return PersonAnswer::Withdrawn;
             }
             let snapshot = inner.conversation.snapshot();
@@ -287,9 +340,17 @@ impl ChatSession {
             if let Some(answer) = inner.person_refused.cards.get(&card) {
                 return *answer;
             }
+            let ran_out = inner.person_refused.ran_out.get(&card);
+            if ran_out.is_some_and(|it| it.over) {
+                return PersonAnswer::Timeout;
+            }
+            let again = ran_out.filter(|it| it.was_seen());
+            let again = again.map(|it| it.notified.clone());
+            // Less, so that also an agent that waits no longer than the
+            // first took hears that nobody is there.
+            let within = again.as_ref().map_or(WITHIN, |_| AGAIN_WITHIN);
             let first = asks.detail.find(LASTS).unwrap_or(asks.detail.len());
-            let until = chrono::Local::now() + crate::own_tools::person::WITHIN;
-            asks.detail.insert_str(first, &ends(until));
+            asks.detail.insert_str(first, &ends(within));
             let request = match plan.is_empty() {
                 true => asks.clone(),
                 false => stand_in(&asks),
@@ -300,16 +361,26 @@ impl ChatSession {
                 plan,
                 texts,
                 said: card,
+                since: Instant::now(),
+                again: again.clone(),
+                gone: None,
+                dropped: false,
                 answer,
             });
+            if let Some(notified) = again
+                && let Ok(mut all) = self.asked_again.lock()
+            {
+                all.insert(id.clone(), notified);
+            }
             let shown = Effect::event(Event::Request { request });
             self.run(&mut inner, vec![shown]);
-            Withdraws {
+            let withdraws = Withdraws {
                 chat: Arc::clone(self),
                 id: Some(id.clone()),
-            }
+                why,
+            };
+            (withdraws, within)
         };
-        let within = crate::own_tools::person::WITHIN;
         let mut answered = std::pin::pin!(answered);
         let said = match tokio::time::timeout(within, &mut answered).await {
             Ok(said) => said,
@@ -369,6 +440,37 @@ impl ChatSession {
         self.end(&mut inner, id, answer);
     }
 
+    /// The person answered something here, so they are there.
+    pub(crate) async fn person_is_there(&self) {
+        self.inner.lock().await.person_refused.ran_out.clear();
+    }
+
+    /// The event that the open question `id` is for whoever notifies the
+    /// person, who are told of each only once.
+    pub(crate) fn event_of_question(&self, id: &str) -> String {
+        let again = self.asked_again.lock().ok();
+        let notified = again.and_then(|all| all.get(id).cloned());
+        notified.unwrap_or_else(|| id.to_owned())
+    }
+
+    /// Whether the open question `id` is one that they had a notification for
+    /// before.
+    pub(crate) fn is_asked_again(&self, id: &str) -> bool {
+        self.asked_again
+            .lock()
+            .is_ok_and(|all| all.contains_key(id))
+    }
+
+    async fn no_longer_awaited(&self, id: &str, why: Option<Gone>) {
+        let mut inner = self.inner.lock().await;
+        let mut all = inner.person_questions.iter_mut();
+        if let Some(asked) = all.find(|asked| asked.request.id == id) {
+            asked.gone = why;
+            asked.dropped = true;
+        }
+        self.end(&mut inner, id, PersonAnswer::Withdrawn);
+    }
+
     /// `answer` is what came of the question `id`, unless something already
     /// has.
     fn end(&self, inner: &mut Inner, id: &str, answer: PersonAnswer) {
@@ -389,6 +491,9 @@ impl ChatSession {
         };
         let request = asked.request.clone();
         let card = asked.said.clone();
+        let again = asked.again.is_some();
+        let open = asked.since.elapsed();
+        let ran_out = answer == PersonAnswer::Timeout || asked.gone == Some(Gone::HungUp);
         let shown = Effect::event(Event::Request { request });
         let mut effects = vec![shown];
         match answer {
@@ -397,12 +502,22 @@ impl ChatSession {
             _ => effects.push(Self::note(asked, answer)),
         }
         match answer {
-            PersonAnswer::No | PersonAnswer::Timeout => {
+            PersonAnswer::No => {
                 inner.person_refused.cards.insert(card, answer);
             }
             // Its rule is made once: they may take that back.
             PersonAnswer::Never => {
                 inner.person_refused.cards.insert(card, PersonAnswer::No);
+            }
+            _ if ran_out => {
+                let it = inner.person_refused.ran_out.entry(card).or_default();
+                // Not if they answered something else meanwhile.
+                it.over = again && it.times > 0;
+                it.times = it.times.saturating_add(1);
+                it.open += open;
+                if !it.over {
+                    it.notified = id.to_owned();
+                }
             }
             _ => {}
         }
@@ -413,6 +528,13 @@ impl ChatSession {
             .extract_if(.., |asked| asked.request.id == id);
         if let Some(asked) = ended.next() {
             let _ = asked.answer.send(answer);
+        }
+        self.no_longer_asked(id);
+    }
+
+    fn no_longer_asked(&self, id: &str) {
+        if let Ok(mut all) = self.asked_again.lock() {
+            all.remove(id);
         }
     }
 
@@ -482,11 +604,26 @@ impl ChatSession {
 
     /// What stays in the chat of a question.
     fn note(asked: &Asked, answer: PersonAnswer) -> Effect {
+        let in_time = match asked.again {
+            Some(_) => "Nobody answered in 5 minutes this time, so this wasn't allowed",
+            None => "Nobody answered in 10 minutes, so this wasn't allowed",
+        };
         let what = match answer {
             PersonAnswer::Once | PersonAnswer::Always => "You allowed this once",
             PersonAnswer::Job => "You allowed this for the job",
             PersonAnswer::No | PersonAnswer::Never => "You didn't allow this",
-            PersonAnswer::Timeout => "Nobody answered in 10 minutes, so this wasn't allowed",
+            PersonAnswer::Timeout => in_time,
+            PersonAnswer::Withdrawn if asked.gone == Some(Gone::HungUp) => {
+                "The agent stopped waiting for your answer, so you didn't allow this"
+            }
+            PersonAnswer::Withdrawn if asked.gone == Some(Gone::NeverAsks) => {
+                "You turned on “Never ask me”, so this was allowed, unless one of your rules says never"
+            }
+            // What it was about may be done all the same: on another machine
+            // they may have turned that on.
+            PersonAnswer::Withdrawn if asked.dropped => {
+                "This question ended before you answered it"
+            }
             PersonAnswer::Withdrawn | PersonAnswer::Nobody | PersonAnswer::NoPlan => {
                 "This was withdrawn before you answered, so it wasn't allowed"
             }
@@ -496,7 +633,7 @@ impl ChatSession {
         Self::notice(&request.id, request.turn_id.clone(), text)
     }
 
-    fn notice(of: &str, turn_id: Option<String>, text: String) -> Effect {
+    pub(super) fn notice(of: &str, turn_id: Option<String>, text: String) -> Effect {
         let mut item = pu_core::conversation::Item::new(
             format!("note:{of}"),
             turn_id,
@@ -513,6 +650,7 @@ impl ChatSession {
     /// Withdraw what the chat no longer shows: the turn it was asked in is
     /// over, or the chat went on with another session.
     pub(super) fn withdraw_unseen(&self, inner: &mut Inner) {
+        self.withdraw_unseen_signed(inner);
         if inner.person_questions.is_empty() {
             return;
         }
@@ -531,6 +669,7 @@ impl ChatSession {
             .map(|asked| Self::note(asked, PersonAnswer::Withdrawn))
             .collect();
         for asked in unseen {
+            self.no_longer_asked(&asked.request.id);
             let _ = asked.answer.send(PersonAnswer::Withdrawn);
         }
         if !notes.is_empty() {

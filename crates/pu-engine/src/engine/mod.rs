@@ -516,6 +516,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::OwnToolList { .. }
             | Request::OwnToolCatalog { .. }
             | Request::ComputerTrust
+            | Request::OwnToolPhones { .. }
     )
 }
 
@@ -855,7 +856,7 @@ impl Engine {
     /// the foreground of it, stops its whole process group, the daemon too.
     #[cfg(unix)]
     fn login_env_command(shell: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(shell);
+        let mut command = tokio::process::Command::from(pu_core::process::command(shell));
         command
             .args(["-li", "-c", "env -0"])
             .stdin(std::process::Stdio::null())
@@ -1736,6 +1737,24 @@ impl Engine {
                 self.handle_conversation_plan(principal, &agent_id, &request_id)
                     .await
             }
+            Request::ConversationSigned {
+                agent_id,
+                request_id,
+            } => {
+                self.handle_conversation_signed(&agent_id, &request_id)
+                    .await
+            }
+            Request::ConversationSign {
+                agent_id,
+                request_id,
+                allow,
+                key,
+                signature,
+            } => {
+                let yes = (&*allow, &*key, &*signature);
+                self.handle_conversation_sign(principal, &agent_id, &request_id, yes)
+                    .await
+            }
             Request::ConversationSetModel { agent_id, model } => {
                 self.handle_conversation_set_model(&agent_id, &model).await
             }
@@ -2059,6 +2078,17 @@ impl Engine {
                     let device = device.map(|id| (id.to_owned(), self.machine_name(Some(id))));
                     self.own_tools().set_never_ask(on, device)
                 }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolPhoneConnect { entry, key, name } => match principal.is_the_person() {
+                true => {
+                    let tools = Arc::clone(self.own_tools());
+                    tools.connect_phone(&entry, &key, &name).await
+                }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolPhones { entry } => match principal.is_the_person() {
+                true => self.own_tools().phones(&entry).await,
                 false => crate::roles::not_the_persons_choice(),
             },
             Request::ComputerRuleAdd { rule } => match principal.is_the_person() {

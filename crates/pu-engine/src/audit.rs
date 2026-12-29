@@ -485,6 +485,8 @@ pub(crate) fn named(request: &Request) -> Option<String> {
         | Request::OwnToolSignIn { name, .. }
         | Request::OwnToolSignedIn { name, .. }
         | Request::OwnToolSignOut { name }
+        | Request::OwnToolPhoneConnect { entry: name, .. }
+        | Request::OwnToolPhones { entry: name }
         | Request::RoleApprove { name, .. } => Some(name.as_str()),
         Request::MeshApprove { member, .. }
         | Request::MeshAddAdmin { member, .. }

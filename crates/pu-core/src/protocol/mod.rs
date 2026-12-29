@@ -26,8 +26,8 @@ pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
     AddedBy, FetchedFrom, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo,
-    OwnToolState, OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, RULE_GONE,
-    Runs, Secret, Secrets, SignIn, SignInState,
+    OwnToolState, OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PhoneAnswered,
+    PhoneSaid, PlanText, RULE_GONE, Runs, Secret, Secrets, SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -482,6 +482,24 @@ pub enum Request {
     ConversationPlan {
         agent_id: String,
         request_id: String,
+    },
+    /// The question that a request stands in for, whose ID says that a phone
+    /// signs the answer ([`crate::conversation::PERSON_SIGNED`]).
+    ConversationSigned {
+        agent_id: String,
+        request_id: String,
+    },
+    /// The person's yes to that question, signed on their phone. A no is an
+    /// ordinary answer.
+    ConversationSign {
+        agent_id: String,
+        request_id: String,
+        /// One of the answers that the question offers: `once`.
+        allow: String,
+        /// The phone's public key: the point, 65 bytes in base64url.
+        key: String,
+        /// Over P-256 and SHA-256, r and s: 64 bytes in base64url.
+        signature: String,
     },
     /// Change the agent's model. Needs `set_model`.
     ConversationSetModel {
@@ -972,6 +990,20 @@ pub enum Request {
     },
     OwnToolSignOut {
         name: String,
+    },
+    /// Let the phone with the public key `key` (65 bytes, in base64url) sign
+    /// the person's answers for a tool of theirs. The person at that computer
+    /// says yes or no to it, within 5 minutes. No agent may, nor anything run
+    /// in one of PurePoint's terminals. → `OwnToolPhone`
+    OwnToolPhoneConnect {
+        entry: String,
+        key: String,
+        /// What the phone calls itself.
+        name: String,
+    },
+    /// Which phones can. → `OwnToolPhones`
+    OwnToolPhones {
+        entry: String,
     },
     /// Every tool agents get from the entries here, once that is something
     /// else than at revision `after`, or after half a minute.
@@ -1633,6 +1665,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
         plans: bool,
+        /// And one that a phone answers with a signature (`OwnToolSigns`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        signs: bool,
         /// What the agent is at there, for a call of a tool: the turn of its
         /// chat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2624,6 +2660,30 @@ pub enum Response {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         texts: Vec<PlanText>,
     },
+    OwnToolPhone {
+        connected: bool,
+        /// Also after the tool ended.
+        kept: bool,
+        /// Why it isn't connected, in the tool's word: `not-open`, `refused`,
+        /// `busy`, `time`, `locked` or `wrong`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        why: Option<String>,
+    },
+    OwnToolPhones {
+        /// The IDs of their keys: SHA-256 of each, in base64url.
+        keys: Vec<String>,
+    },
+    ConversationSigned {
+        /// The question as the tool wrote it, in base64url: the signature is
+        /// for just these bytes.
+        question: String,
+        /// The IDs of the keys that can sign: SHA-256 of each, in base64url.
+        keys: Vec<String>,
+        /// What PurePoint says itself: which tool asks, and on which machine.
+        entry: String,
+        machine: String,
+    },
     /// Bytes of a `fs_read_result`, `git_exec_result` or
     /// `conversation_attachment_data` that follows. The pieces of one part
     /// join as base64 text, the closing reply's own last.
@@ -2829,6 +2889,21 @@ pub enum Response {
     OwnToolAsked {
         /// [`PersonQuestion::id`].
         person_question: String,
+    },
+    /// A tool asks what the person answers on their phone with a signature.
+    /// Sent to a daemon that `signs` ([`Request::Within`]), which answers with
+    /// a [`PhoneAnswered`] on the same channel.
+    OwnToolSigns {
+        /// As in `ConversationSigned`.
+        question: String,
+        keys: Vec<String>,
+    },
+    /// That question is over. Sent to a daemon that `signs`.
+    OwnToolSigned {
+        /// Its own `id`.
+        phone_question: String,
+        /// `window`, `time`, `stopped`, `locked`, or something else.
+        how: String,
     },
     /// The call uses this app, for the header of the agent's chat. Sent to a
     /// daemon that `asks`, before anything else.

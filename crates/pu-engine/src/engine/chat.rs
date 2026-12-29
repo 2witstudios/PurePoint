@@ -1057,7 +1057,7 @@ impl Engine {
     /// shows working, waiting and finished for terminal agents shows the same
     /// for chat agents with no changes. These facts come from the session the
     /// daemon owns, so they are authoritative.
-    pub(super) fn chat_signal(
+    pub(crate) fn chat_signal(
         &self,
         agent_id: &str,
         worktree_id: Option<&str>,
@@ -1074,6 +1074,28 @@ impl Engine {
             confidence: SignalConfidence::Authoritative,
             actionability: AttentionActionability::default(),
         });
+        let mut pending_attention: Vec<_> = summary
+            .requests
+            .iter()
+            .map(|(id, question)| PendingAttention {
+                request_id: id.clone(),
+                kind: if *question {
+                    AttentionKind::Question
+                } else {
+                    AttentionKind::Permission
+                },
+                event_id: match pu_core::conversation::is_person_only(id) {
+                    true => session.event_of_question(id),
+                    false => event_id.clone(),
+                },
+                turn_id: summary.turn_id.clone(),
+                confidence: SignalConfidence::Authoritative,
+                actionability: AttentionActionability::default(),
+            })
+            .chain(stuck)
+            .collect();
+        // The apps notify of the first: one that they had before goes last.
+        pending_attention.sort_by_key(|it| session.is_asked_again(&it.request_id));
         Some(SignalSnapshot {
             schema_version: SIGNAL_SCHEMA_VERSION,
             identity: SignalIdentity {
@@ -1090,23 +1112,7 @@ impl Engine {
                 (true, false) => SignalActivity::Unknown,
                 (false, _) => SignalActivity::Idle,
             },
-            pending_attention: summary
-                .requests
-                .iter()
-                .map(|(id, question)| PendingAttention {
-                    request_id: id.clone(),
-                    kind: if *question {
-                        AttentionKind::Question
-                    } else {
-                        AttentionKind::Permission
-                    },
-                    event_id: event_id.clone(),
-                    turn_id: summary.turn_id.clone(),
-                    confidence: SignalConfidence::Authoritative,
-                    actionability: AttentionActionability::default(),
-                })
-                .chain(stuck)
-                .collect(),
+            pending_attention,
             outcome: summary.outcome.map(|status| SignalOutcome {
                 kind: match status {
                     TurnStatus::Completed => OutcomeKind::Completed,
@@ -1601,6 +1607,44 @@ impl Engine {
         }
     }
 
+    /// The question that a phone shows for `request_id`, and signs for.
+    pub(super) async fn handle_conversation_signed(
+        &self,
+        agent_id: &str,
+        request_id: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => match session.signed(request_id).await {
+                Ok((question, machine)) => Response::ConversationSigned {
+                    question: question.text,
+                    keys: question.keys,
+                    entry: question.entry,
+                    machine,
+                },
+                Err(e) => chat_error(e),
+            },
+            Err(e) => e,
+        }
+    }
+
+    /// A phone's signed yes. Whose it is, the signature says: the phone needn't
+    /// be confirmed here.
+    pub(super) async fn handle_conversation_sign(
+        &self,
+        principal: &Principal,
+        agent_id: &str,
+        request_id: &str,
+        yes: (&str, &str, &str),
+    ) -> Response {
+        if !principal.is_the_person() {
+            return crate::roles::person_only();
+        }
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.sign(request_id, yes).await),
+            Err(e) => e,
+        }
+    }
+
     pub(crate) async fn handle_conversation_respond(
         &self,
         principal: &Principal,
@@ -1639,7 +1683,12 @@ impl Engine {
                 )
             }
             Ok(session) => match session.respond(request_id, decision).await {
-                Ok(()) => Response::Ok,
+                Ok(()) => {
+                    if principal.is_the_person() {
+                        session.person_is_there().await;
+                    }
+                    Response::Ok
+                }
                 Err(e) => chat_error(e),
             },
             Err(e) => e,

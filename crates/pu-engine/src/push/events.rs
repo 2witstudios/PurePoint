@@ -104,8 +104,14 @@ pub(crate) fn current(observed: &[Observed], now_ms: i64) -> Vec<Event> {
                 AttentionKind::Permission => Kind::Permission,
                 AttentionKind::Unknown => continue,
             };
+            // One that only the person can answer may be asked again, and they
+            // are told of it once.
+            let asked = match pu_core::conversation::is_person_only(&request.request_id) {
+                true => &request.event_id,
+                false => &request.request_id,
+            };
             events.push(event(
-                format!("a:{}:{}", agent.agent_id, request.request_id),
+                format!("a:{}:{asked}", agent.agent_id),
                 kind,
                 agent.previews.get(&request.request_id).cloned(),
             ));
@@ -306,6 +312,23 @@ mod tests {
             snapshot,
             previews: HashMap::from([("q1".to_owned(), "Ship it?".to_owned())]),
         }
+    }
+
+    #[test]
+    fn given_a_question_asked_again_should_push_it_once() {
+        let now = 1_000_000;
+        let mut ledger = Ledger::default();
+        let mut pushed = |id: &str, event: &str| {
+            let mut s = snapshot(now);
+            let trusted = SignalConfidence::Authoritative;
+            let mut asked = request(id, AttentionKind::Permission, trusted);
+            asked.event_id = event.into();
+            s.pending_attention = vec![asked];
+            fresh(current(&[observed(s)], now), &mut ledger, true).len()
+        };
+        assert_eq!(pushed("person:rq-1", "person:rq-1"), 1);
+        assert_eq!(pushed("person:rq-2", "person:rq-1"), 0);
+        assert_eq!(pushed("person:rq-3", "person:rq-3"), 1);
     }
 
     #[test]
