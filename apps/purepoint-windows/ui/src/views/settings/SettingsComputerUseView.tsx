@@ -260,6 +260,18 @@ export function SettingsComputerUseView({
             </Card>
             <SettingsCaption>{NEVER_ASK.details(COMPUTER)}</SettingsCaption>
           </div>
+          {current.tools.length > 0 && (
+            <div className="computer-use-part">
+              <Card title="On this PC itself">
+                <p className="machines-text">
+                  thirdhand has a window of its own, where you connect a phone to answer its
+                  questions, stop all agents, or have none of them ask. To open it, run{' '}
+                  <code>thirdhand settings</code> in a terminal, or click its icon beside the clock.
+                </p>
+              </Card>
+              <SettingsCaption>What you choose there counts until thirdhand ends.</SettingsCaption>
+            </div>
+          )}
           <ConfirmMembersCard roster={roster} whose={saysWhose(mesh)} />
           <div className="computer-use-part">
             <Card
