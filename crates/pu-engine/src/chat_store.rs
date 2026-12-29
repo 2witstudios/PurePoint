@@ -316,9 +316,8 @@ impl Writer {
     /// Save `stored`. Saved only once this returns Ok.
     pub(crate) fn save(&mut self, stored: &Arc<StoredConversation>) -> io::Result<Written> {
         let rest = rest_of(stored)?;
-        if let Some(base) = self.base.as_ref().filter(|base| base.whole_len >= SMALL)
-            && let Some(line) = Self::line(base, stored, &rest)?
-        {
+        if let Some(base) = self.base.as_ref().filter(|base| base.whole_len >= SMALL) {
+            let line = Self::line(base, stored, &rest)?;
             let limit = (base.whole_len / 2).max(MIN_CHANGES) as u64;
             if line.is_empty() {
                 let base = self.base.as_mut().expect("base");
@@ -358,7 +357,7 @@ impl Writer {
 
     /// The line that takes `base` to `stored`, with its end; empty when
     /// nothing changed.
-    fn line(base: &Base, stored: &StoredConversation, rest: &Rest) -> io::Result<Option<Vec<u8>>> {
+    fn line(base: &Base, stored: &StoredConversation, rest: &Rest) -> io::Result<Vec<u8>> {
         let before = &base.last.snapshot.items;
         let items: Vec<_> = stored
             .snapshot
@@ -380,7 +379,7 @@ impl Writer {
             .collect();
         let len = stored.snapshot.items.len();
         if len == before.len() && items.is_empty() && set.is_empty() && unset.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Vec::new());
         }
         let mut line = serde_json::to_vec(&LineOut {
             len,
@@ -389,7 +388,7 @@ impl Writer {
             unset,
         })?;
         line.push(b'\n');
-        Ok(Some(line))
+        Ok(line)
     }
 
     fn append(&mut self, line: &[u8]) -> io::Result<Written> {

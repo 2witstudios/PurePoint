@@ -750,6 +750,11 @@ impl StoredConversation {
         })
     }
 
+    #[cfg(test)]
+    fn clone_for_test(&self) -> Self {
+        serde_json::from_value(serde_json::to_value(self).unwrap()).unwrap()
+    }
+
     fn capture(inner: &Inner) -> Self {
         Self {
             snapshot: inner.conversation.snapshot().clone(),
@@ -1186,14 +1191,19 @@ impl ChatSession {
                         .take()
                         .unwrap_or_else(|| disk::Writer::new(path.clone()));
                     let done = tokio::task::spawn_blocking(move || {
-                        let Some(snapshot) = snapshot else { return (taken, true) };
-                        let revision = snapshot.snapshot.revision;
+                        // Before anything else: a chat killed before its first
+                        // save has its files removed too.
                         if gone.load(Ordering::SeqCst) {
                             let _ = disk::remove(&path);
                             // Nothing is kept for a killed agent: no save is owed.
-                            saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
+                            if let Some(snapshot) = &snapshot {
+                                let revision = snapshot.snapshot.revision;
+                                saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
+                            }
                             return (taken, true);
                         }
+                        let Some(snapshot) = snapshot else { return (taken, true) };
+                        let revision = snapshot.snapshot.revision;
                         let written = taken.save(&snapshot);
                         // Forgotten while this write was in flight.
                         if gone.load(Ordering::SeqCst) {
@@ -12118,6 +12128,33 @@ mod store_tests {
         );
         // And none comes back.
         tokio::time::sleep(SAVE_DEBOUNCE * 3).await;
+        assert!(gone());
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_killed_before_its_first_save_should_leave_neither_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let chat = opened(&path, 400);
+        let mut writer = disk::Writer::new(path.clone());
+        let stored = disk::read(&path).ok().flatten();
+        assert!(stored.is_none());
+        // Saved by an earlier daemon; this one has changed nothing yet.
+        let earlier = chat.inner.lock().await;
+        let earlier = Arc::new(StoredConversation::capture(&earlier));
+        writer.save(&earlier).unwrap();
+        let mut next = (*earlier).clone_for_test();
+        next.snapshot.revision += 1;
+        writer.save(&Arc::new(next)).unwrap();
+        assert!(path.exists() && disk::changes_path(&path).exists());
+
+        chat.forget();
+
+        let gone = || !path.exists() && !disk::changes_path(&path).exists();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(gone());
     }
 
