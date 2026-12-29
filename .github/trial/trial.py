@@ -149,9 +149,12 @@ def start():
     (PROJECT / ".pu/config.yaml").write_text(
         f'agents:\n  codex:\n    name: Codex\n    command: "{node} {HERE}/codex.mjs"\n    driver: codex\n    mode: chat\n')
     settings()
-    drive("wait", "id=computer-use-as-it-is", "30")
-    shown = there("id=computer-use-as-it-is")
-    check("thirdhand from v0.21 stays on, as it was", "[selected]" in shown, shown)
+    # The first if thirdhand can't be held to a level, the second if it can.
+    rows = ("id=computer-use-as-it-is", "id=computer-use-ask")
+    until(lambda: any(not there(one).startswith("not there") for one in rows))
+    shown = [there(one) for one in rows]
+    print(shown, level())
+    check("thirdhand from v0.21 stays on", any("[selected]" in one for one in shown), str(shown))
     check("nothing offers a restart", there("id=service-attached").startswith("not there"))
     print(level())
     close()
