@@ -852,18 +852,16 @@ async fn given_four_listings_of_a_device_should_have_the_fifth_wait() {
 }
 
 /// A peer machine `a` knows at an address where nothing listens: a call
-/// that dialed it would fail to connect, not be refused. Keep the socket: it
-/// is what keeps everybody else from listening there.
-async fn unreachable_peer(a: &MeshComputer) -> (MeshComputer, tokio::net::TcpSocket) {
+/// that dialed it would fail to connect, not be refused.
+async fn unreachable_peer(a: &MeshComputer) -> MeshComputer {
     let b = MeshComputer::join(a, "b");
-    let (nobody_there, closed) = crate::test_helpers::nobody_there();
     a.engine
         .handle_request(Request::MeshPeerAdd {
             member: b.member_id.clone(),
-            address: closed.to_string(),
+            address: crate::test_helpers::NOBODY_THERE.to_string(),
         })
         .await;
-    (b, nobody_there)
+    b
 }
 
 /// From a device channel, a nested `MeshPeerCall` and a non-operation are
@@ -872,7 +870,7 @@ async fn unreachable_peer(a: &MeshComputer) -> (MeshComputer, tokio::net::TcpSoc
 async fn given_a_nested_call_or_a_non_operation_should_refuse_it_before_dialing() {
     let a = MeshComputer::create();
     let (_listener, address) = listen(&a).await;
-    let (b, _nobody_there) = unreachable_peer(&a).await;
+    let b = unreachable_peer(&a).await;
     let device = device_of(&a, "phone");
     let phone = Phone::dial(&a, address, &device).await;
     let call = |request: Request| Request::MeshPeerCall {
@@ -901,7 +899,7 @@ async fn given_a_nested_call_or_a_non_operation_should_refuse_it_before_dialing(
 async fn given_a_revoked_device_should_refuse_its_peer_call() {
     let a = MeshComputer::create();
     let (_listener, address) = listen(&a).await;
-    let (b, _nobody_there) = unreachable_peer(&a).await;
+    let b = unreachable_peer(&a).await;
     let device = device_of(&a, "phone");
     let phone = Phone::dial(&a, address, &device).await;
     let mut channel = phone.channel().await;

@@ -1416,7 +1416,7 @@ async fn use_saved_values_everywhere() {
     let hangs = "echo \"said $0 $TOKEN\"; exec sleep 30";
     let leaks = ["-u", FAKE, "--leaks", "--key=${WORD}"];
     let broke = "it broke with [saved value of TOKEN, not shown]";
-    let (_nobody_there, closed) = crate::test_helpers::nobody_there();
+    let closed = crate::test_helpers::NOBODY_THERE.port();
     let [asks, breaks, odd] =
         ["401 Unauthorized", "500 Broken", "200 OK"].map(|it| says_it_back(it).to_string());
     let unreached = "can't be reached";
@@ -1440,7 +1440,7 @@ async fn use_saved_values_everywhere() {
             server("python3", &leaks, None),
             broke,
         ),
-        ("nobody there", web(&closed.port().to_string()), unreached),
+        ("nobody there", web(&closed.to_string()), unreached),
         ("no address", web("${WORD}"), unreached),
         ("a sign-in", web(&asks), "sign in"),
         ("an error", web(&breaks), unreached),

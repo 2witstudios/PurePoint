@@ -1189,8 +1189,7 @@ esac
         let owner = Owner::default();
         owner.record_in(state.clone());
         // With nothing there, `adb` is not run: that would start its server.
-        let (_nobody_there, nowhere) = crate::test_helpers::nobody_there();
-        let port = nowhere.port();
+        let port = crate::test_helpers::NOBODY_THERE.port();
         let nowhere = Adb { signs: vec![port] };
         assert!(nowhere.running().await.unwrap().is_empty());
         assert!(!dir.join("said").exists());

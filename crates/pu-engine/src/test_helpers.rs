@@ -570,15 +570,11 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
     })
 }
 
-/// An address where connecting is refused for as long as the socket is kept.
-/// It has the port without listening. A port that was given back can be
-/// somebody else's a moment later.
-pub(crate) fn nobody_there() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let address = socket.local_addr().unwrap();
-    (socket, address)
-}
+/// Where connecting is refused at once. No system gives this port to somebody
+/// who asks for any free one, as it does with a port that a test gave back.
+/// Holding a port without listening doesn't do: macOS then answers nothing.
+pub(crate) const NOBODY_THERE: std::net::SocketAddr =
+    std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1);
 
 /// A git daemon stand-in that accepts connections and never answers, so a
 /// clone from it waits until it is cancelled.
