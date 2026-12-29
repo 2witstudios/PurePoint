@@ -122,3 +122,25 @@ fn given_a_root_that_is_gone_should_find_what_it_left_and_name_each_by_itself() 
     track_left_by("r-reused-root", other.0.id());
     assert!(finish("r-reused-root").is_none());
 }
+
+/// While there is nothing but left-overs it looks seldom. What starts then is
+/// followed as closely as ever.
+#[test]
+fn given_only_left_overs_should_look_often_again_as_soon_as_a_run_starts() {
+    let mut old = Session::sh("sleep 30 & read -r _; exit");
+    let root = old.member();
+    track("r-old", root);
+    wait_for("the child", || seen("r-old").iter().any(|m| *m != root));
+    // This closes its input.
+    let _ = old.0.wait();
+    until_gone("r-old", || {});
+    // It is in its long pause now.
+    std::thread::sleep(SCAN * 5);
+    let run = Session::sh("sleep 0.3; sleep 30 & wait");
+    track("r-new", run.member());
+    let started = Instant::now();
+    wait_for("both of its children", || seen("r-new").len() == 3);
+    let took = started.elapsed();
+    finish("r-new");
+    assert!(took < LEFT_SCAN * 3 / 4, "{took:?}");
+}

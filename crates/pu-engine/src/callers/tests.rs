@@ -356,14 +356,8 @@ async fn given_what_an_ended_command_left_asks_before_it_is_registered_should_wa
 #[cfg(unix)]
 #[tokio::test]
 async fn given_a_process_that_has_ended_should_say_the_same_of_it_as_while_it_ran() {
-    let mut run = start(
-        Command::new("sh")
-            .arg("-c")
-            .arg("read x")
-            .stdin(Stdio::piped()),
-    );
+    let mut run = waits();
     let ran = Process::of(run.pid()).unwrap();
-    drop(run.0.stdin.take());
     // SAFETY: a plain kill of the process this test made.
     unsafe { libc::kill(run.pid().cast_signed(), libc::SIGKILL) };
     let started = std::time::Instant::now();

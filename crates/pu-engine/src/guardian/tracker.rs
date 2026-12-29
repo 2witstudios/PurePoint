@@ -7,7 +7,7 @@
 //! backgrounded or detached child does not outlive its run.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::guardian::sweep::{self, Member, RunTree};
@@ -36,7 +36,8 @@ struct Tracked {
 type Gone = Box<dyn FnOnce() + Send>;
 
 static RUNS: Mutex<Option<HashMap<String, Tracked>>> = Mutex::new(None);
-static SCANNER: Once = Once::new();
+/// The thread that scans, to wake it from [`LEFT_SCAN`]'s long pause.
+static SCANNER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
 fn runs() -> std::sync::MutexGuard<'static, Option<HashMap<String, Tracked>>> {
     RUNS.lock()
@@ -60,16 +61,17 @@ pub fn track(run_id: &str, root: Member) {
             gone: None,
         },
     );
-    SCANNER.call_once(|| {
-        let _ = std::thread::Builder::new()
-            .name("pu-run-members".into())
-            .spawn(|| {
-                loop {
-                    std::thread::sleep(if only_left_overs() { LEFT_SCAN } else { SCAN });
-                    scan();
-                }
-            });
+    let scanner = SCANNER.get_or_init(|| {
+        let looks = || loop {
+            std::thread::park_timeout(if only_left_overs() { LEFT_SCAN } else { SCAN });
+            scan();
+        };
+        let thread = std::thread::Builder::new().name("pu-run-members".into());
+        Some(thread.spawn(looks).ok()?.thread().clone())
     });
+    if let Some(scanner) = scanner {
+        scanner.unpark();
+    }
     scan();
 }
 
