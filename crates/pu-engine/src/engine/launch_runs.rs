@@ -504,7 +504,15 @@ impl RunGuard {
                 self.mirror("running", false);
             }
             None => {
-                tracing::warn!(%agent_id, %run_id, pid, "run's process was gone before it was identified")
+                tracing::warn!(%agent_id, %run_id, pid, "run's process was gone before it was identified");
+                #[cfg(unix)]
+                {
+                    let run_id = run_id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::guardian::tracker::track_left_by(&run_id, pid)
+                    })
+                    .await;
+                }
             }
         }
         self.settled = true;

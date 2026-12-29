@@ -91,7 +91,7 @@ class RoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             event_path = os.path.join(folder, "event.json")
             with open(event_path, "w") as file:
-                json.dump({"pull_request": {"base": {"sha": "a"}, "head": {"sha": "b"}}}, file)
+                json.dump({"pull_request": {"number": 7, "base": {"sha": "a"}, "head": {"sha": "b"}}}, file)
             with patch("ci.changed_paths", return_value=["crates/pu-core/src/lib.rs"]):
                 for event_name, full in (("pull_request", False), ("push", True), ("schedule", True), ("workflow_dispatch", True)):
                     with self.subTest(event_name=event_name):
@@ -99,14 +99,22 @@ class RoutingTests(unittest.TestCase):
                         self.assertEqual(outputs, {
                             "macos": "true", "crates": "true", "rust": "true",
                             "mobile_swift": str(full).lower(), "release_archive": str(full).lower(),
+                            "mac_held_back": "false",
                         })
 
-    def detect_pull_request(self, base_ref, paths, draft=False):
+    def detect_pull_request(self, base_ref, paths, draft=False, now=None):
+        """The arguments are what the event says; `now` is where GitHub's answer differs."""
+        answer = {"draft": draft, "base": {"ref": base_ref, "sha": "now"}, **(now or {})}
+        event = {"number": 7, "base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}, "draft": draft}
         with tempfile.TemporaryDirectory() as folder:
             event_path = os.path.join(folder, "event.json")
             with open(event_path, "w") as file:
-                json.dump({"pull_request": {"base": {"sha": "a", "ref": base_ref}, "head": {"sha": "b"}, "draft": draft}}, file)
-            with patch("ci.changed_paths", return_value=paths):
+                json.dump({"pull_request": event}, file)
+            with (
+                patch("ci.changed_paths", return_value=paths) as self.routed,
+                patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"}),
+                patch("ci.subprocess.check_output", return_value=json.dumps(answer).encode()),
+            ):
                 return detect("pull_request", event_path)
 
     def test_integration_pull_requests_skip_every_macos_runner_job(self):
@@ -130,6 +138,45 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(draft[name], "false")
         self.assertEqual(ready["macos"], "true")
         self.assertEqual(draft["rust"], "true")
+
+    def test_a_run_created_before_the_pull_request_left_draft_still_runs_the_macos_jobs(self):
+        outputs = self.detect_pull_request("main", ["apps/purepoint-macos/x.swift"], draft=True, now={"draft": False})
+        self.assertEqual(outputs["macos"], "true")
+        self.assertEqual(outputs["release_archive"], "true")
+        self.assertEqual(outputs["mac_held_back"], "false")
+
+    def test_a_rerun_after_a_move_to_main_is_routed_against_main(self):
+        main = {"base": {"ref": "main", "sha": "tip"}}
+        outputs = self.detect_pull_request("pu/hub", ["apps/purepoint-macos/x.swift"], now=main)
+        self.assertEqual(outputs["macos"], "true")
+        self.assertEqual(outputs["mac_held_back"], "false")
+        self.assertEqual(self.routed.call_args.args[0]["pull_request"]["base"], main["base"])
+
+    def test_an_unreadable_draft_state_fails_rather_than_skipping_the_macos_jobs(self):
+        with self.assertRaises(ValueError):
+            self.detect_pull_request("main", ["apps/purepoint-macos/x.swift"], draft=True, now={"draft": None})
+
+    def test_only_a_run_that_left_out_needed_macos_jobs_gives_up_the_required_name(self):
+        mac, other = ["apps/purepoint-macos/x.swift"], ["docs/reference/cli.md"]
+        for base, paths, draft, held_back in (
+            ("main", mac, False, "false"),
+            ("main", mac, True, "true"),
+            ("main", other, True, "false"),
+            # What it changes against main isn't known yet.
+            ("pu/hub", mac, False, "true"),
+            ("pu/hub", other, False, "true"),
+        ):
+            with self.subTest(base=base, paths=paths, draft=draft):
+                self.assertEqual(self.detect_pull_request(base, paths, draft)["mac_held_back"], held_back)
+
+    def test_the_required_name_follows_what_was_held_back(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn("mac_held_back: ${{ steps.paths.outputs.mac_held_back }}", workflow)
+        self.assertIn(
+            "    name: ${{ needs.changes.outputs.mac_held_back == 'true' && 'Build & Test (no Mac jobs)' || 'Build & Test' }}\n"
+            "    if: always()\n",
+            workflow,
+        )
 
     def test_leaving_draft_starts_a_run(self):
         self.assertIn("ready_for_review", WORKFLOW.read_text().split("pull_request:", 1)[1].split("\n  schedule:", 1)[0])
@@ -162,7 +209,7 @@ class RoutingTests(unittest.TestCase):
             original_run = subprocess.check_output
             with patch("ci.subprocess.check_output", side_effect=lambda args: original_run(args, cwd=folder)):
                 for event in (
-                    {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}},
+                    {"pull_request": {"number": 7, "base": {"sha": base}, "head": {"sha": head}}},
                     {"before": base, "after": head},
                     {"before": "0" * 40, "after": base},
                 ):

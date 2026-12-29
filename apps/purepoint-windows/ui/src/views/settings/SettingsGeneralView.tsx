@@ -30,6 +30,7 @@ import {
 import { Icon } from '../../theme/Icon.tsx';
 import { SF_SYMBOLS, type SfSymbolName } from '../../theme/icons.ts';
 import { agentDefInfo, swarmDefInfo } from '../palette/openPalette.ts';
+import { LaunchAtLoginRow } from './LaunchAtLoginRow.tsx';
 import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 
 /** Swift `paletteItems`: what the palette lists, in the saved order. */
@@ -86,11 +87,7 @@ export function SettingsGeneralView({
           onChange={settings.setRestoreProjectsOnLaunch}
         />
         <hr className="settings-divider" />
-        <SettingsToggle
-          label="Launch at login"
-          checked={settings.launchAtLogin}
-          onChange={settings.setLaunchAtLogin}
-        />
+        <LaunchAtLoginRow />
       </SettingsGroup>
 
       <SettingsGroup label="Agent notifications">

@@ -24,7 +24,7 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 
 ## Keys and sign-ins
 
-- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too. On a Mac, thirdhand's `app-store` (`/Applications/thirdhand.app/Contents/Helpers/app-store.app/Contents/MacOS/app-store`) gets its values another way, since its key reaches every app of your team: PurePoint checks that the program that runs is really thirdhand's and only then hands them over, never in its environment, where your other programs could read them.
+- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too.
 - **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
 
 - **A key stays with what the tool runs.** Once a key is saved, or a command for it, only you can change what the tool runs and keep it, since that decides where the key goes. That holds with **Never ask me** on too. Change it in the app. A terminal inside PurePoint is refused, because agents can type there, and so is any terminal on a Mac, unless you give every value again (`pu tool change mail --env API_KEY -- mail2`). A tool without saved keys is as free to change as before.
@@ -67,9 +67,9 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 - **Ask me first**: agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything.
 - **Full**: agents use your apps for anything, without asking you, except where your rules say otherwise.
 
-An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
+The thirdhand there is today can't be held to a level. PurePoint says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
-On a Mac, thirdhand's questions come in the agent's chat, on any of your devices, so nobody has to be at the Mac. That takes thirdhand in Applications, with the tool entry `/Applications/thirdhand.app/Contents/MacOS/thirdhand mcp` (one you built or keep elsewhere asks as it did before), and PurePoint's app there: it tells thirdhand which program is PurePoint. If the app didn't start PurePoint's service itself, as after `pu daemon start` or on a Mac that runs without the app, thirdhand asks on that Mac's screen for a minute instead. The chat then says so, and why.
+thirdhand asks in its own window, on the computer whose apps it uses. If you built one yourself, keep it outside Applications: PurePoint starts a thirdhand in Applications only if it is signed by its makers.
 
 On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 
@@ -85,7 +85,7 @@ It is off until you switch it on. If you had the tool before there was this choi
 
 A chat shows the level of its agent beside its status; click it to read what it means and why the agent has it. While the agent uses an app, a line under the header says which one and on which computer. You see both on the computer the agent runs on, and on a phone or tablet that may answer your agents' questions, while it is connected to that computer itself and not through another one.
 
-At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
+A tool that can be held to a level asks at `ask` in the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
 
 ### Who can add and change tools
 
@@ -97,7 +97,7 @@ PurePoint doesn't know who added the tools from before that. After updating from
 
 If you want agents to work without you, turn on **Never ask me** in Settings › Computer use. Agents then send, pay, publish and submit without asking you, with all your tools on that computer and not only those that use apps. It is off until you turn it on, and it asks you once whether you mean it. You can also do it on your phone (Devices) or iPad (Settings › Machines & devices), while it is connected to that computer itself. The first time, [confirm the phone](cli-reference.md) on that computer: the list is beside the switch, and under Settings › Machines & devices. Beside the switch you see since when it is on, and from which phone or tablet it was turned on. On Windows and Linux there is `pu computer never-ask on`.
 
-- What a role may not do still doesn't happen. **Ask first** means yes while it is on. What you said **Never** to doesn't happen either where the tool says what its question is about. Where it doesn't, as with an older thirdhand, PurePoint can't tell that one of your rules is about it.
+- What a role may not do still doesn't happen. **Ask first** means yes while it is on. What you said **Never** to doesn't happen either where the tool says what its question is about. Where it doesn't, as with the thirdhand there is today, PurePoint can't tell that one of your rules is about it.
 - A question that needs you, such as a form to fill in or a page to sign in on, comes back to the agent at once as not answered, with the reason, so it can go on with something else. A question that was open before you turned it on can still wait for you in a chat.
 - It answers what tools ask. What an agent itself asks in its chat, such as whether it may run a command, goes by that chat's permissions.
 - An agent without a role may then also have this computer join a mesh, let in machines and phones, make a machine an admin, and approve roles. **What it let in stays when you turn this off.** Settings › Machines & devices says **By an agent** in its list on that computer, and says which agent it was and when, so that you can take it out again. Making a mesh, and whatever takes its recovery key, stays with you.
@@ -107,7 +107,7 @@ If you want agents to work without you, turn on **Never ask me** in Settings ›
 
 ### Rules of your own
 
-You can also make rules yourself, for every agent on that computer: **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
+You can also make rules yourself, for every agent on that computer. They count for a tool that can be held to a level, so not for the thirdhand there is today. A **Never** also counts while **Never ask me** is on, where a tool says what its question is about. **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
 
 ```sh
 pu computer rule never delete             # nobody deletes anything

@@ -492,11 +492,11 @@ pub(crate) fn spawn_detached_daemon(socket: &Path) -> Result<(), CliError> {
         if let Some(parent) = log_path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .ok()
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&log_path).ok()
     });
 
     // Start daemon
