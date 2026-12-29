@@ -269,6 +269,9 @@ fn is_clear(rule: &About, always: bool) -> Result<(), String> {
         if rule.is_unencrypted() {
             return Err("a page without encryption can't be allowed for good".into());
         }
+        if rule.is_every_file() {
+            return Err("no “Always” is for every file: it needs the button and the folder".into());
+        }
     }
     let is_an_id = rule.app.as_ref().is_some_and(|app| app != EVERY);
     match rule.app_name.is_some() == is_an_id {
@@ -630,6 +633,19 @@ mod tests {
         assert_eq!(checked((*question).clone()), Some(*question));
         let once = asks("Go?", json!(["once"]), json!({MARK: {}}));
         assert!(matches!(marked(&once, &of("it")), Marked::Yes(it) if !it.for_job));
+        // A “Never” for every file is fine, and so is an “Always” for a folder's.
+        let files = json!({"what": "upload", "site": "x.com"});
+        let never = asks("Go?", json!(["once"]), json!({MARK: {"rule": files}}));
+        assert!(matches!(marked(&never, &of("it")), Marked::Yes(_)));
+        let folder = json!({
+            "what": "upload", "site": "x.com", "control": "Open", "exactly": r#"{"folder":"/a/"}"#,
+        });
+        let always = asks(
+            "Go?",
+            json!(["once", "always"]),
+            json!({MARK: {"rule": folder}}),
+        );
+        assert!(matches!(marked(&always, &of("it")), Marked::Yes(_)));
         let other = asks("Go?", json!(["once"]), json!({"else": 1}));
         assert!(matches!(marked(&other, &of("it")), Marked::No));
     }
@@ -664,6 +680,13 @@ mod tests {
                 "Go?",
                 always(),
                 rule(json!({"site": "x.com", "app": "com.a", "app_name": "A"})),
+            ),
+            // For every file, on one website or on all.
+            asks("Go?", always(), rule(json!({"what": "upload"}))),
+            asks(
+                "Go?",
+                always(),
+                rule(json!({"what": "upload", "site": "x.com"})),
             ),
             // Without what people call it, or with a name that is no ID's.
             asks("Go?", always(), rule(json!({"app": "com.a"}))),
