@@ -13,7 +13,15 @@ fn give_thirdhand(daemon: &Daemon) -> std::path::PathBuf {
 }
 
 fn give_thirdhand_as(daemon: &Daemon, change: impl FnOnce(&mut OwnTool)) -> std::path::PathBuf {
-    let log = daemon.dir.path().join("hand.log");
+    give_thirdhand_to(&daemon.engine, daemon.dir.path(), change)
+}
+
+fn give_thirdhand_to(
+    engine: &Engine,
+    dir: &std::path::Path,
+    change: impl FnOnce(&mut OwnTool),
+) -> std::path::PathBuf {
+    let log = dir.join("hand.log");
     let log_at = log.to_string_lossy().into_owned();
     let args = [
         "-u",
@@ -32,10 +40,10 @@ fn give_thirdhand_as(daemon: &Daemon, change: impl FnOnce(&mut OwnTool)) -> std:
     };
     let mut tool = OwnTool::new("hand", runs);
     change(&mut tool);
-    let saved = (daemon.engine.own_tools()).save(tool, Secrets::new(), None, None, true);
+    let saved = (engine.own_tools()).save(tool, Secrets::new(), None, None, true);
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
     let full = pu_core::roles::Trust::Full;
-    daemon.engine.own_tools().set_computer(full);
+    engine.own_tools().set_computer(full);
     log
 }
 
@@ -168,6 +176,63 @@ async fn given_word_that_it_is_over_should_say_why_and_fetch_what_came_of_it() {
         let late = daemon.ask(&signs(&id, &asked.id, SIGNATURE)).await;
         assert_eq!(code(&late), "NOT_FOUND", "{how}");
     }
+}
+
+/// An agent on one machine that uses the apps of another, which the person
+/// confirmed nowhere: the signature is what counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_tool_on_another_machine_should_take_the_signature_from_here() {
+    let there = MeshComputer::create();
+    let here = MeshComputer::join(&there, "here");
+    let (dir, dir_there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    give_thirdhand_to(&there.engine, dir_there.path(), |_| {});
+    let mine = chat(&here.engine, dir.path(), "").await;
+    let credential = run_of(&here.engine, RUN, &mine);
+    let (path, _held) = socket_to(&there, &here).await;
+    let calls = async |more: Value| {
+        let mut calling = Client::dial(&path).await;
+        calling.say(&with_credential(credential.clone())).await;
+        calling.say(&asks_for_a_phone(more)).await;
+        let asked = question(&here.engine, &mine).await;
+        (calling, asked)
+    };
+
+    let (mut calling, asked) = calls(json!({})).await;
+    let fetch = Request::ConversationSigned {
+        agent_id: mine.clone(),
+        request_id: asked.id.clone(),
+    };
+    let named = here.engine.machine_name(Some(&there.member_id));
+    match here.engine.handle_request(fetch).await {
+        Response::ConversationSigned {
+            question, machine, ..
+        } => {
+            assert_eq!(BASE64.decode(question).unwrap(), Q.as_bytes());
+            assert_eq!(machine, named);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Whatever the agent sends after its call stays here.
+    let forged = json!({"phone_question": ID, "said": "no"}).to_string() + "\n";
+    calling.write.write_all(forged.as_bytes()).await.unwrap();
+    let signed = signs(&mine, &asked.id, SIGNATURE);
+    let said = here.engine.handle_request(signed).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    let yes = got(&mut calling).await;
+    assert_eq!(yes["_meta"]["dev.thirdhand/signed"]["signature"], SIGNATURE);
+
+    let (mut calling, asked) = calls(json!({})).await;
+    let no = answers(&mine, &asked.id, "no");
+    assert!(matches!(here.engine.handle_request(no).await, Response::Ok));
+    assert_eq!(got(&mut calling).await, json!({"action": "decline"}));
+
+    let (mut calling, _) = calls(json!({"how": "locked"})).await;
+    let ended = json!({"action": "cancel", "_meta": {"dev.thirdhand/ended": ID}});
+    assert_eq!(got(&mut calling).await, ended);
+    until(&here.engine, &mine, |it| {
+        it.requests.is_empty() && says(it, "was locked")
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

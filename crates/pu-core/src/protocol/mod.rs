@@ -26,8 +26,8 @@ pub use inventory::*;
 pub use operations::{Operation, Permission, Reach};
 pub use own_tools::{
     AddedBy, FetchedFrom, FoundTool, Lasting, Offered, OwnTool, OwnToolCall, OwnToolInfo,
-    OwnToolState, OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PlanText, RULE_GONE,
-    Runs, Secret, Secrets, SignIn, SignInState,
+    OwnToolState, OwnToolset, PersonAnswer, PersonAnswered, PersonQuestion, PhoneAnswered,
+    PhoneSaid, PlanText, RULE_GONE, Runs, Secret, Secrets, SignIn, SignInState,
 };
 pub use payloads::*;
 pub use placement::*;
@@ -1665,6 +1665,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
         plans: bool,
+        /// And one that a phone answers with a signature (`OwnToolSigns`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional = nullable))]
+        signs: bool,
         /// What the agent is at there, for a call of a tool: the turn of its
         /// chat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2885,6 +2889,21 @@ pub enum Response {
     OwnToolAsked {
         /// [`PersonQuestion::id`].
         person_question: String,
+    },
+    /// A tool asks what the person answers on their phone with a signature.
+    /// Sent to a daemon that `signs` ([`Request::Within`]), which answers with
+    /// a [`PhoneAnswered`] on the same channel.
+    OwnToolSigns {
+        /// As in `ConversationSigned`.
+        question: String,
+        keys: Vec<String>,
+    },
+    /// That question is over. Sent to a daemon that `signs`.
+    OwnToolSigned {
+        /// Its own `id`.
+        phone_question: String,
+        /// `window`, `time`, `stopped`, `locked`, or something else.
+        how: String,
     },
     /// The call uses this app, for the header of the agent's chat. Sent to a
     /// daemon that `asks`, before anything else.

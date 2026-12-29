@@ -211,12 +211,17 @@ impl Engine {
     }
 
     /// Put a question to the person's phones, in the chat of `agent_id`, which
-    /// called the tool here.
-    pub(crate) async fn ask_the_phones(&self, agent_id: &str, ask: crate::own_tools::signed::Ask) {
+    /// called the tool on `machine`.
+    pub(crate) async fn ask_the_phones(
+        &self,
+        agent_id: &str,
+        ask: crate::own_tools::signed::Ask,
+        machine: &str,
+    ) {
         let Some(chat) = self.live_chat(agent_id) else {
             return;
         };
-        chat.ask_signed(ask, &self.machine_name(None)).await;
+        chat.ask_signed(ask, machine).await;
     }
 
     /// What the person says to `question`, about something on `machine`.

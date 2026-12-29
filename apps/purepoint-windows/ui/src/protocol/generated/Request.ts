@@ -835,6 +835,10 @@ export type Request =
        */
       plans?: boolean | null;
       /**
+       * And one that a phone answers with a signature (`OwnToolSigns`).
+       */
+      signs?: boolean | null;
+      /**
        * What the agent is at there, for a call of a tool: the turn of its
        * chat.
        */

@@ -559,6 +559,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::OwnToolCatalog { .. }
         | Response::OwnToolProgress { .. }
         | Response::OwnToolAsks { .. }
+        | Response::OwnToolSigns { .. }
+        | Response::OwnToolSigned { .. }
         | Response::OwnToolAsked { .. }
         | Response::OwnToolUses { .. }
         | Response::OwnToolWindow { .. }

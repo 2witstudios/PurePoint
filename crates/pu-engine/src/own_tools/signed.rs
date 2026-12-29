@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
+use pu_core::protocol::PhoneSaid;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,6 +81,20 @@ pub enum Said {
     Nobody,
 }
 
+impl From<Said> for PhoneSaid {
+    fn from(said: Said) -> Self {
+        match said {
+            Said::Yes(yes) => Self::Yes {
+                allow: yes.allow,
+                key: yes.key,
+                signature: yes.signature,
+            },
+            Said::No => Self::No,
+            Said::Nobody => Self::Nobody,
+        }
+    }
+}
+
 /// How a question ended without an answer from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
@@ -95,7 +110,17 @@ pub enum How {
 }
 
 impl How {
-    fn of(word: &str) -> Self {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Time => "time",
+            Self::Stopped => "stopped",
+            Self::Locked => "locked",
+            Self::Gone => "gone",
+        }
+    }
+
+    pub fn of(word: &str) -> Self {
         match word {
             "window" => Self::Window,
             "time" => Self::Time,
@@ -222,7 +247,19 @@ pub(super) fn question(
     if asks["method"] != "elicitation/create" {
         return Err("it is no `elicitation/create`".into());
     }
+    let keys: Vec<String> = serde_json::from_value(meta[KEYS].clone())
+        .map_err(|_| format!("`{KEYS}` is a list of texts"))?;
     let text = meta[QUESTION].as_str().unwrap_or_default();
+    read(text, keys, entry, is_public)
+}
+
+/// The question that travels as `text`, to the phones with these `keys`.
+pub fn read(
+    text: &str,
+    keys: Vec<String>,
+    entry: &str,
+    is_public: impl Fn(&str) -> bool,
+) -> Result<Question, String> {
     // Before it is read: four letters are three bytes.
     if text.len() > LONGEST.div_ceil(3) * 4 {
         return Err("it is too long".into());
@@ -233,8 +270,6 @@ pub(super) fn question(
     if bytes.len() > LONGEST {
         return Err("it is too long".into());
     }
-    let keys: Vec<String> = serde_json::from_value(meta[KEYS].clone())
-        .map_err(|_| format!("`{KEYS}` is a list of texts"))?;
     let is_an_id = |key: &String| BASE64.decode(key).is_ok_and(|key| key.len() == 32);
     if !(1..=MOST_KEYS).contains(&keys.len()) || !keys.iter().all(is_an_id) {
         return Err(format!("`{KEYS}` has 1 to {MOST_KEYS} IDs of keys"));
@@ -272,6 +307,28 @@ fn all_public(value: &Value, is_public: &impl Fn(&str) -> bool) -> bool {
 }
 
 impl Question {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// What another daemon says that the person answered to it. That one
+    /// checked the signature, and the tool does.
+    pub fn answered(&self, said: PhoneSaid) -> Said {
+        match said {
+            PhoneSaid::Yes {
+                allow,
+                key,
+                signature,
+            } if self.offers.contains(&allow) && self.keys.contains(&key) => Said::Yes(Yes {
+                allow,
+                key,
+                signature,
+            }),
+            PhoneSaid::No => Said::No,
+            PhoneSaid::Yes { .. } | PhoneSaid::Nobody => Said::Nobody,
+        }
+    }
+
     /// The answer `allow` to it, if the phone with this public `key` signed
     /// just that and is one of those that can. thirdhand checks it all again:
     /// here it keeps a wrong one from using up the one try.

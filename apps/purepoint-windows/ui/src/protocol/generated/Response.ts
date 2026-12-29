@@ -661,6 +661,25 @@ export type Response =
        */
       person_question: string;
     }
+  | {
+      type: 'own_tool_signs';
+      /**
+       * As in `ConversationSigned`.
+       */
+      question: string;
+      keys: Array<string>;
+    }
+  | {
+      type: 'own_tool_signed';
+      /**
+       * Its own `id`.
+       */
+      phone_question: string;
+      /**
+       * `window`, `time`, `stopped`, `locked`, or something else.
+       */
+      how: string;
+    }
   | { type: 'own_tool_uses'; app: string }
   | {
       type: 'own_tool_window';

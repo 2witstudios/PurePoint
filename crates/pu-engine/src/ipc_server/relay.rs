@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use pu_core::protocol::{
-    ErrorDetail, PersonAnswer, PersonAnswered, PersonQuestion, Request, Response,
+    ErrorDetail, PersonAnswer, PersonAnswered, PersonQuestion, PhoneAnswered, Request, Response,
 };
 use pu_transport::budget::{Charge, Opening};
 use pu_transport::mux::ChannelAccount;
@@ -45,6 +45,7 @@ use super::{IpcReader, IpcWriter, write_response};
 use crate::chat::person::{Gone, WhyGone};
 use crate::engine::Engine;
 use crate::mesh::peer::{PeerError, send_request_line};
+use crate::own_tools::signed;
 use crate::principal::Principal;
 
 /// How long a relay whose channel ended unexpectedly (or with its session)
@@ -131,7 +132,7 @@ pub(super) async fn relay(
         Err(refusal) => return write_response(writer, &refusal).await.is_ok(),
     };
     let here = engine.own_member_id();
-    let sent = match engine
+    let mut sent = match engine
         .roles()
         .sent(caller, &held, sent, job, here.as_deref())
         .await
@@ -139,6 +140,10 @@ pub(super) async fn relay(
         Ok(sent) => sent,
         Err(error) => return write_response(writer, &error).await.is_ok(),
     };
+    if let Request::Within { asks, signs, .. } = &mut sent {
+        // A phone shows it with the chat, which an agent in a terminal lacks.
+        *signs = *asks && engine.has_a_chat(caller);
+    }
     let needs_roles = matches!(sent, Request::Within { .. });
     let detail = || Detail {
         needs_roles,
@@ -396,6 +401,9 @@ impl Questions<'_> {
         let mut long = false;
         let mut _room: Option<Charge> = None;
         let mut open = std::pin::pin!(None);
+        // And one for the person's phones, with why it is over.
+        let mut signs = std::pin::pin!(None);
+        let mut signed = (String::new(), Arc::default());
         let mut asked = String::new();
         // Until the call ends.
         let mut _in_use = None;
@@ -412,7 +420,7 @@ impl Questions<'_> {
                         && whole
                         && line.len() == super::SHORT_LINE
                         && !line.ends_with(b"\n")
-                        && line.starts_with(ASKS)
+                        && (line.starts_with(ASKS) || line.starts_with(SIGNS))
                     {
                         long = true;
                         if let Some(account) = self.account {
@@ -441,6 +449,21 @@ impl Questions<'_> {
                         Some(ForThisDaemon::Asked(question)) => {
                             if question == asked {
                                 open.set(None);
+                            }
+                        }
+                        Some(ForThisDaemon::Signs(question, keys)) => {
+                            let read = signed::read(&question, keys, self.entry, |_| true);
+                            // One that can't be read ends in the tool's window.
+                            if let Ok(question) = read {
+                                signed = (question.id().to_owned(), Arc::default());
+                                let how = Arc::clone(&signed.1);
+                                signs.set(Some(self.sign(question, how)));
+                            }
+                        }
+                        Some(ForThisDaemon::Signed(question, how)) => {
+                            if question == signed.0 {
+                                let _ = signed.1.set(how);
+                                signs.set(None);
                             }
                         }
                         Some(ForThisDaemon::Uses(app)) => {
@@ -472,6 +495,13 @@ impl Questions<'_> {
                     answers.write_all(&said).await?;
                     answers.flush().await?;
                 }
+                said = async { signs.as_mut().as_pin_mut().expect("checked").await }, if signs.is_some() => {
+                    signs.set(None);
+                    let mut said: Vec<u8> = serde_json::to_vec(&said)?;
+                    said.push(b'\n');
+                    answers.write_all(&said).await?;
+                    answers.flush().await?;
+                }
             }
         }
     }
@@ -491,6 +521,27 @@ impl Questions<'_> {
         said.push(b'\n');
         to.write_all(&said).await?;
         to.flush().await
+    }
+
+    async fn sign(
+        &self,
+        question: signed::Question,
+        how: Arc<std::sync::OnceLock<signed::How>>,
+    ) -> PhoneAnswered {
+        let phone_question = question.id().to_owned();
+        let (answer, mut said) = tokio::sync::oneshot::channel();
+        let ask = signed::Ask {
+            question,
+            answer,
+            how,
+        };
+        let engine = self.engine;
+        engine.ask_the_phones(self.agent, ask, self.machine).await;
+        let said = said.try_recv().unwrap_or(signed::Said::Nobody).into();
+        PhoneAnswered {
+            phone_question,
+            said,
+        }
     }
 
     async fn ask(&self, question: PersonQuestion) -> PersonAnswered {
@@ -518,6 +569,8 @@ impl Questions<'_> {
 
 /// How a [`Response::OwnToolAsks`] begins.
 const ASKS: &[u8] = br#"{"type":"own_tool_asks""#;
+/// And a [`Response::OwnToolSigns`].
+const SIGNS: &[u8] = br#"{"type":"own_tool_signs""#;
 /// The longest line with one in it: as long as any that a daemon reads.
 const LONGEST_QUESTION: usize = super::MAX_MESSAGE_SIZE as usize;
 
@@ -527,6 +580,10 @@ enum ForThisDaemon {
     Asks(Box<PersonQuestion>),
     /// Nobody waits for that one any more.
     Asked(String),
+    /// One that a phone signs the answer to, and the phones that can.
+    Signs(String, Vec<String>),
+    /// That one is over.
+    Signed(String, signed::How),
     /// The app that the call uses.
     Uses(String),
     /// The tool asks at the screen there.
@@ -539,6 +596,11 @@ fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
         Ok(Response::OwnToolAsked { person_question }) => {
             Some(ForThisDaemon::Asked(person_question))
         }
+        Ok(Response::OwnToolSigns { question, keys }) => Some(ForThisDaemon::Signs(question, keys)),
+        Ok(Response::OwnToolSigned {
+            phone_question,
+            how,
+        }) => Some(ForThisDaemon::Signed(phone_question, signed::How::of(&how))),
         Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
         Ok(Response::OwnToolWindow { why, seconds }) => {
             let window = crate::own_tools::Window::new(why, seconds.into());
