@@ -306,6 +306,159 @@ async fn given_a_question_that_is_over_should_withdraw_it() {
     assert_eq!(answer[0]["_meta"]["dev.purepoint/unanswered"], "nobody");
 }
 
+/// Neither is so where the agent goes on waiting.
+fn says_nothing_wrong(snapshot: &Snapshot) {
+    for wrong in ["stopped waiting", "didn't allow", "wasn't allowed"] {
+        assert!(!says(snapshot, wrong), "{wrong}: {:?}", snapshot.items);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_question_that_ends_while_its_agent_waits_should_say_no_other_cause() {
+    let daemon = Daemon::start().await;
+    let engine = &daemon.engine;
+    give_the_tool(engine);
+
+    // The person never wants to be asked: it is done.
+    let mine = chat(engine, daemon.dir.path(), "").await;
+    let mut calling = daemon.dial().await;
+    calling
+        .say(&with_credential(run_of(engine, RUN, &mine)))
+        .await;
+    calling.say(&asks()).await;
+    question(engine, &mine).await;
+    engine.own_tools().set_never_ask(true, None);
+    assert_eq!(got(&mut calling).await, yes());
+    let after = until(engine, &mine, |it| {
+        says(it, "You turned on “Never ask me”, so this was allowed")
+    })
+    .await;
+    assert!(open(&after).is_none());
+    says_nothing_wrong(&after);
+    engine.own_tools().set_never_ask(false, None);
+
+    // The tool's server ends.
+    let other = chat(engine, daemon.dir.path(), "").await;
+    let credential = run_of(engine, FRIENDS_RUN, &other);
+    let mut calling = daemon.dial().await;
+    calling.say(&with_credential(credential.clone())).await;
+    calling.say(&asks()).await;
+    question(engine, &other).await;
+    let Request::OwnToolCall { mut call } = asks() else {
+        unreachable!()
+    };
+    call.tool = "crash".into();
+    let mut breaks = daemon.dial().await;
+    breaks.say(&with_credential(credential)).await;
+    breaks.say(&Request::OwnToolCall { call }).await;
+    let after = until(engine, &other, |it| {
+        says(it, "This question ended before you answered it")
+    })
+    .await;
+    assert!(open(&after).is_none());
+    says_nothing_wrong(&after);
+}
+
+/// An agent that nobody answers can ask the same again, but not have them
+/// notified all night, nor ask without an end.
+#[tokio::test]
+async fn given_the_same_question_after_no_answer_should_not_notify_them_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new();
+    let id = chat(&engine, dir.path(), "").await;
+    let session = engine.chat(&id).await.unwrap();
+    let same = PersonQuestion {
+        id: "pq-1".into(),
+        entry: "hand".into(),
+        says: "Send it?".into(),
+        app: None,
+        plan: Vec::new(),
+        for_job: false,
+        lasting: None,
+        rule: None,
+        texts: Vec::new(),
+    };
+    // What a notification is about, and the question. The agent waits this
+    // many seconds.
+    let gives_up_after = async |seconds: u64| {
+        let why = crate::chat::person::WhyGone::default();
+        let asks = session.ask_person(&same, "here", Arc::clone(&why));
+        let shown = async {
+            let asked = question(&engine, &id).await;
+            let signal = engine.chat_signal(&id, None).unwrap();
+            let all = &signal.pending_attention;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].request_id, asked.id);
+            let event = all[0].event_id.clone();
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+            let _ = why.set(crate::chat::person::Gone::HungUp);
+            (event, asked)
+        };
+        tokio::select! {
+            biased;
+            shown = shown => shown,
+            said = asks => panic!("{said:?}"),
+        }
+    };
+    let nothing_open = async || until(&engine, &id, |it| open(it).is_none()).await;
+
+    // Given up at once, they may not have seen it: the next notifies them too.
+    let (first, _) = gives_up_after(1).await;
+    nothing_open().await;
+    let (second, asked) = gives_up_after(590).await;
+    nothing_open().await;
+    assert_ne!(first, second);
+    assert!(asked.detail.contains("for 10 minutes"), "{asked:?}");
+
+    // They had their chance: the same again is there, and notifies nobody.
+    // An agent that waits 10 minutes hears that nobody is there.
+    let quietly = async || {
+        let asks = session.ask_person(&same, "here", Default::default());
+        let shown = async {
+            let asked = question(&engine, &id).await;
+            let signal = engine.chat_signal(&id, None).unwrap();
+            tokio::time::pause();
+            (signal.pending_attention[0].event_id.clone(), asked)
+        };
+        let started = tokio::time::Instant::now();
+        let (said, (event, asked)) = tokio::join!(asks, shown);
+        let took = started.elapsed().as_secs();
+        tokio::time::resume();
+        assert!((300..310).contains(&took), "{took}");
+        assert!(asked.detail.contains("for 5 minutes"), "{asked:?}");
+        (said, event)
+    };
+    let (said, event) = quietly().await;
+    assert_eq!(said, PersonAnswer::Timeout);
+    assert_eq!(event, second);
+    let after = nothing_open().await;
+    assert!(says(&after, "Nobody answered in 5 minutes this time"));
+
+    // Now it isn't even shown.
+    let again = session.ask_person(&same, "here", Default::default());
+    let again = tokio::time::timeout(Duration::from_secs(5), again).await;
+    assert_eq!(again, Ok(PersonAnswer::Timeout));
+
+    // They answer something else here, so they are there.
+    let other = PersonQuestion {
+        says: "Send that?".into(),
+        ..same.clone()
+    };
+    let answered = async {
+        let asked = question(&engine, &id).await;
+        engine.handle_request(answers(&id, &asked.id, "once")).await
+    };
+    let (said, _) = tokio::join!(
+        session.ask_person(&other, "here", Default::default()),
+        answered
+    );
+    assert_eq!(said, PersonAnswer::Once);
+    let (third, asked) = gives_up_after(1).await;
+    assert_eq!(third, asked.id);
+}
+
 #[tokio::test]
 async fn given_no_answer_in_ten_minutes_should_be_a_no() {
     let dir = tempfile::tempdir().unwrap();
@@ -325,7 +478,9 @@ async fn given_no_answer_in_ten_minutes_should_be_a_no() {
     };
     tokio::time::pause();
     let started = tokio::time::Instant::now();
-    let answer = session.ask_person(&question, "here").await;
+    let answer = session
+        .ask_person(&question, "here", Default::default())
+        .await;
     assert_eq!(answer, PersonAnswer::Timeout);
     assert_eq!(started.elapsed().as_secs(), 600);
     tokio::time::resume();
@@ -358,13 +513,16 @@ async fn given_the_same_question_after_a_no_should_not_ask_until_the_person_writ
             engine.handle_request(answers(&id, &asked.id, option)).await
         };
         let asks = send(says);
-        let (got, said) = tokio::join!(session.ask_person(&asks, machine), answer);
+        let (got, said) = tokio::join!(
+            session.ask_person(&asks, machine, Default::default()),
+            answer
+        );
         assert!(matches!(said, Response::Ok), "{said:?}");
         got
     };
     assert_eq!(answered("Send it?", "here", "no").await, PersonAnswer::No);
     let same = send("Send it?");
-    let again = session.ask_person(&same, "here");
+    let again = session.ask_person(&same, "here", Default::default());
     let again = tokio::time::timeout(Duration::from_secs(5), again).await;
     assert_eq!(again, Ok(PersonAnswer::No));
     // Another question, and the same about another machine, are asked.
@@ -439,21 +597,27 @@ async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
         assert!(matches!(job, Response::Error { .. }), "{job:?}");
         engine.handle_request(answers(&id, &asked.id, "no")).await
     };
-    let (got, said) = tokio::join!(session.ask_person(&first, "here"), answer);
+    let (got, said) = tokio::join!(
+        session.ask_person(&first, "here", Default::default()),
+        answer
+    );
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(got, PersonAnswer::No);
     // What it was about stays in the chat, in its own words.
     let after = session.snapshot().await;
     assert!(says(&after, "Replace the page?"), "{after:?}");
     // The same plan isn't asked again. Another one is.
-    let again = session.ask_person(&first, "here");
+    let again = session.ask_person(&first, "here", Default::default());
     let again = tokio::time::timeout(Duration::from_secs(5), again).await;
     assert_eq!(again, Ok(PersonAnswer::No));
     let answer = async {
         let asked = question(&engine, &id).await;
         engine.handle_request(answers(&id, &asked.id, "once")).await
     };
-    let (got, _) = tokio::join!(session.ask_person(&second, "here"), answer);
+    let (got, _) = tokio::join!(
+        session.ask_person(&second, "here", Default::default()),
+        answer
+    );
     assert_eq!(got, PersonAnswer::Once);
     // Nor is one whose lines are the same, with something else behind them.
     let mut other = send("Two");
@@ -462,7 +626,10 @@ async fn given_a_plan_should_only_stand_in_for_it_in_the_chat() {
         let asked = question(&engine, &id).await;
         engine.handle_request(answers(&id, &asked.id, "once")).await
     };
-    let (got, _) = tokio::join!(session.ask_person(&other, "here"), answer);
+    let (got, _) = tokio::join!(
+        session.ask_person(&other, "here", Default::default()),
+        answer
+    );
     assert_eq!(got, PersonAnswer::Once);
     // It is over, so there is nothing to fetch.
     let gone = Request::ConversationPlan {
@@ -561,7 +728,10 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
             );
             engine.handle_request(answers(&id, &asked.id, option)).await
         };
-        let (got, said) = tokio::join!(session.ask_person(&asks, "here"), answered);
+        let (got, said) = tokio::join!(
+            session.ask_person(&asks, "here", Default::default()),
+            answered
+        );
         assert!(matches!(said, Response::Ok), "{said:?}");
         assert_eq!(got, answer);
         // It says so once it is, and only then.
@@ -582,7 +752,7 @@ async fn given_an_answer_for_good_should_say_in_purepoints_words_what_it_means()
         assert!(said.contains(note), "{said}");
     }
     // A never holds like a no in this chat, and makes its rule only once.
-    let again = session.ask_person(&asks, "here");
+    let again = session.ask_person(&asks, "here", Default::default());
     let again = tokio::time::timeout(Duration::from_secs(5), again).await;
     assert_eq!(again, Ok(PersonAnswer::No));
 }
@@ -632,7 +802,10 @@ async fn given_a_question_about_a_button_should_say_what_each_answer_is_about() 
             .handle_request(answers(&id, &asked.id, "never"))
             .await
     };
-    let (got, _) = tokio::join!(session.ask_person(&asks, "here"), answered);
+    let (got, _) = tokio::join!(
+        session.ask_person(&asks, "here", Default::default()),
+        answered
+    );
     assert_eq!(got, PersonAnswer::Never);
     session.note_for_good(&asks, got, true).await;
     let note = "You never allow this from now on: use the button “Post” on x.com";
@@ -684,7 +857,10 @@ async fn given_a_phone_that_isnt_confirmed_should_take_nothing_but_its_no() {
             .handle_conversation_respond(&phone, &id, &asked.id, &no)
             .await
     };
-    let (got, said) = tokio::join!(session.ask_person(&asks, "here"), answered);
+    let (got, said) = tokio::join!(
+        session.ask_person(&asks, "here", Default::default()),
+        answered
+    );
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(got, PersonAnswer::No);
 }
@@ -725,7 +901,10 @@ async fn given_a_question_without_an_always_should_offer_the_never_alone() {
             .handle_request(answers(&id, &asked.id, "never"))
             .await
     };
-    let (got, _) = tokio::join!(session.ask_person(&asks, "here"), answered);
+    let (got, _) = tokio::join!(
+        session.ask_person(&asks, "here", Default::default()),
+        answered
+    );
     assert_eq!(got, PersonAnswer::Never);
 }
 
@@ -926,7 +1105,10 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
     calling.say(&Request::OwnToolCall { call }).await;
     question(&here.engine, &mine).await;
     there.engine.own_tools().set_never_ask(true, None);
-    until(&here.engine, &mine, |it| open(it).is_none()).await;
+    let after = until(&here.engine, &mine, |it| open(it).is_none()).await;
+    // Why isn't known here, and it is done all the same.
+    assert!(says(&after, "This question ended before you answered it"));
+    says_nothing_wrong(&after);
     let ended = tokio::time::timeout(Duration::from_millis(50), calling.next()).await;
     assert!(ended.is_err(), "{ended:?}");
     assert_eq!(got(&mut calling).await, yes());
@@ -946,7 +1128,11 @@ async fn given_a_tool_on_another_machine_should_ask_where_the_agent_is() {
         rule: None,
         texts: Vec::new(),
     };
-    let waits = tokio::spawn(async move { session.ask_person(&asks_there, "there").await });
+    let waits = tokio::spawn(async move {
+        session
+            .ask_person(&asks_there, "there", Default::default())
+            .await
+    });
     let asked = question(&there.engine, &theirs).await;
     let answer = answers(&theirs, &asked.id, "once");
     let once = Decision {
@@ -1021,6 +1207,7 @@ async fn given_a_question_too_long_to_read_should_say_so_and_give_the_agent_noth
         machine: "studio",
         entry: "hand",
         account: None,
+        why: Default::default(),
     };
     let begins = r#"{"type":"own_tool_asks","question":{"says":""#;
     let secret = "s3cret ".repeat(200_000);

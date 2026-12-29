@@ -42,6 +42,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_util::either::Either;
 
 use super::{IpcReader, IpcWriter, write_response};
+use crate::chat::person::{Gone, WhyGone};
 use crate::engine::Engine;
 use crate::mesh::peer::{PeerError, send_request_line};
 use crate::principal::Principal;
@@ -297,6 +298,7 @@ pub(super) async fn relay(
             Request::OwnToolCall { call } => call.entry.as_str(),
             _ => "",
         };
+        let why = WhyGone::default();
         let questions = async {
             let asks = Questions {
                 engine,
@@ -304,6 +306,7 @@ pub(super) async fn relay(
                 machine: &machine,
                 entry,
                 account: Some(&held_for),
+                why: Arc::clone(&why),
             };
             let _ = asks.pass(from, to, &mut remote_write).await;
             std::future::pending::<()>().await;
@@ -315,6 +318,7 @@ pub(super) async fn relay(
                 let passed = bytes.len();
                 reader.consume(passed);
             }
+            let _ = why.set(Gone::HungUp);
         };
         // The member was told what the agent's role allowed until now. It
         // isn't known here whether that tool uses the apps there, so any ends.
@@ -371,6 +375,8 @@ pub(super) struct Questions<'a> {
     pub(super) entry: &'a str,
     /// What a long question is charged to while it is read.
     pub(super) account: Option<&'a ChannelAccount>,
+    /// Why an open one is withdrawn, where that is known here.
+    pub(super) why: WhyGone,
 }
 
 impl Questions<'_> {
@@ -492,7 +498,12 @@ impl Questions<'_> {
         let answer = match crate::own_tools::person::checked(question) {
             Some(question) => {
                 self.engine
-                    .answer_of_the_person(self.agent, &question, self.machine)
+                    .answer_of_the_person(
+                        self.agent,
+                        &question,
+                        self.machine,
+                        Arc::clone(&self.why),
+                    )
                     .await
             }
             // It can't be shown for what it is.

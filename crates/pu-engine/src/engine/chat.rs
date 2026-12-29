@@ -1057,7 +1057,7 @@ impl Engine {
     /// shows working, waiting and finished for terminal agents shows the same
     /// for chat agents with no changes. These facts come from the session the
     /// daemon owns, so they are authoritative.
-    pub(super) fn chat_signal(
+    pub(crate) fn chat_signal(
         &self,
         agent_id: &str,
         worktree_id: Option<&str>,
@@ -1100,7 +1100,10 @@ impl Engine {
                     } else {
                         AttentionKind::Permission
                     },
-                    event_id: event_id.clone(),
+                    event_id: match pu_core::conversation::is_person_only(id) {
+                        true => session.event_of_question(id),
+                        false => event_id.clone(),
+                    },
                     turn_id: summary.turn_id.clone(),
                     confidence: SignalConfidence::Authoritative,
                     actionability: AttentionActionability::default(),
@@ -1639,7 +1642,12 @@ impl Engine {
                 )
             }
             Ok(session) => match session.respond(request_id, decision).await {
-                Ok(()) => Response::Ok,
+                Ok(()) => {
+                    if principal.is_the_person() {
+                        session.person_is_there().await;
+                    }
+                    Response::Ok
+                }
                 Err(e) => chat_error(e),
             },
             Err(e) => e,

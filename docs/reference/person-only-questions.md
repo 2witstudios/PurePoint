@@ -116,7 +116,7 @@ For `input_required`, the same call again, with the same arguments, the `request
 | Allow for this job | the same with `"job"` |
 | Always | the same with `"always"`. If PurePoint couldn't keep the rule, with `"once"` |
 | Don't allow, Never | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
-| didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
+| didn't answer in 10 minutes, or in 5 when the same is asked again | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
 | can't be shown a `plan` where the agent's chat is | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}}` |
 | wasn't asked: the question is wrong | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "invalid", "dev.purepoint/why": "PurePoint doesn't know the field `steps`"}}` |
@@ -132,7 +132,7 @@ The tool's side of it:
 
 - `requestState` names the exact step that was asked about and can be used once. If the step would now do something else than the message or the plan said, ask again. A yes to a plan is for these lines, in this order, once.
 - Never take an answer to a question that this state doesn't hold: agents can call with `inputResponses` of their own.
-- Don't end the wait before 10 minutes, with a plan or without. The time limit of the call doesn't run meanwhile. The person sees when it ends: `Open until: 18:04, for 10 minutes. No answer by then is a no`.
+- Don't end the wait before 10 minutes, with a plan or without. The time limit of the call doesn't run meanwhile. The person sees when it ends: `Open until: 18:04, for 10 minutes. No answer by then is a no`. If nobody answered and the agent asks the same again, it is open for 5 minutes, and after that the answer comes at once, until the person writes in that chat or answers something there.
 
 If the harness gives up on the call, or the turn is stopped, the tool isn't called again. For `elicitation/create` it gets `notifications/cancelled`.
 

@@ -13,6 +13,7 @@ use pu_core::types::AgentLocation;
 use super::Engine;
 use crate::audit::{Asked, Entry};
 use crate::callers::{Callers, Refusal};
+use crate::chat::person::{Gone, WhyGone};
 use crate::own_tools::Calling;
 use crate::own_tools::person::Ask;
 use crate::principal::{Principal, ResolvedProject, TerminalCaller};
@@ -166,17 +167,26 @@ impl Engine {
     }
 
     /// Put a tool's question to the person, in the chat of `agent_id`, which
-    /// called it here. Withdrawn once nobody waits for the answer.
-    pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask) {
+    /// called it here. Withdrawn once nobody waits for the answer: `why`, if
+    /// whoever drops this knows.
+    pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask, why: WhyGone) {
         let Ask {
             question,
             mut answer,
             kept,
         } = ask;
         let machine = self.machine_name(None);
+        // The question is dropped before what follows a branch runs, so it is
+        // said in the branch why.
+        let over = async {
+            answer.closed().await;
+            if self.own_tools().never_asks() {
+                let _ = why.set(Gone::NeverAsks);
+            }
+        };
         let said = tokio::select! {
-            said = self.answer_of_the_person(agent_id, &question, &machine) => said,
-            () = answer.closed() => return,
+            said = self.answer_of_the_person(agent_id, &question, &machine, Arc::clone(&why)) => said,
+            () = over => return,
         };
         let _ = answer.send(said);
         if !matches!(said, PersonAnswer::Always | PersonAnswer::Never) {
@@ -198,9 +208,10 @@ impl Engine {
         agent_id: &str,
         question: &PersonQuestion,
         machine: &str,
+        why: WhyGone,
     ) -> PersonAnswer {
         match self.live_chat(agent_id) {
-            Some(chat) => chat.ask_person(question, machine).await,
+            Some(chat) => chat.ask_person(question, machine, why).await,
             None => PersonAnswer::Nobody,
         }
     }
