@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # feed.sh <old PurePoint.app> <new DMG> <version> <build> <folder>: a feed of its own for the update
 # from the old app to the new DMG, which isn't signed with the release's update key. The old app is
-# changed in place: the key and the address of the feed, and so its signature. Its code isn't, nor
+# changed in place: the key and the address of the feed, and so the signature of the app and of its Sparkle. Its code isn't, nor
 # is anything of the new app.
 set -euo pipefail
 old="$1" dmg="$2" version="$3" build="$4" at="$5" port="${PORT:-8765}"
@@ -52,6 +52,10 @@ plutil -replace SUFeedURL -string "http://127.0.0.1:$port/appcast.xml" "$plist"
 plutil -replace SUPublicEDKey -string "$(cat "$at/key.pub")" "$plist"
 plutil -replace NSAppTransportSecurity -json '{"NSAllowsArbitraryLoads":true}' "$plist"
 # Without the hardened runtime, or it wouldn't load the frameworks that the release signed.
+# Sparkle's installer listens only to an app of its own makers, so the two are signed alike. It then
+# moves the old app away and the new one in, where the released one swaps them; both delete the old one.
+kit="$old/Contents/Frameworks/Sparkle.framework/Versions/B"
+for part in "$kit"/XPCServices/*.xpc "$kit/Updater.app" "$kit/Autoupdate" "$kit"; do codesign -f -s - "$part"; done
 codesign -f -s - "$old"
 codesign --verify --deep "$old"
 [ "$engine" = "$(shasum -a 256 < "$(find "$old/Contents" -name pu-engine -type f | head -1)")" ]

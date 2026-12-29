@@ -45,6 +45,7 @@ real="$(is CFBundleShortVersionString)"; export NEWV="${SAYS:-$real}"
 build="$(is CFBundleVersion)"; [ "$NEWV" = "$real" ] || build=$((build + 1))
 ditto "$T/released-$OLDV/PurePoint.app" "$OLD_APP"
 bash .github/trial/feed.sh "$OLD_APP" "$(ls "$T"/new/*.dmg)" "$NEWV" "$build" "$T/feed"
-python3 -m http.server 8765 --bind 127.0.0.1 -d "$T/feed/web" >/tmp/trial/web.txt 2>&1 & web=$!
+python3 -u .github/trial/serve.py "$T/feed/web" 8765 >/tmp/trial/web.txt 2>&1 & web=$!
 trap 'kill $web' EXIT
+curl -fsS --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8765/appcast.xml
 python3 -u .github/trial/trial.py "$T/drive" "$T/prove" "$T/thirdhand/build" 2>&1 | tee /tmp/trial/out.txt

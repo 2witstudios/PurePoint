@@ -587,7 +587,7 @@ def by_sparkle():
     if os.environ.get("ONLY_OFFER"):
         return
     drive("press", "AXButton:=Install Update")
-    drive("wait", "AXButton:=Install and Relaunch", "180")
+    drive("wait", "AXButton:=Install and Relaunch", "80")
     picture("ready")
     check(f"until then v{OLDV} runs on", health().get("pid") == was["pid"])
     told_before = len(INTRODUCED.read_text()) if INTRODUCED.exists() else 0
@@ -630,8 +630,9 @@ def as_before():
 
 PROJECT.mkdir()
 step("1 old-runs", old_one_runs)
-step("2 by-sparkle", by_sparkle)
-if not os.environ.get("ONLY_OFFER"):
+if not failed:
+    step("2 by-sparkle", by_sparkle)
+if not failed and not os.environ.get("ONLY_OFFER"):
     step("3 as-before", as_before)
 print("\nFAILED: " + "; ".join(failed) if failed else "\nALL PASSED")
 sys.exit(bool(failed))
