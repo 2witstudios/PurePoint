@@ -855,3 +855,34 @@ async fn given_a_role_that_an_agent_approved_should_say_so_and_what_the_person_h
     assert_eq!(approve(&Principal::Local, full).await, None);
     assert_eq!(engine.own_tools().role_approvals().unwrap(), []);
 }
+
+#[tokio::test]
+async fn given_a_rule_for_every_file_should_name_file_and_line_and_let_the_rest_count() {
+    let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = Engine::new();
+    engine.init_engine_state(home.path()).await.unwrap();
+    let root = project.path().to_str().unwrap();
+    let dir = project.path().join(".pu").join("roles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("builder.yaml");
+    let rules = "    - {what: delete, answer: never}\n    - {what: upload, answer: allow}\n";
+    let content = format!("permissions: [read]\ncomputer:\n  rules:\n{rules}");
+    std::fs::write(&file, content).unwrap();
+
+    let Response::RoleList { roles } = engine.handle_role_list(root).await else {
+        panic!("no roles");
+    };
+    let listed = roles.iter().find(|role| role.name == "builder").unwrap();
+    let why = listed.left_out.as_deref().unwrap();
+    let place = format!("{}, line 5: ", file.display());
+    assert!(why.starts_with(&place), "{why}");
+    assert_eq!((&listed.problem, listed.rules.len()), (&None, 1));
+
+    let digest = &listed.digest;
+    let person = Principal::Local;
+    let approved = engine.handle_role_approve(&person, root, "builder", digest);
+    assert!(matches!(approved.await, Response::Ok));
+    let full = launcher(&Arc::default());
+    let access = settle(engine.roles(), root, Some("builder"), &full, false, 0);
+    assert_eq!(access.await.unwrap().chain[0].rules.len(), 1);
+}

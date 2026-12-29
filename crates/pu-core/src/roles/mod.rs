@@ -18,7 +18,7 @@ use crate::protocol::Permission;
 pub use computer::{
     About, Answer, App, Computer, ComputerTool, EVERY, Every, Ids, KeptRule, Link, Lowered,
     RoleRule, Rule, SaidOf, ShownRoleRule, ShownRule, Step, System, Trust, Who, forbids, hidden,
-    shows, visible,
+    left_out, shows, visible,
 };
 pub use level::with_level;
 
@@ -150,8 +150,19 @@ impl std::fmt::Display for CommandRule {
 }
 
 impl Role {
-    /// The role in `content`, or what is wrong with it.
+    /// The role in `content`, or what is wrong with it. [`left_out`] says which
+    /// rules it doesn't have.
     pub fn parse(content: &str) -> Result<Self, String> {
+        let mut role = Self::written(content)?;
+        if let Some(computer) = &mut role.computer {
+            computer.leave_out();
+        }
+        Ok(role)
+    }
+
+    /// The same as it stands there, with the rules that are left out. Only for
+    /// what changes the file: they don't count.
+    fn written(content: &str) -> Result<Self, String> {
         let role: Self = serde_yaml_ng::from_str(content).map_err(|error| error.to_string())?;
         role.check()?;
         Ok(role)
