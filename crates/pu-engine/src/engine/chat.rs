@@ -27,6 +27,7 @@ use pu_core::{config, paths};
 use super::Engine;
 use crate::chat::{
     Ask, ChatError, ChatSession, Launch, Recovery, Restore, StoredConversation, TransferError,
+    disk,
     Update,
 };
 use crate::parts::Parts;
@@ -576,9 +577,9 @@ impl Engine {
             .into_iter()
             .filter(|agent| agent.mode.is_chat() && agent.status.is_alive() && !agent.suspended)
             .filter_map(|agent| {
-                let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
+                let has_queue = disk::read(&Self::chat_store(root, &agent.id))
                     .ok()
-                    .and_then(|bytes| StoredConversation::decode(&bytes).ok())
+                    .flatten()
                     .is_some_and(|stored| stored.has_held_message());
                 let intent = if has_queue {
                     Some(Restore::Queued)
@@ -616,7 +617,7 @@ impl Engine {
     }
 
     /// Don't reopen this chat as running, and leave what waits in it unsent,
-    /// saying why.
+    /// saying why. What it leaves is one whole file, with no changes beside it.
     fn make_chat_inert(root: &Path, id: &str, reason: &str) -> Result<(), PuError> {
         // One that does not exist has nothing to act on.
         fn found<T>(done: std::io::Result<T>) -> std::io::Result<Option<T>> {
@@ -628,23 +629,32 @@ impl Engine {
         let running = Self::chat_recovery_path(root, id);
         found(pu_core::fs_retry::remove_file(&running))?;
         let path = Self::chat_store(root, id);
-        let Some(bytes) = found(std::fs::read(&path))? else {
-            return Ok(());
-        };
-        let mut stored = match StoredConversation::decode(&bytes) {
-            Ok(stored) => stored,
+        let changes = disk::changes_path(&path);
+        let has_changes = found(changes.symlink_metadata())?.is_some();
+        let mut stored = match disk::read(&path) {
+            Ok(Some(stored)) => stored,
+            // Changes without their whole file are never read: they go.
+            Ok(None) => {
+                found(pu_core::fs_retry::remove_file(&changes))?;
+                return Ok(());
+            }
             // A later version may decode it, and send what waits in it.
-            Err(error) => {
-                let aside =
-                    path.with_extension(format!("{}.unreadable", pu_core::id::session_id()));
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                let set_aside = pu_core::id::session_id();
+                let aside = path.with_extension(format!("{set_aside}.unreadable"));
                 pu_core::fs_retry::rename(&path, &aside)?;
+                if has_changes {
+                    let beside = path.with_extension(format!("{set_aside}.changes.unreadable"));
+                    found(pu_core::fs_retry::rename(&changes, &beside))?;
+                }
                 pu_core::private_fs::sync_dir(&Self::chats_dir(root))?;
                 tracing::warn!(agent_id = id, %error, aside = %aside.display(), "set aside a chat that can't be read");
                 return Ok(());
             }
+            Err(error) => return Err(error.into()),
         };
-        if stored.keep_unsent(reason) {
-            pu_core::private_fs::write_private_file(&path, &serde_json::to_vec(&stored)?)?;
+        if stored.keep_unsent(reason) || has_changes {
+            disk::write_whole(&path, &stored)?;
         }
         Ok(())
     }
@@ -668,8 +678,9 @@ impl Engine {
     async fn make_tracked_chat_inert(root: &str, agent_id: &str) -> Result<bool, PuError> {
         const REASON: &str = "This chat's file or .pu/manifest-v2.json is in Git, so someone else may have changed it.";
         let chat = format!(".pu/conversations/{agent_id}.json");
+        let changes = format!(".pu/conversations/{agent_id}.changes.ndjson");
         let running = format!(".pu/conversations/{agent_id}.running.json");
-        let files = [".pu/manifest-v2.json", &chat, &running];
+        let files = [".pu/manifest-v2.json", &chat, &changes, &running];
         let root = PathBuf::from(root);
         if !crate::git::any_tracked(&root, &files).await? {
             return Ok(false);
@@ -908,13 +919,7 @@ impl Engine {
     }
 
     async fn read_stored_chat(path: PathBuf) -> std::io::Result<Option<StoredConversation>> {
-        tokio::task::spawn_blocking(move || match std::fs::read(path) {
-            Ok(bytes) => StoredConversation::decode(&bytes)
-                .map(Some)
-                .map_err(std::io::Error::other),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        })
+        tokio::task::spawn_blocking(move || disk::read(&path))
         .await
         .map_err(std::io::Error::other)?
     }
@@ -1014,7 +1019,7 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             Self::remove_finished_output(&project, &agent_ids);
             for id in agent_ids {
-                let _ = std::fs::remove_file(Self::chat_store(&project, &id));
+                let _ = disk::remove(&Self::chat_store(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_args_path(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_origin_path(&project, &id));
                 crate::chat_attachments::remove_agent_cache(&id);

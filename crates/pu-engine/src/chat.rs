@@ -41,6 +41,8 @@ mod sessions;
 pub(crate) mod signed;
 #[cfg(all(test, unix))]
 pub(crate) use sessions::tests::CODEX as FAKE_CODEX;
+#[path = "chat_store.rs"]
+pub(crate) mod disk;
 #[path = "chat_transfer.rs"]
 mod transfer;
 pub(crate) use transfer::{Ask, TransferError};
@@ -57,6 +59,11 @@ const STDERR_TAIL_LINES: usize = 20;
 /// A single frame larger than this is skipped.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long after a failed save it is tried again, if nothing changed since.
+#[cfg(not(test))]
+const SAVE_RETRY: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const SAVE_RETRY: Duration = Duration::from_millis(300);
 /// What a daemon shutting down keeps back from stopping a chat agent, so its
 /// conversation can still be saved: the save debounce, then the write.
 pub(crate) const FLUSH_RESERVE: Duration = Duration::from_millis(400);
@@ -1148,43 +1155,72 @@ impl ChatSession {
             let forgotten = Arc::new(AtomicBool::new(false));
             let gone = forgotten.clone();
             tokio::spawn(async move {
-                while rx.changed().await.is_ok() {
+                let mut writer = Some(disk::Writer::new(path.clone()));
+                let mut failed = false;
+                // The chat is gone: a failed save is tried once more.
+                let mut closed = false;
+                loop {
+                    if !failed {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    } else if closed {
+                        tokio::time::sleep(SAVE_RETRY).await;
+                    } else {
+                        // Tried again by itself, or sooner with a change.
+                        closed = tokio::select! {
+                            changed = rx.changed() => changed.is_err(),
+                            () = tokio::time::sleep(SAVE_RETRY) => false,
+                        };
+                        if closed {
+                            tokio::time::sleep(SAVE_RETRY).await;
+                        }
+                    }
                     // Let a burst of changes settle into one write.
                     tokio::time::sleep(SAVE_DEBOUNCE).await;
                     let snapshot = rx.borrow_and_update().clone();
                     let path = path.clone();
                     let gone = gone.clone();
                     let saved_tx = saved_tx.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let Some(snapshot) = snapshot else { return };
+                    let mut taken = writer
+                        .take()
+                        .unwrap_or_else(|| disk::Writer::new(path.clone()));
+                    let done = tokio::task::spawn_blocking(move || {
+                        let Some(snapshot) = snapshot else { return (taken, true) };
                         let revision = snapshot.snapshot.revision;
                         if gone.load(Ordering::SeqCst) {
-                            let _ = std::fs::remove_file(&path);
+                            let _ = disk::remove(&path);
                             // Nothing is kept for a killed agent: no save is owed.
                             saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
-                            return;
+                            return (taken, true);
                         }
-                        let written = serde_json::to_vec(&*snapshot)
-                            .map_err(std::io::Error::other)
-                            .and_then(|bytes| {
-                                if let Some(dir) = path.parent() {
-                                    std::fs::create_dir_all(dir)?;
-                                }
-                                pu_core::private_fs::write_private_file(&path, &bytes)
-                            });
+                        let written = taken.save(&snapshot);
                         // Forgotten while this write was in flight.
                         if gone.load(Ordering::SeqCst) {
-                            let _ = std::fs::remove_file(&path);
+                            let _ = disk::remove(&path);
                         }
                         match written {
-                            Ok(()) => saved_tx.send_modify(|s| *s = Saved { revision, failed: None }),
+                            Ok(_) => {
+                                saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
+                                (taken, true)
+                            }
                             Err(e) => {
                                 tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
                                 saved_tx.send_modify(|s| s.failed = Some(revision));
+                                (taken, gone.load(Ordering::SeqCst))
                             }
                         }
                     })
                     .await;
+                    // A writer lost to a panic starts over with a whole file.
+                    let ok = done.map(|(taken, ok)| {
+                        writer = Some(taken);
+                        ok
+                    });
+                    failed = !ok.unwrap_or(false);
+                    if failed && closed {
+                        break;
+                    }
                 }
             });
             Store {
