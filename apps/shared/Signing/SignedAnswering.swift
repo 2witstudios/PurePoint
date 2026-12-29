@@ -72,7 +72,7 @@ final class SignedAnswering: Identifiable {
             phase = .shown
         } catch {
             guard phase == .loading else { return }
-            phase = Self.isGone(error) ? .over(Self.ended) : .unreadable("The question couldn’t be loaded. \(error.localizedDescription)")
+            phase = Self.isGone(error) ? .over(Self.ended) : .unreadable("The question couldn’t be loaded.")
         }
     }
 
@@ -137,8 +137,9 @@ final class SignedAnswering: Identifiable {
         } catch {
             guard phase == .sending else { return }
             if Self.isGone(error) { return phase = .over(Self.ended) }
+            // Never the machine's own words: here they would stand beside the yes as if the app said them.
             note = (error as? AgentControlFailure)?.code != nil
-                ? error.localizedDescription : "It isn’t known whether your answer arrived. \(error.localizedDescription)"
+                ? "The PC didn’t take this answer. The question is still open." : "It isn’t known whether your answer arrived."
             phase = .shown
         }
     }

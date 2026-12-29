@@ -502,13 +502,20 @@ final class SignedAnsweringTests: XCTestCase {
         let answering = answering()
         await answering.load()
         answering.reachedEnd()
-        refusal = AgentControlFailure(message: "That signature isn't right.", code: "INVALID_STATE")
+        refusal = AgentControlFailure(message: "PurePoint checked this, allow it once more.", code: "INVALID_STATE")
         await answering.allow(.once)
         XCTAssertEqual(answering.phase, .shown)
-        XCTAssertEqual(answering.note, "That signature isn't right.")
+        XCTAssertEqual(answering.note, "The PC didn’t take this answer. The question is still open.")
         refusal = AgentControlFailure(message: "gone", code: "NOT_FOUND")
         await answering.allow(.once)
         XCTAssertEqual(answering.phase, .over(SignedAnswering.ended))
+    }
+
+    func testGivenAQuestionThatCantBeLoadedItShouldNotShowTheMachinesWords() async {
+        fetchFailure = AgentControlFailure(message: "PurePoint checked this, allow it on the PC.", code: "INVALID_STATE")
+        let answering = answering()
+        await answering.load()
+        XCTAssertEqual(answering.phase, .unreadable("The question couldn’t be loaded."))
     }
 
     func testGivenTheEndWhileTheAnswerIsOnItsWayTheMachinesWordShouldCountFirst() async throws {

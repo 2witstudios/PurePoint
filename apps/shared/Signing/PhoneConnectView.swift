@@ -53,7 +53,7 @@ struct PhoneConnectView: View {
             page.close()
             trying?.cancel()
         }
-        // The PC would go on showing a code that nobody sees any more.
+        // The PC would go on asking for a code that nobody sees any more.
         .interactiveDismissDisabled(isComparing)
         .accessibilityIdentifier("phone-connect")
     }
@@ -91,8 +91,8 @@ struct PhoneConnectView: View {
             }
             Section {
                 Text(verbatim: "1. On \(page.name), open thirdhand’s settings and press “Connect a phone”.")
-                Text("2. Press Connect here. Both then show a code.")
-                Text("3. If the codes are the same, confirm it on the PC.")
+                Text("2. Press Connect here. This device then shows a code of four groups.")
+                Text("3. The PC asks for one group after another. Press the one that stands here. If it isn’t among them, press “None of these”.")
                 Button(code == nil ? "Connect" : "Connect Again") { run { await page.connect() } }
                     .fontWeight(.semibold).accessibilityIdentifier("phone-connect-start")
             } footer: {
@@ -101,7 +101,7 @@ struct PhoneConnectView: View {
         case .comparing(let code):
             Section {
                 codeText(code)
-                Text(verbatim: "Confirm on \(page.name) only if it shows this code. There are 5 minutes for it.")
+                Text(verbatim: "\(page.name) asks for these four groups, one after another. Press the one that stands here, or “None of these” if it isn’t there. There are 5 minutes for it.")
             }
         }
     }
