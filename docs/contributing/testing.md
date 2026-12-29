@@ -43,6 +43,8 @@ The `Build & Test` workflow (`.github/workflows/macos.yml`) is the required chec
 
 Changes to `.github/scripts/`, `macos.yml`, `release.yml`, `release-proof.yml` or `apps/shared/` run every pull-request job, and changes to `docs/reference/fixtures/` run every one but the Release archive. Pushes to `main`, the nightly schedule and manual `workflow_dispatch` runs skip routing and run every job. Jobs skipped by routing still pass the `Build & Test` gate; any failed or cancelled job fails it.
 
+Draft pull requests, and pull requests into another branch than `main`, get no macOS runners. If that leaves out jobs the change needs, the last check is named `Build & Test (no Mac jobs)`, so `main` still waits for the full run. Mark the pull request ready to start it. After moving a pull request to `main`, push to it, or make it a draft and then ready again: the move alone starts no run.
+
 Rust-only pull requests skip the Release archive; the static Linux build, Rust tests and the macOS debug build cover compilation, and a break that only shows up in the Release universal (x86_64) build is caught by the next `main` or nightly run. To run the full set on a pull-request branch before merging, dispatch it manually: `gh workflow run macos.yml --ref <branch>`.
 
 ### Filtering tests

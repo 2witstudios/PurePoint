@@ -48,6 +48,8 @@ pu daemon uninstall         # removes the Run value
 
 Windows has no `launchd` or `systemd`. Autostart uses your user's Run key, and agents run in your own interactive session.
 
+To have the app itself open when you log in, turn on **Launch at login** in Settings › General. It is off at first. The switch shows what Windows has: if you turn PurePoint off under Settings › Apps › Startup, it says so and takes you there. Removing the app removes the entry. An update from inside the app keeps it. If you run a newer installer yourself and let it uninstall the old version first, turn the switch on again afterwards. With either, somebody has to log in after a restart: until then, the agents on this PC can't be reached from a phone or another computer. Only [a mesh hub without a login](mesh-hub.md) starts before that.
+
 ## Agents on Windows
 
 - **Claude Code, Codex, OpenCode.** Install them as you normally would: the native installers, or npm (which gives `.cmd` shims such as `codex.cmd`). PurePoint finds them through `PATH` and `PATHEXT`. A forwarding shim is launched by running its target `.exe` directly, so Ctrl-C reaches the agent.

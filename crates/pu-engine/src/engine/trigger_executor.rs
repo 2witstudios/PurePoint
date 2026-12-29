@@ -324,6 +324,8 @@ impl Engine {
             self.notify_status_change(&chat.project_root).await;
         }
         if let Some(send) = agent.triggers.iter().find_map(|s| s.sending.clone()) {
+            // Whoever is sending it, as a retry does, comes to the end of that first.
+            let _sending = chat.trigger_send.lock().await;
             // The chat saves a receipt before it does anything with a message.
             let has_it = match chat.trigger_receipt(&send.request_id).await {
                 Ok(receipt) => receipt.is_some(),

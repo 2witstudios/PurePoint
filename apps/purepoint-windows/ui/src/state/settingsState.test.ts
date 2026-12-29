@@ -11,7 +11,6 @@ describe('settings state', () => {
     const settings = loadSettings(memoryStorage());
     expect(settings).toEqual({
       restoreProjectsOnLaunch: true,
-      launchAtLogin: false,
       commandPaletteOrder: [],
       signalNotifications: { permission: true, question: true, error: true, completion: false },
       gridGap: 1,
@@ -23,16 +22,13 @@ describe('settings state', () => {
     const store = createSettingsStore({ storage });
     const s = store.getState();
     s.setRestoreProjectsOnLaunch(false);
-    s.setLaunchAtLogin(true);
     s.setCommandPaletteOrder(['codex', 'claude']);
     s.setGridGap(4);
     expect(storage.getItem('PP_restoreProjectsOnLaunch')).toBe('false');
-    expect(storage.getItem('PP_launchAtLogin')).toBe('true');
     expect(storage.getItem('PP_commandPaletteOrder')).toBe('["codex","claude"]');
     expect(storage.getItem('PP_gridGap')).toBe('4');
     const reloaded = createSettingsStore({ storage }).getState();
     expect(reloaded.restoreProjectsOnLaunch).toBe(false);
-    expect(reloaded.launchAtLogin).toBe(true);
     expect(reloaded.commandPaletteOrder).toEqual(['codex', 'claude']);
     expect(reloaded.gridGap).toBe(4);
   });

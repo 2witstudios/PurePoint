@@ -16,6 +16,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::CliError;
+#[cfg(windows)]
+use pu_core::run_key;
 
 pub const SYSTEMD_UNIT: &str = "pu-engine.service";
 pub const LAUNCHD_LABEL: &str = "dev.purepoint.engine";
@@ -92,7 +94,7 @@ impl Manager {
     pub fn file_path(self) -> Result<PathBuf, CliError> {
         #[cfg(windows)]
         match self {
-            Self::RunKey => return Ok(PathBuf::from(run_key::DISPLAY)),
+            Self::RunKey => return Ok(PathBuf::from(RUN_VALUE_PATH)),
             Self::Task => return Ok(PathBuf::from(format!(r"Task Scheduler\{TASK_NAME}"))),
             _ => {}
         }
@@ -125,7 +127,7 @@ pub fn installed() -> Option<Manager> {
         if task::exists() {
             return Some(Manager::Task);
         }
-        return run_key::read().ok().flatten().map(|_| manager);
+        return run_key::read(RUN_VALUE).ok().flatten().map(|_| manager);
     }
     manager.file_path().ok()?.exists().then_some(manager)
 }
@@ -352,12 +354,12 @@ pub fn install(
     // The Run value always serves the default socket (`socket` is it).
     #[cfg(windows)]
     if manager == Manager::RunKey {
-        run_key::write(&run_key::command_for(engine))?;
-        let mut notes = vec![format!("wrote {}", run_key::DISPLAY)];
+        run_key::write(RUN_VALUE, &run_key::command_for(engine))?;
+        let mut notes = vec![format!("wrote {RUN_VALUE_PATH}")];
         if now {
             start(manager)?;
         }
-        if run_key::disabled_in_startup_apps() {
+        if run_key::is_disabled(RUN_VALUE) {
             notes.push(
                 "the entry is disabled in Settings > Apps > Startup; enable it there for it to run at logon".into(),
             );
@@ -431,7 +433,7 @@ pub fn uninstall(manager: Manager) -> Result<Option<PathBuf>, CliError> {
     }
     #[cfg(windows)]
     if manager == Manager::RunKey {
-        return Ok(run_key::delete()?.then(|| PathBuf::from(run_key::DISPLAY)));
+        return Ok(run_key::delete(RUN_VALUE)?.then(|| PathBuf::from(RUN_VALUE_PATH)));
     }
     let file = manager.file_path()?;
     if !file.exists() {
@@ -479,10 +481,10 @@ pub fn state(manager: Manager) -> String {
         }
         #[cfg(windows)]
         Manager::RunKey => {
-            return match run_key::read() {
+            return match run_key::read(RUN_VALUE) {
                 Ok(None) => "not registered".into(),
                 Err(e) => format!("unknown ({e})"),
-                Ok(Some(_)) if run_key::disabled_in_startup_apps() => {
+                Ok(Some(_)) if run_key::is_disabled(RUN_VALUE) => {
                     "registered, disabled in Startup apps".into()
                 }
                 Ok(Some(_)) => "registered (starts at logon)".into(),
@@ -570,10 +572,10 @@ pub fn install_headless(
         }
         #[cfg(windows)]
         Manager::Task => {
-            if run_key::delete()? {
+            if run_key::delete(RUN_VALUE)? {
                 notes.push(format!(
                     "removed {} (the boot task replaces it)",
-                    run_key::DISPLAY
+                    RUN_VALUE_PATH
                 ));
             }
         }
@@ -848,217 +850,11 @@ pub(crate) mod task {
     }
 }
 
-/// The `HKCU\...\CurrentVersion\Run` value that starts the daemon at logon.
+/// The value under the Run key that starts the daemon when the person logs in.
 #[cfg(windows)]
-pub(crate) mod run_key {
-    use std::ffi::OsStr;
-    use std::io;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use std::ptr::{null, null_mut};
-
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW,
-    };
-
-    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const STARTUP_APPROVED: &str =
-        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    pub(crate) const VALUE: &str = "PurePoint Engine";
-    pub(crate) const DISPLAY: &str =
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PurePoint Engine";
-
-    fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    fn check(rc: u32) -> io::Result<()> {
-        if rc == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(io::Error::from_raw_os_error(rc as i32))
-        }
-    }
-
-    struct Key(HKEY);
-    impl Drop for Key {
-        fn drop(&mut self) {
-            // SAFETY: an open key we own.
-            unsafe { RegCloseKey(self.0) };
-        }
-    }
-
-    /// `None` when the key does not exist.
-    fn open(path: &str, access: u32) -> io::Result<Option<Key>> {
-        let mut key: HKEY = null_mut();
-        let path = wide(path);
-        // SAFETY: path is NUL-terminated; key receives a handle closed by Key.
-        let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, access, &mut key) };
-        if rc == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        check(rc)?;
-        Ok(Some(Key(key)))
-    }
-
-    /// Raw bytes of `value` under `path`; `None` when either is missing.
-    fn query(path: &str, value: &str) -> io::Result<Option<Vec<u8>>> {
-        let Some(key) = open(path, KEY_QUERY_VALUE)? else {
-            return Ok(None);
-        };
-        let name = wide(value);
-        let mut len = 0u32;
-        // SAFETY: a size query with no buffer.
-        let rc = unsafe {
-            RegQueryValueExW(
-                key.0,
-                name.as_ptr(),
-                null(),
-                null_mut(),
-                null_mut(),
-                &mut len,
-            )
-        };
-        if rc == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        check(rc)?;
-        let mut buf = vec![0u8; len as usize];
-        // SAFETY: buf holds len bytes.
-        check(unsafe {
-            RegQueryValueExW(
-                key.0,
-                name.as_ptr(),
-                null(),
-                null_mut(),
-                buf.as_mut_ptr(),
-                &mut len,
-            )
-        })?;
-        buf.truncate(len as usize);
-        Ok(Some(buf))
-    }
-
-    /// The registered command line, if the value exists.
-    pub(crate) fn read() -> io::Result<Option<String>> {
-        read_value(VALUE)
-    }
-
-    pub(crate) fn write(command: &str) -> io::Result<()> {
-        write_value(VALUE, command)
-    }
-
-    /// Delete the value. False when it was not there.
-    pub(crate) fn delete() -> io::Result<bool> {
-        delete_value(VALUE)
-    }
-
-    pub(crate) fn disabled_in_startup_apps() -> bool {
-        value_disabled_in_startup_apps(VALUE)
-    }
-
-    /// The command line registered under the Run value `value`, if any.
-    pub(crate) fn read_value(value: &str) -> io::Result<Option<String>> {
-        Ok(query(RUN, value)?.map(|bytes| {
-            let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .take_while(|&u| u != 0)
-                .collect();
-            String::from_utf16_lossy(&units)
-        }))
-    }
-
-    pub(crate) fn write_value(value: &str, command: &str) -> io::Result<()> {
-        let mut key: HKEY = null_mut();
-        let path = wide(RUN);
-        // SAFETY: path is NUL-terminated; key receives a handle closed by Key.
-        check(unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                path.as_ptr(),
-                0,
-                null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_SET_VALUE,
-                null(),
-                &mut key,
-                null_mut(),
-            )
-        })?;
-        let key = Key(key);
-        let name = wide(value);
-        let data = wide(command);
-        // SAFETY: data is a NUL-terminated wide string of the given byte size.
-        check(unsafe {
-            RegSetValueExW(
-                key.0,
-                name.as_ptr(),
-                0,
-                REG_SZ,
-                data.as_ptr().cast(),
-                (data.len() * 2) as u32,
-            )
-        })
-    }
-
-    /// Delete the Run value `value`. False when it was not there.
-    pub(crate) fn delete_value(value: &str) -> io::Result<bool> {
-        let Some(key) = open(RUN, KEY_SET_VALUE)? else {
-            return Ok(false);
-        };
-        let name = wide(value);
-        // SAFETY: an open key and a NUL-terminated name.
-        let rc = unsafe { RegDeleteValueW(key.0, name.as_ptr()) };
-        if rc == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
-        }
-        check(rc).map(|()| true)
-    }
-
-    /// Settings > Startup apps records its toggle as a REG_BINARY whose
-    /// first byte is even when enabled (2) and odd when disabled (3).
-    pub(crate) fn value_disabled_in_startup_apps(value: &str) -> bool {
-        matches!(
-            query(STARTUP_APPROVED, value),
-            Ok(Some(bytes)) if bytes.first().is_some_and(|b| b % 2 == 1)
-        )
-    }
-
-    /// The value's data: the engine path, quoted, without the `\\?\` prefix
-    /// `canonicalize` adds.
-    pub(crate) fn command_for(engine: &Path) -> String {
-        let path = engine.to_string_lossy();
-        let path = match path.strip_prefix(r"\\?\") {
-            Some(rest) if !rest.starts_with("UNC") => rest,
-            _ => &path,
-        };
-        format!("\"{path}\"")
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn given_canonical_engine_path_should_quote_it_without_verbatim_prefix() {
-            assert_eq!(
-                command_for(Path::new(r"\\?\C:\Users\a b\.pu\bin\pu-engine.exe")),
-                r#""C:\Users\a b\.pu\bin\pu-engine.exe""#
-            );
-            assert_eq!(
-                command_for(Path::new(r"C:\x\pu-engine.exe")),
-                r#""C:\x\pu-engine.exe""#
-            );
-        }
-    }
-}
+const RUN_VALUE: &str = "PurePoint Engine";
+#[cfg(windows)]
+const RUN_VALUE_PATH: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PurePoint Engine";
 
 #[cfg(test)]
 mod tests {
