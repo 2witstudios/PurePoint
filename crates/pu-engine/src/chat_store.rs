@@ -36,7 +36,7 @@ pub(crate) fn changes_path(path: &Path) -> PathBuf {
 
 /// The chat saved at `path`, with what its changes file adds. `None` when there
 /// is none; an error of kind [`io::ErrorKind::InvalidData`] when the whole file
-/// can't be read.
+/// can't be read, or a line of its changes, but for a last one cut off.
 pub(crate) fn read(path: &Path) -> io::Result<Option<StoredConversation>> {
     let bytes = match std::fs::read(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -50,16 +50,9 @@ pub(crate) fn read(path: &Path) -> io::Result<Option<StoredConversation>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(stored)),
         read => read?,
     };
-    match replay(stored, &id, &changes, path, false) {
-        Ok(stored) => Ok(Some(stored)),
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "a chat's changes can't be applied: reading them one by one");
-            let stored = StoredConversation::decode(&bytes).map_err(invalid)?;
-            replay(stored, &id, &changes, path, true)
-                .map(Some)
-                .map_err(invalid)
-        }
-    }
+    replay(stored, &id, &changes, path)
+        .map(Some)
+        .map_err(|error| invalid(format!("{}: {error}", changes_path(path).display())))
 }
 
 /// Write `stored` as one whole file, leaving no changes file. For whoever
@@ -155,48 +148,58 @@ struct LineOut<'a> {
     unset: Vec<&'a str>,
 }
 
-/// `stored` with every line of `changes` that names `id`. Reading ends at the
-/// first line that isn't complete, or can't be read or applied. With
-/// `check_each`, the chat is checked after every line; without, an error
-/// means a line set a field to what it can't be, and `stored` is gone.
+/// `stored` with every line of `changes` that names `id`, or why it can't be
+/// read. A last line without its end, or that isn't JSON, is a write that was
+/// cut off: it is left out. Any other line was saved: one that can't be read
+/// or applied is an error, so that nothing after it is lost by the next whole
+/// write.
 fn replay(
     mut stored: StoredConversation,
     id: &str,
     changes: &[u8],
     path: &Path,
-    check_each: bool,
-) -> serde_json::Result<StoredConversation> {
+) -> Result<StoredConversation, String> {
     let mut lines = changes.split_inclusive(|byte| *byte == b'\n');
     let named = lines
         .next()
         .filter(|line| line.ends_with(b"\n"))
         .and_then(|line| serde_json::from_slice::<Header>(line).ok());
     if named.is_none_or(|header| header.changes != id) {
-        // Left by an earlier whole file, or written elsewhere.
+        // Left by an earlier whole file, or written elsewhere. A changes file
+        // is made whole by a rename, so it never names its ID only in part.
         return Ok(stored);
     }
-    let mut rest = rest_of(&stored)?;
+    let mut rest = rest_of(&stored).map_err(|error| error.to_string())?;
     let mut items = std::mem::take(&mut stored.snapshot.items);
-    for (number, line) in lines.enumerate() {
-        // A line is written with its end in one write: without it, the write
-        // was cut off.
+    let mut lines = lines.enumerate().peekable();
+    while let Some((number, line)) = lines.next() {
+        let number = number + 2;
+        let last = lines.peek().is_none();
+        let cut_off = || {
+            tracing::warn!(path = %path.display(), line = number, "a chat's last change was cut off while it was written: left out");
+        };
+        // A line is written with its end in one write.
         if !line.ends_with(b"\n") {
+            cut_off();
             break;
         }
-        let applied = serde_json::from_slice::<Line>(line)
-            .map_err(|error| error.to_string())
-            .and_then(|line| step(&mut items, &mut rest, line, check_each));
-        if let Err(error) = applied {
-            tracing::warn!(path = %path.display(), line = number + 2, %error, "a chat's changes end early: the rest are not read");
-            break;
-        }
+        let parsed = match serde_json::from_slice::<Line>(line) {
+            Ok(parsed) => parsed,
+            Err(_) if last && serde_json::from_slice::<serde::de::IgnoredAny>(line).is_err() => {
+                cut_off();
+                break;
+            }
+            Err(error) => return Err(format!("line {number} can't be read: {error}")),
+        };
+        step(&mut items, &mut rest, parsed)
+            .map_err(|error| format!("line {number} can't be applied: {error}"))?;
     }
     rebuild(&rest, &mut items)
+        .map_err(|error| format!("the chat its lines make can't be read: {error}"))
 }
 
-/// Apply one line to `items` and `rest`, or change neither. With `check`, only
-/// if the chat they make can be read.
-fn step(items: &mut Vec<Item>, rest: &mut Rest, line: Line, check: bool) -> Result<(), String> {
+/// Apply one line to `items` and `rest`, or change neither.
+fn step(items: &mut Vec<Item>, rest: &mut Rest, line: Line) -> Result<(), String> {
     let mut first_new = items.len();
     let mut previous = None;
     for (index, _) in &line.items {
@@ -214,19 +217,10 @@ fn step(items: &mut Vec<Item>, rest: &mut Rest, line: Line, check: bool) -> Resu
     if line.set.contains_key(ITEMS) || line.unset.iter().any(|key| key == ITEMS) {
         return Err("items can't be set as a field".into());
     }
-    let mut next = if check {
-        rest.clone()
-    } else {
-        std::mem::take(rest)
-    };
     for key in &line.unset {
-        next.remove(key);
+        rest.remove(key);
     }
-    next.extend(line.set);
-    if check {
-        rebuild(&next, &mut Vec::new()).map_err(|error| error.to_string())?;
-    }
-    *rest = next;
+    rest.extend(line.set);
     items.truncate(line.len);
     for (index, item) in line.items {
         if index < items.len() {
@@ -256,6 +250,9 @@ struct Base {
     id: String,
     /// The whole file's length.
     whole_len: usize,
+    /// Which file the whole file is: another in its place (a checkout, a
+    /// restored backup) no longer names `id`.
+    whole_identity: (u64, u64),
     /// The changes file's length; 0 when it isn't there yet.
     changes_len: u64,
     /// The chat as last saved.
@@ -300,6 +297,9 @@ pub(crate) enum Fault {
     TearAppend,
     /// Fail the write and the cut back too.
     TearAndKeep,
+    /// Fail a whole write after its file is in place, as a failed sync of
+    /// the folder does.
+    AfterRename,
 }
 
 impl Writer {
@@ -316,31 +316,42 @@ impl Writer {
     /// Save `stored`. Saved only once this returns Ok.
     pub(crate) fn save(&mut self, stored: &Arc<StoredConversation>) -> io::Result<Written> {
         let rest = rest_of(stored)?;
-        if let Some(base) = self.base.as_ref().filter(|base| base.whole_len >= SMALL) {
+        if let Some(base) = self.base.as_ref().filter(|base| base.whole_len >= SMALL)
+            && whole_is(&self.path, base)?
+        {
             let line = Self::line(base, stored, &rest)?;
             let limit = (base.whole_len / 2).max(MIN_CHANGES) as u64;
-            if line.is_empty() {
+            let written = if line.is_empty() {
+                Some(Written::Nothing)
+            } else if base.changes_len + line.len() as u64 <= limit {
+                self.append(&line)?
+            } else {
+                None
+            };
+            // Else the changes aren't as this writer left them: whole, now.
+            if let Some(written) = written {
                 let base = self.base.as_mut().expect("base");
                 base.last = stored.clone();
                 base.rest = rest;
-                return Ok(Written::Nothing);
-            }
-            if base.changes_len + line.len() as u64 <= limit {
-                let written = self.append(&line);
-                if written.is_ok() {
-                    let base = self.base.as_mut().expect("base");
-                    base.last = stored.clone();
-                    base.rest = rest;
-                }
-                return written;
+                return Ok(written);
             }
         }
         self.whole(stored, rest)
     }
 
     fn whole(&mut self, stored: &Arc<StoredConversation>, rest: Rest) -> io::Result<Written> {
+        // Whatever fails from here, even after the new file is in place, the
+        // next save is whole too: the old changes are no longer read.
+        self.base = None;
         let id = pu_core::id::session_id();
         let whole_len = write_whole_file(&self.path, stored, &id)?;
+        #[cfg(test)]
+        if self.fault.take_if(|f| *f == Fault::AfterRename).is_some() {
+            return Err(io::Error::other("the folder could not be synced"));
+        }
+        let whole_identity = identity(&self.path)?.ok_or_else(|| {
+            io::Error::other(format!("{} went as it was written", self.path.display()))
+        })?;
         // No longer read: it names the old whole file.
         if let Err(error) = remove_changes(&self.path) {
             tracing::debug!(path = %self.changes.display(), %error, "could not remove old chat changes");
@@ -348,6 +359,7 @@ impl Writer {
         self.base = Some(Base {
             id,
             whole_len,
+            whole_identity: whole_identity.0,
             changes_len: 0,
             last: stored.clone(),
             rest,
@@ -391,7 +403,9 @@ impl Writer {
         Ok(line)
     }
 
-    fn append(&mut self, line: &[u8]) -> io::Result<Written> {
+    /// Append `line`; `None` when the changes file isn't as this writer left
+    /// it, so the save has to be whole.
+    fn append(&mut self, line: &[u8]) -> io::Result<Option<Written>> {
         let base = self.base.as_mut().expect("a base to append to");
         if base.changes_len == 0 {
             // A new changes file: whole, and in the folder, before it counts.
@@ -402,18 +416,19 @@ impl Writer {
             content.extend_from_slice(line);
             pu_core::private_fs::write_private_file(&self.changes, &content)?;
             base.changes_len = content.len() as u64;
-            return Ok(Written::Line(content.len()));
+            return Ok(Some(Written::Line(content.len())));
         }
         let known = base.changes_len;
         let mut file = match open_append(&self.changes, known) {
-            Ok(file) => file,
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 self.base = None;
                 return Err(error);
             }
         };
         #[cfg(test)]
-        let fault = self.fault.take();
+        let fault = self.fault.take_if(|f| *f != Fault::AfterRename);
         let written = (|| {
             #[cfg(test)]
             if fault.is_some() {
@@ -426,7 +441,7 @@ impl Writer {
         match written {
             Ok(()) => {
                 base.changes_len += line.len() as u64;
-                Ok(Written::Line(line.len()))
+                Ok(Some(Written::Line(line.len())))
             }
             Err(error) => {
                 #[cfg(test)]
@@ -447,19 +462,44 @@ impl Writer {
     }
 }
 
-/// The changes file, open at its end, if it is as long as the writer left it.
-fn open_append(path: &Path, known: u64) -> io::Result<std::fs::File> {
+/// The changes file, open at its end; `None` if it is gone or isn't as long
+/// as the writer left it.
+fn open_append(path: &Path, known: u64) -> io::Result<Option<std::fs::File>> {
+    // Opening would make it anew, empty.
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        found => drop(found?),
+    }
     let mut file = pu_core::private_fs::open_private_file(path)?;
     pu_core::private_fs::check_private_file(&file, path)?;
     let len = file.metadata()?.len();
     if len != known {
-        return Err(io::Error::other(format!(
-            "{} is {len} bytes, not {known}",
-            path.display()
-        )));
+        tracing::info!(path = %path.display(), len, known, "a chat's changes were changed by someone else: writing it whole");
+        return Ok(None);
     }
     file.seek(io::SeekFrom::End(0))?;
-    Ok(file)
+    Ok(Some(file))
+}
+
+/// The identity and length of the file at `path`; `None` when there is none.
+fn identity(path: &Path) -> io::Result<Option<((u64, u64), u64)>> {
+    let file = match pu_core::private_fs::open_no_follow(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let identity = pu_core::private_fs::file_identity(&file)?;
+    Ok(Some((identity, file.metadata()?.len())))
+}
+
+/// Whether the whole file is still the one this writer wrote.
+fn whole_is(path: &Path, base: &Base) -> io::Result<bool> {
+    let same = identity(path)?.is_some_and(|(identity, len)| {
+        identity == base.whole_identity && len == base.whole_len as u64
+    });
+    if !same {
+        tracing::info!(path = %path.display(), "a chat's file was replaced or removed: writing it whole");
+    }
+    Ok(same)
 }
 
 /// Every top-level field of `stored` but `items`. Found by serializing it, so
@@ -790,30 +830,76 @@ mod tests {
         assert_eq!(reread(&path), before);
     }
 
-    #[test]
-    fn given_a_line_that_cannot_be_read_should_stop_reading_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ag.json");
+    /// A chat with two saved lines, its state after the first, and its
+    /// changes file's bytes up to that first line.
+    fn two_lines(path: &Path) -> (Value, Vec<u8>) {
         let mut stored = chat(400, 1000);
-        let mut writer = Writer::new(path.clone());
+        let mut writer = Writer::new(path.to_owned());
         save(&mut writer, &stored);
         turn(&mut stored, 1);
         save(&mut writer, &stored);
-        let before = json(&stored);
-        let changes = changes_path(&path);
-        let bytes = std::fs::read(&changes).unwrap();
+        let first = std::fs::read(changes_path(path)).unwrap();
+        let after_first = json(&stored);
+        turn(&mut stored, 2);
+        save(&mut writer, &stored);
+        (after_first, first)
+    }
+
+    #[test]
+    fn given_a_last_line_that_is_cut_off_or_not_json_should_leave_it_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let (after_first, first) = two_lines(&path);
+        for cut in [&b"{\"len\":402,\"ite"[..], b"{\"len\":402,\"ite\n"] {
+            let mut damaged = first.clone();
+            damaged.extend_from_slice(cut);
+            std::fs::write(changes_path(&path), &damaged).unwrap();
+            assert_eq!(
+                reread(&path),
+                after_first,
+                "{}",
+                String::from_utf8_lossy(cut)
+            );
+        }
+    }
+
+    /// A complete line was saved: one that can't be read or applied refuses
+    /// the chat, wherever it is, and both files stay as they are.
+    #[test]
+    fn given_a_saved_line_that_cannot_be_read_or_applied_should_refuse_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let (_, first) = two_lines(&path);
+        let whole = std::fs::read(&path).unwrap();
         // One that names a missing item, one that sets a field to what it
-        // can't be, one that isn't JSON: each ends the reading.
-        for bad in [
-            &b"{\"len\":999}\n"[..],
+        // can't be, one that isn't JSON: in the middle, and (but the last)
+        // at the end.
+        let bad: [&[u8]; 3] = [
+            b"{\"len\":999}\n",
             b"{\"len\":401,\"set\":{\"revision\":\"many\"}}\n",
             b"not json\n",
-        ] {
-            let mut damaged = bytes.clone();
-            damaged.extend_from_slice(bad);
-            damaged.extend_from_slice(b"{\"len\":0}\n");
-            std::fs::write(&changes, &damaged).unwrap();
-            assert_eq!(reread(&path), before, "{}", String::from_utf8_lossy(bad));
+        ];
+        for (n, line) in bad.iter().enumerate() {
+            for at_end in [false, true] {
+                if at_end && n == 2 {
+                    continue;
+                }
+                let mut damaged = first.clone();
+                damaged.extend_from_slice(line);
+                if !at_end {
+                    damaged.extend_from_slice(b"{\"len\":401}\n");
+                }
+                std::fs::write(changes_path(&path), &damaged).unwrap();
+                let read = read(&path).map(|_| ());
+                let what = String::from_utf8_lossy(line);
+                assert!(
+                    read.as_ref()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::InvalidData),
+                    "{what} (at the end: {at_end}): {read:?}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), whole);
+                assert_eq!(std::fs::read(changes_path(&path)).unwrap(), damaged);
+            }
         }
     }
 
@@ -883,9 +969,35 @@ mod tests {
             match fault {
                 Fault::TearAppend => assert!(matches!(retried, Written::Line(_))),
                 Fault::TearAndKeep => assert!(matches!(retried, Written::Whole(_))),
+                Fault::AfterRename => unreachable!(),
             }
             assert_eq!(reread(&path), json(&stored), "{fault:?}");
         }
+    }
+
+    /// The new whole file is in place, but its save failed: what comes next
+    /// must not go to the old changes, which nothing reads any more.
+    #[test]
+    fn given_a_whole_write_that_failed_after_its_rename_should_write_whole_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let mut stored = chat(400, 1000);
+        let mut writer = Writer::new(path.clone());
+        save(&mut writer, &stored);
+        turn(&mut stored, 1);
+        assert!(matches!(save(&mut writer, &stored), Written::Line(_)));
+
+        // Too large a change for a line: written whole, and the sync fails.
+        stored.snapshot.items.push(item(90_000, 1_200_000));
+        stored.snapshot.revision += 1;
+        writer.fault = Some(Fault::AfterRename);
+        assert!(writer.save(&Arc::new(copy(&stored))).is_err());
+
+        // Small again.
+        stored.snapshot.items.pop();
+        stored.snapshot.revision += 1;
+        save(&mut writer, &stored);
+        assert_eq!(reread(&path), json(&stored));
     }
 
     #[test]
@@ -897,13 +1009,51 @@ mod tests {
         save(&mut writer, &stored);
         turn(&mut stored, 1);
         save(&mut writer, &stored);
-        std::fs::remove_file(changes_path(&path)).unwrap();
+        // Changed, then gone: each time saved whole, in that same save.
         std::fs::write(changes_path(&path), b"{\"changes\":\"else\"}\n").unwrap();
-
         turn(&mut stored, 2);
-        assert!(writer.save(&Arc::new(copy(&stored))).is_err());
         assert!(matches!(save(&mut writer, &stored), Written::Whole(_)));
         assert_eq!(reread(&path), json(&stored));
+
+        turn(&mut stored, 3);
+        assert!(matches!(save(&mut writer, &stored), Written::Line(_)));
+        turn(&mut stored, 4);
+        assert!(matches!(save(&mut writer, &stored), Written::Line(_)));
+        std::fs::remove_file(changes_path(&path)).unwrap();
+        turn(&mut stored, 5);
+        assert!(matches!(save(&mut writer, &stored), Written::Whole(_)));
+        assert_eq!(reread(&path), json(&stored));
+    }
+
+    /// A checkout, a restored backup or a person put another `<agent>.json`
+    /// in place, or took it away, under an open chat.
+    #[test]
+    fn given_a_whole_file_replaced_or_removed_should_write_whole_in_the_next_save() {
+        for removed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ag.json");
+            let mut stored = chat(400, 1000);
+            save(&mut Writer::new(path.clone()), &stored);
+            let older = std::fs::read(&path).unwrap();
+            // The next daemon: a whole file of its own, then a line.
+            let mut writer = Writer::new(path.clone());
+            turn(&mut stored, 1);
+            assert!(matches!(save(&mut writer, &stored), Written::Whole(_)));
+            turn(&mut stored, 2);
+            assert!(matches!(save(&mut writer, &stored), Written::Line(_)));
+
+            if removed {
+                std::fs::remove_file(&path).unwrap();
+            } else {
+                std::fs::write(&path, &older).unwrap();
+            }
+            turn(&mut stored, 3);
+            assert!(
+                matches!(save(&mut writer, &stored), Written::Whole(_)),
+                "removed: {removed}"
+            );
+            assert_eq!(reread(&path), json(&stored), "removed: {removed}");
+        }
     }
 
     #[test]

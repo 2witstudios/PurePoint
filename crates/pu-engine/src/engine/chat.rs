@@ -6069,6 +6069,42 @@ done
         assert!(aside[0].to_string_lossy().ends_with(".changes.unreadable"));
     }
 
+    /// A saved line that can't be read makes the chat unreadable: set aside
+    /// with its file, not cut short.
+    #[tokio::test]
+    async fn given_a_chat_whose_changes_cannot_be_read_should_set_both_aside() {
+        let (theirs, project, tmp) = project().await;
+        let agent_id = left_waiting(&theirs, &project, "fake").await;
+        let path = Engine::chat_store(Path::new(&project), &agent_id);
+        let whole: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut whole = whole;
+        whole["changes"] = "mine".into();
+        std::fs::write(&path, whole.to_string()).unwrap();
+        let changes = crate::chat::disk::changes_path(&path);
+        std::fs::write(
+            &changes,
+            b"{\"changes\":\"mine\"}\n{\"len\":999}\n{\"len\":0}\n",
+        )
+        .unwrap();
+
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let added = engine
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        assert!(!path.exists() && !changes.exists());
+        let aside = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "unreadable"))
+            .count();
+        assert_eq!(aside, 2);
+    }
+
     /// Adding a project whose `folder` is a link to another project's, beside
     /// it or `nested` in it, is refused, and changes nothing there.
     async fn assert_linked_folder_refused(folder: &str, nested: bool) {

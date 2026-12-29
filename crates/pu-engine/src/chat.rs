@@ -64,6 +64,11 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
 const SAVE_RETRY: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const SAVE_RETRY: Duration = Duration::from_millis(300);
+/// How long retiring a chat waits for its last save.
+#[cfg(not(test))]
+const RETIRE_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const RETIRE_LIMIT: Duration = Duration::from_millis(500);
 /// What a daemon shutting down keeps back from stopping a chat agent, so its
 /// conversation can still be saved: the save debounce, then the write.
 pub(crate) const FLUSH_RESERVE: Duration = Duration::from_millis(400);
@@ -963,6 +968,119 @@ struct Store {
     frames: StdMutex<FrameLog>,
     /// The agent was killed: the file is deleted and never written again.
     forgotten: Arc<AtomicBool>,
+    /// Tells the writer to make its last save and end.
+    retiring: Arc<tokio::sync::Notify>,
+    /// The writer outlived [`RETIRE_LIMIT`]: it starts no write again, and
+    /// leaves the files as they are.
+    barred: Arc<AtomicBool>,
+    /// The writer, until [`Store::close`] waits for it.
+    writer: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    /// How long each save waits before it writes, in tests, as a hung disk.
+    #[cfg(test)]
+    slow: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Store {
+    /// End the writer, after a last save at once if one is owed (a change not
+    /// written yet, or a save that failed). When this returns, one of two
+    /// holds. Mostly, the writer has ended: nothing of this chat writes its
+    /// files again, and they can be read for a chat opened anew. If it still
+    /// runs after [`RETIRE_LIMIT`] (a disk that hangs), it is barred: it
+    /// starts no write again, but a write the disk has in hand may still land.
+    async fn close(&self, agent_id: &str) {
+        self.retiring.notify_one();
+        let writer = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(writer) = writer else { return };
+        if tokio::time::timeout(RETIRE_LIMIT, writer).await.is_err() {
+            self.barred.store(true, Ordering::SeqCst);
+            tracing::warn!(agent = %agent_id, "a chat's last save did not finish in time: its writer is barred");
+        }
+    }
+}
+
+/// Where the writer saves, and what it says of it.
+struct Saver {
+    path: PathBuf,
+    gone: Arc<AtomicBool>,
+    barred: Arc<AtomicBool>,
+    saved: watch::Sender<Saved>,
+    #[cfg(test)]
+    slow: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Saver {
+    /// Save `snapshot` with `writer`, off the runtime. Whether it is saved or
+    /// owed no more. A writer lost to a panic starts over with a whole file.
+    async fn save(
+        &self,
+        writer: &mut Option<disk::Writer>,
+        snapshot: Option<Arc<StoredConversation>>,
+    ) -> bool {
+        let mut taken = writer
+            .take()
+            .unwrap_or_else(|| disk::Writer::new(self.path.clone()));
+        let path = self.path.clone();
+        let gone = self.gone.clone();
+        let barred = self.barred.clone();
+        let saved_tx = self.saved.clone();
+        #[cfg(test)]
+        let slow = self.slow.load(Ordering::SeqCst);
+        let done = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            std::thread::sleep(Duration::from_millis(slow));
+            // Before anything else: a chat killed before its first save has
+            // its files removed too.
+            if gone.load(Ordering::SeqCst) {
+                let _ = disk::remove(&path);
+                // Nothing is kept for a killed agent: no save is owed.
+                if let Some(snapshot) = &snapshot {
+                    let revision = snapshot.snapshot.revision;
+                    saved_tx.send_modify(|s| {
+                        *s = Saved {
+                            revision,
+                            failed: None,
+                        }
+                    });
+                }
+                return (taken, true);
+            }
+            // The chat may be open anew: its files are another writer's.
+            if barred.load(Ordering::SeqCst) {
+                return (taken, true);
+            }
+            let Some(snapshot) = snapshot else {
+                return (taken, true);
+            };
+            let revision = snapshot.snapshot.revision;
+            let written = taken.save(&snapshot);
+            // Forgotten while this write was in flight.
+            if gone.load(Ordering::SeqCst) {
+                let _ = disk::remove(&path);
+            }
+            match written {
+                Ok(_) => {
+                    saved_tx.send_modify(|s| {
+                        *s = Saved {
+                            revision,
+                            failed: None,
+                        }
+                    });
+                    (taken, true)
+                }
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
+                    saved_tx.send_modify(|s| s.failed = Some(revision));
+                    (taken, gone.load(Ordering::SeqCst))
+                }
+            }
+        })
+        .await;
+        done.map(|(taken, ok)| {
+            *writer = Some(taken);
+            ok
+        })
+        .unwrap_or(false)
+    }
 }
 
 pub struct ChatSession {
@@ -1139,13 +1257,15 @@ impl ChatSession {
         }
         let (updates, _) = broadcast::channel(1024);
         let store = store.map(|path| {
-            let initial = restore_changed.then(|| Arc::new(StoredConversation {
-                snapshot: conversation.snapshot().clone(),
-                pending_input: queue.clone(),
-                fingerprints: fingerprints.clone(),
-                explicit_selection,
-                host_state: host_state.clone(),
-            }));
+            let initial = restore_changed.then(|| {
+                Arc::new(StoredConversation {
+                    snapshot: conversation.snapshot().clone(),
+                    pending_input: queue.clone(),
+                    fingerprints: fingerprints.clone(),
+                    explicit_selection,
+                    host_state: host_state.clone(),
+                })
+            });
             let (latest, mut rx) = watch::channel(initial);
             if restore_changed {
                 rx.mark_changed();
@@ -1159,78 +1279,48 @@ impl ChatSession {
             let history_path = path.with_extension("sessions");
             let forgotten = Arc::new(AtomicBool::new(false));
             let gone = forgotten.clone();
-            tokio::spawn(async move {
-                let mut writer = Some(disk::Writer::new(path.clone()));
+            let retiring = Arc::new(tokio::sync::Notify::new());
+            let barred = Arc::new(AtomicBool::new(false));
+            #[cfg(test)]
+            let slow = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let saver = Saver {
+                path,
+                gone,
+                barred: barred.clone(),
+                saved: saved_tx,
+                #[cfg(test)]
+                slow: slow.clone(),
+            };
+            let ending = retiring.clone();
+            let writer = tokio::spawn(async move {
+                let mut writer = None;
                 let mut failed = false;
-                // The chat is gone: a failed save is tried once more.
-                let mut closed = false;
                 loop {
-                    if !failed {
-                        if rx.changed().await.is_err() {
-                            break;
-                        }
-                    } else if closed {
-                        tokio::time::sleep(SAVE_RETRY).await;
-                    } else {
-                        // Tried again by itself, or sooner with a change.
-                        closed = tokio::select! {
-                            changed = rx.changed() => changed.is_err(),
-                            () = tokio::time::sleep(SAVE_RETRY) => false,
-                        };
-                        if closed {
-                            tokio::time::sleep(SAVE_RETRY).await;
-                        }
-                    }
+                    // A change, a failed save due again, or the chat's end.
+                    let ended = tokio::select! {
+                        biased;
+                        () = ending.notified() => true,
+                        changed = rx.changed() => changed.is_err(),
+                        () = tokio::time::sleep(SAVE_RETRY), if failed => false,
+                    };
                     // Let a burst of changes settle into one write.
-                    tokio::time::sleep(SAVE_DEBOUNCE).await;
-                    let snapshot = rx.borrow_and_update().clone();
-                    let path = path.clone();
-                    let gone = gone.clone();
-                    let saved_tx = saved_tx.clone();
-                    let mut taken = writer
-                        .take()
-                        .unwrap_or_else(|| disk::Writer::new(path.clone()));
-                    let done = tokio::task::spawn_blocking(move || {
-                        // Before anything else: a chat killed before its first
-                        // save has its files removed too.
-                        if gone.load(Ordering::SeqCst) {
-                            let _ = disk::remove(&path);
-                            // Nothing is kept for a killed agent: no save is owed.
-                            if let Some(snapshot) = &snapshot {
-                                let revision = snapshot.snapshot.revision;
-                                saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
-                            }
-                            return (taken, true);
+                    let ended = ended
+                        || tokio::select! {
+                            biased;
+                            () = ending.notified() => true,
+                            () = tokio::time::sleep(SAVE_DEBOUNCE) => false,
+                        };
+                    if ended {
+                        // The last save, at once: one later could land on the
+                        // files of the chat opened anew.
+                        if failed || rx.has_changed().unwrap_or(false) {
+                            let snapshot = rx.borrow_and_update().clone();
+                            saver.save(&mut writer, snapshot).await;
                         }
-                        let Some(snapshot) = snapshot else { return (taken, true) };
-                        let revision = snapshot.snapshot.revision;
-                        let written = taken.save(&snapshot);
-                        // Forgotten while this write was in flight.
-                        if gone.load(Ordering::SeqCst) {
-                            let _ = disk::remove(&path);
-                        }
-                        match written {
-                            Ok(_) => {
-                                saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
-                                (taken, true)
-                            }
-                            Err(e) => {
-                                tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
-                                saved_tx.send_modify(|s| s.failed = Some(revision));
-                                (taken, gone.load(Ordering::SeqCst))
-                            }
-                        }
-                    })
-                    .await;
-                    // A writer lost to a panic starts over with a whole file.
-                    let ok = done.map(|(taken, ok)| {
-                        writer = Some(taken);
-                        ok
-                    });
-                    failed = !ok.unwrap_or(false);
-                    if failed && closed {
                         break;
                     }
+                    let snapshot = rx.borrow_and_update().clone();
+                    failed = !saver.save(&mut writer, snapshot).await;
                 }
             });
             Store {
@@ -1240,6 +1330,11 @@ impl ChatSession {
                 forgotten,
                 saved,
                 frames,
+                retiring,
+                barred,
+                writer: StdMutex::new(Some(writer)),
+                #[cfg(test)]
+                slow,
             }
         });
         Arc::new(Self {
@@ -3466,9 +3561,14 @@ impl ChatSession {
 
     /// Invalidate older holders of this session after its project is removed,
     /// without discarding the saved conversation or native resume key.
+    /// Stop the chat for good, and end its writer (see [`Store::close`]), so
+    /// that a chat opened anew reads and writes its files alone.
     pub(crate) async fn retire(&self) {
         self.inner.lock().await.shutting_down = true;
         self.stop().await;
+        if let Some(store) = &self.store {
+            store.close(&self.agent_id).await;
+        }
     }
 
     pub(crate) async fn stop_for_shutdown(&self) {
@@ -12099,6 +12199,110 @@ mod store_tests {
             let revision = chat.snapshot().await.revision;
             chat.saved(revision).await.unwrap();
         }
+    }
+
+    /// What a chat opened anew wrote, after the old one was retired.
+    fn newer(path: &Path) {
+        let mut stored = disk::read(path).unwrap().unwrap();
+        stored.host_state.insert("k".into(), 99.into());
+        disk::write_whole(path, &stored).unwrap();
+    }
+
+    /// Once a retired chat is done, nothing of it writes its files again: not
+    /// a change it still makes, not a save it failed.
+    #[tokio::test]
+    async fn given_a_retired_chat_should_never_write_its_files_after() {
+        for failing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ag.json");
+            let chat = opened(&path, 10);
+            chat.apply_host_change(vec![], "k", Some(1.into())).await;
+            assert!(on_disk(&path, Duration::from_secs(5), says("k", 1)).await);
+            let kept = std::fs::read(&path).unwrap();
+            if failing {
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                chat.apply_host_change(vec![], "k", Some(2.into())).await;
+                let mut saved = chat.store.as_ref().unwrap().saved.clone();
+                let failed = saved.wait_for(|s| s.failed.is_some());
+                tokio::time::timeout(Duration::from_secs(5), failed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+
+            chat.retire().await;
+            if failing {
+                std::fs::remove_dir(&path).unwrap();
+                std::fs::write(&path, &kept).unwrap();
+            }
+            newer(&path);
+            chat.apply_host_change(vec![], "k", Some(3.into())).await;
+
+            tokio::time::sleep((SAVE_RETRY + SAVE_DEBOUNCE) * 3).await;
+            assert!(
+                says("k", 99)(disk::read(&path).unwrap().as_ref()),
+                "failing: {failing}"
+            );
+        }
+    }
+
+    /// On a disk that hangs, retiring a chat gives up after its limit, and
+    /// then its writer starts no write again.
+    #[tokio::test]
+    async fn given_a_disk_that_hangs_should_retire_in_time_and_bar_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let chat = opened(&path, 10);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        assert!(on_disk(&path, Duration::from_secs(5), says("k", 1)).await);
+        let store = chat.store.as_ref().unwrap();
+        store.slow.store(1500, Ordering::SeqCst);
+        chat.apply_host_change(vec![], "k", Some(2.into())).await;
+        tokio::time::sleep(SAVE_DEBOUNCE * 2).await;
+
+        let started = Instant::now();
+        chat.retire().await;
+        let took = started.elapsed();
+        assert!(took < RETIRE_LIMIT * 2, "{took:?}");
+        assert!(store.barred.load(Ordering::SeqCst));
+
+        newer(&path);
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        assert!(says("k", 99)(disk::read(&path).unwrap().as_ref()));
+    }
+
+    /// A chat dropped with a failed save tries it once more at once, and
+    /// then its writer is gone.
+    #[tokio::test]
+    async fn given_a_dropped_chat_with_a_failed_save_should_end_its_writer_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let chat = opened(&path, 10);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        assert!(on_disk(&path, Duration::from_secs(5), says("k", 1)).await);
+        let kept = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        chat.apply_host_change(vec![], "k", Some(2.into())).await;
+        let mut saved = chat.store.as_ref().unwrap().saved.clone();
+        let failed = saved.wait_for(|s| s.failed.is_some());
+        tokio::time::timeout(Duration::from_secs(5), failed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        drop(chat);
+        let ended = async { while saved.changed().await.is_ok() {} };
+        tokio::time::timeout(SAVE_DEBOUNCE, ended)
+            .await
+            .expect("the writer ends at once");
+
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, &kept).unwrap();
+        newer(&path);
+        tokio::time::sleep((SAVE_RETRY + SAVE_DEBOUNCE) * 3).await;
+        assert!(says("k", 99)(disk::read(&path).unwrap().as_ref()));
     }
 
     #[tokio::test]
