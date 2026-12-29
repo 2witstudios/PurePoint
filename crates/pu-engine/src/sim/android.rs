@@ -1189,9 +1189,8 @@ esac
         let owner = Owner::default();
         owner.record_in(state.clone());
         // With nothing there, `adb` is not run: that would start its server.
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_nobody_there, nowhere) = crate::test_helpers::nobody_there();
+        let port = nowhere.port();
         let nowhere = Adb { signs: vec![port] };
         assert!(nowhere.running().await.unwrap().is_empty());
         assert!(!dir.join("said").exists());
