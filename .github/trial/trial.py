@@ -8,6 +8,8 @@ development app's daemon asks nobody for a proof, so there the same must go thro
 import json
 import os
 import pathlib
+import plistlib
+import socket
 import subprocess
 import sys
 import threading
@@ -27,6 +29,7 @@ OLD = pathlib.Path(os.environ["OLD_APP"])
 PROJECT = pathlib.Path.home() / "trial-project"
 LOG = pathlib.Path.home() / ".pu/daemon.log"
 CARD_TEST = pathlib.Path.home() / "card-test.py"
+INTRODUCED = OUT / "introduced.txt"
 MARK = "a line that v0.21 wrote"
 failed, pictures = [], 0
 
@@ -445,11 +448,15 @@ def in_applications():
 
 
 def health():
-    said = run(PU, "health", "--json", ok=False)
-    try:
-        return json.loads(said)
-    except ValueError:
-        return {}
+    """Over the socket: `pu health` would start a daemon where none answers."""
+    with socket.socket(socket.AF_UNIX) as line:
+        line.settimeout(3)
+        try:
+            line.connect(str(pathlib.Path.home() / ".pu/daemon.sock"))
+            line.sendall(b'{"type":"health"}\n')
+            return json.loads(line.makefile().readline())
+        except (OSError, ValueError):
+            return {}
 
 
 def runs(pid):
@@ -462,7 +469,15 @@ def old_one_runs():
     subprocess.run(["rm", "-rf", APP], check=True)
     subprocess.run(["ditto", OLD, APP], check=True)
     subprocess.run(["ditto", THIRDHAND / "thirdhand.app", "/Applications/thirdhand.app"], check=True)
-    print(run("/Applications/thirdhand.app/Contents/MacOS/thirdhand", "install", ok=False))
+    # The thirdhand of today doesn't listen for the introduction yet.
+    name = "dev.purepoint.trial.listen"
+    plist = pathlib.Path.home() / f"Library/LaunchAgents/{name}.plist"
+    plist.parent.mkdir(exist_ok=True)
+    INTRODUCED.unlink(missing_ok=True)
+    plist.write_bytes(plistlib.dumps({"Label": name, "ProgramArguments": [os.environ["LISTEN"]], "RunAtLoad": True,
+        "MachServices": {"dev.purepoint.thirdhand.introduce": True}, "StandardOutPath": str(INTRODUCED)}))
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{name}"], capture_output=True)
+    subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)], check=True)
     print(run(PU, "daemon", "start"))
     subprocess.run(["git", "init", "-q"], cwd=PROJECT, check=True)
     subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "start"], cwd=PROJECT, check=True)
@@ -487,7 +502,6 @@ def old_one_runs():
 
 
 def opened_over_it():
-    global log
     # Quits the app as a logout does. It found the daemon there, so that one stays.
     subprocess.run(["pkill", "-TERM", "-x", "PurePoint"], check=True)
     until(lambda: subprocess.run(["pgrep", "-x", "PurePoint"], capture_output=True).returncode != 0)
@@ -497,9 +511,6 @@ def opened_over_it():
     subprocess.run(["rm", "-rf", APP], check=True)
     subprocess.run(["ditto", pathlib.Path.home() / "built/PurePoint.app", APP], check=True)
     check("and also after its app was replaced", runs(was["pid"]) and health().get("pid") == was["pid"])
-    log = open(OUT / "macos.log", "w")
-    subprocess.Popen(["log", "stream", "--level", "info", "--predicate", 'subsystem == "dev.purepoint.app"'], stdout=log, stderr=log)
-    time.sleep(1)
     began = time.time()
     subprocess.run(["open", "-a", APP], check=True)
     until(lambda: health().get("daemon_version") == "0.22.0", 60)
@@ -507,16 +518,23 @@ def opened_over_it():
     print(f"after {time.time() - began:.1f} s:", now)
     time.sleep(3)
     check("the old daemon is gone", now["pid"] != was["pid"] and not runs(was["pid"]))
-    engines = run("pgrep", "-x", "pu-engine").split()
-    check("one daemon runs, the new one", engines == [str(now["pid"])], str(engines))
+    found = [line.split(None, 2) for line in run("ps", "-axo", "pid=,ppid=,command=").splitlines() if "/pu-engine" in line]
+    print(found)
+    # Each daemon has a guardian, which is the same program.
+    engines = [one for one in found if " guardian " not in one[2]]
+    guardians = [one for one in found if " guardian " in one[2]]
+    check("one daemon runs, the new one", [one[0] for one in engines] == [str(now["pid"])], str(found))
+    check("and one guardian, its own", len(guardians) == 1 and f"--daemon-pid {now['pid']}" in guardians[0][2], str(found))
     check("it is the signed one", "TeamIdentifier=M96WTV3CKX" in daemon()[1])
     settings()
     check("the app started it", there("id=service-attached").startswith("not there"))
     check("it takes the app for PurePoint", there("id=app-proof-failure").startswith("not there"))
     close()
-    told = until(lambda: [line for line in (OUT / "macos.log").read_text().splitlines() if "introduce" in line], 70)
-    print(told[:3])
-    check("the app introduced it to thirdhand", "answered" in told[0], told[0])
+    until(lambda: INTRODUCED.exists() and "introduced" in INTRODUCED.read_text(), 70)
+    told = INTRODUCED.read_text()
+    print(told)
+    app = run("pgrep", "-x", "PurePoint").split()
+    check("the app introduced the new daemon, and no other", all(line == f"introduced by {app[0]}: {now['pid']} version 1" for line in told.splitlines()), told)
 
 
 def as_before():

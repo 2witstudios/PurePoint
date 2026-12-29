@@ -15,6 +15,7 @@ fi
 swiftc -O .github/trial/drive.swift -o "$T/drive"
 swiftc -O -parse-as-library .github/trial/prove.swift apps/purepoint-macos/purepoint-macos/Services/AppProof.swift -o "$T/prove"
 [ -z "${hand:-}" ] || { wait $hand; wait $old; }
+swiftc -O .github/trial/listen.swift -o "$T/listen"; export LISTEN="$T/listen"
 db="/Library/Application Support/com.apple.TCC/TCC.db"
 for who in "dev.purepoint.thirdhand|0" "$T/drive|1"; do
   sudo sqlite3 -cmd ".timeout 10000" "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) VALUES ('kTCCServiceAccessibility', '${who%|*}', ${who#*|}, 2, 4, 1, 0, 'UNUSED', 0);"
