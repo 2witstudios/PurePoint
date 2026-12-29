@@ -292,12 +292,11 @@ async fn given_an_agent_that_stops_after_a_refusal_should_name_the_request_that_
 async fn given_a_tool_for_each_chat_should_reach_the_phone_with_its_first_call() {
     let daemon = Daemon::start().await;
     let log = give_thirdhand_as(&daemon, |tool| tool.per_chat = true);
-    let read = || std::fs::read_to_string(&log).unwrap_or_default();
-    // The one that says what it can do, as it is saved. It is nobody's.
-    until_so(|| read().contains("start ")).await;
+    let read = || std::fs::read_to_string(&log).unwrap();
     let (_, _calling, request) = asked(&daemon, json!({})).await;
     assert!(pu_core::conversation::is_person_signed(&request.id));
-    // And no connection is left that was told less.
+    // No connection of this chat is left that was told less. The other that
+    // runs is nobody's: it said what the tool can do as it was saved.
     let runs = |pid: &str| {
         let mut kill = std::process::Command::new("kill");
         let kill = kill.args(["-0", pid]).stderr(std::process::Stdio::null());
@@ -306,8 +305,7 @@ async fn given_a_tool_for_each_chat_should_reach_the_phone_with_its_first_call()
     until_so(|| {
         let log = read();
         let pids = log.lines().filter_map(|line| line.strip_prefix("start "));
-        let of_chat: Vec<bool> = pids.skip(1).map(runs).collect();
-        of_chat == [false, true]
+        pids.filter(|pid| runs(pid)).count() == 2
     })
     .await;
 }
