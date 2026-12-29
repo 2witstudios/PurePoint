@@ -135,11 +135,13 @@ fn given_only_left_overs_should_look_often_again_as_soon_as_a_run_starts() {
     let _ = old.0.wait();
     until_gone("r-old", || {});
     // It is in its long pause now.
-    std::thread::sleep(SCAN * 5);
-    let run = Session::sh("sleep 0.3; sleep 30 & wait");
-    track("r-new", run.member());
+    std::thread::sleep(Duration::from_millis(300));
+    let mut run = Session::sh("read -r _; sleep 30 & wait");
+    let root = run.member();
+    track("r-new", root);
     let started = Instant::now();
-    wait_for("both of its children", || seen("r-new").len() == 3);
+    drop(run.0.stdin.take());
+    wait_for("its child", || seen("r-new").iter().any(|m| *m != root));
     let took = started.elapsed();
     finish("r-new");
     assert!(took < LEFT_SCAN * 3 / 4, "{took:?}");
