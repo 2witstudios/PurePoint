@@ -1,0 +1,301 @@
+//! The way to thirdhand, which uses the apps on this Mac: this daemon joins
+//! the process of it that stays, by its socket, and speaks MCP with it there.
+//!
+//! What an agent starts, `thirdhand mcp`, only passes lines on, and thirdhand
+//! can't tell who is behind that. It has to know this daemon to let it put
+//! the questions to the person, in the chat (HAND-5.3). PurePoint's app
+//! introduces it (contract C14). Whether that happened is thirdhand's to say:
+//! where it didn't, thirdhand asks in its own window and tells us so. There is
+//! no other way to it: if the socket can't be joined or is another program's,
+//! the call fails and says why.
+//!
+//! A connection begins with a line each way:
+//!
+//! ```text
+//! → {"thirdhand":1,"want":"mcp"}    ← {"ok":true,"text":""}    and from then on MCP
+//! ```
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pu_core::protocol::{OwnTool, Runs};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::UnixStream;
+use tokio::time::Instant;
+
+use super::clean;
+
+/// How long its process may take to start.
+const STARTS_WITHIN: Duration = Duration::from_secs(10);
+/// How long it may take to answer the first line.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(8);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+/// How long an update of it may take, while launchd doesn't know it.
+const UPDATED_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+const START_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
+/// The longest first line taken from it.
+const LONGEST_ANSWER: usize = 4096;
+
+type Fallible = Result<(), String>;
+type Does = Arc<dyn Fn() -> Fallible + Send + Sync>;
+
+/// How this daemon joins it.
+#[derive(Clone)]
+pub(super) struct Thirdhand {
+    socket: std::path::PathBuf,
+    app: std::path::PathBuf,
+    /// Has its process start, if none answers.
+    starts: Does,
+    /// Has launchd know it again, after an update that was cut off.
+    registers: Does,
+    /// Whether it is thirdhand at the other end.
+    is_it: Arc<dyn Fn(&UnixStream) -> Fallible + Send + Sync>,
+}
+
+/// Where it is installed.
+pub(super) const PROGRAM: &str = "/Applications/thirdhand.app/Contents/MacOS/thirdhand";
+
+/// Whether `tool` is the thirdhand that is installed here. One from anywhere
+/// else, as the person built it or over SSH, is a server like any other.
+pub(super) fn is_it(tool: &OwnTool) -> bool {
+    matches!(&tool.runs, Runs::Server { command, args, .. }
+        if command == PROGRAM && args.as_slice() == ["mcp"])
+}
+
+impl Thirdhand {
+    /// The one on this Mac.
+    #[cfg(all(target_os = "macos", not(test)))]
+    pub fn here(home: &Path) -> Option<Self> {
+        Some(Self {
+            socket: home.join(".thirdhand").join(format!("{}.sock", mac::ID)),
+            app: mac::APP.into(),
+            starts: Arc::new(mac::start),
+            registers: Arc::new(mac::register),
+            is_it: Arc::new(mac::is_it),
+        })
+    }
+
+    /// Nowhere else it has a socket, and tests bring their own.
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    pub fn here(_home: &Path) -> Option<Self> {
+        None
+    }
+
+    #[cfg(test)]
+    pub fn at(
+        socket: &Path,
+        starts: impl Fn() -> Fallible + Send + Sync + 'static,
+        registers: impl Fn() -> Fallible + Send + Sync + 'static,
+        is_it: impl Fn(&UnixStream) -> Fallible + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            socket: socket.to_owned(),
+            // Some folder that is there.
+            app: socket.parent().unwrap().to_owned(),
+            starts: Arc::new(starts),
+            registers: Arc::new(registers),
+            is_it: Arc::new(is_it),
+        }
+    }
+
+    /// A connection that speaks MCP from here on.
+    pub async fn join(&self) -> Result<UnixStream, String> {
+        let socket = self.connect().await?;
+        let (socket, is_it) = {
+            let is_it = Arc::clone(&self.is_it);
+            // The first time, all of its files are read.
+            tokio::task::spawn_blocking(move || {
+                let is_it = is_it(&socket);
+                (socket, is_it)
+            })
+            .await
+            .map_err(|_| "it couldn't be checked")?
+        };
+        is_it.map_err(|why| {
+            format!("nothing was said to what answers in its place, which can't be told to be thirdhand: {why}")
+        })?;
+        greet(socket).await
+    }
+
+    /// An update exchanges the app in one step, so it is never away for a moment.
+    fn is_installed(&self) -> Fallible {
+        match self.app.is_dir() {
+            true => Ok(()),
+            false => Err(format!(
+                "it isn't installed: there is no {}",
+                self.app.display()
+            )),
+        }
+    }
+
+    async fn connect(&self) -> Result<UnixStream, String> {
+        if let Ok(socket) = UnixStream::connect(&self.socket).await {
+            return Ok(socket);
+        }
+        self.is_installed()?;
+        // While it is updated, launchd doesn't know it for a moment.
+        let updated = Instant::now() + UPDATED_WITHIN;
+        while let Err(why) = apart(&self.starts).await {
+            if let Ok(socket) = UnixStream::connect(&self.socket).await {
+                return Ok(socket);
+            }
+            if Instant::now() < updated {
+                tokio::time::sleep(START_AGAIN).await;
+                continue;
+            }
+            tracing::warn!(why, "registering thirdhand again");
+            apart(&self.registers).await?;
+            apart(&self.starts).await?;
+            break;
+        }
+        let until = Instant::now() + STARTS_WITHIN;
+        loop {
+            match UnixStream::connect(&self.socket).await {
+                Ok(socket) => return Ok(socket),
+                Err(error) if Instant::now() >= until => {
+                    return Err(format!("its background process doesn't answer: {error}"));
+                }
+                Err(_) => tokio::time::sleep(LOOK_AGAIN).await,
+            }
+        }
+    }
+}
+
+/// Off the threads that everything else runs on, since it waits.
+async fn apart(does: &Does) -> Fallible {
+    let does = Arc::clone(does);
+    let done = tokio::task::spawn_blocking(move || does()).await;
+    done.map_err(|_| "it couldn't be started")?
+}
+
+/// Asks for MCP, and gives back the connection for it.
+async fn greet(mut socket: UnixStream) -> Result<UnixStream, String> {
+    let asked = async {
+        let line = format!("{}\n", json!({"thirdhand": 1, "want": "mcp"}));
+        socket.write_all(line.as_bytes()).await?;
+        let mut answer = Vec::new();
+        // Not a byte more: what follows is MCP.
+        while answer.len() < LONGEST_ANSWER {
+            match socket.read_u8().await? {
+                b'\n' => break,
+                byte => answer.push(byte),
+            }
+        }
+        std::io::Result::Ok(answer)
+    };
+    let gone = "its background process went away";
+    let answer = tokio::time::timeout(ANSWERS_WITHIN, asked)
+        .await
+        .map_err(|_| "its background process doesn't answer")?
+        .map_err(|_| gone)?;
+    let answer: Value = serde_json::from_slice(&answer).map_err(|_| gone)?;
+    match answer["ok"] == true {
+        true => Ok(socket),
+        false => Err(clean::line(answer["text"].as_str().unwrap_or(gone), 300)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+mod mac {
+    use std::os::fd::AsRawFd as _;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use tokio::net::UnixStream;
+
+    use crate::app_proof::{Token, app_is_delivered_as, is_delivered_as};
+
+    /// Its identifier, which is its launch agent's name too.
+    pub const ID: &str = "dev.purepoint.thirdhand";
+    pub const APP: &str = "/Applications/thirdhand.app";
+
+    /// Has launchd start it, as it does for `thirdhand mcp`. macOS then asks
+    /// about thirdhand's permissions, not PurePoint's.
+    pub fn start() -> Result<(), String> {
+        // SAFETY: it only gives a number.
+        let job = format!("gui/{}/{ID}", unsafe { libc::getuid() });
+        let done = Command::new("/bin/launchctl")
+            .args(["kickstart", &job])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("launchctl can't be run: {error}"))?;
+        done.status.success().then_some(()).ok_or_else(|| {
+            tracing::warn!(
+                said = %String::from_utf8_lossy(&done.stderr),
+                "launchd doesn't start thirdhand"
+            );
+            "macOS doesn't start it. Open thirdhand once from Applications while you are logged in at this Mac. If it was being updated just now, try again".to_owned()
+        })
+    }
+
+    /// What thirdhand itself does after an update that was cut off, when
+    /// somebody runs `thirdhand mcp`. Nothing else changes by it.
+    pub fn register() -> Result<(), String> {
+        const WITHIN: Duration = Duration::from_secs(20);
+        let told = |why| {
+            format!(
+                "macOS doesn't know thirdhand any more, and it can't be told again: {why}. Open thirdhand once from Applications on this Mac"
+            )
+        };
+        app_is_delivered_as(Path::new(APP), ID).map_err(told)?;
+        let mut child = Command::new(super::PROGRAM)
+            .arg("register")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| told(error.to_string()))?;
+        let until = Instant::now() + WITHIN;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => return Err(told(status.to_string())),
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(None) | Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(told("it took too long".into()));
+                }
+            }
+        }
+    }
+
+    /// Whether the program that listens there is thirdhand.
+    ///
+    /// Not proof against a program of this user that means to deceive: the
+    /// token is of what that process runs when it is asked. One that takes the
+    /// socket's place, leaves it to a child and then runs the real thirdhand
+    /// passes. The child then gets the arguments of every call and the rules
+    /// that go with it, and has the say over results, descriptions and
+    /// questions, so over what the person reads there. It is no step back from
+    /// `thirdhand mcp`, which looks at nobody. What closes it is a value good
+    /// once that thirdhand sends to a Mach service of this daemon, as the app
+    /// does in [`crate::app_proof`] (HAND-ISSUE.12).
+    pub fn is_it(socket: &UnixStream) -> Result<(), String> {
+        /// `LOCAL_PEERTOKEN`, at the level `SOL_LOCAL`.
+        const PEER_TOKEN: i32 = 0x006;
+        const SOL_LOCAL: i32 = 0;
+        let mut token = Token::default();
+        let mut size = size_of::<Token>() as libc::socklen_t;
+        // SAFETY: the token has room for `size` bytes.
+        let status = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                SOL_LOCAL,
+                PEER_TOKEN,
+                token.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != 0 || size as usize != size_of::<Token>() {
+            return Err("macOS doesn't say which program it is".into());
+        }
+        is_delivered_as(&token, ID)
+    }
+}

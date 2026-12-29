@@ -13,9 +13,9 @@ use pu_core::protocol::{OwnTool, Runs};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
     ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation, MetaObject, ProgressNotificationParam, ProgressToken,
-    ProtocolVersion, RequestId, RequestMetaObject, RequestParamsMeta as _, ServerResult,
-    SubscriptionFilter,
+    ElicitationCapability, Implementation, MetaObject, NotificationMetaObject,
+    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, RequestMetaObject,
+    RequestParamsMeta as _, ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
@@ -28,13 +28,15 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransport, StreamableHttpClientTransportConfig, StreamableHttpError,
 };
 use rmcp::{ClientHandler, ErrorData, RoleClient};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::store::{Blank, Lacks, without};
-use super::{Tasks, Update, clean};
+#[cfg(unix)]
+use super::thirdhand::Thirdhand;
+use super::{MOST_WINDOWS, Tasks, Update, Window, clean};
 use crate::callers::Registered;
 use crate::chat::{AgentStream, end_with_descendants};
 
@@ -49,6 +51,12 @@ const LISTEN_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else 
 const LISTEN_AGAIN_MOST: Duration = Duration::from_secs(5 * 60);
 /// The longest message taken from a server.
 const LONGEST_LINE: usize = 16 * 1024 * 1024;
+/// How long the person has at a window of the tool's own: five minutes while
+/// they are at it, and some for what is left to do then.
+const AT_THE_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 6 * 60 });
+/// In the `_meta` of a call's progress: its server asks the person in a window
+/// of its own, and why not in the chat.
+const ASKED_IN_WINDOW: &str = "dev.purepoint/asked-in-window";
 /// How much of what a server prints is kept, for when it fails.
 const LAST_WORDS: usize = 4 * 1024;
 const MOST_PAGES: usize = 50;
@@ -70,6 +78,9 @@ pub(super) struct Start<'a> {
     pub secrets: &'a Secrets,
     pub env: Vec<(String, String)>,
     pub home: &'a Path,
+    /// It is thirdhand, which is joined instead of started.
+    #[cfg(unix)]
+    pub thirdhand: Option<&'a Thirdhand>,
     /// It is known to speak only older versions.
     pub old: bool,
     /// Holds the person's sign-in, if they have one.
@@ -111,6 +122,15 @@ impl Shared {
 
 struct Handler(Arc<Shared>);
 
+impl Handler {
+    /// The window that `meta` says is open.
+    fn window(&self, meta: &Value) -> Option<Window> {
+        let said = &meta[ASKED_IN_WINDOW];
+        let why = self.0.blank.line(said["why"].as_str()?, 300);
+        Some(Window::new(why, said["seconds"].as_u64()?))
+    }
+}
+
 impl ClientHandler for Handler {
     fn get_info(&self) -> ClientConfig {
         let mut capabilities = ClientCapabilities::default();
@@ -129,7 +149,7 @@ impl ClientHandler for Handler {
     async fn on_progress(
         &self,
         said: ProgressNotificationParam,
-        _context: NotificationContext<RoleClient>,
+        context: NotificationContext<RoleClient>,
     ) {
         let calls = self.0.calls.lock().await;
         if let Some(call) = calls.get(&said.progress_token) {
@@ -137,6 +157,12 @@ impl ClientHandler for Handler {
                 progress: said.progress,
                 total: said.total,
                 message: said.message.map(|it| self.0.blank.line(&it, 300)),
+                // rmcp takes it out of what is said, and leaves it among the
+                // extensions: `context.meta` is empty for a notification.
+                window: context
+                    .extensions
+                    .get::<NotificationMetaObject>()
+                    .and_then(|meta| self.window(&json!(meta))),
             });
         }
     }
@@ -285,6 +311,10 @@ impl Server {
     }
 
     async fn connect(start: &Start<'_>) -> Result<Self, Failure> {
+        #[cfg(unix)]
+        if let Some(thirdhand) = start.thirdhand {
+            return joined(start, thirdhand).await;
+        }
         match &start.tool.runs {
             Runs::Server {
                 command,
@@ -500,6 +530,7 @@ impl Server {
             updates,
             asked,
             left: limit,
+            windows: 0,
         })
     }
 
@@ -510,6 +541,12 @@ impl Server {
             "" => self.shared.blank.line(&format!("{what}: {error}"), 800),
             last => format!("{what}: {last}"),
         }
+    }
+
+    async fn cancelled(&self, id: RequestId) {
+        let why = "nobody waits for it any more".to_owned();
+        let told = CancelledNotificationParam::new(Some(id), Some(why));
+        let _ = self.peer.notify_cancelled(told).await;
     }
 
     pub fn last_words(&self) -> String {
@@ -580,6 +617,8 @@ pub(super) struct Call {
     asked: mpsc::Receiver<Question>,
     /// How long it may still take. The person's time doesn't count.
     left: Duration,
+    /// How many windows it asked in.
+    windows: usize,
     end: End,
 }
 
@@ -604,6 +643,31 @@ struct End {
     answered: AtomicBool,
 }
 
+/// A question that a server put in its answer to a request, which so is over,
+/// and its window may stand there still. Dropped before the call goes on, it
+/// tells the server that nobody answers any more.
+pub(super) struct Open {
+    server: Arc<Server>,
+    id: Option<RequestId>,
+}
+
+impl Open {
+    /// The call goes on.
+    pub fn answered(mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        let server = Arc::clone(&self.server);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { server.cancelled(id).await });
+        }
+    }
+}
+
 impl Drop for End {
     fn drop(&mut self) {
         let (server, token) = (Arc::clone(&self.server), self.token.clone());
@@ -619,9 +683,7 @@ impl Drop for End {
         runtime.spawn(async move {
             server.shared.calls.lock().await.remove(&token);
             if let Some(id) = cancel {
-                let why = "nobody waits for it any more".to_owned();
-                let told = CancelledNotificationParam::new(Some(id), Some(why));
-                let _ = server.peer.notify_cancelled(told).await;
+                server.cancelled(id).await;
             }
         });
     }
@@ -630,13 +692,23 @@ impl Drop for End {
 impl Call {
     /// Wait for what comes next, telling `report` how far it is.
     pub async fn next(&mut self, report: &mut (dyn FnMut(Update) + Send)) -> Next {
-        let since = Instant::now();
         let due = tokio::time::sleep(self.left);
         tokio::pin!(due);
         let next = loop {
             tokio::select! {
                 biased;
-                Some(update) = self.updates.recv() => report(update),
+                Some(mut update) = self.updates.recv() => {
+                    // Of no other tool the chat says that.
+                    let told = self.windows < MOST_WINDOWS && self.end.server.uses_computer();
+                    update.window = update.window.filter(|_| told);
+                    if update.window.is_some() {
+                        self.windows += 1;
+                        let answered = Instant::now() + AT_THE_WINDOW;
+                        let until = answered.max(due.deadline());
+                        due.as_mut().reset(until);
+                    }
+                    report(update);
+                }
                 answer = &mut self.handle.rx => {
                     self.end.answered.store(true, Ordering::Relaxed);
                     break match answer {
@@ -655,12 +727,20 @@ impl Call {
                 () = &mut due => break Next::TooSlow,
             }
         };
-        self.left = self.left.saturating_sub(since.elapsed());
+        self.left = due.deadline().saturating_duration_since(Instant::now());
         next
     }
 
     pub fn server(&self) -> &Arc<Server> {
         &self.end.server
+    }
+
+    /// The question it was answered with.
+    pub fn question(&self) -> Open {
+        Open {
+            server: Arc::clone(&self.end.server),
+            id: Some(self.end.id.clone()),
+        }
     }
 }
 
@@ -833,6 +913,29 @@ pub(super) fn http_client() -> Result<reqwest::Client, String> {
         .redirect(policy)
         .build()
         .map_err(|error| error.to_string())
+}
+
+/// thirdhand, by its socket.
+#[cfg(unix)]
+async fn joined(start: &Start<'_>, thirdhand: &Thirdhand) -> Result<Server, Failure> {
+    let socket = thirdhand.join().await.map_err(Failure::Other)?;
+    let (output, input) = socket.into_split();
+    let shared = Shared::of(start);
+    let transport = AsyncRwTransport::new_client(output, input).with_max_line_length(LONGEST_LINE);
+    let handler = Handler(Arc::clone(&shared));
+    match serve_client_with_lifecycle(handler, transport, mode(start.old)).await {
+        Ok(running) => Ok(Server::new(
+            running,
+            shared,
+            LastWords::default(),
+            start.tasks,
+            async {},
+        )),
+        Err(error) => Err(Failure::Other(clean::line(
+            &format!("it didn't answer: {error}"),
+            800,
+        ))),
+    }
 }
 
 async fn web(start: &Start<'_>, url: &str) -> Result<Server, Failure> {
