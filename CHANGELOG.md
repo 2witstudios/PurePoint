@@ -140,6 +140,7 @@ relaunch. If recovery already ran, you're done.
 
 - **On a Mac, an update of the app replaces PurePoint's service also when the app hadn't started it**, for example when `pu` had. The old one went on running after the update, and Settings › Computer use couldn't be read. If you are in that now, updating to this version gets you out of it.
 - **A long question from a tool on another machine comes in the chat.** One with a list or long texts in it was never shown where the agent is, so nobody could answer it and it ended as a no.
+- **On a Mac, an agent or tool gets none of the daemon's own connections.** One that was started in the instant in which the daemon opened a connection could get a copy of it, such as of the one to thirdhand. Now each program that the daemon starts has only what it is given.
 - thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything.
 
 ## [0.22.0] — 2026-12-29

@@ -254,7 +254,7 @@ pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
     if let Ok(Some(tree)) = tokio::task::spawn_blocking(crate::os::proc_process_tree).await {
         return tree;
     }
-    let output = tokio::process::Command::new("ps")
+    let output = tokio::process::Command::from(pu_core::process::command("ps"))
         .args(["-ax", "-o", "pid,ppid"])
         .output()
         .await;

@@ -5569,13 +5569,13 @@ pub(crate) fn agent_command(
                  started (set macosResponsibility: off to run it attributed to the daemon)",
             )
         })?;
-        let mut cmd = Command::new(trampoline);
+        let mut cmd = Command::from(pu_core::process::command(trampoline));
         cmd.args(["responsible-exec", "--"]).arg(program).args(args);
         return Ok(cmd);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = disclaim;
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::from(pu_core::process::command(program));
     cmd.args(args);
     Ok(cmd)
 }

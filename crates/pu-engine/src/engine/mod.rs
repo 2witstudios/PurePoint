@@ -855,7 +855,7 @@ impl Engine {
     /// the foreground of it, stops its whole process group, the daemon too.
     #[cfg(unix)]
     fn login_env_command(shell: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(shell);
+        let mut command = tokio::process::Command::from(pu_core::process::command(shell));
         command
             .args(["-li", "-c", "env -0"])
             .stdin(std::process::Stdio::null())

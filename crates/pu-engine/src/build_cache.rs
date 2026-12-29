@@ -205,7 +205,7 @@ fn only_git_ignored(worktree: &Path, dir: &Path) -> bool {
 fn processes() -> Option<Vec<OpenFiles>> {
     let user = nix::unistd::getuid().to_string();
     // `-S 2`: a dead network disk holds it up for seconds, not forever.
-    let output = std::process::Command::new("lsof")
+    let output = pu_core::process::command("lsof")
         .args(["-nP", "-w", "-S", "2", "-u", &user, "-Fcfn"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
