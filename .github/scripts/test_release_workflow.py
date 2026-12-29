@@ -75,9 +75,9 @@ def holds(condition, event, ref):
             chained = python[at + 2:at + 3] in (["=="], ["!="])
             if chained or not all(plain.fullmatch(it) for it in beside):
                 raise ValueError(f"only two plain values are compared: {condition}")
-    source = " ".join(python).replace("github.event_name", "event").replace("github.ref", "ref")
-    # GitHub compares text without regard to case.
-    source = re.sub(r"'[^']*'", lambda text: text.group().lower(), source)
+    # Whole words only: a text may have the same in it. GitHub compares text without regard to case.
+    source = " ".join({"github.event_name": "event", "github.ref": "ref"}.get(word, word.lower() if word[0] == "'" else word)
+                      for word in python)
     names = {"event": event.lower(), "ref": ref.lower(), "startsWith": lambda text, start: text.startswith(start)}
     return bool(eval(source, {"__builtins__": {}}, names))
 
@@ -184,6 +184,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
                           "!github.ref == 'x'", "!github.ref != 'x'", "github.ref == 'x' == 'y'", "(github.ref == 'x') == 'y'"):
             with self.subTest(condition=condition), self.assertRaises(ValueError):
                 holds(condition, *CANDIDATE_RUN)
+        # A text that has one of the names in it stays what it is.
+        self.assertFalse(holds("startsWith(github.ref, 'github.ref')", *CANDIDATE_RUN))
+        self.assertTrue(holds("startsWith(github.ref, 'github.ref')", "push", "github.ref"))
         # One that needs a skipped job doesn't run, whatever its own condition says.
         jobs = {"a": {"if": TAG_ONLY}, "b": {"needs": ["a"], "if": "github.event_name == 'push'"}, "c": {}}
         self.assertEqual(jobs_that_run(jobs, *CANDIDATE_RUN), {"c"})
@@ -201,7 +204,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         })
         # Every step of the release but those for the update feed, in the same order.
         feed = {"Install Sparkle tools", "Sign DMG with Sparkle Ed25519", "Generate and sign appcast", "Upload appcast", "Upload DMG"}
-        *signs, upload, cleanup = steps(candidate)
+        *signs, again, upload, cleanup = steps(candidate)
+        # The last thing before anyone can download it.
+        self.assertEqual(again, self.no_release_yet())
         self.assertEqual([*signs, cleanup], [step for step in steps(release) if step["name"] not in feed])
         self.assertEqual(upload["with"], {
             "name": "macos-candidate-dmg", "path": "${{ env.DMG_PATH }}", "if-no-files-found": "error", "retention-days": 3,
@@ -219,38 +224,41 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(group, "${{ " + TAG_ONLY + " && 'release' || format('unpublished-{0}', github.ref) }}")
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], False)
 
-    def run_version_step(self, tag, event="push", answer=2):
-        """`answer`: what `git ls-remote` ends with when it is asked for the version's tag."""
+    def run_version_step(self, tag, event="push"):
         version = steps(self.jobs["version"])[0]
         with tempfile.TemporaryDirectory() as directory:
-            output, git = Path(directory) / "output", Path(directory) / "git"
-            git.write_text(f'#!/bin/bash\necho "asked: $*"\nexit {answer}\n')
-            git.chmod(0o755)
+            output = Path(directory) / "output"
             result = subprocess.run(
                 ["bash", "-e", "-o", "pipefail", "-c", version["run"]], capture_output=True, text=True,
-                env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
-                     "RELEASE_TAG": tag, "EVENT_NAME": event,
-                     "GITHUB_SERVER_URL": "https://github.example", "GITHUB_REPOSITORY": "a/b"},
+                env={**os.environ, "GITHUB_OUTPUT": str(output), "RELEASE_TAG": tag, "EVENT_NAME": event},
             )
             return result, (output.read_text() if output.exists() else "")
 
+    def no_release_yet(self):
+        """Right after the version is read, so before anything is built."""
+        return steps(self.jobs["version"])[1]
+
     def test_a_candidate_of_a_version_that_is_out_is_refused(self):
-        asked = "asked: ls-remote --exit-code --tags https://github.example/a/b refs/tags/v0.22.0\n"
-        for answer, why in ((0, "v0.22.0 has a release already"), (128, "could not tell"), (1, "could not tell")):
-            with self.subTest(answer=answer):
-                result, output = self.run_version_step("candidate-0.22.0-3", answer=answer)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(asked, result.stdout)
-                self.assertIn(why, result.stdout)
-                self.assertEqual(output, "")
-        result, _ = self.run_version_step("candidate-0.22.0-3")
-        self.assertEqual(result.returncode, 0)
-        self.assertIn(asked, result.stdout)
-        # A release and a dry run don't ask.
-        for tag, event in (("v0.22.0", "push"), ("candidate-0.22.0-3", "workflow_dispatch")):
-            result, _ = self.run_version_step(tag, event, answer=0)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertNotIn("asked", result.stdout)
+        step = self.no_release_yet()
+        self.assertEqual(step["env"], {"CANDIDATE_TAG": "${{ github.ref_name }}"})
+        for run, asks in ((CANDIDATE_RUN, True), (RELEASE_RUN, False), (DRY_RUN, False),
+                          (("workflow_dispatch", CANDIDATE_RUN[1]), False)):
+            with self.subTest(run=run):
+                self.assertEqual(holds(step["if"], *run), asks)
+        # `answer`: what `git ls-remote` ends with when it is asked for the version's tag.
+        for answer, why in ((0, "v0.22.0 has a release already"), (128, "could not tell"), (1, "could not tell"), (2, None)):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as directory:
+                git = Path(directory) / "git"
+                git.write_text(f'#!/bin/bash\necho "asked: $*"\nexit {answer}\n')
+                git.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", step["run"]], capture_output=True, text=True,
+                    env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "CANDIDATE_TAG": "candidate-0.22.0-3",
+                         "GITHUB_SERVER_URL": "https://github.example", "GITHUB_REPOSITORY": "a/b"},
+                )
+                self.assertIn("asked: ls-remote --exit-code --tags https://github.example/a/b refs/tags/v0.22.0\n", result.stdout)
+                self.assertEqual(result.returncode == 0, why is None)
+                self.assertIn(why or "", result.stdout)
 
     def test_the_version_comes_from_the_tag(self):
         for tag, event, raw, number in (

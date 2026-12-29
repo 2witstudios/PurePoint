@@ -79,17 +79,6 @@ jobs:
             echo "::notice::$RELEASE_TAG is a candidate; no release is made, but anyone signed in to GitHub can download its DMG from this run"
             RELEASE_TAG="${RELEASE_TAG#candidate-}"
             RELEASE_TAG="v${RELEASE_TAG%-*}"
-            # A second app of a version that is out could pass for it. Without
-            # an answer (2 is "no such tag"), nothing is built.
-            FOUND=0
-            git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$RELEASE_TAG" || FOUND=$?
-            if [ "$FOUND" -eq 0 ]; then
-              echo "::error::$RELEASE_TAG has a release already; a candidate is for a version that has none"
-              exit 1
-            elif [ "$FOUND" -ne 2 ]; then
-              echo "::error::could not tell whether $RELEASE_TAG has a release"
-              exit 1
-            fi
           fi
           TAG="${RELEASE_TAG#v}"
           if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -101,6 +90,27 @@ jobs:
           echo "raw=${TAG}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Version: ${TAG} (build_number=${BUILD_NUMBER})"
+
+      # A second app of a version that is out could pass for it. Asked again
+      # right before the candidate can be downloaded, since the release can come
+      # while it is built. Without an answer (2 is "no such tag"), it ends here.
+      - &no-release-yet
+        name: Refuse a candidate of a version that is out
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/candidate-')
+        env:
+          CANDIDATE_TAG: ${{ github.ref_name }}
+        run: |
+          RELEASE_TAG="${CANDIDATE_TAG#candidate-}"
+          RELEASE_TAG="v${RELEASE_TAG%-*}"
+          FOUND=0
+          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$RELEASE_TAG" || FOUND=$?
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error::$RELEASE_TAG has a release already; a candidate is for a version that has none"
+            exit 1
+          elif [ "$FOUND" -ne 2 ]; then
+            echo "::error::could not tell whether $RELEASE_TAG has a release"
+            exit 1
+          fi
 
       - name: Checkout changelog
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -508,6 +518,7 @@ jobs:
       - *create-dmg
       - *sign-dmg
       - *notarize-dmg
+      - *no-release-yet
       # Anyone signed in to GitHub can download it from here, so not for long.
       - name: Upload candidate DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
