@@ -209,7 +209,7 @@ def always():
     print(level())
     picture("rule")
     drive("press", "AXButton:Remove")
-    until(lambda: "slack" not in level().lower())
+    until(lambda: "Rules:" not in level())
     check("the rule is gone", True)
     close()
 
@@ -266,7 +266,7 @@ def never_rule():
     said = ask(ASKS, SEND)()
     check("a Never holds", "rule" in said and "never" in said.lower(), said)
     drive("press", "AXButton:Remove")
-    until(lambda: "never" not in level().lower().replace("never ask", ""))
+    until(lambda: "Rules:" not in level())
     close()
 
 
