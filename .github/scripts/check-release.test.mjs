@@ -130,7 +130,7 @@ test('an archive signature that is missing, of other bytes, by another key or fo
   finds(/zip\.minisig is not a signature/, by(release, X64), signed);
 });
 
-test('a Mac feed that would not bring this DMG to the installed apps is found', () => {
+test('a Mac feed that would not bring this DMG is found', () => {
   finds(/feed is not signed/, ({ mac }) => mac({ feedKey: stranger }));
   finds(/feed is not signed/, ({ feeds }) => {
     const file = path.join(feeds, 'appcast.xml');
@@ -150,7 +150,7 @@ test('a Mac feed that would not bring this DMG to the installed apps is found', 
   finds(/2 items/, ({ mac }) => mac({ extra: '<item></item>' }));
 });
 
-test('a Windows feed that would not bring these installers to the installed apps is found', () => {
+test('a Windows feed that would not bring these installers is found', () => {
   finds(/names 9\.8\.6, not 9\.8\.7/, ({ windows }) => windows({ version: '9.8.6' }));
   finds(/does not name version/, ({ windows }) => windows({ signed: '9.8.6' }));
   finds(/signed by another key/, ({ windows }) => windows({ key: stranger }));

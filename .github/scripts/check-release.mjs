@@ -5,8 +5,9 @@
 //
 // <dist> holds the files of the versioned release, <feeds> the two update feeds
 // (appcast.xml, latest-windows.json). They must be exactly the files a release has, each
-// signature must verify with the key the installed apps have, and both feeds must offer this
-// version with these very files. Prints the SHA-256 of every file on stdout, one
+// signature must verify with the public keys this release is built with, and both feeds must
+// offer this version with these very files. It doesn't compare those keys with the ones in apps
+// that are already installed: changing a key takes a release of its own (DIST-006). Prints the SHA-256 of every file on stdout, one
 // `<sha256>  <dist|build>/<name>` per line: publish puts out nothing else. Anything wrong goes
 // to stderr, all of it at once, and exits 1.
 //
