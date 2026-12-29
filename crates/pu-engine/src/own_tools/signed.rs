@@ -132,12 +132,43 @@ pub(super) struct Put {
     pub name: String,
     /// The newest there is.
     pub state: Option<String>,
+    /// The request that brought it: the tool knows an agent that stops by this
+    /// one, whatever was sent since.
+    pub open: Option<super::server::Open>,
+    /// The tool was told that this heard of its end.
+    pub heard: bool,
+    /// Nothing waits for its end any longer than this.
+    pub until: tokio::time::Instant,
 }
 
 impl Put {
-    /// Completes once it is over, with what thirdhand gets for that.
+    /// The question that `open` brought, which the call names `name`.
+    pub fn new(
+        question: &Question,
+        name: String,
+        state: Option<String>,
+        open: Option<super::server::Open>,
+    ) -> Self {
+        Self {
+            id: question.id.clone(),
+            name,
+            state,
+            open,
+            heard: false,
+            until: tokio::time::Instant::now() + AT_MOST,
+        }
+    }
+
+    /// Completes once it is over. Until then it is the person's time that
+    /// passes, also when an answer is out: one that is wrong ends nothing, and
+    /// the tool says nothing of it.
+    pub async fn over(&self, over: &Over) {
+        let _ = tokio::time::timeout_at(self.until, over.of(&self.id)).await;
+    }
+
+    /// The same, with what thirdhand gets for that.
     pub async fn ended(&self, over: &Over) -> Value {
-        match tokio::time::timeout(AT_MOST, over.of(&self.id)).await {
+        match tokio::time::timeout_at(self.until, over.of(&self.id)).await {
             Ok(_) => ended(&self.id),
             Err(_) => cancel(),
         }
@@ -239,10 +270,6 @@ fn all_public(value: &Value, is_public: &impl Fn(&str) -> bool) -> bool {
 }
 
 impl Question {
-    pub(super) fn id(&self) -> &str {
-        &self.id
-    }
-
     /// The answer `allow` to it, if the phone with this public `key` signed
     /// just that and is one of those that can. thirdhand checks it all again:
     /// here it keeps a wrong one from using up the one try.
@@ -364,6 +391,11 @@ pub(super) async fn put(asks: Option<&Asks>, question: Question, over: &Over) ->
 /// It heard that `id` is over. thirdhand keeps what came of it for that.
 fn ended(id: &str) -> Value {
     json!({"action": "cancel", "_meta": {ENDED: id}})
+}
+
+/// Whether `said` is that.
+pub(super) fn says_ended(said: &Value) -> bool {
+    said["_meta"].get(ENDED).is_some()
 }
 
 /// Nobody answers it, which ends it.

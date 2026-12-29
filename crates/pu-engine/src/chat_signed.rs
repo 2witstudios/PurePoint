@@ -33,7 +33,8 @@ impl Asked {
     fn end(&mut self, said: &Said, how: Option<How>) -> [Effect; 2] {
         let (entry, machine) = (&self.question.entry, &self.machine);
         let what = match (said, how) {
-            (Said::Yes(_), _) => "You allowed this on your phone",
+            // The tool has the last word on it.
+            (Said::Yes(_), _) => "Your answer was sent from your phone",
             (Said::No, _) => "You didn't allow this",
             (Said::Nobody, Some(How::Window)) => "This was answered on that computer",
             (Said::Nobody, Some(How::Time)) => {

@@ -770,10 +770,30 @@ impl OwnTools {
         let apart = tool.per_chat || apart.unwrap_or(true);
         let server = self.copy(tool, chat.filter(|_| apart), known).await?;
         // It may say so only now: brought up to date, or never asked before.
-        if !apart && chat.is_some() && server.uses_computer() {
-            return self.copy(tool, chat, signs).await;
+        let unlike = !apart || signs && !known;
+        let Some((id, _)) = chat.filter(|_| unlike && server.uses_computer()) else {
+            return Ok(server);
+        };
+        if apart {
+            self.leave(tool, id, server);
         }
-        Ok(server)
+        self.copy(tool, chat, signs).await
+    }
+
+    /// End the copy of `chat`, which was told too little, unless somebody
+    /// uses it.
+    fn leave(&self, tool: &OwnTool, chat: &str, server: Arc<Server>) {
+        let whose = (key(&tool.name), Some(chat.to_owned()));
+        let mut copies = lock(&self.copies);
+        let of_it = copies.get(&whose);
+        let held = of_it.and_then(|copy| copy.server.try_lock().ok());
+        let same =
+            held.is_some_and(|held| held.as_ref().is_some_and(|it| Arc::ptr_eq(it, &server)));
+        // The copy has it, and this.
+        if same && Arc::strong_count(&server) == 2 {
+            copies.remove(&whose);
+            server.stop();
+        }
     }
 
     /// The one of `chat`, or the one that all share.
@@ -1405,24 +1425,35 @@ impl OwnTools {
         // The last question that a phone could answer.
         let mut phoned: Option<signed::Put> = None;
         loop {
-            let next = running.next(report).await;
-            let put = phoned.as_ref();
-            let how = put.and_then(|put| running.server().over().how(&put.id));
-            if let Some(why) = how.and_then(signed::How::ends_the_call)
+            let server = Arc::clone(running.server());
+            let starts = async {
+                if let Some(put) = &phoned {
+                    put.over(server.over()).await;
+                }
+            };
+            let next = running.next(report, starts).await;
+            let how = phoned.as_ref().and_then(|put| server.over().how(&put.id));
+            let ends = how.and_then(signed::How::ends_the_call);
+            if (ends.is_some() || matches!(next, Next::Answered(_)))
+                && let Some(open) = phoned.as_mut().and_then(|put| put.open.take())
+            {
+                open.answered();
+            }
+            if let Some(why) = ends
                 && !matches!(next, Next::Answered(ServerResult::CallToolResult(_)))
             {
                 return Ok(clean::failed(&why));
             }
             let result = match next {
                 Next::Answered(result) => result,
-                // The question is still open, so the call waits as well.
+                // The question is still open, so the call waits as well. Or its
+                // end crossed the answer: what came of it is there once the
+                // tool hears that this knows.
                 Next::Refused(error)
-                    if how.is_none()
-                        && signed::is_refusal(&error)
-                        && let Some(put) = put =>
+                    if signed::is_refusal(&error)
+                        && let Some(put) = phoned.as_mut().filter(|put| !put.heard) =>
                 {
-                    let open = running.question();
-                    let server = Arc::clone(running.server());
+                    put.heard = true;
                     let Some(said) = unless(server.gone(), put.ended(server.over())).await else {
                         return Ok(clean::failed(&server.public(&lost(tool, &server))));
                     };
@@ -1435,7 +1466,6 @@ impl OwnTools {
                         return Ok(clean::failed(&put.lost(server.over())));
                     };
                     (running, sent) = went;
-                    open.answered();
                     continue;
                 }
                 Next::Refused(error) => {
@@ -1572,7 +1602,7 @@ impl OwnTools {
                     let free = self.never_asks();
                     if for_a_phone.is_some() || !only.is_empty() || (free && !asks.is_empty()) {
                         // Also when the agent is stopped meanwhile.
-                        let open = running.question();
+                        let mut open = Some(running.question());
                         let mixed = match for_a_phone {
                             Some(_) => asks.len() > 1,
                             None => !only.is_empty() && only.len() != asks.len(),
@@ -1599,17 +1629,21 @@ impl OwnTools {
                             };
                             let said = match question {
                                 Some(question) => {
-                                    let put = phoned.insert(signed::Put {
-                                        id: question.id().to_owned(),
-                                        name: name.clone(),
-                                        state: asked.request_state.clone(),
-                                    });
+                                    let state = asked.request_state.clone();
+                                    let put = signed::Put::new(
+                                        &question,
+                                        name.clone(),
+                                        state,
+                                        open.take(),
+                                    );
+                                    let put = phoned.insert(put);
                                     let phones = calling.phones.as_ref();
                                     let said = signed::put(phones, question, server.over());
                                     let Some(said) = unless(server.gone(), said).await else {
                                         let why = put.lost(server.over());
                                         return Ok(clean::failed(&why));
                                     };
+                                    put.heard = signed::says_ended(&said);
                                     said
                                 }
                                 None => signed::cancel(),
@@ -1685,7 +1719,9 @@ impl OwnTools {
                             return Ok(clean::failed(&server.public(&lost(tool, &server))));
                         };
                         (running, sent) = went;
-                        open.answered();
+                        if let Some(open) = open {
+                            open.answered();
+                        }
                         continue;
                     }
                     let clean = |(name, asks)| Some((name, clean::question(asks, &tool.name)?));

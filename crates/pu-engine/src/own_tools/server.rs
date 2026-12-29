@@ -724,8 +724,15 @@ impl Drop for End {
 }
 
 impl Call {
-    /// Wait for what comes next, telling `report` how far it is.
-    pub async fn next(&mut self, report: &mut (dyn FnMut(Update) + Send)) -> Next {
+    /// Wait for what comes next, telling `report` how far it is. Its time runs
+    /// only from when `starts` completes.
+    pub async fn next(
+        &mut self,
+        report: &mut (dyn FnMut(Update) + Send),
+        starts: impl Future<Output = ()>,
+    ) -> Next {
+        tokio::pin!(starts);
+        let mut waits = true;
         let due = tokio::time::sleep(self.left);
         tokio::pin!(due);
         let next = loop {
@@ -758,9 +765,17 @@ impl Call {
                     };
                 }
                 Some(question) = self.asked.recv() => break Next::Asks(question),
-                () = &mut due => break Next::TooSlow,
+                () = &mut starts, if waits => {
+                    waits = false;
+                    let until = (Instant::now() + self.left).max(due.deadline());
+                    due.as_mut().reset(until);
+                }
+                () = &mut due, if !waits => break Next::TooSlow,
             }
         };
+        if waits {
+            return next;
+        }
         self.left = due.deadline().saturating_duration_since(Instant::now());
         next
     }

@@ -9,6 +9,10 @@ use crate::own_tools::signed::example::{ID, KEY, KEY_ID, Q, SIGNATURE};
 
 /// The tool as thirdhand is on Windows: it says that it uses the apps.
 fn give_thirdhand(daemon: &Daemon) -> std::path::PathBuf {
+    give_thirdhand_as(daemon, |_| {})
+}
+
+fn give_thirdhand_as(daemon: &Daemon, change: impl FnOnce(&mut OwnTool)) -> std::path::PathBuf {
     let log = daemon.dir.path().join("hand.log");
     let log_at = log.to_string_lossy().into_owned();
     let args = [
@@ -26,7 +30,8 @@ fn give_thirdhand(daemon: &Daemon) -> std::path::PathBuf {
         env: Default::default(),
         folder: None,
     };
-    let tool = OwnTool::new("hand", runs);
+    let mut tool = OwnTool::new("hand", runs);
+    change(&mut tool);
     let saved = (daemon.engine.own_tools()).save(tool, Secrets::new(), None, None, true);
     assert!(matches!(saved, Response::OwnTool { .. }), "{saved:?}");
     let full = pu_core::roles::Trust::Full;
@@ -129,7 +134,7 @@ async fn given_a_question_for_a_phone_should_take_its_signature_alone() {
         "_meta": {"dev.thirdhand/signed": signed},
     });
     assert_eq!(got(&mut calling).await, yes);
-    let after = until(&daemon.engine, &id, |it| says(it, "on your phone")).await;
+    let after = until(&daemon.engine, &id, |it| says(it, "sent from your phone")).await;
     assert!(after.requests.is_empty());
     assert_eq!(code(&daemon.ask(&right).await), "NOT_FOUND");
     assert!(std::fs::read_to_string(log).unwrap().contains("signs True"));
@@ -215,6 +220,125 @@ async fn given_a_refused_answer_should_wait_until_the_question_is_over() {
     assert_eq!(got(&mut calling).await, ended);
     let log = std::fs::read_to_string(log).unwrap();
     assert_eq!(log.matches("said ").count(), 2, "{log}");
+}
+
+/// The tool says nothing of an answer that is wrong: it holds the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_answer_that_ends_nothing_should_not_count_the_time_until_the_end() {
+    let daemon = Daemon::start().await;
+    give_thirdhand_as(&daemon, |tool| tool.time_limit = Some(1));
+    let more = json!({"how": "window", "after": 2.5, "holds": 2.8});
+    let (id, mut calling, request) = asked(&daemon, more).await;
+    let said = daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got(&mut calling).await["action"], "accept");
+    // From the end on, the step has its time and no more.
+    let more = json!({"how": "window", "after": 1, "holds": 9});
+    let (id, mut calling, request) = asked(&daemon, more).await;
+    daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
+    let began = std::time::Instant::now();
+    let said = told(&mut calling).await;
+    assert!(said.contains("stopped waiting"), "{said}");
+    assert!(began.elapsed() < Duration::from_secs(5), "{began:?}");
+}
+
+/// Its yes in the window waits only seconds for this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_end_that_crossed_the_answer_should_say_once_that_it_heard() {
+    let daemon = Daemon::start().await;
+    let log = give_thirdhand(&daemon);
+    let count = |what: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        log.matches(what).count()
+    };
+    let (id, mut calling, request) = asked(&daemon, json!({"crosses": true})).await;
+    daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
+    let ended = json!({"action": "cancel", "_meta": {"dev.thirdhand/ended": ID}});
+    assert_eq!(got(&mut calling).await, ended);
+    assert_eq!(count("said "), 2);
+    // One that refuses everything isn't asked for ever.
+    let more = json!({"crosses": true, "refuses": "all"});
+    let (id, mut calling, request) = asked(&daemon, more).await;
+    daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
+    let said = told(&mut calling).await;
+    assert!(said.contains("refused the call"), "{said}");
+    assert_eq!(count("said "), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_that_stops_after_a_refusal_should_name_the_request_that_asked() {
+    let daemon = Daemon::start().await;
+    let log = give_thirdhand(&daemon);
+    let read = || std::fs::read_to_string(&log).unwrap();
+    let (id, calling, request) = asked(&daemon, json!({"refuses": "yes"})).await;
+    daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
+    until_so(|| read().contains("said ")).await;
+    // The refusal is on its way.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(calling);
+    let first = read();
+    let first = first
+        .lines()
+        .find_map(|line| line.strip_prefix("asked in "));
+    let first = format!("withdrawn {}\n", first.unwrap());
+    until_so(|| read().contains(&first)).await;
+}
+
+/// Before its first call nobody knows that it uses the apps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_tool_for_each_chat_should_reach_the_phone_with_its_first_call() {
+    let daemon = Daemon::start().await;
+    let log = give_thirdhand_as(&daemon, |tool| tool.per_chat = true);
+    let read = || std::fs::read_to_string(&log).unwrap();
+    let (_, _calling, request) = asked(&daemon, json!({})).await;
+    assert!(pu_core::conversation::is_person_signed(&request.id));
+    // And no connection is left that was told less.
+    let runs = |pid: &str| {
+        let mut kill = std::process::Command::new("kill");
+        let kill = kill.args(["-0", pid]).stderr(std::process::Stdio::null());
+        kill.status().unwrap().success()
+    };
+    until_so(|| {
+        let log = read();
+        let pids = log.lines().filter_map(|line| line.strip_prefix("start "));
+        pids.filter(|pid| runs(pid)).count() == 1
+    })
+    .await;
+}
+
+/// The signature decides, and not whether PurePoint knows the phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_phone_that_isnt_confirmed_should_take_its_signature() {
+    let daemon = Daemon::start().await;
+    give_thirdhand(&daemon);
+    let mesh = crate::test_helpers::TestMesh::new();
+    mesh.install(&daemon.engine);
+    let mut phone = mesh.peer("phone", &["spawn"]);
+    if let Principal::Peer(phone) = &mut phone {
+        phone.within.person = true;
+    }
+    let (id, mut calling, request) = asked(&daemon, json!({})).await;
+    let once = Decision {
+        option_id: Some("once".into()),
+        ..Decision::default()
+    };
+    let engine = &daemon.engine;
+    let plain = (engine.handle_conversation_respond(&phone, &id, &request.id, &once)).await;
+    assert!(matches!(plain, Response::Error { .. }), "{plain:?}");
+    let signed = signs(&id, &request.id, SIGNATURE);
+    let said = engine.handle_request_as(&phone, signed).await;
+    assert!(matches!(said, Response::Ok), "{said:?}");
+    assert_eq!(got(&mut calling).await["action"], "accept");
+}
+
+async fn until_so(is: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if is() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

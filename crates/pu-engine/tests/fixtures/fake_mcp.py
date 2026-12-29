@@ -169,7 +169,7 @@ class Chat:
                 return text(f"{params['requestState']} {json.dumps(answers['which'])}") | used(arguments)
             return text(json.dumps(self.ask(question))) | used(arguments)
         if name == "signed":
-            return self.signed(params, arguments)
+            return self.signed(id, params, arguments)
         if name == "only_the_person":
             return self.only_the_person(params, arguments, new)
         if name == "ask_plainly":
@@ -257,18 +257,25 @@ class Chat:
         end = {"used": {}} if "forgets" in arguments else arguments
         return text(json.dumps(got)) | used(end)
 
-    def signed(self, params, arguments):
+    def signed(self, id, params, arguments):
         """Asks `question` as thirdhand does for a phone, with `keys`, and tells what it got. After a moment it says that
-        `id` is over, by `how`. It refuses the first answer or every one, as `refuses` says, or ends with the question open."""
+        `id` is over, by `how`. It refuses the first answer or every one, as `refuses` says, or ends with the question open.
+        It holds the request with a yes for `holds` seconds, as for a wrong one, or says the end just before it refuses it (`crosses`)."""
         log("signs " + str("dev.purepoint/signed-question" in json.dumps(params.get("_meta", {}))))
         if "inputResponses" in params:
             said = params["inputResponses"]["allow"]
             log("said " + json.dumps(said))
             if params.get("requestState") != "signed":
                 raise ValueError("not the newest state")
+            if said["action"] == "accept" and "crosses" in arguments:
+                self.notify("notifications/dev.thirdhand/ended", {"id": arguments["id"], "how": "window"})
+                raise Refused("not now")
+            if said["action"] == "accept":
+                time.sleep(arguments.get("holds", 0))
             if arguments.get("refuses") == "all" or arguments.get("refuses") == "yes" and said["action"] == "accept":
                 raise Refused("not now")
             return text(json.dumps(said))
+        log(f"asked in {id}")
         if "ends" in arguments:
             threading.Timer(0.3, os._exit, [3]).start()
         if "how" in arguments:
@@ -294,6 +301,7 @@ class Chat:
         if method == "notifications/cancelled":
             self.cancelled.add(params["requestId"])
             log(f"cancelled {self.calls.get(params['requestId'])}")
+            log(f"withdrawn {params['requestId']}")
         if id is None:
             return
         new = params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion") == NEW
