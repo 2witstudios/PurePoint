@@ -124,7 +124,8 @@ fn given_a_root_that_is_gone_should_find_what_it_left_and_name_each_by_itself() 
 }
 
 /// While there is nothing but left-overs it looks seldom. What starts then is
-/// followed as closely as ever.
+/// followed as closely as ever. Without that it is sure to fail only when it
+/// runs alone: the runs of other tests keep the scan quick, too.
 #[test]
 fn given_only_left_overs_should_look_often_again_as_soon_as_a_run_starts() {
     let mut old = Session::sh("sleep 30 & read -r _; exit");
