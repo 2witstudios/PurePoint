@@ -160,13 +160,15 @@ fn replay(
     path: &Path,
 ) -> Result<StoredConversation, String> {
     let mut lines = changes.split_inclusive(|byte| *byte == b'\n');
-    let named = lines
+    // A changes file is made whole by a rename: its first line is never cut
+    // off, nor is the file empty.
+    let header = lines
         .next()
         .filter(|line| line.ends_with(b"\n"))
-        .and_then(|line| serde_json::from_slice::<Header>(line).ok());
-    if named.is_none_or(|header| header.changes != id) {
-        // Left by an earlier whole file, or written elsewhere. A changes file
-        // is made whole by a rename, so it never names its ID only in part.
+        .and_then(|line| serde_json::from_slice::<Header>(line).ok())
+        .ok_or("its first line doesn't name a whole file")?;
+    if header.changes != id {
+        // Left by an earlier whole file, or written elsewhere.
         return Ok(stored);
     }
     let mut rest = rest_of(&stored).map_err(|error| error.to_string())?;
@@ -317,7 +319,7 @@ impl Writer {
     pub(crate) fn save(&mut self, stored: &Arc<StoredConversation>) -> io::Result<Written> {
         let rest = rest_of(stored)?;
         if let Some(base) = self.base.as_ref().filter(|base| base.whole_len >= SMALL)
-            && whole_is(&self.path, base)?
+            && whole_is(&self.path, base)
         {
             let line = Self::line(base, stored, &rest)?;
             let limit = (base.whole_len / 2).max(MIN_CHANGES) as u64;
@@ -465,12 +467,21 @@ impl Writer {
 /// The changes file, open at its end; `None` if it is gone or isn't as long
 /// as the writer left it.
 fn open_append(path: &Path, known: u64) -> io::Result<Option<std::fs::File>> {
-    // Opening would make it anew, empty.
-    match path.symlink_metadata() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        found => drop(found?),
+    // Never made here: a changes file is made whole, by a rename.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW);
     }
-    let mut file = pu_core::private_fs::open_private_file(path)?;
+    let mut file = match options.open(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
     pu_core::private_fs::check_private_file(&file, path)?;
     let len = file.metadata()?.len();
     if len != known {
@@ -491,15 +502,17 @@ fn identity(path: &Path) -> io::Result<Option<((u64, u64), u64)>> {
     Ok(Some((identity, file.metadata()?.len())))
 }
 
-/// Whether the whole file is still the one this writer wrote.
-fn whole_is(path: &Path, base: &Base) -> io::Result<bool> {
-    let same = identity(path)?.is_some_and(|(identity, len)| {
-        identity == base.whole_identity && len == base.whole_len as u64
-    });
+/// Whether the whole file is still the one this writer wrote. Anything else
+/// there, also a link or what can't be opened, isn't: writing whole replaces it.
+fn whole_is(path: &Path, base: &Base) -> bool {
+    let same = matches!(
+        identity(path),
+        Ok(Some((identity, len))) if identity == base.whole_identity && len == base.whole_len as u64
+    );
     if !same {
         tracing::info!(path = %path.display(), "a chat's file was replaced or removed: writing it whole");
     }
-    Ok(same)
+    same
 }
 
 /// Every top-level field of `stored` but `items`. Found by serializing it, so
@@ -1023,6 +1036,58 @@ mod tests {
         turn(&mut stored, 5);
         assert!(matches!(save(&mut writer, &stored), Written::Whole(_)));
         assert_eq!(reread(&path), json(&stored));
+    }
+
+    /// A link, or what can't be opened, in the whole file's place: written
+    /// whole, which replaces it.
+    #[cfg(unix)]
+    #[test]
+    fn given_a_link_in_place_of_the_whole_file_should_write_it_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let mut stored = chat(400, 1000);
+        let mut writer = Writer::new(path.clone());
+        save(&mut writer, &stored);
+        turn(&mut stored, 1);
+        save(&mut writer, &stored);
+        let elsewhere = dir.path().join("elsewhere.json");
+        std::fs::rename(&path, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+
+        turn(&mut stored, 2);
+        let saved = writer.save(&Arc::new(copy(&stored)));
+        assert!(matches!(saved, Ok(Written::Whole(_))), "{saved:?}");
+        assert!(!path.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(reread(&path), json(&stored));
+    }
+
+    /// A changes file is made whole by a rename: a first line that isn't its
+    /// header, or none, was never cut off.
+    #[test]
+    fn given_a_changes_file_without_a_header_should_refuse_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let (_, first) = two_lines(&path);
+        let header_end = first.iter().position(|b| *b == b'\n').unwrap() + 1;
+        for damaged in [
+            Vec::new(),
+            first[..header_end - 5].to_vec(),
+            [&b"{\"other\":1}\n"[..], &first[header_end..]].concat(),
+            [&b"not json\n"[..], &first[header_end..]].concat(),
+        ] {
+            std::fs::write(changes_path(&path), &damaged).unwrap();
+            let read = read(&path).map(|_| ());
+            assert!(
+                read.as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::InvalidData),
+                "{}: {read:?}",
+                String::from_utf8_lossy(&damaged)
+            );
+        }
+        // One that names another whole file is still left alone.
+        let other = [&b"{\"changes\":\"other\"}\n"[..], &first[header_end..]].concat();
+        std::fs::write(changes_path(&path), other).unwrap();
+        assert!(read(&path).unwrap().is_some());
     }
 
     /// A checkout, a restored backup or a person put another `<agent>.json`

@@ -337,6 +337,9 @@ pub struct Engine {
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
+    /// The writers of retired chats whose last save still runs, by agent id,
+    /// with their project. Each goes when its writer has ended.
+    late_writers: chat::LateWriters,
     /// Who is behind each process this daemon started.
     pub(crate) callers: Arc<crate::callers::Callers>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
@@ -755,6 +758,7 @@ impl Engine {
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
+            late_writers: Arc::default(),
             checks: crate::gate::RunningChecks::known_to(Arc::clone(&callers)),
             callers,
             chat_epochs: None,
@@ -2452,6 +2456,10 @@ impl Engine {
         if initialize_git && let Err(error) = crate::git::initialize_project(Path::new(root)).await
         {
             return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
+        }
+        // A chat's files are read and written below.
+        if let Err(error) = self.await_late_writers(root, None).await {
+            return error;
         }
         let added = !self.is_registered(root).await;
         if added {

@@ -157,6 +157,17 @@ pub(super) fn keeps_its_mode(session: &ChatSession) -> Option<Response> {
     })
 }
 
+/// How long opening a chat, or adding its project, waits for the last save of
+/// the chat retired before.
+#[cfg(not(test))]
+const LATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// See `Engine::late_writers`.
+pub(super) type LateWriters =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, (String, crate::chat::LateWriter)>>>;
+
 /// The ID a loop stuck since `at_ms` asks for the person under.
 pub(super) fn stuck_request(at_ms: i64) -> String {
     format!("stuck:{at_ms}")
@@ -888,6 +899,8 @@ impl Engine {
             message: format!("could not read the stored conversation: {error}"),
             detail: None,
         };
+        self.await_late_writers(&project_root, Some(agent_id))
+            .await?;
         let store = Self::chat_store(Path::new(&project_root), agent_id);
         let mut stored = Self::read_stored_chat(store.clone())
             .await
@@ -950,9 +963,58 @@ impl Engine {
             .collect()
     }
 
+    /// Wait, at most [`LATE_WAIT`], for the last saves still running of the
+    /// chats retired in `root` (of `agent_id` only, if given). Refused while
+    /// one runs: the chat opened anew would share its files with it.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn await_late_writers(
+        &self,
+        root: &str,
+        agent_id: Option<&str>,
+    ) -> Result<(), Response> {
+        let late: Vec<_> = {
+            let writers = self.late_writers.lock().unwrap_or_else(|e| e.into_inner());
+            writers
+                .iter()
+                .filter(|(id, (project, _))| {
+                    pu_core::canon::same_path(project, root)
+                        && agent_id.is_none_or(|agent| agent == id.as_str())
+                })
+                .map(|(_, (_, writer))| writer.clone())
+                .collect()
+        };
+        let deadline = tokio::time::Instant::now() + LATE_WAIT;
+        for writer in late {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if !writer.wait(left).await {
+                return Err(Response::Error {
+                    code: "CHAT_SAVING".into(),
+                    message: "A chat's last save hasn't finished yet. Try again in a moment."
+                        .into(),
+                    detail: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn retire_project_chats(&self, root: &str) {
         for chat in self.project_chats(root) {
-            chat.retire().await;
+            if let Some(late) = chat.retire().await {
+                let writers = self.late_writers.clone();
+                let id = chat.agent_id.clone();
+                writers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id.clone(), (root.to_owned(), late.clone()));
+                tokio::spawn(async move {
+                    late.ended().await;
+                    writers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id);
+                });
+            }
             self.chats
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -995,6 +1057,12 @@ impl Engine {
                 .filter_map(|id| {
                     let _ =
                         std::fs::remove_file(Self::chat_recovery_path(Path::new(project_root), id));
+                    // Its last save still runs: it removes both files itself.
+                    let late = self.late_writers.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((_, writer)) = late.get(id) {
+                        writer.forget();
+                    }
+                    drop(late);
                     let matches = chats.get(id).is_some_and(|session| {
                         pu_core::canon::same_path(&session.project_root, Path::new(project_root))
                     });
@@ -4476,6 +4544,59 @@ mod tests {
             })
             .await;
         assert!(matches!(response, Response::Error { .. }), "{response:?}");
+    }
+
+    /// A project removed while a chat's last save still hangs: it isn't added
+    /// again, nor the chat opened, until that save is done; then both work.
+    #[tokio::test]
+    async fn given_a_chats_last_save_still_running_should_not_open_it_anew() {
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        saved(&engine, &agent_id, &done).await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        chat.slow_saves(4000);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        drop(chat);
+        let removed = engine
+            .handle_request(Request::RemoveProject {
+                project_root: pr.clone(),
+                suspend_agents: true,
+            })
+            .await;
+        assert!(
+            matches!(removed, Response::ProjectRemoved { removed: true, .. }),
+            "{removed:?}"
+        );
+
+        let init = || Request::ReopenProject {
+            project_root: pr.clone(),
+        };
+        let refused = engine.handle_request(init()).await;
+        assert!(
+            matches!(&refused, Response::Error { message, .. } if message.contains("last save")),
+            "{refused:?}"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let added = loop {
+            let added = engine.handle_request(init()).await;
+            if matches!(added, Response::InitResult { .. }) || std::time::Instant::now() > deadline
+            {
+                break added;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        let stored = crate::chat::disk::read(&Engine::chat_store(Path::new(&pr), &agent_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.host_state.get("k"),
+            Some(&1.into()),
+            "the last save landed first"
+        );
     }
 
     #[tokio::test]
