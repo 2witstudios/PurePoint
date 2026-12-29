@@ -155,6 +155,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **A loop goes on when you retry its failed turn.** Now and then, on a busy computer, the retried turn ran but the trigger stayed paused, as if nobody had retried it.
+- **On a Mac, what an agent's command leaves running always counts as the agent.** If the command was over almost at once on a busy Mac, what it left running could count as you, and so wasn't held to the agent's role. The same could happen in the first two seconds of a command that started while no other agent's command was running.
 - **`pu mesh approve --to` takes a machine's name.** With a name instead of an ID the phone or tablet got in, but could do nothing on that machine. A name that no machine has is now refused, and nobody is let in. If a device you approved that way can't do anything, give it access again in Settings › Machines & devices.
 - **You can make saved prompts, agents, swarms and trigger presets for every project before you have one.** On Windows, **New** in Agents & skills was refused until the first project had loaded, and always for somebody without a project. On a Mac and iPad the menu was greyed out. The page now lists what you saved for every project then, too. Starting one still needs a project: the button waits and says **Open a project first**.
 - thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything.
