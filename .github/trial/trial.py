@@ -575,6 +575,36 @@ def stays(began):
     time.sleep(8)
 
 
+def main_window():
+    return "id=pane-action-Hide Sidebar" in run(DRIVE, ID, "tree", ok=False)
+
+
+def window_back():
+    """Whether the main window is there after the update, and if not, what brings it back."""
+    until(lambda: health().get("daemon_version") == NEWV, 60)
+    began, asks = time.time(), False
+    while time.time() - began < 25 and not main_window():
+        time.sleep(0.5)
+    good, tree = main_window(), run(DRIVE, ID, "tree", ok=False)
+    print(f"WINDOW after the update: {good}, {time.time() - began:.1f} s; asks about updates: {'Check for updates automatically' in tree}; "
+          f"menus: {'not there' not in there('AXMenuItem:New Window')}; front: {run('lsappinfo', 'front', ok=False).strip()}")
+    print(tree[:900])
+    check("the main window is there after the update", good)
+    if good:
+        return
+    picture("no-window")
+    subprocess.run(["open", "-a", APP], check=True)
+    time.sleep(6)
+    print("WINDOW after a click in the Dock:", main_window())
+    if not main_window() and not there("AXButton:=Don’t Check").startswith("not there"):
+        drive("press", "AXButton:=Don’t Check")
+        time.sleep(3)
+        print("WINDOW once the question is answered:", main_window())
+        subprocess.run(["open", "-a", APP], check=True)
+        time.sleep(4)
+        print("WINDOW after a click in the Dock then:", main_window())
+
+
 def by_sparkle():
     global told_before
     """Through Sparkle's own windows."""
@@ -593,6 +623,8 @@ def by_sparkle():
     told_before = len(INTRODUCED.read_text()) if INTRODUCED.exists() else 0
     began = time.time()
     drive("press", "AXButton:=Install and Relaunch")
+    if os.environ.get("WINDOW"):
+        return window_back()
     stays(began) if os.environ.get("FAULT") else replaced(began, 120)
     said = run("defaults", "read", f"{APP}/Contents/Info", "CFBundleShortVersionString").strip()
     check(f"{NEWV} is in Applications", said == NEWV, said)
@@ -660,7 +692,7 @@ PROJECT.mkdir()
 step("1 old-runs", old_one_runs)
 if not failed:
     step("2 by-sparkle", by_sparkle)
-if not failed and not os.environ.get("ONLY_OFFER"):
+if not failed and not os.environ.get("ONLY_OFFER") and not os.environ.get("WINDOW"):
     step("3 as-before", as_before)
     step("4 children", children)
 print("\nFAILED: " + "; ".join(failed) if failed else "\nALL PASSED")

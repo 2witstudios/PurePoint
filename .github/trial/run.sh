@@ -41,6 +41,7 @@ pkill -9 -x PurePoint || true; pkill -9 -x pu-engine || true; pkill -9 -x thirdh
 pkill -9 -x UserNotificationCenter || true
 rm -rf ~/.pu ~/trial-project /tmp/trial /Applications/PurePoint.app /Applications/thirdhand.app "$T/old" "$T/feed/web" ~/Library/Caches/com.2witstudios.PurePoint
 defaults delete com.2witstudios.PurePoint >/dev/null 2>&1 || true
+[ -z "${ANSWERED:-}" ] || defaults write com.2witstudios.PurePoint SUEnableAutomaticChecks -bool true
 mkdir -p /tmp/trial
 is() { plutil -extract "$1" raw "$T/new/PurePoint.app/Contents/Info.plist"; }
 real="$(is CFBundleShortVersionString)"; export NEWV="${SAYS:-$real}"
