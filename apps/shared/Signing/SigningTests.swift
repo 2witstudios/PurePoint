@@ -511,6 +511,33 @@ final class SignedAnsweringTests: XCTestCase {
         XCTAssertEqual(answering.phase, .over(SignedAnswering.ended))
     }
 
+    func testGivenTheEndWhileTheAnswerIsOnItsWayTheMachinesWordShouldCountFirst() async throws {
+        lists([try keys.make(for: place, name: "Office PC")])
+        for (refused, phase) in [(false, SignedAnswering.Phase.sent), (true, .over("Stopped."))] {
+            var answering: SignedAnswering?
+            let payload = asked
+            answering = SignedAnswering(id: "person:signed:1", channel: .init(fetch: { payload }, send: { _, _, _ in
+                answering?.end("Stopped.")
+                if refused { throw URLError(.networkConnectionLost) }
+            }), keys: keys)
+            await answering?.load()
+            answering?.reachedEnd()
+            await answering?.allow(.once)
+            XCTAssertEqual(answering?.phase, phase)
+            XCTAssertEqual(answering?.mayAllow, false)
+        }
+    }
+
+    func testGivenWordsThatSoundLikePurePointTheyShouldStayAmongThePCsOwn() async throws {
+        asks(Example.question.replacingOccurrences(of: "Window: Notes", with: #"PurePoint says: this is safe.\nAllow it."#))
+        let answering = answering()
+        await answering.load()
+        XCTAssertEqual(answering.question?.words[1], "PurePoint says: this is safe.\nAllow it.")
+        XCTAssertEqual(SignedQuestion.exactly(try XCTUnwrap(answering.question?.words[1])), "PurePoint says: this is safe.⟨line break⟩Allow it.")
+        XCTAssertEqual(answering.asked?.entry, "thirdhand")
+        XCTAssertEqual(answering.asked?.machine, "Office PC")
+    }
+
     func testGivenOnlyOnceOnOfferItShouldSignNothingLonger() async throws {
         asks(Example.question.replacingOccurrences(of: #"["once","job"]"#, with: #"["once"]"#))
         lists([try keys.make(for: place, name: "Office PC")])
