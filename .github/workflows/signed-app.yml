@@ -8,8 +8,7 @@ concurrency:
   group: trial-signed-app
   cancel-in-progress: true
 permissions:
-  # A draft release is only there for who may write.
-  contents: write
+  contents: read
   actions: read
 jobs:
   trial:
@@ -23,21 +22,16 @@ jobs:
           ref: trial/signed-app
       - id: which
         run: echo "run=$(tr -cd a-z0-9.- < .github/trial/candidate-run)" >> "$GITHUB_OUTPUT"
-      - name: Take the signed candidate
+      - name: Take v0.21.2
         if: steps.which.outputs.run != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN: ${{ steps.which.outputs.run }}
         run: |
-          gh release download "$RUN" -R "$GITHUB_REPOSITORY" -p "*.dmg" -D "$RUNNER_TEMP/dmg"
-          echo "$(cat .github/trial/candidate-sha256)  $(echo "$RUNNER_TEMP"/dmg/*.dmg)" | shasum -a 256 -c
+          gh release download v0.21.2 -R "$GITHUB_REPOSITORY" -p "*.dmg" -D "$RUNNER_TEMP/dmg"
           at="$RUNNER_TEMP/mounted"; mkdir "$at"
           hdiutil attach -nobrowse -readonly -mountpoint "$at" "$RUNNER_TEMP"/dmg/*.dmg
           mkdir -p ~/built; ditto "$at/PurePoint.app" ~/built/PurePoint.app
           hdiutil detach "$at"
-          spctl -a -vv ~/built/PurePoint.app
-          codesign -dvv ~/built/PurePoint.app 2>&1 | grep -E 'Identifier|Authority|flags'
-          defaults read "$HOME/built/PurePoint.app/Contents/Info" CFBundleShortVersionString
       - name: Built before
         id: built
         if: steps.which.outputs.run == ''
@@ -69,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ steps.which.outputs.run != '' && '1' || '0' }}
         run: |
-          CASE=takeover bash .github/trial/run.sh
+          bash .github/trial/both.sh
       - if: always() && steps.try1.outcome != 'skipped'
         run: cp ~/.pu/daemon.log /tmp/trial/ || true
       - if: always() && steps.try1.outcome != 'skipped'
@@ -93,7 +87,7 @@ jobs:
           done
           [ "$(git rev-parse FETCH_HEAD)" != "$was" ]
           git checkout -q FETCH_HEAD
-          CASE=takeover bash .github/trial/run.sh
+          bash .github/trial/both.sh
       - if: always() && steps.try2.outcome != 'skipped'
         run: cp ~/.pu/daemon.log /tmp/trial/ || true
       - if: always() && steps.try2.outcome != 'skipped'
@@ -117,7 +111,7 @@ jobs:
           done
           [ "$(git rev-parse FETCH_HEAD)" != "$was" ]
           git checkout -q FETCH_HEAD
-          CASE=takeover bash .github/trial/run.sh
+          bash .github/trial/both.sh
       - if: always() && steps.try3.outcome != 'skipped'
         run: cp ~/.pu/daemon.log /tmp/trial/ || true
       - if: always() && steps.try3.outcome != 'skipped'
@@ -141,7 +135,7 @@ jobs:
           done
           [ "$(git rev-parse FETCH_HEAD)" != "$was" ]
           git checkout -q FETCH_HEAD
-          CASE=takeover bash .github/trial/run.sh
+          bash .github/trial/both.sh
       - if: always() && steps.try4.outcome != 'skipped'
         run: cp ~/.pu/daemon.log /tmp/trial/ || true
       - if: always() && steps.try4.outcome != 'skipped'
@@ -165,7 +159,7 @@ jobs:
           done
           [ "$(git rev-parse FETCH_HEAD)" != "$was" ]
           git checkout -q FETCH_HEAD
-          CASE=takeover bash .github/trial/run.sh
+          bash .github/trial/both.sh
       - if: always() && steps.try5.outcome != 'skipped'
         run: cp ~/.pu/daemon.log /tmp/trial/ || true
       - if: always() && steps.try5.outcome != 'skipped'
@@ -188,7 +182,7 @@ jobs:
           done
           [ "$(git rev-parse FETCH_HEAD)" != "$was" ]
           git checkout -q FETCH_HEAD
-          CASE=takeover bash .github/trial/run.sh
+          bash .github/trial/both.sh
       - if: always() && steps.try6.outcome != 'skipped'
         run: cp ~/.pu/daemon.log /tmp/trial/ || true
       - if: always() && steps.try6.outcome != 'skipped'

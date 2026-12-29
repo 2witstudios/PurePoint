@@ -28,6 +28,7 @@ CALLS, ASKED = OUT / "calls.ndjson", OUT / "card-test.log"
 OLD = pathlib.Path(os.environ["OLD_APP"])
 PROJECT = pathlib.Path.home() / "trial-project"
 LOG = pathlib.Path.home() / ".pu/daemon.log"
+CASE = os.environ.get("CASE")
 CARD_TEST = pathlib.Path.home() / "card-test.py"
 INTRODUCED = OUT / "introduced.txt"
 MARK = "a line that v0.21 wrote"
@@ -478,7 +479,11 @@ def old_one_runs():
         "MachServices": {"dev.purepoint.thirdhand.introduce": True}, "StandardOutPath": str(INTRODUCED)}))
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{name}"], capture_output=True)
     subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)], check=True)
-    print(run(PU, "daemon", "start"))
+    if CASE == "sparkle-app":
+        subprocess.run(["open", "-a", APP], check=True)
+        until(health, 60)
+    else:
+        print(run(PU, "daemon", "start"))
     subprocess.run(["git", "init", "-q"], cwd=PROJECT, check=True)
     subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "start"], cwd=PROJECT, check=True)
     print(run(PU, "init"))
@@ -513,7 +518,11 @@ def opened_over_it():
     check("and also after its app was replaced", runs(was["pid"]) and health().get("pid") == was["pid"])
     began = time.time()
     subprocess.run(["open", "-a", APP], check=True)
-    until(lambda: health().get("daemon_version") == "0.22.0", 60)
+    replaced(began, 60)
+
+
+def replaced(began, seconds):
+    until(lambda: health().get("daemon_version") == "0.22.0", seconds)
     now = health()
     print(f"after {time.time() - began:.1f} s:", now)
     time.sleep(3)
@@ -537,6 +546,26 @@ def opened_over_it():
     check("the app introduced the new daemon, and no other", all(line == f"introduced by {app[0]}: {now['pid']} version 1" for line in told.splitlines()), told)
 
 
+def by_sparkle():
+    """From the feed that everybody has, through Sparkle's own windows."""
+    print("the parent of the daemon:", run("ps", "-o", "ppid=,command=", "-p", str(was["pid"])))
+    drive("press", "AXMenuItem:Check for Updates")
+    drive("wait", "AXButton:=Install Update", "60")
+    picture("found")
+    print(run(DRIVE, ID, "tree", ok=False)[:3000])
+    check("it offers 0.22.0", not there("0.22.0").startswith("not there"), there("0.22.0"))
+    drive("press", "AXButton:=Install Update")
+    drive("wait", "AXButton:=Install and Relaunch", "180")
+    picture("ready")
+    check("until then v0.21.2 runs on", health().get("pid") == was["pid"])
+    began = time.time()
+    drive("press", "AXButton:=Install and Relaunch")
+    replaced(began, 120)
+    said = run("defaults", "read", f"{APP}/Contents/Info", "CFBundleShortVersionString").strip()
+    check("0.22.0 is in Applications", said == "0.22.0", said)
+    check("macOS accepts it", "accepted" in run("spctl", "-a", "-vv", APP, ok=False))
+
+
 def as_before():
     check("the role approved in v0.21.2 stays approved", role("old")["approved"])
     listed = run(PU, "status", "--json")
@@ -558,7 +587,11 @@ def as_before():
 
 
 PROJECT.mkdir()
-if os.environ.get("CASE") == "takeover":
+if CASE in ("sparkle-app", "sparkle-cli"):
+    step("1 v0.21.2-runs", old_one_runs)
+    step("2 by-sparkle", by_sparkle)
+    step("3 as-before", as_before)
+elif CASE == "takeover":
     step("1 v0.21.2-runs", old_one_runs)
     step("2 opened-over-it", opened_over_it)
     step("3 as-before", as_before)
