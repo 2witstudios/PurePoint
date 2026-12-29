@@ -132,6 +132,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
+
 ## [0.22.1] — 2026-12-29
 
 ### Added

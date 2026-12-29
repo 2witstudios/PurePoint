@@ -3328,7 +3328,7 @@ impl ChatSession {
         mut undecided: Vec<oneshot::Receiver<bool>>,
         events: Vec<Effect>,
     ) -> Result<(), ChatError> {
-        {
+        let (given, stopped) = {
             let mut inner = self.inner.lock().await;
             let gone = inner.generation != generation || inner.process.is_none();
             if gone {
@@ -3357,6 +3357,12 @@ impl ChatSession {
             // the answer is reported as not given.
             process.writer.abort();
             let _ = (&mut process.writer).await;
+            // Closed input makes many an agent leave by itself. It gets no more,
+            // and a queued message that it drops from here on is held again.
+            process.stopping = true;
+            // Asked for in the same lock, the stop is known by the time
+            // [`Self::supervise`] looks why it left: what waits is sent on.
+            let stopped = self.request_process_stop(Some(generation));
             // A write that finished just before the writer stopped did reach
             // the agent: the answer was given after all. Either way the writer
             // is gone, so this process can take nothing more and is stopped.
@@ -3398,14 +3404,16 @@ impl ChatSession {
                 },
             }));
             self.run(&mut inner, effects);
-            if given {
-                drop(inner);
-                self.stop_generation(Some(generation)).await;
-                return Ok(());
-            }
+            (given, stopped)
+        };
+        if let Some(done) = stopped {
+            Self::stop_done(done).await;
         }
-        self.stop_generation(Some(generation)).await;
-        Err(ChatError::NotDelivered)
+        if given {
+            Ok(())
+        } else {
+            Err(ChatError::NotDelivered)
+        }
     }
 
     /// Stop the agent's process and wait for it to go. The conversation and
@@ -3571,11 +3579,9 @@ impl ChatSession {
         }
     }
 
-    /// [`stop`](Self::stop), only if the running process is still `generation`.
-    async fn stop_generation(&self, generation: Option<u64>) {
-        if let Some(mut done) = self.request_process_stop(generation) {
-            let _ = tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await;
-        }
+    /// Wait until a process that was asked to stop has gone.
+    async fn stop_done(mut done: watch::Receiver<bool>) {
+        let _ = tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await;
     }
 
     fn request_process_stop(&self, generation: Option<u64>) -> Option<watch::Receiver<bool>> {
@@ -4994,6 +5000,8 @@ impl ChatSession {
         let _ = tokio::time::timeout(EXIT_DRAIN, &mut stderr.reader).await;
 
         let mut inner = self.inner.lock().await;
+        // Its exit can be seen before the stop that was asked for meanwhile.
+        stopped = stopped || stop.try_recv().is_ok();
         if inner.generation == generation
             && let Some(mut process) = inner.process.take()
         {
@@ -9629,6 +9637,45 @@ done
         }
     }
 
+    /// Claude leaves by itself, and says as it goes that it drops the steer,
+    /// just as an answer turns out not to have reached it.
+    #[tokio::test]
+    async fn given_claude_leaves_with_a_queued_steer_as_an_answer_is_lost_should_send_it_again() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let said =
+            r#"{\"type\":\"command_lifecycle\",\"command_uuid\":\"%s\",\"state\":\"discarded\"}\n"#;
+        let trap = format!(r#"trap 'printf "{said}" "$uuid"; touch left' EXIT"#);
+        std::fs::write(dir.path().join("on-stop"), trap).unwrap();
+        let (chat, mut updates, generation) = steered_in_a_tool(dir.path()).await;
+
+        // when: the lost answer is settled first, then what Claude said last
+        let inner = chat.inner.lock().await;
+        let lost = tokio::spawn({
+            let chat = Arc::clone(&chat);
+            async move {
+                chat.undeliverable("perm-1", None, generation, Vec::new(), Vec::new())
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::fs::write(dir.path().join("leave"), "").unwrap();
+        until_true(|| dir.path().join("left").exists()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for file in ["on-stop", "leave"] {
+            std::fs::remove_file(dir.path().join(file)).unwrap();
+        }
+        drop(inner);
+
+        // then
+        let lost = lost.await.unwrap();
+        assert!(matches!(lost, Err(ChatError::NotDelivered)), "{lost:?}");
+        completed(&mut updates, "s1").await;
+        assert_eq!(written(dir.path()), ["first", "!s1", "s1"]);
+        assert!(chat.snapshot().await.queued.is_empty());
+        chat.stop().await;
+    }
+
     #[tokio::test]
     async fn given_a_queued_steer_that_was_taken_back_should_not_be_sent_again() {
         // given: Claude hasn't answered yet that it dropped it
@@ -10989,6 +11036,44 @@ done
         };
         assert_eq!(said("again"), 1);
         assert_eq!(said("carries on with the messages that wait"), 1);
+        chat.stop().await;
+    }
+
+    /// Its input closes before it is stopped, and many an agent leaves by
+    /// itself then. What waits is sent on all the same.
+    #[tokio::test]
+    async fn given_an_agent_that_left_before_its_stop_was_seen_should_send_what_waits() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        chat.send("again").await.unwrap();
+        let pid = chat.pid().await.unwrap();
+
+        // when: it is gone, and only then asked to stop, in the same lock
+        let mut inner = chat.inner.lock().await;
+        let writer = &mut inner.process.as_mut().unwrap().writer;
+        writer.abort();
+        let _ = writer.await;
+        let gone = || unsafe { libc::kill(pid.cast_signed(), 0) } != 0;
+        until_true(gone).await;
+        // Its exit is noticed, not only over.
+        tokio::time::sleep(EXIT_DRAIN * 2).await;
+        let done = chat.request_process_stop(None).expect("a process to stop");
+        drop(inner);
+        ChatSession::stop_done(done).await;
+
+        // then
+        until(&mut updates, |e| matches!(e, Event::TurnStarted { .. })).await;
+        let s = snapshot_when(&chat, |s| !s.requests.is_empty()).await;
+        assert!(s.queued.is_empty());
+        assert_eq!(user_texts(&s), ["list the files", "again"]);
+        assert!(!s.items.iter().any(|item| matches!(
+            &item.body,
+            ItemBody::Notice { text, .. } if text.contains("exited before it could be sent")
+        )));
         chat.stop().await;
     }
 
