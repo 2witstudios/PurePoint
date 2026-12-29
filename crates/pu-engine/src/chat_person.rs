@@ -450,6 +450,14 @@ impl ChatSession {
         notified.unwrap_or_else(|| id.to_owned())
     }
 
+    /// Whether the open question `id` is one that they had a notification for
+    /// before.
+    pub(crate) fn is_asked_again(&self, id: &str) -> bool {
+        self.asked_again
+            .lock()
+            .is_ok_and(|all| all.contains_key(id))
+    }
+
     async fn no_longer_awaited(&self, id: &str, why: Option<Gone>) {
         let mut inner = self.inner.lock().await;
         let mut all = inner.person_questions.iter_mut();
@@ -500,10 +508,11 @@ impl ChatSession {
             }
             _ if ran_out => {
                 let it = inner.person_refused.ran_out.entry(card).or_default();
+                // Not if they answered something else meanwhile.
+                it.over = again && it.times > 0;
                 it.times = it.times.saturating_add(1);
                 it.open += open;
-                it.over = again;
-                if !again {
+                if !it.over {
                     it.notified = id.to_owned();
                 }
             }

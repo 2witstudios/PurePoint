@@ -1074,6 +1074,28 @@ impl Engine {
             confidence: SignalConfidence::Authoritative,
             actionability: AttentionActionability::default(),
         });
+        let mut pending_attention: Vec<_> = summary
+            .requests
+            .iter()
+            .map(|(id, question)| PendingAttention {
+                request_id: id.clone(),
+                kind: if *question {
+                    AttentionKind::Question
+                } else {
+                    AttentionKind::Permission
+                },
+                event_id: match pu_core::conversation::is_person_only(id) {
+                    true => session.event_of_question(id),
+                    false => event_id.clone(),
+                },
+                turn_id: summary.turn_id.clone(),
+                confidence: SignalConfidence::Authoritative,
+                actionability: AttentionActionability::default(),
+            })
+            .chain(stuck)
+            .collect();
+        // The apps notify of the first: one that they had before goes last.
+        pending_attention.sort_by_key(|it| session.is_asked_again(&it.request_id));
         Some(SignalSnapshot {
             schema_version: SIGNAL_SCHEMA_VERSION,
             identity: SignalIdentity {
@@ -1090,26 +1112,7 @@ impl Engine {
                 (true, false) => SignalActivity::Unknown,
                 (false, _) => SignalActivity::Idle,
             },
-            pending_attention: summary
-                .requests
-                .iter()
-                .map(|(id, question)| PendingAttention {
-                    request_id: id.clone(),
-                    kind: if *question {
-                        AttentionKind::Question
-                    } else {
-                        AttentionKind::Permission
-                    },
-                    event_id: match pu_core::conversation::is_person_only(id) {
-                        true => session.event_of_question(id),
-                        false => event_id.clone(),
-                    },
-                    turn_id: summary.turn_id.clone(),
-                    confidence: SignalConfidence::Authoritative,
-                    actionability: AttentionActionability::default(),
-                })
-                .chain(stuck)
-                .collect(),
+            pending_attention,
             outcome: summary.outcome.map(|status| SignalOutcome {
                 kind: match status {
                     TurnStatus::Completed => OutcomeKind::Completed,

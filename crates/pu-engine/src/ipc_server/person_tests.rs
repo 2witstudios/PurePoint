@@ -419,6 +419,23 @@ async fn given_the_same_question_after_no_answer_should_not_notify_them_again() 
         let shown = async {
             let asked = question(&engine, &id).await;
             let signal = engine.chat_signal(&id, None).unwrap();
+            // A new one beside it goes first: the apps notify of that one.
+            let new = PersonQuestion {
+                says: "Pay it?".into(),
+                ..same.clone()
+            };
+            let chat = Arc::clone(&session);
+            let beside =
+                tokio::spawn(
+                    async move { chat.ask_person(&new, "here", Default::default()).await },
+                );
+            let both = until(&engine, &id, |it| it.requests.len() == 2).await;
+            assert_eq!(both.requests[0].id, asked.id);
+            let all = engine.chat_signal(&id, None).unwrap().pending_attention;
+            let order: Vec<_> = all.iter().map(|it| &it.request_id).collect();
+            assert_eq!(order, [&both.requests[1].id, &asked.id]);
+            beside.abort();
+            until(&engine, &id, |it| it.requests.len() == 1).await;
             tokio::time::pause();
             (signal.pending_attention[0].event_id.clone(), asked)
         };
