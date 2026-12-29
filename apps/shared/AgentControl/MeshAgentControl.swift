@@ -84,6 +84,7 @@ extension AgentControlModel {
             case .idle: break
             }
         }
+        membership.onLeave = { try? SigningKeychain().removeAll() }
         // Screens that show the session follow it through the mesh.
         forward = connection.objectWillChange.merge(with: keeper.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }

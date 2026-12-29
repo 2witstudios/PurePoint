@@ -18,6 +18,7 @@ struct AgentConversationView: View {
     var allowRetry = true
     var showsHeader = true
     let onClose: () -> Void
+    @State private var reading: ConversationRequest?
 
     var body: some View {
         let banner = self.banner
@@ -36,6 +37,7 @@ struct AgentConversationView: View {
                 if let banner { transcriptBanner(banner) }
             }
         }
+        .signedQuestion($reading, in: conversation)
         .onDisappear(perform: onClose)
     }
 
@@ -71,7 +73,7 @@ struct AgentConversationView: View {
                 rewind: conversation.canAct ? AgentChatRewindActions(controls: conversation, openAgent: openAgent) : nil))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
-            fetchPlan: conversation.fetchPlan, onDecide: { conversation.respond(to: $0, decision: $1) })
+            fetchPlan: conversation.fetchPlan, onReadSigned: { reading = $0 }, onDecide: { conversation.respond(to: $0, decision: $1) })
         AgentChatActivityIndicator(
             agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
             showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty

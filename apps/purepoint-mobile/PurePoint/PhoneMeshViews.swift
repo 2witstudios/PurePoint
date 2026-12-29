@@ -93,6 +93,9 @@ struct PhoneMeshSections: View {
                     agents.machines.first { $0.id == computer.id }, connected: agents.connected, reason: mesh.reasons[computer.id])
             }
             .listRowBackground(Theme.surface)
+            PhoneSignsSection(membership: membership, computers: current.computers.filter { computer in
+                agents.machines.contains { $0.id == computer.id && PhoneSigns.on($0.folders) }
+            })
             if neverAsk.use != nil { PhoneNeverAskSection(model: neverAsk) }
             if let whose, let open = whose.open { PhoneWhoseSection(state: whose, open: open, machine: neverAsk.name) }
         } else if membership.isJoining || membership.phase != .idle {
@@ -119,6 +122,41 @@ struct PhoneMeshSections: View {
         case .ended: "Join ended"
         case .idle: "Joining a mesh"
         }
+    }
+}
+
+/// The PCs whose questions this iPhone can sign the answers to.
+private struct PhoneSignsSection: View {
+    let membership: MeshMembershipModel
+    let computers: [MeshComputer]
+    @State private var connecting: MeshComputer?
+
+    var body: some View {
+        if !computers.isEmpty {
+            Section {
+                ForEach(computers) { computer in
+                    Button { connecting = computer } label: {
+                        HStack {
+                            Text(verbatim: computer.name).foregroundStyle(Theme.ink)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("devices-signs-\(computer.id)")
+                }
+            } header: { Text(PhoneSigns.title) } footer: { Text(PhoneSigns.means) }
+            .listRowBackground(Theme.surface)
+            .sheet(item: $connecting) { PhoneConnectView(computer: $0, membership: membership) }
+        }
+    }
+}
+
+private extension AgentMachine {
+    /// Where its projects, its home and its agents are.
+    var folders: [String] {
+        (registeredProjects ?? []).map(\.id) + [machineHome?.id].compactMap { $0 } + agents.compactMap(\.projectRoot)
     }
 }
 

@@ -55,6 +55,31 @@ final class PhoneMeshTests: XCTestCase {
         }
     }
 
+    // MARK: Signing answers for a PC
+
+    func testGivenTheMeshIsLeftWhatElseWasKeptForItShouldGo() throws {
+        let mesh = try mesh()
+        var left = 0
+        let own = mesh.membership.onLeave
+        mesh.membership.onLeave = { own(); left += 1 }
+        mesh.membership.leave()
+        XCTAssertEqual(left, 1)
+    }
+
+    /// The app's own group, by the name its Info.plist gives: a wrong one is refused.
+    func testTheKeychainShouldTakeTheGroupOfTheKeysThatSign() throws {
+        XCTAssertEqual(try SigningKeychain().all(), [])
+        XCTAssertNoThrow(try SigningKeychain().remove(["none"]))
+        XCTAssertThrowsError(try SigningKeychain(group: "OTHER.dev.purepoint.other").all())
+        XCTAssertThrowsError(try SigningKeychain(group: nil).all())
+    }
+
+    func testOnlyAWindowsPCShouldOfferToBeConnected() {
+        XCTAssertTrue(PhoneSigns.on(["C:\\Users\\ana\\shop"]))
+        XCTAssertFalse(PhoneSigns.on(["/Users/ana/shop", "/home/ana", ""]))
+        XCTAssertFalse(PhoneSigns.on([]))
+    }
+
     // MARK: Connecting
 
     func testGivenAFirstLaunchEveryMachineShouldBeListedAtOnceAndFillInByItself() async throws {

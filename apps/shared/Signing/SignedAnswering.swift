@@ -28,7 +28,9 @@ final class SignedAnswering: Identifiable {
     }
 
     let id: String
-    private(set) var phase = Phase.loading
+    private(set) var phase = Phase.loading {
+        didSet { if phase == .shown { stopIfOver() } }
+    }
     /// Why the last yes didn't go through, while the question is still open.
     private(set) var note: String?
     private(set) var question: SignedQuestion?
@@ -45,6 +47,8 @@ final class SignedAnswering: Identifiable {
     @ObservationIgnored private let keys: any SigningKeyStore
     @ObservationIgnored private var prompt: SigningPrompt?
     @ObservationIgnored private var text = ""
+    /// Why it was over while an answer was on its way: the machine's word on that comes first.
+    @ObservationIgnored private var overMeanwhile: String?
 
     nonisolated static let ended = "This question has ended."
 
@@ -143,9 +147,57 @@ final class SignedAnswering: Identifiable {
     func end(_ why: String = SignedAnswering.ended) {
         prompt?.end()
         prompt = nil
-        if phase == .sent { return }
-        phase = .over(why)
+        switch phase {
+        case .sent, .over: return
+        case .sending: overMeanwhile = why
+        default: phase = .over(why)
+        }
+    }
+
+    private func stopIfOver() {
+        if let overMeanwhile { phase = .over(overMeanwhile) }
     }
 
     private static func isGone(_ error: Error) -> Bool { (error as? AgentControlFailure)?.code == "NOT_FOUND" }
+}
+
+/// A chat whose requests can stand in for such a question.
+@MainActor
+protocol SignedAnswerChat: AnyObject {
+    var agentID: String { get }
+    var snapshot: ConversationSnapshot? { get }
+    /// Whether this device may say no in it. A signed yes needs no more than to see it.
+    var canAct: Bool { get }
+    func ask(_ request: DaemonRequest) async throws -> DaemonResponse
+    func respond(to request: ConversationRequest, decision: ConversationDecision)
+}
+
+extension SignedAnswerChat {
+    func channel(for requestId: String) -> SignedAnswering.Channel {
+        let agent = agentID
+        return SignedAnswering.Channel(
+            fetch: { [weak self] in
+                guard let self else { throw CancellationError() }
+                let reply = try await self.told(.conversationSigned(agentId: agent, requestId: requestId))
+                guard case let .conversationSigned(question) = reply else { throw AgentControlFailure(message: "The machine sent an unexpected answer.") }
+                return question
+            },
+            send: { [weak self] allow, key, signature in
+                guard let self else { throw CancellationError() }
+                _ = try await self.told(.conversationSign(
+                    agentId: agent, requestId: requestId, allow: allow, key: key, signature: signature))
+            })
+    }
+
+    private func told(_ request: DaemonRequest) async throws -> DaemonResponse {
+        let reply = try await ask(request)
+        if case let .error(code, message, _) = reply {
+            throw AgentControlFailure(message: MeshErrors.refusalText(code: code, message: message), code: code)
+        }
+        return reply
+    }
+}
+
+extension PhoneConversation: SignedAnswerChat {
+    var agentID: String { scope.agent }
 }

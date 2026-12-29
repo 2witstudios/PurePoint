@@ -27,6 +27,7 @@ import Foundation
         self.sessions = sessions
         connection = MeshDeviceConnection(membership: membership)
         keeper = MeshSessionKeeper(membership: membership, connection: connection, defaults: defaults)
+        membership.onLeave = { try? SigningKeychain().removeAll() }
         connection.onOpen = { session, _ in sessions.set(.open(session)) }
         connection.onGrants = { [weak self] _ in self?.onGrants() }
         connection.onEnd = { _ in sessions.set(.connecting) }
