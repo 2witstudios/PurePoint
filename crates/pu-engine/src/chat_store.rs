@@ -214,7 +214,11 @@ fn step(items: &mut Vec<Item>, rest: &mut Rest, line: Line, check: bool) -> Resu
     if line.set.contains_key(ITEMS) || line.unset.iter().any(|key| key == ITEMS) {
         return Err("items can't be set as a field".into());
     }
-    let mut next = if check { rest.clone() } else { std::mem::take(rest) };
+    let mut next = if check {
+        rest.clone()
+    } else {
+        std::mem::take(rest)
+    };
     for key in &line.unset {
         next.remove(key);
     }
@@ -236,8 +240,10 @@ fn step(items: &mut Vec<Item>, rest: &mut Rest, line: Line, check: bool) -> Resu
 
 /// The chat `rest` and `items` make, taking the items.
 fn rebuild(rest: &Rest, items: &mut Vec<Item>) -> serde_json::Result<StoredConversation> {
-    let mut fields: serde_json::Map<String, Value> =
-        rest.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    let mut fields: serde_json::Map<String, Value> = rest
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     fields.insert(ITEMS.into(), Value::Array(Vec::new()));
     let mut stored: StoredConversation = serde_json::from_value(Value::Object(fields))?;
     stored.snapshot.items = std::mem::take(items);
@@ -593,7 +599,10 @@ impl ser::SerializeMap for Collect {
         Ok(())
     }
     fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> serde_json::Result<()> {
-        let key = self.key.take().ok_or_else(|| ser::Error::custom("a value without its key"))?;
+        let key = self
+            .key
+            .take()
+            .ok_or_else(|| ser::Error::custom("a value without its key"))?;
         self.field(key, value)
     }
     fn end(self) -> serde_json::Result<Rest> {
@@ -688,7 +697,10 @@ mod tests {
             if n == 30 {
                 stored.host_state.clear();
             }
-            assert!(matches!(save(&mut writer, &stored), Written::Line(_)), "save {n}");
+            assert!(
+                matches!(save(&mut writer, &stored), Written::Line(_)),
+                "save {n}"
+            );
         }
 
         assert!(changes_path(&path).exists());
@@ -750,7 +762,10 @@ mod tests {
                 }
                 assert_eq!(reread(&path), json(&stored), "seed {seed}, save {n}");
             }
-            assert!(lines > 50 && wholes > 1, "seed {seed}: {lines} lines, {wholes} whole");
+            assert!(
+                lines > 50 && wholes > 1,
+                "seed {seed}: {lines} lines, {wholes} whole"
+            );
         }
     }
 
@@ -824,7 +839,10 @@ mod tests {
         assert_eq!(reread(&path), json(&stored));
         // And its own changes replace the old ones.
         turn(&mut stored, 3);
-        assert!(matches!(save(&mut next, &stored), Written::Whole(_) | Written::Line(_)));
+        assert!(matches!(
+            save(&mut next, &stored),
+            Written::Whole(_) | Written::Line(_)
+        ));
         assert_eq!(reread(&path), json(&stored));
     }
 
@@ -920,11 +938,17 @@ mod tests {
             stored.snapshot.revision += 1;
             kinds.push(save(&mut writer, &stored));
         }
-        let whole = kinds.iter().filter(|k| matches!(k, Written::Whole(_))).count();
+        let whole = kinds
+            .iter()
+            .filter(|k| matches!(k, Written::Whole(_)))
+            .count();
         assert!(whole >= 1, "{kinds:?}");
         let whole_len = std::fs::metadata(&path).unwrap().len();
         let changes = std::fs::metadata(changes_path(&path)).map_or(0, |m| m.len());
-        assert!(changes <= (whole_len / 2).max(MIN_CHANGES as u64), "{changes} of {whole_len}");
+        assert!(
+            changes <= (whole_len / 2).max(MIN_CHANGES as u64),
+            "{changes} of {whole_len}"
+        );
         assert_eq!(reread(&path), json(&stored));
     }
 

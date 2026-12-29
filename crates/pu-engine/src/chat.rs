@@ -11987,3 +11987,168 @@ mod action_tests {
         assert_eq!(reopened.host_state("opencode.undone").await, None);
     }
 }
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    /// A chat of `count` items of about a kilobyte, kept at `path`.
+    fn opened(path: &Path, count: usize) -> Arc<ChatSession> {
+        let conversation = Conversation::new(
+            "ag-store",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Claude,
+                native_session_id: None,
+                model: None,
+            },
+            Capabilities::default(),
+        );
+        let mut stored: StoredConversation = conversation.snapshot().clone().into();
+        stored.snapshot.items = (0..count)
+            .map(|n| notice(format!("item-{n}"), "x".repeat(1000)))
+            .collect();
+        ChatSession::from_store(
+            "ag-store",
+            "/project",
+            fake_launch(Path::new("/"), ""),
+            Some(stored),
+            Some(path.to_owned()),
+            Arc::new(|| {}),
+            None,
+        )
+    }
+
+    /// Wait, at most `within`, until what is saved at `path` says `done`.
+    async fn on_disk(
+        path: &Path,
+        within: Duration,
+        done: impl Fn(Option<&StoredConversation>) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if done(disk::read(path).ok().flatten().as_ref()) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    fn says(key: &str, value: i64) -> impl Fn(Option<&StoredConversation>) -> bool {
+        move |stored| stored.is_some_and(|it| it.host_state.get(key) == Some(&value.into()))
+    }
+
+    /// A save that failed is tried again by itself, with nothing changed
+    /// since: for a large chat its changes file, for a small one its file.
+    #[tokio::test]
+    async fn given_a_failed_save_should_try_it_again_without_a_further_change() {
+        for count in [400, 10] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ag.json");
+            let chat = opened(&path, count);
+            chat.apply_host_change(vec![], "k", Some(1.into())).await;
+            assert!(on_disk(&path, Duration::from_secs(5), says("k", 1)).await);
+
+            // The disk refuses the next write.
+            let blocked = if count > 100 {
+                disk::changes_path(&path)
+            } else {
+                path.clone()
+            };
+            let kept = std::fs::read(&path).unwrap();
+            let _ = std::fs::remove_file(&blocked);
+            std::fs::create_dir(&blocked).unwrap();
+            chat.apply_host_change(vec![], "k", Some(2.into())).await;
+            let mut saved = chat.store.as_ref().unwrap().saved.clone();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                saved.wait_for(|s| s.failed.is_some()),
+            )
+            .await
+            .expect("the save failed")
+            .unwrap();
+            if blocked == path {
+                assert!(!on_disk(&path, Duration::from_millis(100), says("k", 2)).await);
+            } else {
+                // What can't be read beside it is no chat to read.
+                assert!(disk::read(&path).is_err());
+                let whole = StoredConversation::decode(&std::fs::read(&path).unwrap()).unwrap();
+                assert!(says("k", 1)(Some(&whole)));
+            }
+
+            // Room again: no change, and still it is saved.
+            std::fs::remove_dir(&blocked).unwrap();
+            if blocked == path {
+                std::fs::write(&path, &kept).unwrap();
+            }
+            assert!(
+                on_disk(&path, SAVE_RETRY * 4, says("k", 2)).await,
+                "{count} items: tried again"
+            );
+            let revision = chat.snapshot().await.revision;
+            chat.saved(revision).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_killed_agent_should_leave_neither_of_its_files_even_mid_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let chat = opened(&path, 400);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        assert!(on_disk(&path, Duration::from_secs(5), says("k", 1)).await);
+        chat.apply_host_change(vec![], "k", Some(2.into())).await;
+        assert!(on_disk(&path, Duration::from_secs(5), says("k", 2)).await);
+        assert!(disk::changes_path(&path).exists());
+
+        // A change on its way to disk.
+        chat.apply_host_change(vec![], "k", Some(3.into())).await;
+        chat.forget();
+
+        let gone = || !path.exists() && !disk::changes_path(&path).exists();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            gone(),
+            "{:?}",
+            std::fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>()
+        );
+        // And none comes back.
+        tokio::time::sleep(SAVE_DEBOUNCE * 3).await;
+        assert!(gone());
+    }
+
+    #[tokio::test]
+    async fn given_a_large_chat_reopened_should_hold_every_change_saved_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let chat = opened(&path, 400);
+        for n in 1..=20 {
+            chat.apply_host_change(vec![], &format!("k{}", n % 4), Some(n.into()))
+                .await;
+            tokio::time::sleep(SAVE_DEBOUNCE * 2).await;
+        }
+        let revision = chat.snapshot().await.revision;
+        chat.saved(revision).await.unwrap();
+        assert!(on_disk(&path, Duration::from_secs(5), says("k0", 20)).await);
+        assert!(disk::changes_path(&path).exists(), "saved as its changes");
+
+        let stored = disk::read(&path).unwrap().unwrap();
+        let expected = chat.inner.lock().await.host_state.clone();
+        assert_eq!(stored.host_state, expected);
+        let reopened = ChatSession::from_store(
+            "ag-store",
+            "/project",
+            fake_launch(Path::new("/"), ""),
+            Some(stored),
+            Some(path.clone()),
+            Arc::new(|| {}),
+            None,
+        );
+        assert_eq!(reopened.snapshot().await.items, chat.snapshot().await.items);
+        assert_eq!(reopened.host_state("k3").await, Some(19.into()));
+    }
+}

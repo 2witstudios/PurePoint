@@ -27,8 +27,7 @@ use pu_core::{config, paths};
 use super::Engine;
 use crate::chat::{
     Ask, ChatError, ChatSession, Launch, Recovery, Restore, StoredConversation, TransferError,
-    disk,
-    Update,
+    Update, disk,
 };
 use crate::parts::Parts;
 use crate::principal::Principal;
@@ -920,8 +919,8 @@ impl Engine {
 
     async fn read_stored_chat(path: PathBuf) -> std::io::Result<Option<StoredConversation>> {
         tokio::task::spawn_blocking(move || disk::read(&path))
-        .await
-        .map_err(std::io::Error::other)?
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     pub(super) async fn lock_chat(
@@ -4452,6 +4451,9 @@ mod tests {
             .join(format!("{agent_id}.json"));
         saved(&engine, &agent_id, &done).await;
         assert!(store.exists());
+        // A large chat keeps its changes beside it.
+        let changes = crate::chat::disk::changes_path(&store);
+        std::fs::write(&changes, b"{\"changes\":\"x\"}\n").unwrap();
 
         // when
         engine
@@ -4464,6 +4466,7 @@ mod tests {
 
         // then
         assert!(!store.exists());
+        assert!(!changes.exists());
         let response = engine
             .handle_request(Request::ConversationGet {
                 queue_preview: false,
@@ -5857,12 +5860,44 @@ done
     #[tokio::test]
     async fn given_a_known_project_whose_chats_are_in_git_should_not_act_for_them() {
         for tracked in [".pu/conversations", ".pu/manifest-v2.json"] {
-            assert_inert_when_tracked(tracked).await;
+            assert_inert_when_tracked(tracked, false).await;
         }
     }
 
+    /// What waits may be in the changes beside the chat's file, and only that
+    /// file in Git.
     #[cfg(unix)]
-    async fn assert_inert_when_tracked(tracked: &str) {
+    #[tokio::test]
+    async fn given_a_held_message_only_in_a_chats_changes_in_git_should_not_send_it() {
+        assert_inert_when_tracked("changes", true).await;
+        assert_inert_when_tracked(".pu/conversations", true).await;
+    }
+
+    /// Move what waits in the chat at `path` out of its file, into a changes
+    /// file beside it.
+    fn wait_in_changes(path: &Path) {
+        let mut whole: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let queued = whole.as_object_mut().unwrap().remove("queued").unwrap();
+        let len = whole["items"].as_array().unwrap().len();
+        whole["changes"] = "theirs".into();
+        std::fs::write(path, whole.to_string()).unwrap();
+        let line = serde_json::json!({"len": len, "set": {"queued": queued}});
+        std::fs::write(
+            crate::chat::disk::changes_path(path),
+            format!("{{\"changes\":\"theirs\"}}\n{line}\n"),
+        )
+        .unwrap();
+        let stored = crate::chat::disk::read(path).unwrap().unwrap();
+        assert!(stored.has_held_message(), "it waits in the changes");
+        let only_whole = super::StoredConversation::decode(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!only_whole.has_held_message());
+    }
+
+    /// `tracked` is in Git: a path, or `changes` for the chat's changes file
+    /// alone. With `in_changes`, what waits is only in its changes.
+    #[cfg(unix)]
+    async fn assert_inert_when_tracked(tracked: &str, in_changes: bool) {
         let (theirs, project, tmp) = project_with_pi().await;
         let env = theirs.login_env.get().unwrap().clone();
         let registry = tmp.path().join("projects.json");
@@ -5886,17 +5921,37 @@ done
             })
             .unwrap();
         }
+        let chat = Engine::chat_store(Path::new(&project), &agent_id);
+        if in_changes {
+            wait_in_changes(&chat);
+        }
+        let changes = format!(".pu/conversations/{agent_id}.changes.ndjson");
+        let tracked = if tracked == "changes" {
+            &changes
+        } else {
+            tracked
+        };
         for args in [&["init", "-q"][..], &["add", "--force", tracked]] {
             let mut git = crate::test_isolation::git();
             let output = git.args(args).current_dir(&project).output().unwrap();
             assert!(output.status.success(), "{output:?}");
         }
-        let files = [
-            Engine::chat_store(Path::new(&project), &agent_id),
+        let mut files = vec![
+            chat.clone(),
             Engine::chat_recovery_path(Path::new(&project), &agent_id),
         ];
-        let kept = files.each_ref().map(|file| std::fs::read(file).unwrap());
+        if in_changes {
+            files.push(crate::chat::disk::changes_path(&chat));
+        }
+        let kept: Vec<_> = files
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect();
         assert_inert_once_added(&project, &agent_id, start).await;
+        assert!(
+            !crate::chat::disk::changes_path(&chat).exists(),
+            "left as one whole file"
+        );
 
         // Opened by a client before the daemon looked at it.
         for (file, bytes) in files.iter().zip(&kept) {
@@ -5988,6 +6043,9 @@ done
         let bytes = serde_json::to_vec(&stored).unwrap();
         assert!(super::StoredConversation::decode(&bytes).is_err());
         std::fs::write(&path, &bytes).unwrap();
+        // Its changes go aside with it, never to be applied to another file.
+        let changes = crate::chat::disk::changes_path(&path);
+        std::fs::write(&changes, b"{\"changes\":\"x\"}\n").unwrap();
 
         let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
         let added = engine
@@ -5999,13 +6057,16 @@ done
         assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
         assert_eq!(engine.registered_projects().len(), 1);
         assert!(!path.exists());
-        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        assert!(!changes.exists());
+        let mut aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|e| e == "unreadable"))
             .collect();
-        assert_eq!(aside.len(), 1, "{aside:?}");
-        assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes);
+        aside.sort();
+        assert_eq!(aside.len(), 2, "{aside:?}");
+        assert_eq!(std::fs::read(&aside[1]).unwrap(), bytes);
+        assert!(aside[0].to_string_lossy().ends_with(".changes.unreadable"));
     }
 
     /// Adding a project whose `folder` is a link to another project's, beside

@@ -132,6 +132,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A long chat is no longer written out whole at every change.** It was, many times a minute, so a few long chats could write well over a gigabyte a minute, which wears the disk and costs time. Now only what changed is added beside it, and a chat is written whole again only now and then. A chat that couldn't be saved, for example because the disk was full, is now tried again by itself after a few seconds, and no longer only at its next change.
+
 ## [0.22.1] — 2026-12-29
 
 ### Added
