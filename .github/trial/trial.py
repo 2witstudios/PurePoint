@@ -26,6 +26,7 @@ CALLS, ASKED = OUT / "calls.ndjson", OUT / "card-test.log"
 OLD = pathlib.Path(os.environ["OLD_APP"])
 PROJECT = pathlib.Path.home() / "trial-project"
 LOG = pathlib.Path.home() / ".pu/daemon.log"
+CARD_TEST = pathlib.Path.home() / "card-test.py"
 MARK = "a line that v0.21 wrote"
 failed, pictures = [], 0
 
@@ -130,8 +131,12 @@ def straight(what, command):
 
 
 def add_card_test():
+    # The question is in the fixture, but not in its list, so an agent isn't offered it.
+    listed = (REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py").read_text().replace('tool("ask"),', 'tool("ask"), tool("only_the_person"),', 1)
+    assert listed.count('tool("only_the_person")') == 1
+    CARD_TEST.write_text(listed)
     print(run(PU, "tool", "add", "card-test", "--", "/usr/bin/python3", "-u",
-              REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py", "--speaks", "new", "--computer", "--log", ASKED))
+              CARD_TEST, "--speaks", "new", "--computer", "--log", ASKED))
 
 
 def before():
@@ -256,8 +261,10 @@ def less():
     drive("press", "id=computer-use-off")
     said = answer()
     check("choosing less stops it", "limited what agents may do" in said, said)
+    before = calls()[-1]["offered"]
     said = ask(ASKS, SEND)()
-    check("Off: the tool can't be called", "Agents may not use apps on this computer" in said, said)
+    # At Off the agent doesn't have it at all.
+    check("Off: the agent has the tool no more", before and '"offered": false' in said and "Unknown tool" in said, said)
     drive("press", "id=computer-use-ask")
     until(lambda: "[selected]" in there("id=computer-use-ask"))
     close()
@@ -423,10 +430,11 @@ def in_applications():
     run(PU, "tool", "remove", "card-test")
     subprocess.run(["pkill", "-x", "thirdhand"], check=False)
     subprocess.run(["ditto", THIRDHAND / "thirdhand.app", "/Applications/thirdhand.app"], check=True)
-    print(run(PU, "tool", "add", "thirdhand", "--", "/Applications/thirdhand.app/Contents/MacOS/thirdhand", "mcp", ok=False))
+    added = run(PU, "tool", "add", "thirdhand", "--", "/Applications/thirdhand.app/Contents/MacOS/thirdhand", "mcp", ok=False)
+    print(added)
     said = ask("thirdhand__look", {})()
     print(said[:600])
-    check("one of one's own in /Applications is refused", "can't be told to be thirdhand" in said or "can't be told again" in said, said)
+    check("one of one's own in /Applications is refused", "it isn't signed as the one that was released" in added and '"offered": false' in said, added + said)
     settings()
     time.sleep(2)
     print(level())
