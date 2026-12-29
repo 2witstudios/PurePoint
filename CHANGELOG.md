@@ -132,6 +132,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **On a Mac, PurePoint's window comes up also when it asks "Check for updates automatically?"** Sometimes only the question came up, after an update or at any other start, and a click in the Dock didn't bring the window until it was answered.
+
 ## [0.22.1] — 2026-12-29
 
 ### Added
@@ -145,6 +149,10 @@ relaunch. If recovery already ran, you're done.
 - **A long question from a tool on another machine comes in the chat.** One with a list or long texts in it was never shown where the agent is, so nobody could answer it and it ended as a no.
 - **On a Mac, an agent or tool gets none of the daemon's own connections.** One that was started in the instant in which the daemon opened a connection could get a copy of it, such as of the one to thirdhand. Now each program that the daemon starts has only what it is given.
 - thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything. This needs thirdhand 0.3.0.
+
+### Known problem
+
+- After the update, PurePoint can ask "Check for updates automatically?" without showing its window. Answer the question, then click PurePoint in the Dock.
 
 ## [0.22.0] — 2026-12-29
 
