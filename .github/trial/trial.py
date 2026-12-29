@@ -24,6 +24,8 @@ OUT = pathlib.Path("/tmp/trial")
 CALLS, ASKED = OUT / "calls.ndjson", OUT / "card-test.log"
 OLD = pathlib.Path(os.environ["OLD_APP"])
 PROJECT = pathlib.Path.home() / "trial-project"
+LOG = pathlib.Path.home() / ".pu/daemon.log"
+MARK = "a line that v0.21 wrote"
 failed, pictures = [], 0
 
 
@@ -119,9 +121,18 @@ def before():
     """An entry from v0.21, as someone has who used thirdhand with it."""
     old = OLD / "Contents/MacOS/pu"
     print(run(old, "daemon", "start"))
+    subprocess.run(["git", "init", "-q"], cwd=PROJECT, check=True)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "start"], cwd=PROJECT, check=True)
+    print(run(old, "init"))
+    write_role("old", computer=False)
+    print(run(old, "role", "approve", "old", "--yes"))
     print(run(old, "tool", "add", "thirdhand", "--bound", "true", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
+    print(run(old, "tool", "list"))
     print(run(old, "daemon", "stop"))
     time.sleep(2)
+    print("the log of v0.21:", oct(LOG.stat().st_mode), LOG.stat().st_size)
+    with LOG.open("a") as log:
+        log.write(MARK + "\n")
 
 
 def start():
@@ -130,9 +141,10 @@ def start():
     until(lambda: "daemon_version" in run(PU, "health", "--json", ok=False), 60)
     print(run(PU, "health", "--json"))
     print(run("ps", "-axo", "pid,ppid,command", ok=False).split("PurePoint.app", 1)[-1][:200])
-    subprocess.run(["git", "init", "-q"], cwd=PROJECT, check=True)
-    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "start"], cwd=PROJECT, check=True)
-    print(run(PU, "init"))
+    check("a role approved in v0.21 stays approved", role("old")["approved"])
+    log = LOG.read_text()
+    check("the log of v0.21 is emptied", MARK not in log, log[:300])
+    check("only its owner can read the log", LOG.stat().st_mode & 0o077 == 0, oct(LOG.stat().st_mode))
     node = subprocess.check_output(["which", "node"], text=True).strip()
     (PROJECT / ".pu/config.yaml").write_text(
         f'agents:\n  codex:\n    name: Codex\n    command: "{node} {HERE}/codex.mjs"\n    driver: codex\n    mode: chat\n')
@@ -272,10 +284,10 @@ def role(name):
     return next(one for one in found["roles"] if one["name"] == name)
 
 
-def write_role(name):
+def write_role(name, computer=True):
     folder = PROJECT / ".pu/roles"
     folder.mkdir(exist_ok=True)
-    (folder / f"{name}.yaml").write_text("description: For the trial\npermissions: [read]\ncomputer:\n  level: ask\n")
+    (folder / f"{name}.yaml").write_text("description: For the trial\npermissions: [read]\n" + "computer:\n  level: ask\n" * computer)
 
 
 def approve_in_settings(name):
