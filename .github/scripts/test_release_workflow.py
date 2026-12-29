@@ -332,7 +332,9 @@ if "/commits/" in path:
     if sha == "gone": sys.exit(1)
     answer({"sha": sha})
 tail = path.split("/releases")[1]
-if tail.startswith("?"): answer(releases)
+if tail.startswith("?"):
+    if os.environ.get("FAKE_FAULT") == "list": sys.exit(1)
+    answer([] if os.environ.get("FAKE_FAULT") == "empty list" else releases)
 one = next(r for r in releases if r["id"] == int(tail[1:]))
 if "DELETE" in args: note(f"delete {one['id']}"); releases.remove(one); save(); sys.exit(0)
 if "PATCH" in args:
@@ -355,7 +357,8 @@ answer(one)
             for name, text in {"gh": self.FAKE_GH, "sleep": "#!/bin/sh\n"}.items():
                 (root / "bin" / name).write_text(text)
                 (root / "bin" / name).chmod(0o755)
-            (root / "releases.json").write_text(json.dumps(list(releases)))
+            feeds = self.a_release(False, names=("appcast.xml",), tag="appcast", number=1)
+            (root / "releases.json").write_text(json.dumps([*releases, feeds]))
             (root / "log").write_text("")
             result = subprocess.run(["bash", "-e", "-c", create], cwd=root, capture_output=True, text=True, env={
                 **os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "VERSION": "9.8.7", "GH_REPO": "o/r",
@@ -364,9 +367,10 @@ answer(one)
                 "GITHUB_OUTPUT": str(root / "output"),
             })
             done = (root / "log").read_text().splitlines()
+            result.output = (root / "output").read_text().strip() if (root / "output").exists() else ""
             # The next step runs only when this one succeeded.
             if result.returncode == 0:
-                done.append((root / "output").read_text().strip())
+                done.append(result.output)
             return result, done
 
     @staticmethod
@@ -387,9 +391,12 @@ answer(one)
                 self.assertEqual(done, ["create --draft --verify-tag"])
 
     def test_without_an_answer_from_github_nothing_is_made(self):
-        result, done = self.run_create_step(fault="offline")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(done, [])
+        # "list": only the list of releases fails. Nothing may take that for "no higher version".
+        for fault in ("offline", "list", "empty list"):
+            with self.subTest(fault=fault):
+                result, done = self.run_create_step(fault=fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((done, result.output), ([], ""))
 
     def test_a_draft_left_by_an_earlier_try_is_made_anew_and_a_persons_is_left_alone(self):
         result, done = self.run_create_step([self.a_release(True, names=("a.dmg",))])
@@ -416,7 +423,7 @@ answer(one)
         self.assertEqual(upload["if"], "steps.release.outputs.newest == 'true'")
         public = lambda *tags: [self.a_release(False, tag=tag, number=n) for n, tag in enumerate(tags, 10)]
         # By number, not by letter; a higher version's draft and other tags don't count.
-        below = [*public("v9.8.6", "v9.7.10", "appcast", "v99.0.0-1"), self.a_release(True, tag="v10.0.0", number=9)]
+        below = [*public("v9.8.6", "v9.7.10", "v99.0.0-1"), self.a_release(True, tag="v10.0.0", number=9)]
         for others, newest in ((below, "true"), (public("v9.8.10"), "false"), (public("v9.8.6", "v10.0.0"), "false")):
             with self.subTest(others=[other["tag_name"] for other in others]):
                 result, done = self.run_create_step(others)

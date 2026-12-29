@@ -1240,7 +1240,12 @@ jobs:
           }
           tag_is_ours
 
+          # By itself, not in the pipe below: there a failed call would pass for "none is higher".
           TAGS="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')"
+          if ! grep -qx appcast <<< "$TAGS"; then
+            echo "::error::GitHub's list of releases lacks the one with the update feeds, so it is not complete"
+            exit 1
+          fi
           HIGHEST="$(printf '%s\n' "$TAGS" "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
           NEWEST=true
           if [ "$HIGHEST" != "$TAG" ]; then
