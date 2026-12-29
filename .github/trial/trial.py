@@ -232,9 +232,9 @@ def less():
     settings()
     drive("press", "id=computer-use-off")
     said = answer()
-    check("choosing less stops it", "Stopped: agents may do less" in said, said)
+    check("choosing less stops it", "limited what agents may do" in said, said)
     said = ask(ASKS, SEND)()
-    check("Off: the tool can't be called", '"isError": true' in said or "code" in said, said)
+    check("Off: the tool can't be called", "Agents may not use apps on this computer" in said, said)
     drive("press", "id=computer-use-ask")
     until(lambda: "[selected]" in there("id=computer-use-ask"))
     close()
@@ -264,7 +264,7 @@ def never_rule():
     drive("gone", "id=computer-rule-save")
     print(level())
     said = ask(ASKS, SEND)()
-    check("a Never holds", "rule" in said and "never" in said.lower(), said)
+    check("a Never holds", "A rule here says never to that" in said, said)
     drive("press", "AXButton:Remove")
     until(lambda: "Rules:" not in level())
     close()
@@ -279,7 +279,7 @@ def again():
     drive("wait", "Hello")
     drive("press", "AXButton:Don")
     said = answer()
-    check("the card is back, and a no is a no", "decline" in said or "refus" in said.lower() or "said no" in said.lower(), said)
+    check("the card is back, and a no is a no", "and said no" in said, said)
 
 
 def role(name):
@@ -323,25 +323,28 @@ def refused(what, request):
     check(f"{what} from another program, with the right proof: " + ("refused" if SIGNED else "taken"), ok == SIGNED, said)
 
 
+def asked():
+    got = json.loads(run(PROVE, json.dumps({"type": "conversation_get", "agent_id": agent})))
+    return next((one["id"] for one in (got.get("snapshot") or got)["requests"] if one["status"] == "pending"), None)
+
+
+# What the daemon says to one that isn't the app.
+NOT_THE_APP = "tell that it is the PurePoint app that asks"
+
+
 def another_program():
     write_role("two")
     # Another question: one they said no to isn't asked again.
     answer = ask(ASKS, SEND | {"says": ["Send “Goodbye” in Slack?"]})
-    chat = {"type": "conversation_get", "agent_id": agent}
-
-    def asked():
-        got = json.loads(run(PROVE, json.dumps(chat)))
-        return next((one["id"] for one in (got.get("snapshot") or got)["requests"] if one["status"] == "pending"), None)
-
     wanted = until(asked)
     refused("An answer", {"type": "conversation_respond", "agent_id": agent, "request_id": wanted, "decision": {"option_id": "once"}})
     refused("A level", {"type": "computer_trust_set", "trust": "full"})
     refused("A role", {"type": "role_approve", "project_root": str(PROJECT), "name": "two", "digest": role("two")["digest"]})
     if SIGNED:
         check("nothing came of it", trust() == "ask" and not role("two")["approved"] and asked() == wanted)
-        for command in (["computer", "full"], ["role", "approve", "two"]):
+        for command in (["computer", "full"], ["role", "approve", "two", "--yes"]):
             said = run(PU, *command, ok=False)
-            check(f"pu {' '.join(command)} is refused", trust() == "ask" and not role("two")["approved"], said)
+            check(f"pu {' '.join(command)} is refused", "can't be done in a terminal" in said and trust() == "ask" and not role("two")["approved"], said)
         drive("press", "AXButton:Don")
     print(answer())
 
@@ -368,13 +371,21 @@ def another_app():
         drive("wait", "id=app-proof-failure", "30")
         print(there("id=app-proof-failure"))
         drive("press", "id=computer-use-off")
-        drive("wait", "id=computer-use-failure", "30")
-        check("the level stays", trust() == "ask")
+        drive("wait", NOT_THE_APP, "30")
+        check("a level from the copy without our signature is refused", trust() == "ask")
         close()
         approve_in_settings("three")
-        time.sleep(5)
-        check("the role stays unapproved", not role("three")["approved"])
+        drive("wait", NOT_THE_APP, "30")
+        check("a role from it is refused", not role("three")["approved"])
         picture("role-refused")
+        drive("press", "AXButton:=Close")
+        close()
+        ask(ASKS, SEND | {"says": ["Send “Later” in Slack?"]})
+        wanted = until(asked)
+        drive("wait", "Later", "30")
+        drive("wait", "so the answer is no", "30")
+        check("it offers no yes to a card", all(there(f"AXButton:{one}").startswith("not there") for one in ("Allow", "Always")))
+        check("and the question still waits", asked() == wanted)
     else:
         drive("press", "id=computer-use-off")
         until(lambda: trust() == "off")
@@ -391,7 +402,7 @@ def in_applications():
     print(run(PU, "tool", "add", "thirdhand", "--", "/Applications/thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
     said = ask("thirdhand__look", {})()
     print(said[:600])
-    check("one of one's own in /Applications is refused", '"isError": true' in said or '"code"' in said, said)
+    check("one of one's own in /Applications is refused", "can't be told to be thirdhand" in said or "can't be told again" in said, said)
     settings()
     time.sleep(2)
     print(level())
