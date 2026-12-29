@@ -114,9 +114,13 @@ struct PhoneConnectView: View {
             .accessibilityIdentifier("phone-connect-code")
     }
 
+    /// One at a time: a second tap, before the page shows the first one's, doesn't cancel that.
     private func run(_ work: @escaping () async -> Void) {
-        trying?.cancel()
-        trying = Task { await work() }
+        guard trying == nil else { return }
+        trying = Task {
+            await work()
+            trying = nil
+        }
     }
 }
 #endif

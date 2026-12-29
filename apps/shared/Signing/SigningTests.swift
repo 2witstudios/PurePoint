@@ -369,9 +369,12 @@ final class PhoneConnectingTests: XCTestCase {
         await page.start()
         // The PC answers for the first one last.
         pc.late = "hands"
+        func looks() -> Int { pc.requests.filter { if case .ownToolPhones = $0 { true } else { false } }.count }
+        let before = looks()
         async let first: Void = page.choose("hands")
         async let second: Void = page.choose("thirdhand")
         _ = await (first, second)
+        XCTAssertEqual(looks(), before + 1, "the second tap found the choice gone")
         guard case .ready(let entry, let code) = page.phase else { return XCTFail("\(page.phase)") }
         XCTAssertEqual(code, entry == "hands" ? hands.code : other.code)
         var connected: String?
