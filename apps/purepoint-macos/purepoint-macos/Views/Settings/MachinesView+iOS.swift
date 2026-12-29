@@ -14,6 +14,28 @@ struct MachinesView: View {
     }
 }
 
+/// Asks a machine that has no projects for its home folder, as the iPhone does. One that this iPad may
+/// not use the home of says nothing.
+private struct HomeFolderReader: ViewModifier {
+    let machine: MachineState?
+    @Binding var folder: String?
+
+    /// The machine to ask; nil while none has to be.
+    private var asks: String? {
+        guard let machine, machine.state.isDaemonRunning, machine.hasLoadedProjects, machine.projects.isEmpty else { return nil }
+        return machine.machine.meshMemberId
+    }
+
+    func body(content: Content) -> some View {
+        content.task(id: asks) {
+            folder = nil
+            guard asks != nil, let client = machine?.endpoint.makeClient() else { return }
+            let found = try? await ReplyDeadline.within(8) { try await client.machineHome().scope }
+            if !Task.isCancelled { folder = found }
+        }
+    }
+}
+
 private struct MachinesPageView: View {
     @ObservedObject var mesh: TabletMesh
     @ObservedObject var membership: MeshMembershipModel
@@ -29,6 +51,8 @@ private struct MachinesPageView: View {
     /// What the selected machine says of the apps there; nil where it doesn't tell this iPad.
     @State private var computerUse: ComputerUse?
     @State private var whoseAgents: WhoseAgentsState?
+    /// Of a machine without projects: tells whether it is a Windows PC.
+    @State private var homeFolder: String?
     /// The PC that this iPad is being connected to, to sign answers.
     @State private var connecting: MeshComputer?
 
@@ -168,6 +192,7 @@ private struct MachinesPageView: View {
         MachineConnectionCard(item: item, mayUpdate: mayUpdate)
             .modifier(MachineComputerUseReader(machine: item.machine, current: $computerUse))
             .modifier(WhoseAgentsReader(machine: item.machine, state: $whoseAgents))
+            .modifier(HomeFolderReader(machine: item.machine, folder: $homeFolder))
         if let whoseAgents { WhoseAgentsCard(state: whoseAgents) }
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {
@@ -191,7 +216,7 @@ private struct MachinesPageView: View {
             }
             .id(item.id)
         }
-        if let machine = item.machine, PhoneSigns.on((machine.projects + [machine.homeWorkspace].compactMap { $0 }).map(\.projectRoot)),
+        if let machine = item.machine, PhoneSigns.on(machine.projects.map(\.projectRoot) + [homeFolder].compactMap { $0 }),
             let computer = membership.membership?.computers.first(where: { $0.id == item.id })
         {
             SettingsCard(title: PhoneSigns.title) {

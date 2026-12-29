@@ -232,6 +232,8 @@ final class PhoneConnectingTests: XCTestCase {
         private var lists: [String: [String]?] = ["thirdhand": []]
         var connects: (@Sendable (_ entry: String, _ key: String, _ name: String) async throws -> DaemonResponse)?
         private var isClosed = false
+        /// The tool whose list takes a moment.
+        var late: String?
 
         var requests: [DaemonRequest] { lock.withLock { asked } }
         var closed: Bool { lock.withLock { isClosed } }
@@ -245,6 +247,7 @@ final class PhoneConnectingTests: XCTestCase {
                 let tools = lock.withLock { lists.keys.sorted() }.map { #"{"name":"\#($0)"}"# }.joined(separator: ",")
                 return try reply(#"{"type":"computer_trust","trust":"ask","rules":[],"tools":[\#(tools)]}"#)
             case .ownToolPhones(let entry):
+                if entry == late { try await Task.sleep(for: .milliseconds(50)) }
                 guard let ids = lock.withLock({ lists[entry] ?? nil }) else {
                     return .error(code: "NOT_SUPPORTED", message: "\(entry) takes no phones.")
                 }
@@ -272,7 +275,7 @@ final class PhoneConnectingTests: XCTestCase {
     func testGivenAPCThatConfirmsItShouldKeepTheKeyThatItSentAndShowItsCode() async throws {
         let page = page()
         await page.start()
-        XCTAssertEqual(page.phase, .ready(code: nil))
+        XCTAssertEqual(page.phase, .ready(entry: "thirdhand", code: nil))
         let pc = pc
         var shown: PhoneConnecting.Phase?
         pc.connects = { entry, key, name in
@@ -285,7 +288,7 @@ final class PhoneConnectingTests: XCTestCase {
         await page.connect()
         let key = try XCTUnwrap(keys.all().first)
         XCTAssertEqual(shown, .comparing(key.code), "the code is there while the PC waits")
-        XCTAssertEqual(page.phase, .ready(code: key.code))
+        XCTAssertEqual(page.phase, .ready(entry: "thirdhand", code: key.code))
         XCTAssertEqual(key.place, place)
         XCTAssertEqual(key.name, "Office PC")
         page.close()
@@ -297,13 +300,13 @@ final class PhoneConnectingTests: XCTestCase {
         pc.list("thirdhand", [old.id])
         let page = page()
         await page.start()
-        XCTAssertEqual(page.phase, .ready(code: old.code))
+        XCTAssertEqual(page.phase, .ready(entry: "thirdhand", code: old.code))
         var said: Set<String> = []
         for why in ["not-open", "refused", "busy", "time", "locked", "wrong"] {
             pc.connects = { _, _, _ in try Self.reply(#"{"type":"own_tool_phone","connected":false,"kept":false,"why":"\#(why)"}"#) }
             await page.connect()
             said.insert(try XCTUnwrap(page.note))
-            XCTAssertEqual(page.phase, .ready(code: old.code), why)
+            XCTAssertEqual(page.phase, .ready(entry: "thirdhand", code: old.code), why)
             XCTAssertEqual(try keys.all(), [old], why)
         }
         XCTAssertEqual(said.count, 6)
@@ -322,7 +325,7 @@ final class PhoneConnectingTests: XCTestCase {
         }
         await first.connect()
         XCTAssertEqual(try keys.all().count, 1)
-        XCTAssertEqual(first.phase, .ready(code: try XCTUnwrap(keys.all().first).code))
+        XCTAssertEqual(first.phase, .ready(entry: "thirdhand", code: try XCTUnwrap(keys.all().first).code))
     }
 
     func testGivenAnotherToolsOrAnotherPCsListItShouldDeleteOnlyItsOwn() async throws {
@@ -344,7 +347,7 @@ final class PhoneConnectingTests: XCTestCase {
         XCTAssertEqual(try keys.all().count, 1)
         await page.start()
         XCTAssertEqual(try keys.all().count, 0)
-        XCTAssertEqual(page.phase, .ready(code: nil))
+        XCTAssertEqual(page.phase, .ready(entry: "thirdhand", code: nil))
     }
 
     func testGivenSeveralToolsThePersonShouldChoose() async throws {
@@ -354,7 +357,30 @@ final class PhoneConnectingTests: XCTestCase {
         await page.start()
         XCTAssertEqual(page.phase, .choosing(["hands", "thirdhand"]))
         await page.choose("hands")
-        XCTAssertEqual(page.phase, .ready(code: nil))
+        XCTAssertEqual(page.phase, .ready(entry: "hands", code: nil))
+    }
+
+    func testGivenTwoToolsTappedAtOnceTheCodeAndConnectShouldBeOfTheSameOne() async throws {
+        let hands = try keys.make(for: SigningPlace(machine: "m-office", entry: "hands"), name: "Office PC")
+        let other = try keys.make(for: place, name: "Office PC")
+        pc.list("hands", [hands.id])
+        pc.list("thirdhand", [other.id])
+        let page = page()
+        await page.start()
+        // The PC answers for the first one last.
+        pc.late = "hands"
+        async let first: Void = page.choose("hands")
+        async let second: Void = page.choose("thirdhand")
+        _ = await (first, second)
+        guard case .ready(let entry, let code) = page.phase else { return XCTFail("\(page.phase)") }
+        XCTAssertEqual(code, entry == "hands" ? hands.code : other.code)
+        var connected: String?
+        pc.connects = { entry, _, _ in
+            await MainActor.run { connected = entry }
+            return try Self.reply(#"{"type":"own_tool_phone","connected":false,"kept":false,"why":"refused"}"#)
+        }
+        await page.connect()
+        XCTAssertEqual(connected, entry)
     }
 
     func testGivenNoToolForItItShouldSaySo() async throws {
@@ -509,6 +535,26 @@ final class SignedAnsweringTests: XCTestCase {
         refusal = AgentControlFailure(message: "gone", code: "NOT_FOUND")
         await answering.allow(.once)
         XCTAssertEqual(answering.phase, .over(SignedAnswering.ended))
+    }
+
+    func testGivenCloseBetweenTheConfirmationAndTheLastCheckNothingShouldBeSent() async throws {
+        lists([try keys.make(for: place, name: "Office PC")])
+        let payload = asked
+        var answering: SignedAnswering?
+        var fetched = 0, sent = 0
+        var atClose: SignedAnswering.Phase?
+        answering = SignedAnswering(id: "person:signed:1", channel: .init(fetch: {
+            fetched += 1
+            if fetched == 2 { answering?.close { atClose = answering?.phase } }
+            return payload
+        }, send: { _, _, _ in sent += 1 }), keys: keys)
+        await answering?.load()
+        answering?.reachedEnd()
+        await answering?.allow(.once)
+        XCTAssertEqual(keys.signatures, 1, "the person had confirmed it")
+        XCTAssertEqual(fetched, 2)
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(atClose, .over(SignedAnswering.ended), "over before the view goes")
     }
 
     func testGivenAQuestionThatCantBeLoadedItShouldNotShowTheMachinesWords() async {

@@ -80,13 +80,13 @@ struct PhoneConnectView: View {
                     Button { run { await page.choose(tool) } } label: { Text(verbatim: SignedQuestion.exactly(tool)) }
                 }
             }
-        case .ready(let code):
+        case .ready(_, let code):
             if let code {
                 Section {
                     Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     codeText(code)
                 } footer: {
-                    Text(verbatim: "\(page.name) forgets this device when thirdhand ends there. You then connect it again here.")
+                    Text(verbatim: "\(page.name) may forget this device when thirdhand ends there. You then connect it again here.")
                 }
             }
             Section {
