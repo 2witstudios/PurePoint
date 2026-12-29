@@ -69,7 +69,7 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 
 The thirdhand there is today can't be held to a level. PurePoint says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
-thirdhand asks in its own window, on the computer whose apps it uses. Keep one that you built outside Applications: from there, PurePoint starts only one that is signed by its makers.
+thirdhand asks in its own window, on the computer whose apps it uses. If you built one yourself, keep it outside Applications: PurePoint starts a thirdhand in Applications only if it is signed by its makers.
 
 On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 
