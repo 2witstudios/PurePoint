@@ -289,6 +289,59 @@ async fn given_the_hub_off_should_close_links_after_handing_on_the_policy() {
     assert!(a.engine.mesh_policy().unwrap().hub.is_none());
 }
 
+/// Relays to `to`. What it answers arrives `late`.
+async fn slow_answers(to: SocketAddr, late: Duration) -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((near, _)) = listener.accept().await {
+            let far = tokio::net::TcpStream::connect(to).await.unwrap();
+            let (mut near_read, mut near_write) = near.into_split();
+            let (mut far_read, mut far_write) = far.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut near_read, &mut far_write).await });
+            tokio::spawn(async move {
+                let mut answer = vec![0u8; 64 * 1024];
+                while let Ok(read @ 1..) = far_read.read(&mut answer).await {
+                    tokio::time::sleep(late).await;
+                    if near_write.write_all(&answer[..read]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+/// MESH-ISSUE.131: to the hub a member is linked before the member knows it. One
+/// that ends the hub just then is the only one who can tell it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_a_hub_ended_by_a_member_still_linking_should_tell_the_hub() {
+    let x = MeshComputer::create();
+    let hub = MeshComputer::join(&x, "hotel");
+    let hub_address = slow_answers(listen(&hub).await, Duration::from_millis(300)).await;
+    set_hub(&x, &hub, hub_address, &[&hub]).await;
+    start_link(&x);
+    until("the hub has the link", || {
+        hub.engine.mesh_hub_links().is_linked(&x.member_id)
+    })
+    .await;
+    assert!(
+        x.engine.mesh_link().linked().is_none(),
+        "X is still linking"
+    );
+    let off = x
+        .engine
+        .handle_request(Request::MeshHubSet {
+            member: None,
+            addresses: vec![],
+        })
+        .await;
+    assert!(matches!(off, Response::MeshPolicyResult { .. }), "{off:?}");
+    until("the hub has the policy", || version(&hub) == version(&x)).await;
+}
+
 #[test]
 fn given_backoff_attempts_should_follow_mach_016_with_equal_jitter() {
     for (attempt, step) in [

@@ -245,10 +245,9 @@ async fn given_a_new_hub_that_missed_the_move_should_learn_it_from_a_member() {
         })
         .await;
     assert!(matches!(off, Response::MeshPolicyResult { .. }), "{off:?}");
-    until("everyone has it", || {
-        [&hub, &a, &b].iter().all(|m| version(m) == version(&x))
-    })
-    .await;
+    for (name, member) in [("A", &a), ("H", &hub), ("B", &b)] {
+        until(&format!("{name} has it"), || version(member) == version(&x)).await;
+    }
     until("links end", || b.engine.mesh_link().linked().is_none()).await;
     assert!(a.engine.mesh_policy().unwrap().hub.is_none());
 }
