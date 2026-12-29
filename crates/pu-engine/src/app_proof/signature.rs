@@ -5,6 +5,7 @@ use core_foundation::data::CFData;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::url::CFURL;
 use security_framework::os::macos::code_signing::{
     Flags, GuestAttributes, SecCode, SecRequirement, SecStaticCode,
 };
@@ -70,6 +71,19 @@ pub(crate) fn is_delivered_as(token: &Token, identifier: &str) -> Result<(), Str
     check(token, &delivered_as(identifier))
 }
 
+/// Whether the app at `path` is whole and was delivered by PurePoint's team as
+/// `identifier`, or why not.
+pub(crate) fn app_is_delivered_as(path: &std::path::Path, identifier: &str) -> Result<(), String> {
+    let rule: SecRequirement = delivered_as(identifier)
+        .parse()
+        .map_err(|error| because(NOT_LOOKED_AT, error))?;
+    let strict = Flags::STRICT_VALIDATE | Flags::CHECK_NESTED_CODE;
+    let url = CFURL::from_path(path, true).ok_or(NOT_LOOKED_AT)?;
+    SecStaticCode::from_path(&url, Flags::NONE)
+        .and_then(|app| app.check_validity(strict, &rule))
+        .map_err(|error| because(NOT_OURS, error))
+}
+
 /// The app that has been looked at last, which is not checked again as long
 /// as it is the same process running the same program.
 #[derive(Default)]
@@ -90,8 +104,9 @@ impl TheApp {
     }
 }
 
-const NOT_OURS: &str = "the app that asked isn't PurePoint as it was released";
-const NOT_LOOKED_AT: &str = "it couldn't look at the app";
+/// Each says it of whichever program was looked at.
+const NOT_OURS: &str = "it isn't signed as the one that was released";
+const NOT_LOOKED_AT: &str = "it couldn't be looked at";
 
 /// What a person is told. The Mac's own words are for the log.
 fn because(told: &str, why: impl std::fmt::Display) -> String {
@@ -106,7 +121,7 @@ fn code_of(token: &Token) -> Result<SecCode, String> {
     let mut asked = GuestAttributes::new();
     asked.set_audit_token(token.as_concrete_TypeRef());
     SecCode::copy_guest_with_attribues(None, &asked, Flags::NONE)
-        .map_err(|error| because("the app that asked isn't running any more", error))
+        .map_err(|error| because("it isn't running any more", error))
 }
 
 /// Whether `token` runs code that meets `rule`, hardened, from a bundle that
@@ -130,7 +145,7 @@ fn check(token: &Token, rule: &str) -> Result<(), String> {
         .and_then(|bundle| bundle.check_validity(strict, &rule))
         .map_err(|error| {
             because(
-                "files of the app were changed since it was installed",
+                "some of its files were changed since it was installed",
                 error,
             )
         })
@@ -163,6 +178,14 @@ mod tests {
             let rule: Result<SecRequirement, _> = delivered_as(identifier).parse();
             assert!(rule.is_ok(), "{identifier}: {:?}", rule.err());
         }
+    }
+
+    #[test]
+    fn given_an_app_of_apples_should_not_count_as_delivered_by_us() {
+        let app = std::path::Path::new("/System/Applications/Calculator.app");
+        assert!(app_is_delivered_as(app, "com.apple.calculator").is_err());
+        let gone = std::path::Path::new("/nowhere/thirdhand.app");
+        assert!(app_is_delivered_as(gone, "dev.purepoint.thirdhand").is_err());
     }
 
     #[test]

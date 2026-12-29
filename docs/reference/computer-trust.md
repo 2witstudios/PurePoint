@@ -41,6 +41,8 @@ For an agent on one machine that uses the apps of another, the layer of the **ot
 
 A rule has `what`, a place, or both, and never `app` and `site` together. With `control`, an `ask` or a `never` can leave out `what`, and then holds whatever the step does. "Only these" is `*` with `never`, and the others with `allow`.
 
+**No rule allows every file.** An agent at `ask` asks before it gives a website a file. "Always" then allows the files of one folder for one website: `upload` with that `site`, the window's button as `control`, and `exactly` as a text that holds JSON, `{"folder":"C:\\Photos\\"}`. PurePoint keeps and sends that text as it came, and shows it as "upload files in “C:\Photos\” to shop.example.org". Any other `exactly` is kept too, and shown whole. A rule that allows `upload` without a `control` is refused where it is written. In a role's file it is left out: the role's other rules count, and Settings and `pu role show` name the file and the line.
+
 ### How the layers combine
 
 1. Each layer answers from its level and its rules. Of two rules for the same thing in one layer, the stricter counts. The strictest layer counts.
@@ -201,7 +203,7 @@ Each call of an agent is a line in `pu audit` on the machine whose apps they are
 Agents run as the person's own user. One with a shell and full access that sets out to cheat can do what that user account can:
 
 - start the tool itself, or have it in its harness's own MCP settings. The tool then sees that PurePoint isn't asking, and asks in a window of its own;
-- have another do it: an agent with `message` can ask one that may do more, and one with `terminal_input` can type `pu tool call` into a terminal of the person's, which has the machine's level. At `ask`, such a terminal has no chat to ask in, so what needs an answer isn't done. A role without these two closes this;
+- have another do it: an agent with `message` can ask one that may do more. A role without it closes this. One without a role can also type `pu tool call` into a terminal of the person's, which has the machine's level. At `ask`, such a terminal has no chat to ask in, so what needs an answer isn't done;
 - start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On a Mac it still can't choose a level, a rule or a role, or answer a question, but it can let in and confirm a machine that then answers;
 - change the file with the level and the rules (`computer.json` beside the daemon's other state), the daemon or the tool.
 

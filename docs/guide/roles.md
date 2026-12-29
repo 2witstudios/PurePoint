@@ -62,7 +62,7 @@ computer:
     - {app: "*", answer: never}
 ```
 
-Each rule has an `answer` (`allow`, `ask` or `never`) and says what it is about: `what` a step does, an `app` or a `site`, or a step there. This role may use Xcode and no other app, and delete nothing. An app goes by its ID on each system, and `*` is every app without a rule of its own. The stricter of two rules counts, and a role can't allow what your computer doesn't. Without a `level`, the role has the computer's. At `off` the rules stay in the file and count again once you choose another level. thirdhand can't hold an agent to a `site` yet. [All fields](../reference/computer-trust.md#a-rule).
+Each rule has an `answer` (`allow`, `ask` or `never`) and says what it is about: `what` a step does, an `app` or a `site`, or a step there. This role may use Xcode and no other app, and delete nothing. An app goes by its ID on each system, and `*` is every app without a rule of its own. The stricter of two rules counts, and a role can't allow what your computer doesn't. Without a `level`, the role has the computer's. At `off` the rules stay in the file and count again once you choose another level. No rule can allow every `upload`: one that does is left out, and Settings and `pu role show` say on which line it is. When an agent asks to give a website a file, answer **Always** to allow that folder for that website. thirdhand can't hold an agent to a `site` yet. [All fields](../reference/computer-trust.md#a-rule).
 
 You can also choose the level in the Mac or Windows app, in **Settings › Computer use › Roles**. It shows what comes out for each role on that computer, and its rules. The app writes the level into the role's file and approves that change; a file that changed otherwise has to be approved first. Choosing less counts at once, also for agents that run, and stops what they are doing in your apps. Choosing more counts for agents started from then on. An agent that runs on another computer keeps the level it started with for the apps there: lower that computer's own level to stop it.
 
@@ -71,20 +71,30 @@ You can also choose the level in the Mac or Windows app, in **Settings › Compu
 | Permission | Allows |
 |---|---|
 | `read` | See agents, chats, worktrees, files and machines |
-| `message` | Message an agent |
+| `message` | Message an agent, also one that may do more: that one decides what it does with it. A message that starts with `/` or `!` runs as a command there¹ |
 | `start` | Start agents and create worktrees |
 | `control` | Stop, end and rename agents, and undo or compact their chats |
-| `configure` | Change a chat's model and mode, saved agents, skills and commit checks |
-| `approve` | Answer another agent's questions and requests for approval |
-| `terminal_input` | Open terminals and type into them, which runs any command |
+| `configure` | [Comes with a shell, so it is no real limit](#configure-comes-with-a-shell). Change a chat's model, mode¹ and settings¹, saved agents and swarms², and the project's skills |
+| `approve` | Answer another agent's questions and requests for approval, and approve its plan¹ |
+| `terminal_input` | Open terminals and type into them¹, which runs any command |
 | `files` | Edit files. Without `commands`, only what it does through PurePoint is limited |
 | `delete` | Delete worktrees and their branches |
 | `workspace` | Arrange panes and tabs |
 | `browser` | Use the browser, with your sign-ins |
 | `browser_script` | Run code in its pages |
 | `simulator` | Use simulators |
-| `automate` | Set up triggers and loops |
-| `admin` | Change projects, machines, the mesh and the daemon. Letting a phone or machine into the mesh stays yours |
+| `automate` | Set up triggers and loops¹ |
+| `admin` | Change projects, machines, the mesh and the daemon. It could also publish a chat as a web page, which anyone with the link may be able to read; no agent type offers that yet. Letting a phone or machine into the mesh and giving one more access stay yours, and so do how agents are started, which app updates PurePoint, and choosing the version of an update: it may update to the latest³ |
+
+¹ Only on an agent that may do no more than the one with the role: it would act with that agent's rights. So also not in a terminal that you opened. The refusal tells the agent to leave it to you, or to ask an agent that may do as much.
+
+² Only in this project, and only agents in a role that may do no more than its own, in the new one and in the one it replaces. The terminal that a swarm can open is empty and belongs to whoever starts the swarm. Prompts, trigger presets, your tools, your own skills and commit checks stay with you: they are used by agents that may do more. It may still turn a tool off, and remove any of these, except an agent or a swarm of this project where one of the same name for every project would take its place and may do more.
+
+³ An older version may not hold agents to their roles.
+
+### `configure` comes with a shell
+
+**If an agent must not change what your other agents get, leave `configure` out and give its role `commands`.** The two can't go together, so an agent with `configure` always has a shell of its own. PurePoint refuses it what ² leaves to you, but in that shell it can still write the files behind it.
 
 ## With `commands` and without
 

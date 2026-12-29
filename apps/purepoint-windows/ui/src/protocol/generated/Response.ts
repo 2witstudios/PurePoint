@@ -625,6 +625,17 @@ export type Response =
       person_question: string;
     }
   | { type: 'own_tool_uses'; app: string }
+  | {
+      type: 'own_tool_window';
+      /**
+       * Why, in the tool's words.
+       */
+      why: string;
+      /**
+       * How long the window stays open.
+       */
+      seconds: number;
+    }
   | { type: 'own_tool_result'; result: Record<string, unknown> }
   | { type: 'swarm_def_list'; swarm_defs: Array<SwarmDefInfo> }
   | {

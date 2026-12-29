@@ -359,6 +359,11 @@ function RoleRow({
           {byAgent}
         </p>
       )}
+      {role.left_out !== undefined && (
+        <p className="computer-use-role-says" data-tone="waits" data-testid="role-left-out">
+          {plainText(role.left_out)}
+        </p>
+      )}
       {(rules.length > 0 || path !== undefined) && (
         <div className="computer-use-role-more">
           {rules.length > 0 && (

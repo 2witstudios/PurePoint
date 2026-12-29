@@ -24,6 +24,7 @@ struct RolesTests {
               {"name":"reviewer","place":"built_in","approved":true,"digest":"d1","content":"x",
                "role":{"description":"Reads.","permissions":["read"],"commands":["git status",{"run":"git diff","without":["-O"]}]}},
               {"name":"lead","place":"project","approved":false,"approved_before":"","digest":"d2","content":"y",
+               "left_out":"/x/lead.yaml, line 9: no rule allows every file",
                "role":{"description":"","permissions":["read"]}},
               {"name":"odd","place":"machine","approved":false,"digest":"d3","content":"z","problem":"unknown field"}]}
             """#
@@ -35,6 +36,7 @@ struct RolesTests {
         #expect(roles.map { $0.role?.namesCommands } == [true, false, nil])
         #expect(roles.map(\.approvedBefore) == [nil, "", nil])
         #expect(roles[2].problem == "unknown field")
+        #expect(roles.map(\.leftOut) == [nil, "/x/lead.yaml, line 9: no rule allows every file", nil])
     }
 
     @Test func aSpawnNamesItsRoleAndSaysNothingOfFull() throws {

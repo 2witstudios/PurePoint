@@ -47,6 +47,17 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
         name.isEmpty ? id : name
     }
 
+    /// What its pane says and offers in a machine's Home where it has no terminal, because it
+    /// ended or was paused as PurePoint quit. In a project the next start resumes it, in Home
+    /// nothing else does.
+    func reopening(inHome: Bool) -> (state: String, button: String)? {
+        guard inHome, !isChat else { return nil }
+        if agentType == "terminal" {
+            return suspended || !status.isAlive ? ("Terminal ended", "Reopen Terminal") : nil
+        }
+        return suspended ? ("\(displayName) is paused", "Resume") : nil
+    }
+
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
         guard available else { return .unknown }
         if suspended { return .init(label: "Suspended", eventID: nil, needsAttention: false) }

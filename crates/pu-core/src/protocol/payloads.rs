@@ -92,6 +92,11 @@ pub struct RoleInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub problem: Option<String>,
+    /// Which of its rules for the apps on a computer don't count, and why. The
+    /// rest of the role does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub left_out: Option<String>,
     /// The person approved exactly this, or it is built in.
     pub approved: bool,
     /// What the person approved of this name before, when it is not this.

@@ -49,6 +49,9 @@ pub async fn approve(session: Session, args: Approve) -> Outcome {
             "confirm": confirm,
             "next": "Nothing is approved yet. If agents may do all of this, call again with `confirm`.",
         });
+        if let Some(why) = &role.left_out {
+            value["left_out"] = json!(plain(why));
+        }
         if let Some(before) = &role.approved_before {
             let changes = changes(before, &role.content);
             value["changed_since_approved"] = changes.iter().map(|line| plain(line)).collect();

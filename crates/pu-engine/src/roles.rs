@@ -205,6 +205,22 @@ impl Roles {
             .map_err(|error| unsaved(&error))
     }
 
+    /// What the role `name` allows in the project at `project_root`, cut down
+    /// by nobody. Only as the person approved it: its file may be anything.
+    pub(crate) async fn uncut(&self, project_root: &str, name: &str) -> Result<Access, Response> {
+        let role = find(project_root, name).await?;
+        if self.approved(project_root, &role).await?.as_ref() != Some(&role.content) {
+            return Err(Response::error(
+                ROLE_NOT_APPROVED,
+                format!("the person has not approved the role `{name}` as its file is now"),
+            ));
+        }
+        let parsed = Role::parse(&role.content).map_err(|error| {
+            Response::error(ROLE_INVALID, format!("the role `{name}`: {error}"))
+        })?;
+        Ok(parsed.within(Who::role_here(name), &Access::full()))
+    }
+
     /// `request` as another computer has to get it from `caller`: with what
     /// `caller` may do, or the approvals here, when either matters there. A
     /// daemon too old to know roles refuses it, and never starts an agent
@@ -419,11 +435,18 @@ impl Engine {
                 is_approved && by.digest == digest && by.name == role.name && by.root == at
             });
             let level = parsed.as_ref().map_or(Some(Trust::Off), computer_level);
+            let path = role.path(Some(std::path::Path::new(project_root)));
+            let path = path.map(|path| path.display().to_string());
+            let left_out = parsed.is_ok().then(|| roles::left_out(&role.content));
+            let left_out = left_out.flatten().map(|why| match &path {
+                Some(path) => format!("{path}, {why}"),
+                None => why,
+            });
             listed.push(RoleInfo {
                 digest,
                 approved_by: by.map(|by| approver(by, level)),
-                path: (role.path(Some(std::path::Path::new(project_root))))
-                    .map(|path| path.display().to_string()),
+                path,
+                left_out,
                 rules: (parsed.iter().filter_map(|role| role.computer.as_ref()))
                     .flat_map(|computer| computer.rules.iter().map(Into::into))
                     .collect(),

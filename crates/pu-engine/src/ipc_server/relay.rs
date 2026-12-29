@@ -293,11 +293,16 @@ pub(super) async fn relay(
     if let Some((from, to)) = questions {
         let agent = caller.agent().map_or("", |agent| &agent.agent_id);
         let machine = engine.machine_name(Some(member));
+        let entry = match request {
+            Request::OwnToolCall { call } => call.entry.as_str(),
+            _ => "",
+        };
         let questions = async {
             let asks = Questions {
                 engine,
                 agent,
                 machine: &machine,
+                entry,
             };
             let _ = asks.pass(from, to, &mut remote_write).await;
             std::future::pending::<()>().await;
@@ -361,6 +366,8 @@ struct Questions<'a> {
     engine: &'a Arc<Engine>,
     agent: &'a str,
     machine: &'a str,
+    /// The tool that is called.
+    entry: &'a str,
 }
 
 impl Questions<'_> {
@@ -381,6 +388,7 @@ impl Questions<'_> {
         let mut asked = String::new();
         // Until the call ends.
         let mut _in_use = None;
+        let mut windows = 0;
         loop {
             tokio::select! {
                 read = read_part(&mut from, &mut line, super::SHORT_LINE) => {
@@ -404,6 +412,13 @@ impl Questions<'_> {
                         Some(ForThisDaemon::Uses(app)) => {
                             let tools = self.engine.own_tools();
                             _in_use = tools.uses(self.agent, &app, Some(self.machine));
+                        }
+                        Some(ForThisDaemon::Window(window)) => {
+                            windows += 1;
+                            if windows <= crate::own_tools::MOST_WINDOWS {
+                                let (engine, machine) = (self.engine, self.machine);
+                                engine.say_window(self.agent, self.entry, machine, &window).await;
+                            }
                         }
                         None => {
                             to.write_all(&line).await?;
@@ -449,6 +464,8 @@ enum ForThisDaemon {
     Asked(String),
     /// The app that the call uses.
     Uses(String),
+    /// The tool asks at the screen there.
+    Window(crate::own_tools::Window),
 }
 
 fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
@@ -458,6 +475,10 @@ fn for_this_daemon(line: &[u8]) -> Option<ForThisDaemon> {
             Some(ForThisDaemon::Asked(person_question))
         }
         Ok(Response::OwnToolUses { app }) => Some(ForThisDaemon::Uses(app)),
+        Ok(Response::OwnToolWindow { why, seconds }) => {
+            let window = crate::own_tools::Window::new(why, seconds.into());
+            Some(ForThisDaemon::Window(window))
+        }
         _ => None,
     }
 }

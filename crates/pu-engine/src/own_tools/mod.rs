@@ -19,6 +19,9 @@ mod program;
 mod server;
 mod sign_in;
 mod store;
+#[cfg(unix)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+mod thirdhand;
 mod using;
 
 use std::collections::{BTreeMap, HashMap};
@@ -57,6 +60,32 @@ pub struct Update {
     pub progress: f64,
     pub total: Option<f64>,
     pub message: Option<String>,
+    /// It asks the person in a window of its own now.
+    pub window: Option<Window>,
+}
+
+/// A question that a tool puts to the person on the screen of its computer,
+/// since it can't have PurePoint ask in the chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// Why not in the chat, in the tool's words.
+    pub why: String,
+    /// How long it stays open.
+    pub seconds: u32,
+}
+
+/// One call tells the chat of this many windows, whoever counts them: the
+/// daemon there may be another version, and a tool says what it likes.
+pub(crate) const MOST_WINDOWS: usize = 16;
+
+impl Window {
+    /// None stays longer without an answer.
+    const LONGEST: u64 = 10 * 60;
+
+    pub(crate) fn new(why: String, seconds: u64) -> Self {
+        let seconds = seconds.clamp(1, Self::LONGEST) as u32;
+        Self { why, seconds }
+    }
 }
 
 pub type Report<'a> = &'a mut (dyn FnMut(Update) + Send);
@@ -109,6 +138,9 @@ pub struct OwnTools {
     callers: Arc<Callers>,
     login_env: Arc<LoginEnvironment>,
     home: PathBuf,
+    /// How to join thirdhand, where that has a socket.
+    #[cfg(unix)]
+    thirdhand: Option<thirdhand::Thirdhand>,
     looks: OnceLock<()>,
     tasks: Tasks,
     me: Weak<Self>,
@@ -196,6 +228,11 @@ pub(crate) fn ended_by_the_person() -> Response {
     }
 }
 
+/// What another program says, as one line that hides nothing.
+pub(crate) fn one_line(said: &str) -> String {
+    clean::line(said, 300)
+}
+
 fn refused(code: &str, why: impl Into<String>) -> Response {
     Response::error(code, why.into())
 }
@@ -219,6 +256,25 @@ impl OwnTools {
         login_env: Arc<LoginEnvironment>,
         home: PathBuf,
     ) -> Arc<Self> {
+        #[cfg(unix)]
+        let thirdhand = thirdhand::Thirdhand::here(&home);
+        Self::joining(
+            dir,
+            callers,
+            login_env,
+            home,
+            #[cfg(unix)]
+            thirdhand,
+        )
+    }
+
+    fn joining(
+        dir: Option<PathBuf>,
+        callers: Arc<Callers>,
+        login_env: Arc<LoginEnvironment>,
+        home: PathBuf,
+        #[cfg(unix)] thirdhand: Option<thirdhand::Thirdhand>,
+    ) -> Arc<Self> {
         let store = open(dir.as_deref())
             .inspect_err(|error| tracing::error!(%error, "the person's tools can't be read"));
         Arc::new_cyclic(|me| Self {
@@ -233,6 +289,8 @@ impl OwnTools {
             changed: watch::channel(0).0,
             callers,
             login_env,
+            #[cfg(unix)]
+            thirdhand,
             home,
             looks: OnceLock::new(),
             tasks: Tasks::default(),
@@ -696,7 +754,12 @@ impl OwnTools {
         chat: Option<(&str, &Principal)>,
     ) -> Result<Arc<Server>, Failure> {
         let of = key(&tool.name);
-        let chat = chat.filter(|_| tool.per_chat);
+        // One that uses the apps may take a connection for the agent: a yes for
+        // this job would count for all who share it. So that isn't the
+        // person's to choose.
+        let apart = self.store(|store| store.asks_by_connection(tool));
+        let apart = tool.per_chat || apart.unwrap_or(true);
+        let chat = chat.filter(|_| apart);
         let whose = (of.clone(), chat.map(|(chat, _)| chat.to_owned()));
         let copy = Arc::clone(lock(&self.copies).entry(whose).or_insert_with(|| {
             Arc::new(Copy {
@@ -810,6 +873,8 @@ impl OwnTools {
             secrets,
             env: Vec::new(),
             home: &self.home,
+            #[cfg(unix)]
+            thirdhand: self.thirdhand.as_ref().filter(|_| thirdhand::is_it(tool)),
             old,
             auth: auth.clone(),
             register: &register,
@@ -1424,6 +1489,8 @@ impl OwnTools {
                     let only: Vec<_> = asks.iter().filter_map(marked).collect();
                     let free = self.never_asks();
                     if !only.is_empty() || (free && !asks.is_empty()) {
+                        // Also when the agent is stopped meanwhile.
+                        let open = running.question();
                         if !only.is_empty() && only.len() != asks.len() {
                             return Ok(clean::failed(&format!(
                                 "`{}` asks the person something together with questions that anyone may answer, so they weren't asked, which means no.",
@@ -1513,6 +1580,7 @@ impl OwnTools {
                                 return Ok(clean::failed(&server.public(&lost(tool, &server))));
                             }
                         };
+                        open.answered();
                         continue;
                     }
                     let clean = |(name, asks)| Some((name, clean::question(asks, &tool.name)?));

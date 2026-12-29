@@ -19,10 +19,11 @@ nonisolated enum DaemonLifecycle {
         try await launcher.replaceDaemon(ifNotRunning: enginePath)
     }
 
-    /// The last step of an update another machine asked for (C5): restart the daemon onto this app's
-    /// engine, agents running or not.
-    static func restartForUpdate() async throws {
-        try await launcher.restartForUpdate()
+    /// Replace the daemon by one this app starts from its own engine, agents running or not: the last
+    /// step of an update another machine asked for (C5), and what the person can choose where the daemon
+    /// was there before this app.
+    static func restart() async throws {
+        try await launcher.restart()
     }
 
     /// Whether the running daemon's engine is this app's or the copy it keeps in `~/.pu/bin`, both of
@@ -105,7 +106,7 @@ private actor DaemonLauncher {
         try await serialized(coalesce: false) { try await $0.ensureDaemonNow(expectedEngine: enginePath) }
     }
 
-    func restartForUpdate() async throws {
+    func restart() async throws {
         _ = try await serialized(coalesce: false) {
             try await $0.ensureDaemonNow(expectedEngine: DaemonLifecycle.bundledBinary(), replacesMatching: true)
         }
@@ -240,7 +241,7 @@ private actor DaemonLauncher {
         // the old daemon may still be writing, and without O_APPEND each process
         // keeps its own offset and overwrites the other's lines.
         let logFile = puDir.appendingPathComponent("daemon.log")
-        let logFd = open(logFile.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
+        let logFd = open(logFile.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
         defer { if logFd >= 0 { close(logFd) } }
         let process = try DaemonProcess.start(
             binaryPath, environment: account.daemonEnvironment(inherited: ProcessInfo.processInfo.environment),
