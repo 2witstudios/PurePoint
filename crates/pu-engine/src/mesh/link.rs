@@ -420,8 +420,11 @@ async fn connect_and_serve(
             let setup =
                 tokio::time::timeout(SETUP_DEADLINE, open(engine, &identity, hub, socket)).await;
             match setup {
-                Ok(Ok(link)) => {
+                Ok(Ok(mut link)) => {
                     if link_target(engine) != target {
+                        // This member counts as linked there already, and may
+                        // be the only one that knows of the move.
+                        tell_the_old_hub(engine, hub, &mut link.lines, &mut link.write).await;
                         link.mux.close();
                         return Err(PeerError::new(
                             HUB_UNREACHABLE,
@@ -727,12 +730,7 @@ async fn serve_member(
                     while let Ok(control) = rx.try_recv() {
                         let _ = write_json(&mut write, &control).await;
                     }
-                    if let Some(envelope) = engine.mesh_envelope() {
-                        let _ = write_json(&mut write, &Control::Policy { envelope }).await;
-                    }
-                    let _ = tokio::io::AsyncWriteExt::flush(&mut write).await;
-                    // Let the hub read it before the link closes.
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    tell_the_old_hub(engine, &hub.member_id, &mut lines, &mut write).await;
                     break;
                 }
                 let ok = write_json(&mut write, &Control::PolicyAvailable { policy: engine.mesh_standing() }).await;
@@ -766,6 +764,41 @@ async fn serve_member(
         ));
     }
     Ok(())
+}
+
+/// Hand the policy in force to `hub`, which it no longer names, before the
+/// link to it closes: so it, and every member linked to it, learn of the move.
+/// Then ask for the hub's: it handles lines in order, so once it sends the same
+/// one, it has ours. Another one may have been on its way before, or be the
+/// hub's side of a conflict: taken like any from a link.
+async fn tell_the_old_hub(
+    engine: &Arc<Engine>,
+    hub: &str,
+    lines: &mut mpsc::Receiver<Line>,
+    write: &mut pu_transport::mux::MuxWriter,
+) {
+    let Some(envelope) = engine.mesh_envelope() else {
+        return;
+    };
+    let tell = async {
+        write_json(write, &Control::Policy { envelope })
+            .await
+            .ok()?;
+        write_json(write, &Control::PolicyGet).await.ok()?;
+        loop {
+            let line = lines.recv().await?;
+            let Ok(Control::Policy { envelope }) = serde_json::from_str(line.trim()) else {
+                continue;
+            };
+            let theirs = envelope.standing().ok()?;
+            super::spread::take(engine, envelope).await;
+            engine.mesh_spread().note(hub, &theirs);
+            if theirs == engine.mesh_standing() {
+                return Some(());
+            }
+        }
+    };
+    let _ = tokio::time::timeout(HANDOVER_GRACE, tell).await;
 }
 
 /// This computer's bound edge addresses, as it reports them (at most

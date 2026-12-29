@@ -134,6 +134,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
+- **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
 - **A long chat is no longer written out whole at every change.** It was, many times a minute, so a few long chats could write well over a gigabyte a minute, which wears the disk and costs time. Now only what changed is added beside it, and a chat is written whole again only now and then. A chat that couldn't be saved, for example because the disk was full, is now tried again by itself after a few seconds, and no longer only at its next change. Going back to an older version afterwards: it reads only `<agent>.json`, so a long chat opens there without its latest changes, and its first save there drops them for good.
 
 ## [0.22.1] — 2026-12-29
