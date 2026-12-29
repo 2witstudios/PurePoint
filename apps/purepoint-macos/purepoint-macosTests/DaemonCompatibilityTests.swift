@@ -202,14 +202,18 @@ final class DaemonCompatibilityTests: XCTestCase {
         let app = dir.appendingPathComponent("PurePoint.app")
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        func start(_ name: String) throws -> Process {
+        // Both before one runs: macOS may keep a running app's folder from being changed.
+        for name in ["pu-engine", "another"] {
             let program = app.appendingPathComponent(name)
             try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: program.path)
-            let process = Process()
-            process.executableURL = program
-            process.arguments = ["60"]
-            try process.run()
-            return process
+            // macOS 27 kills a copy of its own programs that still has Apple's signature.
+            let sign = try Process.run(
+                URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["-f", "-s", "-", program.path])
+            sign.waitUntilExit()
+            XCTAssertEqual(sign.terminationStatus, 0)
+        }
+        func start(_ name: String) throws -> Process {
+            try Process.run(app.appendingPathComponent(name), arguments: ["60"])
         }
         let engine = try start("pu-engine")
         defer { engine.terminate() }
