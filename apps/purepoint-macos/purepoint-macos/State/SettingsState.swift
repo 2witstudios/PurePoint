@@ -35,10 +35,6 @@ final class SettingsState {
         didSet { defaults.set(restoreProjectsOnLaunch, forKey: "PP_restoreProjectsOnLaunch") }
     }
 
-    var launchAtLogin: Bool = false {
-        didSet { defaults.set(launchAtLogin, forKey: "PP_launchAtLogin") }
-    }
-
     var commandPaletteOrder: [String] = [] {
         didSet { defaults.set(commandPaletteOrder, forKey: "PP_commandPaletteOrder") }
     }
@@ -81,9 +77,6 @@ final class SettingsState {
 
         if defaults.object(forKey: "PP_restoreProjectsOnLaunch") != nil {
             restoreProjectsOnLaunch = defaults.bool(forKey: "PP_restoreProjectsOnLaunch")
-        }
-        if defaults.object(forKey: "PP_launchAtLogin") != nil {
-            launchAtLogin = defaults.bool(forKey: "PP_launchAtLogin")
         }
         if let raw = defaults.string(forKey: "PP_appearance"),
             let v = AppAppearance(rawValue: raw)
