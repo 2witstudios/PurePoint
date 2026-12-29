@@ -100,6 +100,20 @@ impl Engine {
         }
     }
 
+    /// Say in the chat of `agent_id` that its tool `entry` asks the person at
+    /// the screen of `machine`, so that they can go there, or know why not.
+    pub(crate) async fn say_window(
+        &self,
+        agent_id: &str,
+        entry: &str,
+        machine: &str,
+        window: &crate::own_tools::Window,
+    ) {
+        if let Some(chat) = self.live_chat(agent_id) {
+            chat.note_window(entry, machine, window).await;
+        }
+    }
+
     /// What the agent that asks is at: the turn of its chat.
     pub(crate) async fn job_of(&self, principal: &Principal) -> Option<String> {
         let chat = self.live_chat(&principal.agent()?.agent_id)?;

@@ -250,6 +250,40 @@ async fn given_a_failed_round_retried_should_go_on_with_the_next_round() {
     assert_eq!(chat.all().await, ["BOOM", "BOOM", "BOOM"]);
 }
 
+#[tokio::test]
+async fn given_a_look_while_a_retry_is_being_sent_should_not_take_it_for_lost() {
+    let chat = Chat::new().await;
+    let ids = chat
+        .add(json!([limited(send("BOOM", "until_done"), 2)]))
+        .await;
+    chat.paused(&ids[0], PauseReason::TurnFailed).await;
+    chat.settle().await;
+    chat.touch("mended");
+    let live = chat.engine.live_chat(&chat.id).unwrap();
+    // What Retry does, with a look at the triggers before the chat has the message.
+    let sending = live.trigger_send.lock().await;
+    let (id, request) = (ids[0].clone(), "trigger:retried");
+    let own = chat
+        .engine
+        .change_triggers(chat.pr(), &chat.id, move |agent| {
+            crate::engine::trigger_state::retried(agent, &id, request)
+        })
+        .await;
+    assert_eq!(own.unwrap(), Some(true));
+    chat.engine.watch_chat_triggers(&live);
+    chat.settle().await;
+    let message = live.message_to_retry().await.unwrap();
+    let print = message.submission_fingerprint(None, false);
+    let fifo = crate::chat::SubmitMode::Fifo;
+    let sent = live.submit_tracked(request, print, message, fifo);
+    within("the retry", sent).await.unwrap();
+    drop(sending);
+    chat.engine.watch_chat_triggers(&live);
+    let paused = chat.reaches(&ids[0], |t| t.round == 2 && !t.is_on()).await;
+    assert_eq!(paused.paused.unwrap().reason, PauseReason::Limit);
+    assert_eq!(chat.all().await, ["BOOM", "BOOM", "BOOM"]);
+}
+
 /// A message ends its step only when its turn is over (REQ-TRIG-025).
 #[tokio::test]
 async fn given_a_message_let_go_during_its_turn_should_run_the_ones_below_after_the_next_turn() {

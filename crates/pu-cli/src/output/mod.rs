@@ -561,6 +561,7 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::OwnToolAsks { .. }
         | Response::OwnToolAsked { .. }
         | Response::OwnToolUses { .. }
+        | Response::OwnToolWindow { .. }
         | Response::OwnToolResult { .. } => crate::commands::tool::print(response),
         Response::RoleList { roles } => crate::commands::role::print(roles),
         Response::SkillList { skills, conflicts } => {

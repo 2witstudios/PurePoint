@@ -448,6 +448,27 @@ impl ChatSession {
         self.run(&mut inner, vec![note]);
     }
 
+    /// The tool `entry` asks at the screen of `machine`: nobody can answer it
+    /// here.
+    pub(crate) async fn note_window(
+        &self,
+        entry: &str,
+        machine: &str,
+        window: &crate::own_tools::Window,
+    ) {
+        let crate::own_tools::Window { why, seconds } = window;
+        let why = crate::own_tools::one_line(why);
+        let text = format!(
+            "`{entry}` has a question on {machine}'s screen, because {why}. Answer it there within {seconds} s; no answer is a no."
+        );
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let turn = snapshot.turn.as_ref().filter(|_| snapshot.is_running());
+        let turn = turn.map(|turn| turn.id.clone());
+        let note = Self::notice(&pu_core::id::session_id(), turn, text);
+        self.run(&mut inner, vec![note]);
+    }
+
     /// A call ended because the person allows less by now. Said once in a turn.
     pub(crate) async fn note_stopped(&self, why: &str) {
         let mut inner = self.inner.lock().await;
