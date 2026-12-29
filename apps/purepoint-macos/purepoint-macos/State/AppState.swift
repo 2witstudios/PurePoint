@@ -1523,6 +1523,9 @@ final class AppState {
     // MARK: - Lifecycle
 
     #if os(macOS)
+    /// Whose agents quitting stops: this Mac's projects, and what runs in no project.
+    var pausedOnQuit: [ProjectState] { projects + [localMachineHome].compactMap { $0 } }
+
     /// Synchronously suspend all agents and shut down daemon.
     /// Must complete before the process exits — uses DispatchSemaphore to block.
     func shutdownWithSuspend() {
@@ -1545,7 +1548,7 @@ final class AppState {
         FileIOService.removeLocalCopies()
 
         // Block until daemon RPCs complete (macOS terminates shortly after willTerminate)
-        let projectRoots = projects.map(\.projectRoot)
+        let projectRoots = pausedOnQuit.map(\.projectRoot)
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached {
             let client = DaemonEndpoint.local.makeClient()

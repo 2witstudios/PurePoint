@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 import XPC
+import os
 
 @testable import PurePoint
 
@@ -68,6 +69,65 @@ struct DaemonProcessTests {
         var length = 0
         let bytes = xpc_dictionary_get_data(message, "daemon", &length)
         #expect(bytes.map { Data(bytes: $0, count: length) } == Data(0..<32))
+    }
+
+    /// What the other end answers, or that it doesn't, changes nothing: it could be anybody.
+    @Test(arguments: [Bool?.none, false, true])
+    func givenAnyAnswerShouldIntroduceItOnceAndNotWait(vouched: Bool?) async throws {
+        let daemon = DaemonProcess(pid: getpid(), token: Data(0..<32))
+        let heard = OSAllocatedUnfairLock(initialState: [Data]())
+        let listener = xpc_connection_create(nil, DispatchQueue(label: "listener"))
+        xpc_connection_set_event_handler(listener) { peer in
+            guard xpc_get_type(peer) == XPC_TYPE_CONNECTION else { return }
+            xpc_connection_set_event_handler(peer) { message in
+                guard xpc_get_type(message) == XPC_TYPE_DICTIONARY else { return }
+                var length = 0
+                let bytes = xpc_dictionary_get_data(message, "daemon", &length)
+                let token = bytes.map { Data(bytes: $0, count: length) } ?? Data()
+                heard.withLock { $0.append(token) }
+                guard let vouched, let reply = xpc_dictionary_create_reply(message) else { return }
+                xpc_dictionary_set_bool(reply, "vouched", vouched)
+                xpc_connection_send_message(peer, reply)
+            }
+            xpc_connection_activate(peer)
+        }
+        xpc_connection_activate(listener)
+        defer { xpc_connection_cancel(listener) }
+        let endpoint = xpc_endpoint_create(listener)
+        let installed = OSAllocatedUnfairLock(initialState: false)
+        let tries = OSAllocatedUnfairLock(initialState: 0)
+        let introduction = DaemonIntroduction(isInstalled: { installed.withLock { $0 } }) { queue in
+            tries.withLock { $0 += 1 }
+            let connection = xpc_connection_create_from_endpoint(endpoint)
+            xpc_connection_set_target_queue(connection, queue)
+            return connection
+        }
+
+        let began = ContinuousClock.now
+        introduction.introduce(daemon)
+        #expect(ContinuousClock.now - began < .seconds(1))
+        // Nothing is tried without the app, and what is installed later is found.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(tries.withLock { $0 } == 0)
+        installed.withLock { $0 = true }
+        try await until { heard.withLock { !$0.isEmpty } }
+        // Longer than the first pause.
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(heard.withLock { $0 } == [daemon.token])
+
+        // The daemon that follows it is introduced, though the connection stood.
+        let next = DaemonProcess(pid: getpid(), token: Data(32..<64))
+        introduction.introduce(next)
+        try await until { heard.withLock { $0.count > 1 } }
+        #expect(heard.withLock { $0 } == [daemon.token, next.token])
+    }
+
+    @Test func givenOneThatGoesAgainAndAgainShouldBeTriedOnceAMinute() {
+        var pauses = DaemonIntroduction.Pauses()
+        #expect((0..<8).map { _ in pauses.pause(after: 0.1) } == [1, 2, 4, 8, 16, 32, 60, 60])
+        // One that held was thirdhand at work, which was updated now, say.
+        #expect(pauses.pause(after: 3600) == 1)
+        #expect(pauses.pause(after: 0.1) == 2)
     }
 
     private func until(_ done: () -> Bool) async throws {

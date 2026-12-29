@@ -111,8 +111,8 @@ impl Drop for DisclaimingExec {
 
 /// The program chats and sidecars are started through, set once by the
 /// daemon: `<it> responsible-exec -- program args...`. Unset (tests without
-/// the daemon binary) they start directly and keep the daemon's
-/// responsibility.
+/// the daemon binary), those that must be responsible for themselves don't
+/// start at all; the others start directly and never need it.
 static TRAMPOLINE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 pub fn set_trampoline(exe: std::path::PathBuf) {
