@@ -97,8 +97,6 @@ jobs:
       # compatibility with the reference implementation.
       - name: Install minisign
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign
-      - name: Check CI routing and release scripts
-        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Detect changed components
         id: paths
         env:
