@@ -60,6 +60,13 @@ jobs:
         run: |
           git clone -q --depth 1 https://github.com/2witstudios/thirdhand.git "$RUNNER_TEMP/thirdhand"
           cd "$RUNNER_TEMP/thirdhand" && git log -1 --oneline && SIGN_IDENTITY=- ./build.sh
+      - name: The release before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.21.2 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$RUNNER_TEMP/old"
+          mkdir "$RUNNER_TEMP/m"; hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/m" "$RUNNER_TEMP"/old/*.dmg
+          ditto "$RUNNER_TEMP/m/PurePoint.app" "$RUNNER_TEMP/old/PurePoint.app"; hdiutil detach "$RUNNER_TEMP/m"
       - name: Let the trial use the apps here
         run: |
           [ "$RUNNER_ENVIRONMENT" = github-hosted ]
@@ -75,6 +82,7 @@ jobs:
           git config --global user.name trial && git config --global user.email trial@example.invalid
       - name: The steps
         env:
+          OLD_APP: ${{ runner.temp }}/old/PurePoint.app
           SIGNED: ${{ steps.which.outputs.run != '' && '1' || '0' }}
         run: python3 -u .github/trial/trial.py "$RUNNER_TEMP/drive" "$RUNNER_TEMP/prove" "$RUNNER_TEMP/thirdhand/build"
       - name: What the daemon said

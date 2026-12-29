@@ -22,6 +22,7 @@ HERE = pathlib.Path(__file__).parent
 REPO = HERE.parent.parent
 OUT = pathlib.Path("/tmp/trial")
 CALLS, ASKED = OUT / "calls.ndjson", OUT / "card-test.log"
+OLD = pathlib.Path(os.environ["OLD_APP"])
 PROJECT = pathlib.Path.home() / "trial-project"
 failed, pictures = [], 0
 
@@ -114,6 +115,15 @@ def add_card_test():
               REPO / "crates/pu-engine/tests/fixtures/fake_mcp.py", "--speaks", "new", "--computer", "--log", ASKED))
 
 
+def before():
+    """An entry from v0.21, as someone has who used thirdhand with it."""
+    old = OLD / "Contents/MacOS/pu"
+    print(run(old, "daemon", "start"))
+    print(run(old, "tool", "add", "thirdhand", "--bound", "true", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
+    print(run(old, "daemon", "stop"))
+    time.sleep(2)
+
+
 def start():
     global agent
     subprocess.run(["open", "-a", APP], check=True)
@@ -126,6 +136,29 @@ def start():
     node = subprocess.check_output(["which", "node"], text=True).strip()
     (PROJECT / ".pu/config.yaml").write_text(
         f'agents:\n  codex:\n    name: Codex\n    command: "{node} {HERE}/codex.mjs"\n    driver: codex\n    mode: chat\n')
+    settings()
+    drive("wait", "id=computer-use-as-it-is", "30")
+    shown = there("id=computer-use-as-it-is")
+    check("thirdhand from v0.21 stays on, as it was", "[selected]" in shown, shown)
+    check("nothing offers a restart", there("id=service-attached").startswith("not there"))
+    print(level())
+    close()
+    spawned = run(PU, "spawn", "--root", "--agent", "codex", "--chat", "--json")
+    print(spawned)
+    said = json.loads(spawned)
+    agent = said.get("agent_id") or said["agent"]["id"]
+    time.sleep(3)
+    print(run(DRIVE, ID, "tree", ok=False))
+
+
+def carried_over():
+    said = ask("thirdhand__look", {})()
+    print(said[:600])
+    check("and works for agents as before", '"isError": true' not in said and '"code"' not in said, said)
+    print(run(PU, "tool", "remove", "thirdhand"))
+
+
+def first_look():
     add_card_test()
     settings()
     drive("wait", "id=computer-use-ask", "30")
@@ -134,12 +167,6 @@ def start():
     check("the app is known to be PurePoint", there("id=app-proof-failure").startswith("not there"), there("id=app-proof-failure"))
     check("the service was started by the app", there("id=service-attached").startswith("not there"))
     close()
-    spawned = run(PU, "spawn", "--root", "--agent", "codex", "--chat", "--json")
-    print(spawned)
-    said = json.loads(spawned)
-    agent = said.get("agent_id") or said["agent"]["id"]
-    time.sleep(3)
-    print(run(DRIVE, ID, "tree", ok=False))
 
 
 def levels():
@@ -341,21 +368,8 @@ def clean_up():
     print(run(PU, "tool", "remove", "card-test"))
 
 
-def old_thirdhand():
-    run(PU, "tool", "remove", "card-test")
-    print(run(PU, "tool", "add", "thirdhand", "--bound", "true", "--", THIRDHAND / "thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
-    settings()
-    drive("wait", "id=computer-use-as-it-is", "30")
-    print(level())
-    picture("today-s-thirdhand")
-    close()
-    said = ask("thirdhand__look", {})()
-    check("a thirdhand of today elsewhere works as before", '"isError": true' not in said and '"code"' not in said, said)
-    print(said[:600])
-
-
 def in_applications():
-    run(PU, "tool", "remove", "thirdhand")
+    run(PU, "tool", "remove", "card-test")
     subprocess.run(["pkill", "-x", "thirdhand"], check=False)
     subprocess.run(["ditto", THIRDHAND / "thirdhand.app", "/Applications/thirdhand.app"], check=True)
     print(run(PU, "tool", "add", "thirdhand", "--", "/Applications/thirdhand.app/Contents/MacOS/thirdhand", "mcp"))
@@ -370,8 +384,11 @@ def in_applications():
 
 
 PROJECT.mkdir()
-step("1 start", start)
+step("0 before", before)
+step("0a start", start)
 if "agent" in globals():
+    step("0b carried-over", carried_over)
+    step("1 first-look", first_look)
     step("1b levels", levels)
     step("2 always", always)
     step("3 plan", plan)
@@ -381,7 +398,6 @@ if "agent" in globals():
     step("8 again", again)
     step("9a roles", roles)
     step("9b another-program", another_program)
-    step("10 thirdhand-elsewhere", old_thirdhand)
     step("11 thirdhand-in-Applications", in_applications)
     run(PU, "tool", "remove", "thirdhand", ok=False)
     step("12 another-app", another_app)
