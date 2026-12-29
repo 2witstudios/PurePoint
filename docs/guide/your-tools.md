@@ -107,7 +107,7 @@ If you want agents to work without you, turn on **Never ask me** in Settings ›
 
 ### Rules of your own
 
-You can also make rules yourself, for every agent on that computer. They count only for a tool that can be held to a level, so not for the thirdhand there is today. **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
+You can also make rules yourself, for every agent on that computer. They count for a tool that can be held to a level, so not for the thirdhand there is today. A **Never** also counts while **Never ask me** is on, where a tool says what its question is about. **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
 
 ```sh
 pu computer rule never delete             # nobody deletes anything
