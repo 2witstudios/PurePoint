@@ -12200,6 +12200,14 @@ mod store_tests {
         move |stored| stored.is_some_and(|it| it.host_state.get(key) == Some(&value.into()))
     }
 
+    /// How long one write the disk refuses may take beyond the first try: on
+    /// Windows `fs_retry` tries it again for its budget before it gives up.
+    #[cfg(windows)]
+    const REFUSED_WRITE: Duration =
+        pu_core::fs_retry::BUDGET.saturating_add(Duration::from_secs(1));
+    #[cfg(not(windows))]
+    const REFUSED_WRITE: Duration = Duration::ZERO;
+
     /// A save that failed is tried again by itself, with nothing changed
     /// since: for a large chat its changes file, for a small one its file.
     #[tokio::test]
@@ -12217,7 +12225,6 @@ mod store_tests {
             } else {
                 path.clone()
             };
-            let kept = std::fs::read(&path).unwrap();
             let _ = std::fs::remove_file(&blocked);
             std::fs::create_dir(&blocked).unwrap();
             chat.apply_host_change(vec![], "k", Some(2.into())).await;
@@ -12238,13 +12245,11 @@ mod store_tests {
                 assert!(says("k", 1)(Some(&whole)));
             }
 
-            // Room again: no change, and still it is saved.
+            // Room again: no change, and still it is saved (whole, for a small
+            // chat, so no file needs putting back).
             std::fs::remove_dir(&blocked).unwrap();
-            if blocked == path {
-                std::fs::write(&path, &kept).unwrap();
-            }
             assert!(
-                on_disk(&path, SAVE_RETRY * 4, says("k", 2)).await,
+                on_disk(&path, SAVE_RETRY * 4 + REFUSED_WRITE, says("k", 2)).await,
                 "{count} items: tried again"
             );
             let revision = chat.snapshot().await.revision;
@@ -12282,7 +12287,14 @@ mod store_tests {
                     .unwrap();
             }
 
+            // As the engine does: nothing touches the files before the writer
+            // has ended, which a refused write can delay past the limit.
+            let writer = chat.writer().unwrap();
             chat.retire().await;
+            assert!(
+                writer.wait(RETIRE_LIMIT + REFUSED_WRITE * 2).await,
+                "failing: {failing}"
+            );
             if failing {
                 std::fs::remove_dir(&path).unwrap();
                 std::fs::write(&path, &kept).unwrap();
@@ -12365,11 +12377,14 @@ mod store_tests {
             .unwrap()
             .unwrap();
 
+        // At once: one try, the time of one write, not a wait for SAVE_RETRY
+        // (where a refused write is quick enough to tell the two apart).
+        let writer = chat.writer().unwrap();
         drop(chat);
-        let ended = async { while saved.changed().await.is_ok() {} };
-        tokio::time::timeout(SAVE_DEBOUNCE, ended)
-            .await
-            .expect("the writer ends at once");
+        assert!(
+            writer.wait(SAVE_DEBOUNCE + REFUSED_WRITE).await,
+            "the writer ends at once"
+        );
 
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, &kept).unwrap();
