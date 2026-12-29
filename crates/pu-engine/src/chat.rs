@@ -3357,7 +3357,9 @@ impl ChatSession {
             // the answer is reported as not given.
             process.writer.abort();
             let _ = (&mut process.writer).await;
-            // That closed its input, which makes many an agent leave by itself.
+            // Closed input makes many an agent leave by itself. It gets no more,
+            // and a queued message that it drops from here on is held again.
+            process.stopping = true;
             // Asked for in the same lock, the stop is known by the time
             // [`Self::supervise`] looks why it left: what waits is sent on.
             let stopped = self.request_process_stop(Some(generation));
@@ -9633,6 +9635,45 @@ done
                 ("s1", QueueState::Held)
             );
         }
+    }
+
+    /// Claude leaves by itself, and says as it goes that it drops the steer,
+    /// just as an answer turns out not to have reached it.
+    #[tokio::test]
+    async fn given_claude_leaves_with_a_queued_steer_as_an_answer_is_lost_should_send_it_again() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let said =
+            r#"{\"type\":\"command_lifecycle\",\"command_uuid\":\"%s\",\"state\":\"discarded\"}\n"#;
+        let trap = format!(r#"trap 'printf "{said}" "$uuid"; touch left' EXIT"#);
+        std::fs::write(dir.path().join("on-stop"), trap).unwrap();
+        let (chat, mut updates, generation) = steered_in_a_tool(dir.path()).await;
+
+        // when: the lost answer is settled first, then what Claude said last
+        let inner = chat.inner.lock().await;
+        let lost = tokio::spawn({
+            let chat = Arc::clone(&chat);
+            async move {
+                chat.undeliverable("perm-1", None, generation, Vec::new(), Vec::new())
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::fs::write(dir.path().join("leave"), "").unwrap();
+        until_true(|| dir.path().join("left").exists()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for file in ["on-stop", "leave"] {
+            std::fs::remove_file(dir.path().join(file)).unwrap();
+        }
+        drop(inner);
+
+        // then
+        let lost = lost.await.unwrap();
+        assert!(matches!(lost, Err(ChatError::NotDelivered)), "{lost:?}");
+        completed(&mut updates, "s1").await;
+        assert_eq!(written(dir.path()), ["first", "!s1", "s1"]);
+        assert!(chat.snapshot().await.queued.is_empty());
+        chat.stop().await;
     }
 
     #[tokio::test]
