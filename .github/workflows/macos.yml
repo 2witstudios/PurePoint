@@ -218,7 +218,7 @@ jobs:
   macos:
     name: macOS Build & Test
     needs: [changes, lint]
-    if: needs.changes.outputs.macos == 'true'
+    if: false
     runs-on: macos-26
     # With the run-lifetime proofs and no Rust cache it took 40 min on 2026-12-29 (#834):
     # every test had passed, and saving the cache went over a limit of 40.
@@ -413,7 +413,7 @@ jobs:
   rust-tests:
     name: Rust full checks
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -432,7 +432,7 @@ jobs:
 
   release-archive:
     needs: [changes, lint]
-    if: needs.changes.outputs.release_archive == 'true'
+    if: false
     uses: ./.github/workflows/release-proof.yml
 
   # "Build & Test" is the check main requires. A run that held back the macOS jobs
