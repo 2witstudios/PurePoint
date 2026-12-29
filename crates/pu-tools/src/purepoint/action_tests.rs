@@ -1808,7 +1808,8 @@ async fn given_a_role_should_show_what_it_allows_before_it_approves_that() {
                         "at": 60, "raised_from": "ask"});
                 }
                 false => {
-                    role["approved_before"] = json!("permissions: [read]\ndescription: a\u{202e}b")
+                    role["approved_before"] = json!("permissions: [read]\ndescription: a\u{202e}b");
+                    role["left_out"] = json!("/x/fixer.yaml, line 9: no rule allows every file");
                 }
             }
             let broken = json!({"name": "broken", "place": "project", "approved": false,
@@ -1836,6 +1837,8 @@ async fn given_a_role_should_show_what_it_allows_before_it_approves_that() {
         }
         let first = approve(arguments).await;
         assert_eq!(first["state"], state, "{first:#}");
+        let left_out = first["left_out"].as_str().unwrap();
+        assert!(left_out.contains("line 9"), "{first:#}");
         assert_eq!(
             first["changed_since_approved"],
             json!(["- permissions: [read]", "+ permissions: [read, start]"])

@@ -151,7 +151,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/ChatSyntaxHighlighting.swift` | 50 | — | — | excluded | CHAT-3.1: injects tree-sitter into the shared chat code view (`apps/shared/AgentChat`); Windows chat code is highlighted in its own port (CHAT epic, not a WIN leaf) |
 | `Services/CheckForUpdatesViewModel.swift` | 25 | `src-tauri/src/updater.rs` (tauri-plugin-updater; the daemon stops before the installer runs), `ui/src/services/updater.ts`, `ui/src/state/updaterStore.ts`, `ui/src/views/shell/UpdateDialog.tsx` (Sparkle's update window as an in-app dialog, and the About status) | WIN-10.3 | ported | — |
 | `Services/AppUpdateRegistration.swift` | 180 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: offers the app to its daemon as what installs updates |
-| `Services/DaemonIntroduction.swift` | 123 | — | — | excluded | XPC to thirdhand on a Mac. |
+| `Services/DaemonIntroduction.swift` | 156 | — | — | excluded | XPC to thirdhand on a Mac. |
 | `Services/DaemonProcess.swift` | 129 | — | — | excluded | Audit tokens and a suspended start are macOS's; `src-tauri/src/daemon/lifecycle.rs` starts the daemon there. |
 | `Services/ReplyDeadline.swift` | 45 | — | — | excluded | Swift concurrency helper: a time limit on one reply, for Mac, iPad and iPhone |
 | `Services/RequestedUpdate.swift` | 356 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: installs the update another machine asked for and reports each phase |
@@ -188,6 +188,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/GitService.swift` | 891 | `src-tauri/src/git/{service,review,pr,patch,runner,model,commands}.rs`, `ui/src/services/git.ts` | WIN-8.1 | ported | — |
 | `Services/HotkeyMonitor+iOS.swift` | 136 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Services/HotkeyMonitor.swift` | 49 | `ui/src/services/hotkeys.ts` (one window `keydown` handler runs every action, menu commands included; bubble phase, so a control that handled a key keeps it; WebView2 browser keys and zoom off in every build, `src-tauri/src/webview.rs`) | WIN-7.6 | ported | — |
+| `Services/LaunchAtLogin.swift` | 53 | `ui/src/services/launchAtLogin.ts`, `src-tauri/src/launch_at_login.rs` | WIN-8.11 | ported | HAND-ISSUE.17: Windows' Run value instead of macOS's login items |
 | `Services/LaunchSnapshot.swift` | 185 | — | — | excluded | PERF-LAUNCH-1: macOS-only launch perf path that draws the last session from the local daemon's files before it answers; Windows has its own startup perf work |
 | `Services/MachineConnection.swift` | 220 | `src-tauri/src/daemon/mesh.rs` and `machine.rs` (`health` probe through the mesh), `ui/src/services/machines.ts` (`MachineConnection` supervision) | WIN-8.14 | ported | — |
 | `Services/MachineConnectivity.swift` | 63 | `src-tauri/src/daemon/gate.rs`, `src-tauri/src/subscriptions/status.rs` | WIN-8.14 | ported | — |
@@ -332,6 +333,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/PaneGrid/WorkspacePersistence.swift` | 562 | `ui/src/model/workspacePersistence.ts`, `ui/src/model/swiftJson.ts`, `ui/src/model/workspaceSelection.ts` | WIN-6.3 | ported | — |
 | `Views/PresentedControlDefaults.swift` | 17 | — | — | excluded | DEC-11: unreferenced |
 | `Views/Settings/DeviceQRScanner+iOS.swift` | 108 | — | — | excluded | `+iOS` file (iPad build only) |
+| `Views/Settings/LaunchAtLoginRow.swift` | 31 | `ui/src/views/settings/LaunchAtLoginRow.tsx` | WIN-8.11 | ported | See `Services/LaunchAtLogin.swift` |
 | `Views/Settings/MachineComputerUse+iOS.swift` | 73 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Settings/MachineDetail.swift` | 401 | `ui/src/views/settings/MachineDetail.tsx`, `ui/src/views/settings/MeshDialogs.tsx` | WIN-9.5 | ported | V5, V5.1: a machine, this machine, a phone or tablet |
 | `Views/Settings/MachineParts.swift` | 300 | `ui/src/views/settings/settingsParts.tsx`, `ui/src/views/settings/MachineDetail.tsx` | WIN-9.5 | ported | V5: the list, the detail header and the connection card, shared with the iPad |
@@ -489,6 +491,8 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `MeshEndpointTests.swift` | all | `ui/src/model/projectKey.test.ts`, `src-tauri/src/daemon/mesh.rs` (`#[cfg(test)]`) | WIN-9.5 | ported | MESH-APP (C41): a mesh machine's endpoint is its virtual socket |
 | `MeshDeviceSessionTests.swift` | all | — | — | excluded | Tests `MeshDeviceKeys` and `MeshDeviceSession`, excluded device-session files. |
 | `DeviceMuxTests.swift` | all | — | — | excluded | Tests `DeviceMux`, an excluded device-session file. The Rust side reads the same `docs/reference/fixtures/mux` frames (`crates/pu-transport/src/mux/frame.rs`). |
+| `HomeReopeningTests.swift` | all | — | — | excluded | The button for what the Mac app paused in Home as it quit. The Windows app pauses only what runs in projects; for an ended terminal it has the button (`PaneCellView.tsx`). |
+| `LaunchAtLoginTests.swift` | all | `ui/src/views/settings/LaunchAtLoginRow.test.tsx`, `src-tauri/src/launch_at_login.rs` | WIN-8.11 | ported | Its tests of quitting are the Mac app's alone |
 | `MuxDaemon.swift` | all | — | — | excluded | The scripted daemon and in-memory pipe the device-session tests share. |
 | `MeshFleet.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `MeshEnrollmentFixtures.swift` | all | — | — | excluded | Certificates and keys for `MeshEnrollmentTests.swift`, which tests excluded device-enrolment files. |

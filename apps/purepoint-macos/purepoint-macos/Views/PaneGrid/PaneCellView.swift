@@ -58,13 +58,12 @@ struct PaneCellView: View {
                         agent: agent, workspaceProjectId: registry.projectRoot(forWorkspace: workspaceId),
                         isFocused: isFocused, onFocus: focus, onOpenFile: openFile, onOpenAgent: openAgentTab)
                         .id(agent.id)
-                } else if agent.agentType == "terminal", !agent.status.isAlive,
-                    let home = appState.projectState(forWorkspace: workspaceId, registry: registry),
-                    home.isMachineHome
+                } else if let home = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                    let reopening = agent.reopening(inHome: home.isMachineHome)
                 {
                     VStack(spacing: 10) {
-                        Text("Terminal ended").foregroundStyle(.secondary)
-                        Button("Reopen Terminal") {
+                        Text(verbatim: reopening.state).foregroundStyle(.secondary)
+                        Button(reopening.button) {
                             terminalCache.remove(agentId: agent.id)
                             home.reopenHomeTerminal(agent.id)
                         }

@@ -138,6 +138,17 @@ describe('Settings › Computer use › Roles', () => {
     expect(await said('mine')).toBeUndefined();
   });
 
+  it('should say which rule of a role is left out, and still let the role count', async () => {
+    const left_out = '/x/uploader.yaml, line 9: no rule allows every file';
+    renderRoles('ask', {
+      [SHOP.projectRoot]: [roleInfo('uploader', 'ask', { left_out }), roleInfo('fixer', 'ask')],
+    });
+    const uploader = await row('uploader');
+    expect(within(uploader).getByTestId('role-left-out')).toHaveTextContent(left_out);
+    expect(uploader).toHaveTextContent('On this PC now: Ask me first');
+    expect(within(await row('fixer')).queryByTestId('role-left-out')).toBeNull();
+  });
+
   it('should let the stricter of a role and the computer count', () => {
     expect(levelThatCounts('ask', 'full')).toBe('ask');
     expect(levelThatCounts('ask', 'off')).toBe('off');
