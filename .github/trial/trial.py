@@ -5,6 +5,7 @@ With SIGNED=1 the app is one that was signed for delivery, and what isn't it mus
 development app's daemon asks nobody for a proof, so there the same must go through.
 """
 
+import ctypes
 import json
 import os
 import pathlib
@@ -546,6 +547,32 @@ def replaced(began, seconds):
     check("the app introduced the new daemon, and no other", all(line == f"introduced by {app[0]}: {now['pid']} version 1" for line in told.splitlines()), told)
 
 
+def ways_out():
+    """What gets somebody out of it when the new app didn't replace the old daemon."""
+    path = ctypes.create_string_buffer(4096)
+    size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(was["pid"], path, 4096)
+    print("proc_pidpath of the old daemon:", size, path.value)
+    print(run("ps", "-axo", "pid,ppid,command", ok=False).count("pu-engine"), run("lsof", "-p", str(was["pid"]), "-a", "-d", "txt", ok=False)[:600])
+    if health().get("pid") != was["pid"]:
+        return print("it was replaced")
+
+    def anew(what, then):
+        subprocess.run(["pkill", "-TERM", "-x", "PurePoint"])
+        time.sleep(2)
+        then()
+        with open(OUT / f"app-{what}.txt", "w") as said:
+            subprocess.Popen([f"{APP}/Contents/MacOS/PurePoint"], stdout=said, stderr=said, env=os.environ | {"NSUnbufferedIO": "YES"})
+        end = time.time() + 25
+        while time.time() < end and health().get("daemon_version") != "0.22.0":
+            time.sleep(0.5)
+        print(f"WAY OUT {what}: {health()}")
+        print([line for line in (OUT / f"app-{what}.txt").read_text().splitlines() if "[Daemon]" in line][:12])
+        return health().get("daemon_version") == "0.22.0"
+
+    if not anew("quit-and-open", lambda: None):
+        anew("pu-daemon-stop", lambda: print(run(PU, "daemon", "stop", ok=False)))
+
+
 def by_sparkle():
     """From the feed that everybody has, through Sparkle's own windows."""
     print("the parent of the daemon:", run("ps", "-o", "ppid=,command=", "-p", str(was["pid"])))
@@ -590,6 +617,7 @@ PROJECT.mkdir()
 if CASE in ("sparkle-app", "sparkle-cli"):
     step("1 v0.21.2-runs", old_one_runs)
     step("2 by-sparkle", by_sparkle)
+    step("2b ways-out", ways_out)
     step("3 as-before", as_before)
 elif CASE == "takeover":
     step("1 v0.21.2-runs", old_one_runs)
