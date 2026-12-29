@@ -10,7 +10,8 @@ struct LaunchAtLoginRow: View {
             Toggle("Launch at login", isOn: Binding(get: { login.isOn }, set: { login.choose($0) }))
             Text(
                 "After this Mac restarts, you have to log in to this account before you can reach its agents from your phone and other computers. "
-                    + "PurePoint has to be open for that. Agents in your projects that it paused when it quit then go on."
+                    + "PurePoint has to be open for that. Agents in your projects that it paused when it quit then go on. "
+                    + "After a crash or Force Quit, PurePoint opens again by itself, whether this is on or off."
             )
                 .font(.caption).foregroundStyle(.secondary)
             if login.status == .requiresApproval {

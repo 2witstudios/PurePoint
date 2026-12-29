@@ -20,18 +20,28 @@ import Carbon
         return alert.runModal() == .alertSecondButtonReturn
     }
 
+    /// Said as soon as it is certain: closing takes seconds, and an app that is ended meanwhile
+    /// must stay closed. Replaced in tests.
+    var saysItQuits: () -> Void = { CrashWatcher.shared.quits() }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard mayQuit() else { return .terminateCancel }
+        saysItQuits()
+        return .terminateNow
+    }
+
+    private func mayQuit() -> Bool {
         if appState?.unsavedRecoveryKey != nil, !confirmLosingRecoveryKey() {
             CheckForUpdatesViewModel.shared.quitWasCancelled()
-            return .terminateCancel
+            return false
         }
         let agents = runningAgents()
         guard agents > 0, !defaults.bool(forKey: Self.quitsWithoutAsking), !isReplacedOrLoggingOut() else {
-            return .terminateNow
+            return true
         }
         let (quits, asksAgain) = confirmStoppingAgents(agents)
         if quits, !asksAgain { defaults.set(true, forKey: Self.quitsWithoutAsking) }
-        return quits ? .terminateNow : .terminateCancel
+        return quits
     }
 
     // MARK: - Agents that stop with the app
@@ -72,6 +82,10 @@ import Carbon
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG
         if ChatChromeFixture.current != nil { return }
+        #endif
+        #if !DEBUG
+        // First, for a crash as it starts. Xcode ends a debug build as a crash would.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { CrashWatcher.shared.start() }
         #endif
         // Install before launch-time notification responses, independently of window restoration.
         _ = AgentSignalNotifications.shared
