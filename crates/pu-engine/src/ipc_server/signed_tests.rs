@@ -232,14 +232,17 @@ async fn given_an_answer_that_ends_nothing_should_not_count_the_time_until_the_e
     let said = daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
     assert!(matches!(said, Response::Ok), "{said:?}");
     assert_eq!(got(&mut calling).await["action"], "accept");
-    // From the end on, the step has its time and no more.
-    let more = json!({"how": "window", "after": 1, "holds": 9});
-    let (id, mut calling, request) = asked(&daemon, more).await;
-    daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
-    let began = std::time::Instant::now();
-    let said = told(&mut calling).await;
-    assert!(said.contains("stopped waiting"), "{said}");
-    assert!(began.elapsed() < Duration::from_secs(5), "{began:?}");
+    // From the end on, the step has its time and no more. `phone` says that
+    // the answer was taken, and not that the step was done.
+    for how in ["window", "phone"] {
+        let more = json!({"how": how, "after": 1, "holds": 9});
+        let (id, mut calling, request) = asked(&daemon, more).await;
+        daemon.ask(&signs(&id, &request.id, SIGNATURE)).await;
+        let began = std::time::Instant::now();
+        let said = told(&mut calling).await;
+        assert!(said.contains("stopped waiting"), "{how}: {said}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{how}: {began:?}");
+    }
 }
 
 /// Its yes in the window waits only seconds for this.

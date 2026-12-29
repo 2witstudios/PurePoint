@@ -88,7 +88,9 @@ pub enum How {
     Time,
     Stopped,
     Locked,
-    /// Some other way, or the call that asked is over.
+    /// Some other way, or the call that asked is over. By a phone's answer
+    /// too: thirdhand says `phone` once it took that, before the step. It
+    /// means answered, and neither allowed nor done.
     Gone,
 }
 
