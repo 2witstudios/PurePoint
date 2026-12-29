@@ -38,6 +38,8 @@ export const requestInputs: Request[] = [
     offset: 0,
   },
   { type: 'conversation_plan', agent_id: 'ag-abc', request_id: 'person:plan:rq-1' },
+  { type: 'own_tool_phone_connect', entry: 'thirdhand', key: 'BK_z', name: 'My phone' },
+  { type: 'own_tool_phones', entry: 'thirdhand' },
   { type: 'conversation_signed', agent_id: 'ag-abc', request_id: 'person:signed:rq-1' },
   {
     type: 'conversation_sign',
@@ -513,6 +515,8 @@ export const requestOutputs: Request[] = [
     offset: 0,
   },
   { type: 'conversation_plan', agent_id: 'ag-abc', request_id: 'person:plan:rq-1' },
+  { type: 'own_tool_phone_connect', entry: 'thirdhand', key: 'BK_z', name: 'My phone' },
+  { type: 'own_tool_phones', entry: 'thirdhand' },
   { type: 'conversation_signed', agent_id: 'ag-abc', request_id: 'person:signed:rq-1' },
   {
     type: 'conversation_sign',
@@ -1664,6 +1668,8 @@ export const responseOutputs: Response[] = [
     plan: ['Replace the description, en-US'],
     texts: [{ line: 1, text: 'A page\nfor everyone' }],
   },
+  { type: 'own_tool_phone', connected: false, kept: false, why: 'not-open' },
+  { type: 'own_tool_phones', keys: ['kau9'] },
   {
     type: 'conversation_signed',
     question: 'eyJ2IjoxfQ',

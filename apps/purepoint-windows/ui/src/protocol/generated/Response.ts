@@ -455,6 +455,26 @@ export type Response =
       texts?: Array<PlanText>;
     }
   | {
+      type: 'own_tool_phone';
+      connected: boolean;
+      /**
+       * Also after the tool ended.
+       */
+      kept: boolean;
+      /**
+       * Why it isn't connected, in the tool's word: `not-open`, `refused`,
+       * `busy`, `time`, `locked` or `wrong`.
+       */
+      why?: string;
+    }
+  | {
+      type: 'own_tool_phones';
+      /**
+       * The IDs of their keys: SHA-256 of each, in base64url.
+       */
+      keys: Array<string>;
+    }
+  | {
       type: 'conversation_signed';
       /**
        * The question as the tool wrote it, in base64url: the signature is

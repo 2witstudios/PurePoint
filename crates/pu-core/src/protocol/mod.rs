@@ -991,6 +991,20 @@ pub enum Request {
     OwnToolSignOut {
         name: String,
     },
+    /// Let the phone with the public key `key` (65 bytes, in base64url) sign
+    /// the person's answers for a tool of theirs. The person at that computer
+    /// says yes or no to it, within 5 minutes. No agent may, nor anything run
+    /// in one of PurePoint's terminals. → `OwnToolPhone`
+    OwnToolPhoneConnect {
+        entry: String,
+        key: String,
+        /// What the phone calls itself.
+        name: String,
+    },
+    /// Which phones can. → `OwnToolPhones`
+    OwnToolPhones {
+        entry: String,
+    },
     /// Every tool agents get from the entries here, once that is something
     /// else than at revision `after`, or after half a minute.
     /// → `OwnToolCatalog`
@@ -2641,6 +2655,20 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         texts: Vec<PlanText>,
+    },
+    OwnToolPhone {
+        connected: bool,
+        /// Also after the tool ended.
+        kept: bool,
+        /// Why it isn't connected, in the tool's word: `not-open`, `refused`,
+        /// `busy`, `time`, `locked` or `wrong`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        why: Option<String>,
+    },
+    OwnToolPhones {
+        /// The IDs of their keys: SHA-256 of each, in base64url.
+        keys: Vec<String>,
     },
     ConversationSigned {
         /// The question as the tool wrote it, in base64url: the signature is

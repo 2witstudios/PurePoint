@@ -516,6 +516,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::OwnToolList { .. }
             | Request::OwnToolCatalog { .. }
             | Request::ComputerTrust
+            | Request::OwnToolPhones { .. }
     )
 }
 
@@ -2077,6 +2078,17 @@ impl Engine {
                     let device = device.map(|id| (id.to_owned(), self.machine_name(Some(id))));
                     self.own_tools().set_never_ask(on, device)
                 }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolPhoneConnect { entry, key, name } => match principal.is_the_person() {
+                true => {
+                    let tools = Arc::clone(self.own_tools());
+                    tools.connect_phone(&entry, &key, &name).await
+                }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolPhones { entry } => match principal.is_the_person() {
+                true => self.own_tools().phones(&entry).await,
                 false => crate::roles::not_the_persons_choice(),
             },
             Request::ComputerRuleAdd { rule } => match principal.is_the_person() {

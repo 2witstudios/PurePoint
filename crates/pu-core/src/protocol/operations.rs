@@ -272,6 +272,7 @@ operations! {
         Admin, Tool("role_approve"): [RoleApprove];
         Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
         Admin, Cli("only the person can say which agents are theirs"): [AgentsWhose, AgentsSayWhose];
+        Admin, App("the person connects their phone on it"): [OwnToolPhoneConnect, OwnToolPhones];
         Admin, Cli("only the person can say what is run to fetch a secret"): [OwnToolFetch];
         Admin, Tool("project_change"): [
             ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,

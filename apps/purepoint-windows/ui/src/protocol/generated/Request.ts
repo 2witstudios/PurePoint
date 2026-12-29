@@ -588,6 +588,16 @@ export type Request =
   | { type: 'own_tool_sign_in'; name: string; return_to: string }
   | { type: 'own_tool_signed_in'; name: string; address: Secret }
   | { type: 'own_tool_sign_out'; name: string }
+  | {
+      type: 'own_tool_phone_connect';
+      entry: string;
+      key: string;
+      /**
+       * What the phone calls itself.
+       */
+      name: string;
+    }
+  | { type: 'own_tool_phones'; entry: string }
   | { type: 'own_tool_catalog'; after?: string }
   | { type: 'own_tool_call'; call: OwnToolCall }
   | { type: 'delete_agent_def'; project_root: string; name: string; scope: string }

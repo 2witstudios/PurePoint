@@ -836,6 +836,9 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
             Some(not_theirs_to_let_in())
         }
         Request::MeshConfirm { .. } | Request::MeshNotMine { .. } => Some(not_theirs_to_confirm()),
+        Request::OwnToolPhoneConnect { .. } | Request::OwnToolPhones { .. } => {
+            Some(not_the_persons_choice())
+        }
         Request::AgentsWhose | Request::AgentsSayWhose { .. } => Some(not_theirs_to_say_whose()),
         // Whoever makes a mesh is handed its recovery key.
         Request::MeshCreate { .. }

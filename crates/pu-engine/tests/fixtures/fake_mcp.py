@@ -84,6 +84,8 @@ class Refused(Exception):
 
 
 class Chat:
+    phones = []
+
     """One client: `send` takes a message to it."""
 
     def __init__(self, send):
@@ -323,6 +325,14 @@ class Chat:
                 }
             elif method == "tools/list":
                 result = {"tools": list(tools), "ttlMs": 0, "cacheScope": "private"}
+            elif method == "dev.thirdhand/connect":
+                # A name decides, since nobody is here to look at a code.
+                fits = params["name"] == "Mine"
+                if fits:
+                    self.phones.append(params["key"])
+                result = {"connected": True, "kept": False} if fits else {"connected": False, "why": "not-open"}
+            elif method == "dev.thirdhand/phones":
+                result = {"keys": self.phones}
             elif method == "tools/call":
                 result = self.call(id, params, new)
                 if result is None:

@@ -198,6 +198,8 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 | `own_tools_bring_in` (`names`) | `own_tools` |
 | `own_tool_sign_in` (`name`, `return_to`) | `{"type": "own_tool_sign_in_at", "url": "…"}`. `return_to` is where the person's browser goes afterwards |
 | `own_tool_signed_in` (`name`, `address`), `own_tool_sign_out` (`name`) | `own_tool`. `address` is the whole address the browser went to |
+| `own_tool_phone_connect` (`entry`, `key`, `name`) | `{"type": "own_tool_phone", "connected": false, "kept": false, "why": "not-open"}`, once the person has looked at the phone's code at that computer: up to 5 minutes. `key` is the phone's public key, 65 bytes in base64url, and `name` has at most 40 characters. Only the person, on a phone that may answer in every project. See [part 7](person-only-questions.md#7-a-question-that-a-phone-signs) |
+| `own_tool_phones` (`entry`) | `{"type": "own_tool_phones", "keys": ["…"]}`: the IDs of the keys that can sign for it now. The same people |
 | `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
 | `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. A question that [only the person can answer](person-only-questions.md) isn't sent to the caller: the daemon asks it in the chat. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
 

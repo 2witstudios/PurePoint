@@ -170,6 +170,60 @@ async fn given_word_that_it_is_over_should_say_why_and_fetch_what_came_of_it() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_phone_should_let_the_person_alone_connect_it() {
+    let daemon = Daemon::start().await;
+    give_thirdhand(&daemon);
+    let connect = |entry: &str, key: &str, name: &str| Request::OwnToolPhoneConnect {
+        entry: entry.into(),
+        key: key.into(),
+        name: name.into(),
+    };
+    let phones = Request::OwnToolPhones {
+        entry: "hand".into(),
+    };
+    let said = daemon.ask(&connect("hand", KEY, "Another")).await;
+    let Response::OwnToolPhone {
+        connected: false,
+        kept: false,
+        why: Some(why),
+    } = said
+    else {
+        panic!("{said:?}");
+    };
+    assert_eq!(why, "not-open");
+    let said = daemon.ask(&connect("hand", KEY, "Mine")).await;
+    assert!(
+        matches!(
+            said,
+            Response::OwnToolPhone {
+                connected: true,
+                kept: false,
+                why: None
+            }
+        ),
+        "{said:?}"
+    );
+    let said = daemon.ask(&phones).await;
+    let Response::OwnToolPhones { keys } = said else {
+        panic!("{said:?}");
+    };
+    assert_eq!(keys, [KEY]);
+
+    let id = chat(&daemon.engine, daemon.dir.path(), "").await;
+    let mut agent = daemon.dial().await;
+    agent
+        .say(&with_credential(run_of(&daemon.engine, RUN, &id)))
+        .await;
+    for asked in [connect("hand", KEY, "Mine"), phones] {
+        assert_eq!(code(&agent.ask(&asked).await), PERSON_ONLY);
+    }
+    let long = daemon.ask(&connect("hand", &"A".repeat(101), "Mine")).await;
+    assert_eq!(code(&long), "INVALID_REQUEST");
+    let none = daemon.ask(&connect("other", KEY, "Mine")).await;
+    assert_eq!(code(&none), "TOOL_NOT_FOUND");
+}
+
 /// What the agent reads.
 async fn told(calling: &mut Client) -> String {
     match calling.next().await {

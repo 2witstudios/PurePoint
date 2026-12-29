@@ -687,13 +687,16 @@ const SKILL_CHANGES: &[&str] = &[
 /// apps, websites and what was filled in, as the questions do that a device
 /// answers. And what that comes to for a chat's agent, with the apps it uses. It
 /// comes with answering them ([`PeerContext::may_look_at_the_rules`]), and so
-/// does saying yes to all of them at once, and which agents are the person's.
-const RULES: [&str; 5] = [
+/// does saying yes to all of them at once, which agents are the person's, and
+/// letting a phone sign the answers.
+const RULES: [&str; 7] = [
     "ComputerTrust",
     "ConversationComputer",
     "NeverAskSet",
     "AgentsWhose",
     "AgentsSayWhose",
+    "OwnToolPhoneConnect",
+    "OwnToolPhones",
 ];
 /// What the rules are about: the whole computer. Neither a grant for some
 /// projects covers it, nor a deny for some leaves it.
@@ -893,6 +896,10 @@ request_classes! {
         NeverAskSet,
         AgentsWhose,
         AgentsSayWhose,
+        // Such a phone may sign the answers of a tool that takes them
+        // (HAND-5.3). Its code is looked at on that computer.
+        OwnToolPhoneConnect,
+        OwnToolPhones,
         ConversationGet,
         ConversationPoll,
         ConversationSubscribe,

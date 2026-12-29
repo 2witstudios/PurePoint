@@ -678,6 +678,8 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   conversation_plan: passthrough(),
   // Only a phone asks for it.
   conversation_signed: passthrough(),
+  own_tool_phone: passthrough(),
+  own_tool_phones: passthrough(),
   // Batches: the backend puts them together, so none reaches the page.
   conversation_items: passthrough(),
   data_chunk: passthrough(),

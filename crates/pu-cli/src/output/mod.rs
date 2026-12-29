@@ -666,6 +666,8 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         | Response::ConversationAttachmentData { .. }
         | Response::ConversationPlan { .. }
         | Response::ConversationSigned { .. }
+        | Response::OwnToolPhone { .. }
+        | Response::OwnToolPhones { .. }
         | Response::ConversationItems { .. }
         | Response::DataChunk { .. }
         | Response::InventoryRows { .. }

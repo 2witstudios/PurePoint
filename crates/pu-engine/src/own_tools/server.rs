@@ -12,10 +12,10 @@ use pu_core::protocol::own_tools::{Secrets, fill};
 use pu_core::protocol::{OwnTool, Runs};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
-    ClientConfig, ClientRequest, CustomNotification, ElicitRequestParams, ElicitResult,
-    ElicitationAction, ElicitationCapability, Implementation, MetaObject, NotificationMetaObject,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, RequestMetaObject,
-    RequestParamsMeta as _, ServerResult, SubscriptionFilter,
+    ClientConfig, ClientRequest, CustomNotification, CustomRequest, ElicitRequestParams,
+    ElicitResult, ElicitationAction, ElicitationCapability, Implementation, MetaObject,
+    NotificationMetaObject, ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId,
+    RequestMetaObject, RequestParamsMeta as _, ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
@@ -566,6 +566,38 @@ impl Server {
             left: limit,
             windows: 0,
         })
+    }
+
+    /// Ask it something that is no tool, and what it says to that within
+    /// `limit`. Cancelled when dropped.
+    pub async fn ask(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let request = CustomRequest::new(method, Some(params));
+        let request = ClientRequest::CustomRequest(request);
+        let options = PeerRequestOptions::no_options();
+        let sent = self.peer.send_cancellable_request(request, options).await;
+        let mut sent = sent.map_err(|_| "it ended".to_owned())?;
+        self.used().calls += 1;
+        let end = End {
+            server: Arc::clone(self),
+            token: sent.progress_token.clone(),
+            id: sent.id.clone(),
+            answered: AtomicBool::new(false),
+        };
+        let said = tokio::time::timeout(limit, &mut sent.rx).await;
+        let said = said.map_err(|_| "it took too long".to_owned())?;
+        end.answered.store(true, Ordering::Relaxed);
+        match said {
+            Ok(Ok(said)) => Ok(self.public_value(json!(said))),
+            Ok(Err(ServiceError::McpError(error))) => {
+                Err(self.public(&clean::line(&error.message, 400)))
+            }
+            _ => Err("it ended".to_owned()),
+        }
     }
 
     /// `what` happened, and why as far as anyone knows.
