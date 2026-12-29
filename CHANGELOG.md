@@ -5,6 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## Upgrading from v0.21
 
 - **Update every machine, iPhone and iPad together**, each machine with its app, CLI and daemon. Until then, what needs both sides is refused: every use of a tool on another machine by an agent, and a question that only you can answer there. The message names the machine that is too old.
+- **If Settings › Computer use can't be read after an update to v0.22.0 on a Mac, the daemon from before is still running.** Updating to v0.22.1 mends it. To stay on v0.22.0, quit PurePoint, run `pu daemon stop` in a terminal outside PurePoint, and open PurePoint again. Both end running agents; their chats stay.
 - **If a key stands in the web address of one of your tools, replace it**, at the service it is for and then on the tool's page. v0.21 could write the whole address to the daemon's log, `~/.pu/daemon.log`, when the server couldn't be reached. The same goes for a key that a server of yours says back when it starts, also one from a header or a variable. Only your own account can read that file, and PurePoint sends it nowhere, but your agents run under your account, and it may be in your backups, or you may have sent it to someone with a bug report. On Linux with `pu` as a service, it is in the system's journal instead, which administrators can read too. PurePoint never empties the journal, so there only a new key helps. From this version on, such values are left out of the log, and the first start empties `daemon.log` once. Copies of it stay as they are, so replace the key all the same.
 - **Confirm once, on each computer, which phones and machines are yours.** In Settings › Machines & devices there, choose **These Are All Mine**, or run `pu mesh confirm` in a terminal on that computer. Nothing asks you by itself. Until you confirm one:
   - It can't answer the questions there that only you can answer, or turn **Never ask me** on. When you try, the question on that computer offers it to you by name.
@@ -131,17 +132,19 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.22.1] — 2026-12-29
+
 ### Added
 
-- **Say yes to thirdhand from any of your devices.** On a Mac, what thirdhand wants to know before it does something in your apps now comes in the agent's chat, on your phone and your other computers too, so nobody has to sit at that Mac. PurePoint's app has to be open there. If it can't ask in the chat, it asks on that Mac's screen, and the chat says so at once. A Gemini chat waits 10 minutes for the whole call, the steps before the question included, so it can stop waiting before you answer. Then nothing more is done, and the chat says so. If an agent asks the same again after nobody answered, you get no second notification.
-- **Settings › Computer use says why thirdhand asks on the Mac’s screen**, if PurePoint’s service was running before PurePoint opened, and restarts it for you.
+- **Say yes to thirdhand from any of your devices.** This needs thirdhand 0.3.0, which comes after this release. On a Mac, what thirdhand wants to know before it does something in your apps now comes in the agent's chat, on your phone and your other computers too, so nobody has to sit at that Mac. PurePoint's app has to be open there. If it can't ask in the chat, it asks on that Mac's screen, and the chat says so at once. A Gemini chat waits 10 minutes for the whole call, the steps before the question included, so it can stop waiting before you answer. Then nothing more is done, and the chat says so. If an agent asks the same again after nobody answered, you get no second notification. To answer on an iPhone or iPad, use its app from build 28 on, with the chat open: an older one can leave out part of the question, or only let you say no. Notifications for it come later.
+- **Settings › Computer use says why thirdhand asks on the Mac’s screen**, if PurePoint’s service was running before PurePoint opened, and restarts it for you. This too needs thirdhand 0.3.0.
 
 ### Fixed
 
 - **On a Mac, an update of the app replaces PurePoint's service also when the app hadn't started it**, for example when `pu` had. The old one went on running after the update, and Settings › Computer use couldn't be read. If you are in that now, updating to this version gets you out of it.
 - **A long question from a tool on another machine comes in the chat.** One with a list or long texts in it was never shown where the agent is, so nobody could answer it and it ended as a no.
 - **On a Mac, an agent or tool gets none of the daemon's own connections.** One that was started in the instant in which the daemon opened a connection could get a copy of it, such as of the one to thirdhand. Now each program that the daemon starts has only what it is given.
-- thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything.
+- thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything. This needs thirdhand 0.3.0.
 
 ## [0.22.0] — 2026-12-29
 
