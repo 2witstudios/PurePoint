@@ -186,6 +186,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Build the installer
         run: npm run bundle
+      - name: Install, update and uninstall it
+        shell: pwsh
+        run: scripts/installer-smoke.ps1 (Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe).FullName
       - name: Upload the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

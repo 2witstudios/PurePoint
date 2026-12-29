@@ -15,8 +15,10 @@
 ; Uninstall (not the uninstall an update runs) also deletes the HKCU Run value `pu daemon
 ; install` writes, and the one an earlier version's `pu phone` wrote (the daemon deletes it when
 ; it starts, but may never have started since). %USERPROFILE%\.pu (the installed CLI, projects) is
-; never touched; Tauri's template already deletes the app's own Run value.
-; scripts/installer-hooks.test.mjs checks these rules (the installer itself is never run there).
+; never touched; Tauri's template already deletes the app's own Run value ("Launch at login"), and
+; what Windows keeps beside each is deleted here.
+; scripts/installer-hooks.test.mjs checks these rules as text; scripts/installer-smoke.ps1 runs the
+; finished installer on a hosted runner.
 
 !define PUREPOINT_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define PUREPOINT_STARTUP_APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
@@ -63,6 +65,7 @@
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "${PUREPOINT_RUN_KEY}" "PurePoint Engine"
     DeleteRegValue HKCU "${PUREPOINT_RUN_KEY}" "PurePoint Point Guard"
+    DeleteRegValue HKCU "${PUREPOINT_STARTUP_APPROVED_KEY}" "${PRODUCTNAME}"
     DeleteRegValue HKCU "${PUREPOINT_STARTUP_APPROVED_KEY}" "PurePoint Engine"
     DeleteRegValue HKCU "${PUREPOINT_STARTUP_APPROVED_KEY}" "PurePoint Point Guard"
   ${EndIf}

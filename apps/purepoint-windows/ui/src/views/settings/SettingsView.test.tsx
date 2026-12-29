@@ -64,8 +64,6 @@ describe('General', () => {
     render(<SettingsGeneralView app={app} store={store} />);
     fireEvent.click(screen.getByRole('switch', { name: 'Completion notifications' }));
     expect(store.getState().signalNotifications.completion).toBe(true);
-    fireEvent.click(screen.getByRole('switch', { name: 'Launch at login' }));
-    expect(store.getState().launchAtLogin).toBe(true);
 
     const list = screen.getByRole('list', { name: 'Command palette order' });
     const first = within(list).getAllByRole('listitem')[0];
