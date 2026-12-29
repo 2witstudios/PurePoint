@@ -658,6 +658,7 @@ def by_sparkle():
 
 
 def as_before():
+    global agent
     check("the role approved in v0.21.2 stays approved", role("old")["approved"])
     listed = run(PU, "status", "--json")
     check("the agent is in the list", agent in listed, listed)
@@ -669,7 +670,6 @@ def as_before():
     answer = ask("plain__echo", {"text": "after"})()
     print(answer[:300])
     check("and goes on: it answers and has its tools", '"offered": true' in answer and '"isError": true' not in answer, answer)
-    global agent
     first, agent = agent, busy
     check("the one that worked is in the list", busy in listed, listed)
     print("it is now:", json.dumps(chat_of(busy))[:700])
