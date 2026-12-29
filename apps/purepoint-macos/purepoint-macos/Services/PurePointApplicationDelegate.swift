@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Carbon
 
 /// What must happen before the first window exists.
 @MainActor final class PurePointApplicationDelegate: NSObject, NSApplicationDelegate {
@@ -20,8 +21,52 @@ import AppKit
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard appState?.unsavedRecoveryKey != nil, !confirmLosingRecoveryKey() else { return .terminateNow }
-        return .terminateCancel
+        if appState?.unsavedRecoveryKey != nil, !confirmLosingRecoveryKey() {
+            CheckForUpdatesViewModel.shared.quitWasCancelled()
+            return .terminateCancel
+        }
+        let agents = runningAgents()
+        guard agents > 0, !defaults.bool(forKey: Self.quitsWithoutAsking), !isReplacedOrLoggingOut() else {
+            return .terminateNow
+        }
+        let (quits, asksAgain) = confirmStoppingAgents(agents)
+        if quits, !asksAgain { defaults.set(true, forKey: Self.quitsWithoutAsking) }
+        return quits ? .terminateNow : .terminateCancel
+    }
+
+    // MARK: - Agents that stop with the app
+
+    static let quitsWithoutAsking = "PP_quitsWithoutAsking"
+    var defaults = UserDefaults.standard
+
+    /// How many agents quitting stops: none where the daemon was there before this app and stays.
+    lazy var runningAgents: () -> Int = { [weak self] in
+        guard DaemonIntroduction.shared.hasDaemon, let appState = self?.appState else { return 0 }
+        return appState.pausedOnQuit.flatMap(\.allAgents).count { $0.status.isAlive && !$0.suspended }
+    }
+
+    /// Whether to quit, and whether to ask the next time.
+    var confirmStoppingAgents: (Int) -> (quits: Bool, asksAgain: Bool) = { agents in
+        let alert = NSAlert()
+        alert.messageText = PurePointApplicationDelegate.quitTitle(agents)
+        alert.informativeText =
+            "While PurePoint is closed, you can’t reach this Mac’s agents from your phone or other computers. "
+            + "You can go on with them when you open it again."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        alert.showsSuppressionButton = true
+        let quits = alert.runModal() == .alertFirstButtonReturn
+        return (quits, alert.suppressionButton?.state != .on)
+    }
+
+    static func quitTitle(_ agents: Int) -> String {
+        agents == 1 ? "Quit PurePoint and stop 1 agent?" : "Quit PurePoint and stop \(agents) agents?"
+    }
+
+    /// Nobody may be there to answer, and a question would hold up the update or the logout.
+    var isReplacedOrLoggingOut: () -> Bool = {
+        CheckForUpdatesViewModel.shared.isInstalling
+            || NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -42,6 +87,9 @@ import AppKit
         // Tests run inside the app, and must not offer it to this Mac's daemon.
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         appUpdates.start()
+        #if !DEBUG
+        LaunchAtLogin.shared.takeOver()
+        #endif
     }
 
     /// What replacing this app now would lose (C12).

@@ -15,8 +15,9 @@
 // (`PP_commandPaletteOrder`, the key state/commandPalettePreferences.ts uses too).
 //
 // Differences from Swift:
-// - The Mac stores `restoreProjectsOnLaunch`, `launchAtLogin` and `gridGap` without anything
-//   reading them; they are kept and persisted the same way here.
+// - The Mac stores `restoreProjectsOnLaunch` and `gridGap` without anything reading them; they
+//   are kept and persisted the same way here.
+// - `launchAtLogin` is only stored here. On the Mac it is macOS's own login item.
 // - Notification defaults are Windows' (attention kinds on, finished turns off; WIN-7.7), and
 //   the per-kind sound toggles are not ported: the toast plays Windows' default sound.
 import { useStore } from 'zustand';

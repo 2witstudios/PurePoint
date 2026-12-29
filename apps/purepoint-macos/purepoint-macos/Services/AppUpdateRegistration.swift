@@ -28,7 +28,7 @@ final class AppUpdateRegistration {
         canUpdate: Bool, arguments: [String] = ProcessInfo.processInfo.arguments,
         ensureDaemon: @escaping () async throws -> Void = { try await DaemonLifecycle.ensureDaemon() },
         ownsDaemon: @escaping () async -> Bool = { await DaemonLifecycle.runsInstalledEngine() },
-        restartDaemon: @escaping () async throws -> Void = { try await DaemonLifecycle.restartForUpdate() },
+        restartDaemon: @escaping () async throws -> Void = { try await DaemonLifecycle.restart() },
         sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         begin: @escaping (String) async -> Void
     ) {
