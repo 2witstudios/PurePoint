@@ -3,6 +3,7 @@
 // counterpart is `Services/LaunchAtLogin.swift`; the backend's is `launch_at_login.rs`.
 import { invoke } from '@tauri-apps/api/core';
 import { createStore } from 'zustand/vanilla';
+import { browserStorage } from '../state/storage.ts';
 
 export interface LaunchAtLogin {
   readonly on: boolean;
@@ -20,6 +21,7 @@ interface LaunchAtLoginStore {
 
 /** In older versions the switch only wrote this down, and nothing read it. */
 const OLD_KEY = 'PP_launchAtLogin';
+type OldChoice = Pick<Storage, 'getItem' | 'removeItem'> | null;
 
 export const launchAtLoginStore = createStore<LaunchAtLoginStore>(() => ({
   state: null,
@@ -49,14 +51,21 @@ export async function refreshLaunchAtLogin(): Promise<void> {
   }
 }
 
-export async function chooseLaunchAtLogin(on: boolean): Promise<void> {
+export async function chooseLaunchAtLogin(
+  on: boolean,
+  storage: OldChoice = browserStorage(),
+): Promise<void> {
   launchAtLoginStore.setState({ failure: null, unread: false });
   try {
     const state = await invoke<LaunchAtLogin>('launch_at_login_set', { on });
     launchAtLoginStore.setState({ state });
   } catch (error) {
     failed(error);
+    // One that failed is tried again at the next start.
+    if (on) return;
   }
+  // What somebody chooses now replaces that.
+  storage?.removeItem(OLD_KEY);
 }
 
 export function openStartupApps(): void {
@@ -66,11 +75,7 @@ export function openStartupApps(): void {
 }
 
 /** Does once what somebody chose while the switch did nothing. */
-export function takeOverLaunchAtLogin(
-  storage: Pick<Storage, 'getItem' | 'removeItem'> | null,
-): void {
-  const chosen = storage?.getItem(OLD_KEY) ?? null;
-  if (chosen === null) return;
-  storage?.removeItem(OLD_KEY);
-  if (chosen === 'true') void chooseLaunchAtLogin(true);
+export async function takeOverLaunchAtLogin(storage: OldChoice): Promise<void> {
+  if (storage?.getItem(OLD_KEY) === 'true') await chooseLaunchAtLogin(true, storage);
+  else storage?.removeItem(OLD_KEY);
 }

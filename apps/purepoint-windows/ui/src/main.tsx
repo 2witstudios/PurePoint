@@ -14,7 +14,7 @@ removeScheduleColors(localStorage);
 removeChannelStorage(browserStorage());
 removePointGuardStorage(browserStorage());
 removeSshMachineStorage(browserStorage());
-takeOverLaunchAtLogin(browserStorage());
+void takeOverLaunchAtLogin(browserStorage());
 const app = createAppState();
 startApp(app);
 

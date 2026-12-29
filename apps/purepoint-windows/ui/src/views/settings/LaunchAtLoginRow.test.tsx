@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: { on: boolean }) => invoke(command, args),
 }));
 
-const { launchAtLoginStore, refreshLaunchAtLogin, takeOverLaunchAtLogin } =
+const { chooseLaunchAtLogin, launchAtLoginStore, refreshLaunchAtLogin, takeOverLaunchAtLogin } =
   await import('../../services/launchAtLogin.ts');
 const { LaunchAtLoginRow } = await import('./LaunchAtLoginRow.tsx');
 
@@ -95,7 +95,7 @@ describe('Launch at login', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('should do once what was chosen while the switch did nothing', () => {
+  it('should do once what was chosen while the switch did nothing', async () => {
     for (const [old, times] of [
       ['true', 1],
       ['false', 0],
@@ -104,10 +104,31 @@ describe('Launch at login', () => {
       invoke.mockClear();
       const storage = memoryStorage();
       if (old !== null) storage.setItem('PP_launchAtLogin', old);
-      takeOverLaunchAtLogin(storage);
-      takeOverLaunchAtLogin(storage);
+      await takeOverLaunchAtLogin(storage);
+      await takeOverLaunchAtLogin(storage);
       expect(chosen()).toHaveLength(times);
       expect(storage.getItem('PP_launchAtLogin')).toBeNull();
     }
+  });
+
+  it('should try an old choice that failed again, until somebody chooses', async () => {
+    const storage = memoryStorage();
+    storage.setItem('PP_launchAtLogin', 'true');
+    windows.refuses = true;
+    await takeOverLaunchAtLogin(storage);
+    expect(launchAtLoginStore.getState().failure).toBe('Access denied');
+    windows.refuses = false;
+    await takeOverLaunchAtLogin(storage);
+    expect(windows.on).toBe(true);
+    expect(storage.getItem('PP_launchAtLogin')).toBeNull();
+
+    storage.setItem('PP_launchAtLogin', 'true');
+    // Off counts as chosen even where Windows refuses it.
+    windows.refuses = true;
+    await chooseLaunchAtLogin(false, storage);
+    windows.refuses = false;
+    invoke.mockClear();
+    await takeOverLaunchAtLogin(storage);
+    expect(chosen()).toEqual([]);
   });
 });
