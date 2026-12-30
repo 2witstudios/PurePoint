@@ -1,5 +1,6 @@
 """Release pipeline invariants: who holds which credential, and what code runs next to it."""
 
+import hashlib
 import json
 import os
 import re
@@ -301,14 +302,134 @@ class ReleaseWorkflowTests(unittest.TestCase):
         holders = [step["name"] for step in steps(publish) if "GH_TOKEN" in (step.get("env") or {})]
         self.assertEqual(holders, ["Create GitHub Release", "Upload appcast"])
 
-    def test_existing_release_must_match_the_new_assets_byte_for_byte(self):
+    # Answers the calls the publish step makes, from releases.json. `gh` applies --jq itself.
+    FAKE_GH = """#!/usr/bin/env python3
+import hashlib, json, os, pathlib, subprocess, sys
+state = pathlib.Path(os.environ["FAKE_STATE"]); args = sys.argv[1:]
+releases = json.loads(state.read_text())
+def save(): state.write_text(json.dumps(releases))
+def note(text): open(os.environ["FAKE_LOG"], "a").write(text + "\\n")
+def answer(value):
+    jq = ["jq", "-r", args[args.index("--jq") + 1]]
+    sys.exit(subprocess.run(jq, input=json.dumps(value), text=True).returncode)
+if args[:2] == ["release", "create"]:
+    note("create " + " ".join(a for a in args if a in ("--draft", "--verify-tag")))
+    files = [pathlib.Path(a) for a in args[3:] if a.startswith("dist/")]
+    assets = [{"name": f.name, "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()} for f in files]
+    if os.environ.get("FAKE_FAULT") == "upload": assets[0]["digest"] = "sha256:" + "0" * 64
+    if os.environ.get("FAKE_FAULT") == "lost": assets.pop()
+    releases.append({"id": 77, "tag_name": args[2], "draft": "--draft" in args, "assets": assets,
+                     "author": {"login": "github-actions[bot]"}, "html_url": "url-77"})
+    save(); sys.exit(0)
+assert args[0] == "api", args
+if os.environ.get("FAKE_FAULT") == "offline": sys.exit(1)
+path = next(a for a in args if a.startswith("repos/")); tail = path.split("/releases")[1]
+if tail.startswith("?"): answer(releases)
+one = next(r for r in releases if r["id"] == int(tail[1:]))
+if "DELETE" in args: note(f"delete {one['id']}"); releases.remove(one); save(); sys.exit(0)
+if "PATCH" in args:
+    assert "draft=false" in args; note(f"public {one['id']}"); one["draft"] = False; save()
+answer(one)
+"""
+
+    def run_create_step(self, releases=(), fault=""):
+        """Run "Create GitHub Release" against a stand-in for GitHub: how it ended, and what it did there."""
+        create = next(step["run"] for step in steps(self.jobs["publish"]) if step["name"] == "Create GitHub Release")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "dist").mkdir()
+            for name in ("a.dmg", "b.zip"):
+                (root / "dist" / name).write_text(name)
+            (root / "bin").mkdir()
+            for name, text in {"gh": self.FAKE_GH, "sleep": "#!/bin/sh\n"}.items():
+                (root / "bin" / name).write_text(text)
+                (root / "bin" / name).chmod(0o755)
+            (root / "releases.json").write_text(json.dumps(list(releases)))
+            (root / "log").write_text("")
+            result = subprocess.run(["bash", "-e", "-c", create], cwd=root, capture_output=True, text=True, env={
+                **os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "VERSION": "9.8.7", "GH_REPO": "o/r",
+                "RELEASE_NOTES": "notes", "GH_TOKEN": "none", "FAKE_STATE": str(root / "releases.json"),
+                "FAKE_LOG": str(root / "log"), "FAKE_FAULT": fault,
+            })
+            return result, (root / "log").read_text().splitlines()
+
+    @staticmethod
+    def a_release(draft, author="github-actions[bot]", names=("a.dmg", "b.zip"), tag="v9.8.7", number=5):
+        assets = [{"name": n, "digest": "sha256:" + hashlib.sha256(n.encode()).hexdigest()} for n in names]
+        return {"id": number, "tag_name": tag, "draft": draft, "assets": assets, "author": {"login": author}, "html_url": f"url-{number}"}
+
+    def test_a_release_is_a_draft_until_github_holds_the_checked_files(self):
+        other = self.a_release(False, tag="v9.8.6", number=4)
+        result, done = self.run_create_step([other])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(done, ["create --draft --verify-tag", "public 77"])
+        for fault in ("upload", "lost"):
+            with self.subTest(fault=fault):
+                result, done = self.run_create_step([other], fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not made public", result.stdout)
+                self.assertEqual(done, ["create --draft --verify-tag"])
+
+    def test_without_an_answer_from_github_nothing_is_made(self):
+        result, done = self.run_create_step(fault="offline")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(done, [])
+
+    def test_a_draft_left_by_an_earlier_try_is_made_anew_and_a_persons_is_left_alone(self):
+        result, done = self.run_create_step([self.a_release(True, names=("a.dmg",))])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(done, ["delete 5", "create --draft --verify-tag", "public 77"])
+        result, done = self.run_create_step([self.a_release(True, author="somebody")])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(done, [])
+
+    def test_a_public_release_must_match_byte_for_byte_and_is_never_changed(self):
         # Re-signing changes the DMG, so a name-only check could publish an
         # appcast signature for bytes that were never released.
-        create = next(step["run"] for step in steps(self.jobs["publish"]) if step["name"] == "Create GitHub Release")
-        self.assertIn(".digest", create)
-        self.assertIn("sha256sum", create)
-        self.assertIn("grep -qxF \"$EXPECTED\"", create)
-        self.assertNotIn("--clobber", create)
+        result, done = self.run_create_step([self.a_release(False)])
+        self.assertEqual((result.returncode, done), (0, []), result.stderr)
+        changed = self.a_release(False)
+        changed["assets"][0]["digest"] = "sha256:" + "0" * 64
+        for release in (changed, self.a_release(False, names=("a.dmg",)), self.a_release(False, names=("a.dmg", "b.zip", "c"))):
+            result, done = self.run_create_step([release])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(done, [])
+
+    def test_only_checked_files_are_published(self):
+        check, publish = self.jobs["check-release"], self.jobs["publish"]
+        self.assertIn("check-release", publish["needs"])
+        self.assertEqual(check["permissions"], {"contents": "read"})
+        self.assertIn('node .github/scripts/check-release.mjs dist build "$VERSION"', run_text(check))
+        # The same downloads, by YAML alias, then the comparison before anything is written.
+        downloads = [step for step in steps(check) if step.get("uses", "").startswith("actions/download-artifact@")]
+        self.assertEqual(steps(publish)[:len(downloads)], downloads)
+        names = [step["name"] for step in steps(publish)[len(downloads):]]
+        self.assertEqual(names, ["Compare with the checked files", "Create GitHub Release", "Upload appcast"])
+
+        compare = steps(publish)[len(downloads)]
+        self.assertEqual(compare["env"], {"CHECKED": "${{ needs.check-release.outputs.files }}"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for folder, name in (("dist", "a.dmg"), ("dist", "B.zip"), ("build", "appcast.xml")):
+                (root / folder).mkdir(exist_ok=True)
+                (root / folder / name).write_text(name)
+            line = lambda path: f"{hashlib.sha256((root / path).read_bytes()).hexdigest()}  {path}"
+            good = [line("dist/a.dmg"), line("dist/B.zip"), line("build/appcast.xml")]
+            run = lambda checked: subprocess.run(["bash", "-e", "-c", compare["run"]], cwd=root, capture_output=True, text=True,
+                                                 env={**os.environ, "CHECKED": "\n".join(checked)}).returncode
+            self.assertEqual(run(good), 0)
+            for bad in ([], good[1:], good + ["0" * 64 + "  dist/c"], ["0" * 64 + "  dist/a.dmg", *good[1:]]):
+                self.assertNotEqual(run(bad), 0)
+
+    def test_the_finished_dmg_is_checked_after_its_last_change_and_before_the_feed_signs_it(self):
+        for job, after in (("sign-macos", "Sign DMG with Sparkle Ed25519"), ("sign-candidate", "Refuse a candidate of a version that is out")):
+            with self.subTest(job=job):
+                names = [step.get("name") for step in steps(self.jobs[job])]
+                at = names.index("Check the finished DMG")
+                self.assertEqual((names[at - 1], names[at + 1]), ("Notarize DMG", after))
+                env = self.jobs[job]["env"]
+                self.assertEqual(env["VERSION"], "${{ needs.version.outputs.raw }}")
+                self.assertEqual(env["BUILD_NUMBER"], "${{ needs.version.outputs.build_number }}")
 
     def test_artifacts_outlive_an_environment_approval_wait(self):
         for name in ("build-macos", "sign-macos"):
@@ -676,8 +797,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         upload = next(step for step in steps(job) if step.get("name") == "Upload Windows update feed")
         self.assertEqual(upload["with"]["name"], "windows-appcast")
         self.assertIn("hashFiles('build/appcast/latest-windows.json')", upload["if"])
-        publish = run_text(self.jobs["publish"])
-        self.assertIn("if [ -f build/latest-windows.json ]", publish)
+        # Without it the release stops at check-release, so no version goes out that
+        # Windows is never offered.
+        self.assertIn("gh release upload appcast build/latest-windows.json --clobber", run_text(self.jobs["publish"]))
 
     def test_windows_release_is_attested_and_published(self):
         for name in ("attest", "publish"):
