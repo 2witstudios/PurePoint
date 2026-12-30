@@ -1,5 +1,5 @@
 name: Try - why the full Windows job fails (HAND-5.19)
-# Signs and publishes nothing. This branch is thrown away, and the test program is gone after a day.
+# Signs and publishes nothing. This branch is thrown away, and the test programs are gone after a day.
 on:
   push:
     branches: [trial/old-thirdhand]
@@ -8,83 +8,51 @@ concurrency: { group: try-old, cancel-in-progress: true }
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  DEPS: 'D:\a\_temp\rust-ci-cargo\debug\deps'
 jobs:
-  # Does one hosted machine give other rights than the next?
-  rights:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
-    steps:
-      - name: The rights that a program gets there
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force $env:DEPS | Out-Null; Set-Content "$env:DEPS\x.exe" MZ
-          foreach ($at in "$env:DEPS\x.exe", $env:DEPS, 'D:\a\_temp', 'D:\a', 'D:\') { icacls $at }
-          $others = (Get-Acl "$env:DEPS\x.exe").Access | Where-Object { $_.IdentityReference -match 'Users|Everyone' -and $_.FileSystemRights -match 'Write|Modify|FullControl' }
-          "RIGHTS others may write: $(($others | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" }) -join '; ')."
-  # This name and key find the cache of the full job.
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  build:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, windows-11-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-        with: { toolchain: "1.95", components: clippy }
+        with: { toolchain: "1.95" }
       - run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with: { key: windows, save-if: false }
-      - name: Build the old test
+      - name: The old test, then the one that ships
         run: |
-          cargo test -p pu-engine --lib --no-run
-          mkdir -p "$RUNNER_TEMP/out"; mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/old.exe"
-      - name: Build the test as it ships
-        run: |
-          git fetch -q --depth 1 origin 0b8f6d4fb8d7994f5166a6a84f7a27e0a82cdba4; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
-          cargo test -p pu-engine --lib --no-run
-          mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/new.exe"; ls -l "$RUNNER_TEMP/out"
+          mkdir "$RUNNER_TEMP/out"
+          build() { cargo test -p pu-engine --lib --no-run; mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/$1.exe"; }
+          build old
+          git fetch -q --depth 1 origin b187d2d38475e57a8e9c68d6f608ef4b9b35608f; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
+          build new
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: old-test, path: '${{ runner.temp }}/out', retention-days: 1 }
-  many:
-    needs: windows
-    runs-on: windows-latest
-    timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
+        with: { name: 'tests-${{ matrix.os }}', path: '${{ runner.temp }}/out', retention-days: 1 }
+  places:
+    needs: build
+    if: success() || failure()
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+        os: [windows-latest]
+        include: [{ n: 1, os: windows-11-arm }, { n: 2, os: windows-11-arm }]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
+      - run: '"DEPS=$env:RUNNER_TEMP\rust-ci-cargo\debug\deps" >> $env:GITHUB_ENV'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: old-test, path: 'D:\a\_temp\rust-ci-cargo\debug\deps' }
-      - name: A hundred new processes of each form
+        with: { name: 'tests-${{ matrix.os }}', path: '${{ runner.temp }}\rust-ci-cargo\debug\deps' }
+      - name: The build folder's rights
+        run: foreach ($at in "$env:DEPS\old.exe", $env:DEPS, $env:RUNNER_TEMP, (Split-Path $env:RUNNER_TEMP), "$((Get-Item $env:RUNNER_TEMP).PSDrive.Root)") { icacls $at }
+      - name: The test's check in each place
         working-directory: crates/pu-engine
-        run: |
-          $one = 'ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it'; $bad = 0
-          foreach ($form in 'old', 'new') {
-            icacls "$env:DEPS\$form.exe"; $red = 0
-            foreach ($n in 1..100) {
-              $said = & "$env:DEPS\$form.exe" --exact $one --nocapture 2>&1 | Out-String; $code = $LASTEXITCODE
-              if ($said -notmatch '1 passed|1 failed') { $said; throw 'the test was not run' }
-              if ($n -eq 1) { $said }
-              if ($code) { $red++; if ($red -le 3) { $said } }
-            }
-            "MANY $form red $red of 100"; $bad += $red
-          }
-          exit [int]($bad -gt 0)
+        run: ../../.github/trial/places.ps1
       - name: The old form among all the others, as in the full job
         if: success() || failure()
         working-directory: crates/pu-engine
         run: '& "$env:DEPS\old.exe"'
-      # As on a machine whose folder others may write: what does each form say there?
-      - name: The same with others let in on purpose
-        if: success() || failure()
-        working-directory: crates/pu-engine
-        run: |
-          $one = 'ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it'
-          foreach ($form in 'old', 'new') {
-            icacls "$env:DEPS\$form.exe" /grant '*S-1-5-11:(M)'
-            $said = & "$env:DEPS\$form.exe" --exact $one --nocapture 2>&1 | Out-String; $said; "LET IN $form exit $LASTEXITCODE"
-          }
-          exit 0
