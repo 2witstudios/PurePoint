@@ -1,6 +1,7 @@
 """scripts/install.sh installs a download only after verifying who built it."""
 
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -22,7 +23,7 @@ def openssl():
     for candidate in (shutil.which("openssl"), "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl"):
         if candidate and Path(candidate).exists():
             version = subprocess.run([candidate, "version"], capture_output=True, text=True).stdout
-            if version.startswith("OpenSSL 3"):
+            if re.match(r"OpenSSL (?![01]\.)", version):
                 return candidate
     return None
 
@@ -35,7 +36,7 @@ def write_executable(path, text):
     path.chmod(0o755)
 
 
-@unittest.skipUnless(OPENSSL, "needs OpenSSL 3")
+@unittest.skipUnless(OPENSSL, "needs OpenSSL 3 or later")
 class InstallScriptTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(tempfile.mkdtemp(prefix="install-test-"))
@@ -281,7 +282,9 @@ exit 2
 
     def test_a_release_is_checked_with_minisign_and_with_openssl(self):
         accepts, refuses = "#!/bin/sh\nexit 0\n", "#!/bin/sh\nexit 1\n"
-        self.assertIn("is unsigned", self.check_signatures(refuses).stdout)
+        unsigned = self.check_signatures(accepts)
+        self.assertEqual(unsigned.returncode, 1)
+        self.assertIn("every release is signed", unsigned.stdout)
         self.sign()
         good = self.check_signatures(accepts)
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)

@@ -3,11 +3,13 @@
 # public: with minisign, and with the OpenSSL check of scripts/install.sh itself.
 #   check-signatures.sh <dir>
 # check-release.mjs has looked before that there is one for every archive and installer.
+#   check-signatures.sh <dir> <public key>
+# checks with OpenSSL alone, against this key: for sign-archives.sh, where there may be no minisign.
 set -euo pipefail
 
 dist="$1"
 install="$(cd "$(dirname "$0")/../.." && pwd)/scripts/install.sh"
-RELEASE_PUBLIC_KEY=$(sed -n 's/^RELEASE_PUBLIC_KEY="\(.*\)"$/\1/p' "$install")
+RELEASE_PUBLIC_KEY=${2:-$(sed -n 's/^RELEASE_PUBLIC_KEY="\(.*\)"$/\1/p' "$install")}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -23,17 +25,19 @@ declare -F openssl_minisign_verify > /dev/null
 shopt -s nullglob
 signatures=("$dist"/*.minisig)
 if [ ${#signatures[@]} -eq 0 ]; then
-  echo "::warning title=This release is unsigned::It has no .minisig files, so installing it takes a signed-in GitHub CLI."
-  exit 0
+  echo "::error::there are no .minisig files, and every release is signed"
+  exit 1
 fi
 
 failed=0
 for signature in "${signatures[@]}"; do
   file="${signature%.minisig}"
-  minisign -Vm "$file" -x "$signature" -P "$RELEASE_PUBLIC_KEY" > /dev/null ||
+  [ $# -gt 1 ] || minisign -Vm "$file" -x "$signature" -P "$RELEASE_PUBLIC_KEY" > /dev/null ||
     { echo "::error::minisign refuses $(basename "$file")"; failed=1; }
   openssl_minisign_verify "$file" "$signature" ||
     { echo "::error::install.sh's OpenSSL check refuses $(basename "$file")"; failed=1; }
 done
 [ "$failed" = 0 ] || exit 1
-echo "minisign and OpenSSL accept all ${#signatures[@]} signatures"
+with="minisign and OpenSSL accept"
+[ $# -eq 1 ] || with="OpenSSL accepts"
+echo "$with all ${#signatures[@]} signatures"
