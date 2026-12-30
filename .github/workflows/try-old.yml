@@ -36,22 +36,3 @@ jobs:
       - name: The real daemon in both folders
         if: success() || failure()
         run: cargo test --locked -p pu-engine --test installed_on_windows -- --nocapture
-  # On 4814aced the test stops at .pu\bin, so the app's folder by itself.
-  red:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false, fetch-depth: 0 }
-      - name: The app's folder on 4814aced
-        run: |
-          git checkout -q 4814aced0f4b9ba3520762705d252765cf8d0b0c; if ($LASTEXITCODE) { exit 1 }
-          git checkout -q $env:GITHUB_SHA -- crates/pu-engine/tests/installed_on_windows.rs; if ($LASTEXITCODE) { exit 1 }
-          $file = 'crates/pu-engine/tests/installed_on_windows.rs'; $code = Get-Content -Raw $file
-          $both = 'for folder in [Path::new(".pu").join("bin"), app.clone()]'
-          if (-not $code.Contains($both)) { throw 'the test looks different' }
-          Set-Content $file $code.Replace($both, 'for folder in [app.clone()]')
-          cargo test --locked -p pu-engine --test installed_on_windows -- --nocapture 2>&1 | Tee-Object said.txt
-          if (-not $LASTEXITCODE) { throw 'it passed on the old code' }
-          if (-not (Select-String -Quiet "an agent's app spoke for the person.*AppData" said.txt)) { throw 'it failed for another reason' }
-          'red for the right reason'; exit 0
