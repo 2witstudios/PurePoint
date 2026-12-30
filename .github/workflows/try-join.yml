@@ -8,7 +8,7 @@ concurrency: { group: try-join, cancel-in-progress: true }
 env:
   PYTHONUTF8: 1
   # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
-  # Without the last two, both are built here: PurePoint says 99.0.0, and thirdhand is built as if SINCE were 0.23.0.
+  # Without the last two, both are built here: PurePoint says 99.0.0, and thirdhand is built as if SINCE were 0.23.1.
   THIRDHAND: 8b4b826d9c6b6bdefaa76cb82869f2b3886d86cf
   THIRDHAND_RUN: ""
   THIRDHAND_SAYS: "0.3.3"
@@ -16,8 +16,8 @@ env:
   SUM_x64: ""
   SUM_arm64: ""
   PUREPOINT: ""
-  WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can"
-  WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can"
+  WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
+  WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
 jobs:
   together:
     strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, chip: x64 }, { os: windows-11-arm, chip: arm64 }] } }
@@ -39,7 +39,7 @@ jobs:
           if ($env:THIRDHAND_RUN) {
             if (-not $text.Contains("const SINCE: Option<Version> = Some([$($env:PUREPOINT.Replace('.', ', '))]);")) { throw "SINCE isn't $env:PUREPOINT" }
           } elseif ($text.Contains('const SINCE: Option<Version> = None;')) {
-            Set-Content $callers $text.Replace('const SINCE: Option<Version> = None;', 'const SINCE: Option<Version> = Some([0, 23, 0]);') -NoNewline
+            Set-Content $callers $text.Replace('const SINCE: Option<Version> = None;', 'const SINCE: Option<Version> = Some([0, 23, 1]);') -NoNewline
             "as built here: $(Select-String 'const SINCE' $callers | ForEach-Object Line)"
           }
       - name: Finished files can be fetched here
