@@ -862,7 +862,7 @@ function RequestCard({
           <span>{card.title}</span>
           {change !== null && (
             <>
-              <span className="agent-chat-mono agent-chat-ellipsis" title={change.path}>
+              <span className="agent-chat-mono" title={change.path}>
                 {relativeToRoot(change.path, root)}
               </span>
               <DiffCounts added={counts.added} removed={counts.removed} />
@@ -876,12 +876,7 @@ function RequestCard({
             <DiffLines rows={rows.slice(0, 400)} path={change.path} />
           </div>
         ) : (
-          detail !== '' && (
-            <pre className="agent-chat-approval-command">
-              <QuietScrollLayer axis="x" />
-              {detail}
-            </pre>
-          )
+          detail !== '' && <pre className="agent-chat-approval-command">{detail}</pre>
         )}
         <Buttons buttons={card.buttons} disabled={isAnswering} onDecide={onDecide} />
       </div>
@@ -924,10 +919,7 @@ function RequestCard({
       <ReasonLine reason={card.reason} />
       {detail !== '' &&
         (card.kind === 'command' ? (
-          <pre className="agent-chat-approval-command">
-            <QuietScrollLayer axis="x" />
-            {detail}
-          </pre>
+          <pre className="agent-chat-approval-command">{detail}</pre>
         ) : (
           <div className="agent-chat-approval-detail">{detail}</div>
         ))}
