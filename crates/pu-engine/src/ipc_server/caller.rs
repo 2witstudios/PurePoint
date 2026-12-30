@@ -44,7 +44,19 @@ pub(super) enum Said {
 fn held(pid: Option<u32>) -> Result<crate::win_proc::Held, NotHeld> {
     let held = pid.ok_or(NotHeld::Gone);
     held.and_then(crate::win_proc::Held::caller)
-        .inspect_err(|why| tracing::warn!(?pid, ?why, "a caller's program isn't known"))
+        .inspect_err(|why| match why {
+            // Ordinary: a hook that says something and ends.
+            NotHeld::Gone => tracing::debug!(?pid, "a caller ended at once"),
+            // Said there, with its times.
+            NotHeld::JustNow => {}
+            NotHeld::Unsaid(code) => {
+                tracing::warn!(
+                    ?pid,
+                    code,
+                    "Windows doesn't say which program a caller runs"
+                );
+            }
+        })
 }
 
 impl Caller {
