@@ -169,7 +169,12 @@ cp "$file" "$out"
         self.sign()
         (self.bin / "openssl").unlink()
         write_executable(self.bin / "openssl", "#!/bin/sh\necho OpenSSL 1.1.1\n")
-        self.assertRefused(self.install(), "takes minisign or OpenSSL 3, and neither is installed")
+        # Everything the system has, but no minisign.
+        for folder in SYSTEM_PATH.split(":"):
+            for tool in Path(folder).glob("*"):
+                if tool.name != "minisign" and not os.path.lexists(self.bin / tool.name):
+                    os.symlink(tool, self.bin / tool.name)
+        self.assertRefused(self.install(PATH=str(self.bin)), "takes minisign or OpenSSL 3, and neither is installed")
 
     def test_unpacks_as_root_without_the_packers_user(self):
         """Root's tar in a container can't give files to a user that isn't there."""
