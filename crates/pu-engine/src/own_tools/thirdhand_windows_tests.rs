@@ -109,16 +109,62 @@ async fn given_one_from_before_it_could_be_joined_should_leave_it_to_be_started(
     let name = a_name();
     let _taken = serve(&name);
     let hand = Thirdhand::at(&name, || Ok(()), || Ok(()), |_| panic!("nobody was joined"));
-    assert!(matches!(hand.too_old().join().await, Ok(None)));
+    assert!(matches!(
+        hand.whose_file(|| Ok(false)).join().await,
+        Ok(None)
+    ));
 }
 
 /// Windows' own programs say their version, and this test doesn't.
 #[test]
 fn given_a_program_should_read_whether_it_says_a_version() {
     let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
-    assert!(win::says_a_version(&cmd));
-    assert!(!win::says_a_version(&this_program()));
-    assert!(!win::says_a_version(Path::new(r"C:\nowhere\thirdhand.exe")));
+    assert_eq!(win::says_a_version(&cmd), Ok(true));
+    assert_eq!(win::says_a_version(&this_program()), Ok(false));
+    assert!(win::says_a_version(Path::new(r"C:\nowhere\thirdhand.exe")).is_err());
+
+    // Nobody else can open it, as while it is written.
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    for (from, says) in [(cmd, true), (this_program(), false)] {
+        let program = dir.path().join("thirdhand.exe");
+        std::fs::copy(from, &program).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&program)
+            .unwrap();
+        let read = win::says_a_version(&program);
+        assert!(read.is_err(), "{read:?}");
+        drop(held);
+        assert_eq!(win::says_a_version(&program), Ok(says));
+    }
+}
+
+/// Started as its entry says, a new one would ask in its window and nobody
+/// would know why.
+#[tokio::test]
+async fn given_a_file_that_can_not_be_read_should_look_again_and_never_take_it_for_an_old_one() {
+    let name = a_name();
+    let server = tokio::spawn(welcomes(serve(&name)));
+    let looks = Arc::new(AtomicUsize::new(0));
+    let looked = Arc::clone(&looks);
+    let hand = installed_as(this_program(), &name).whose_file(move || {
+        match looked.fetch_add(1, Ordering::Relaxed) {
+            0 | 1 => Err("it is being written".into()),
+            _ => Ok(true),
+        }
+    });
+    let joined = hand.join().await;
+    assert!(matches!(joined, Ok(Some(_))), "{:?}", joined.err());
+    assert_eq!(looks.load(Ordering::Relaxed), 3);
+    drop(joined);
+    server.await.unwrap();
+
+    let never = installed_as(this_program(), &a_name());
+    let never = never.whose_file(|| Err("it is being written".into()));
+    let why = never.join().await.err().unwrap();
+    assert_eq!(why, "its version can't be read: it is being written");
 }
 
 /// One that doesn't start is no reason to start it in another way.

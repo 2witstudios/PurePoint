@@ -1,6 +1,6 @@
-//! Writes the version into `pu-engine.exe`, where Windows shows it. A PC can
-//! have two of them, the app's and the one of `pu`, and an update can leave an
-//! older one running, so each says which it is.
+//! Writes the version into `pu-engine.exe`, where Windows shows it. thirdhand
+//! reads it there: only a daemon from this one on may put its questions to the
+//! person in the chat (HAND-5.19).
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -20,8 +20,8 @@ fn main() {
         .chain([0; 4])
         .take(4)
         .fold(0, |all, part| all << 16 | u64::from(part));
-    // The release names its version, and a Windows dry run is 0.0.0. Any
-    // other build is marked as a trial, whatever its number.
+    // The release names its version, and a Windows dry run is 0.0.0. thirdhand
+    // trusts no other build, whatever its number.
     let is_release = std::env::var("PU_RELEASE_VERSION").as_deref() == Ok(numbers) && packed != 0;
     let trial = if is_release {
         0

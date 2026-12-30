@@ -64,7 +64,7 @@ pub(super) struct Thirdhand {
     mends: Does,
     /// Whether the installed one can be joined at all, by its file.
     #[cfg(windows)]
-    joinable: Arc<dyn Fn() -> bool + Send + Sync>,
+    joinable: Arc<dyn Fn() -> Result<bool, String> + Send + Sync>,
     /// Whether it is thirdhand at the other end.
     is_it: Arc<dyn Fn(&Joined) -> Fallible + Send + Sync>,
 }
@@ -129,15 +129,18 @@ impl Thirdhand {
             starts: Arc::new(starts),
             mends: Arc::new(mends),
             #[cfg(windows)]
-            joinable: Arc::new(|| true),
+            joinable: Arc::new(|| Ok(true)),
             is_it: Arc::new(is_it),
         }
     }
 
-    /// The same, but from before it could be joined.
+    /// The same, where its file tells `says` about joining it.
     #[cfg(all(test, windows))]
-    pub fn too_old(mut self) -> Self {
-        self.joinable = Arc::new(|| false);
+    pub fn whose_file(
+        mut self,
+        says: impl Fn() -> Result<bool, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.joinable = Arc::new(says);
         self
     }
 
@@ -152,7 +155,7 @@ impl Thirdhand {
     /// installed is from before it could be joined.
     pub async fn join(&self) -> Result<Option<Joined>, String> {
         #[cfg(windows)]
-        if self.app.exists() && !(self.joinable)() {
+        if !self.can_be_joined().await? {
             tracing::info!("this thirdhand can't be joined yet: it is started as its entry says");
             return Ok(None);
         }
@@ -180,6 +183,23 @@ impl Thirdhand {
                 }
             }
         }
+    }
+
+    /// Whether the installed one is new enough. A file that can't be read, as
+    /// in the middle of an update, says nothing about that: taken for an old
+    /// one, its questions would go to its window and nobody would know why.
+    #[cfg(windows)]
+    async fn can_be_joined(&self) -> Result<bool, String> {
+        let updated = Instant::now() + UPDATED_WITHIN;
+        while self.app.exists() {
+            match (self.joinable)() {
+                Ok(can) => return Ok(can),
+                Err(_) if Instant::now() < updated => tokio::time::sleep(START_AGAIN).await,
+                Err(why) => return Err(format!("its version can't be read: {why}")),
+            }
+        }
+        // Joining it says that it isn't there.
+        Ok(true)
     }
 
     /// An update exchanges the app in one step, so it is never away for a moment.
@@ -488,13 +508,24 @@ mod win {
     }
 
     /// Whether the file `program` says which version it is. thirdhand's does
-    /// since it can be joined.
-    pub fn says_a_version(program: &Path) -> bool {
+    /// since it can be joined. Only a file that Windows read and found none in
+    /// says no.
+    pub fn says_a_version(program: &Path) -> Result<bool, String> {
         use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Foundation::{
+            ERROR_RESOURCE_DATA_NOT_FOUND, ERROR_RESOURCE_TYPE_NOT_FOUND,
+        };
         use windows_sys::Win32::Storage::FileSystem::GetFileVersionInfoSizeW;
         let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `name` ends in a NUL, and the other pointer may be null.
-        unsafe { GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut()) > 0 }
+        if unsafe { GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut()) } > 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_RESOURCE_DATA_NOT_FOUND | ERROR_RESOURCE_TYPE_NOT_FOUND) => Ok(false),
+            _ => Err(error.to_string()),
+        }
     }
 
     /// Whether `serves` is what an update of `program` moved aside:
