@@ -1296,12 +1296,12 @@ mod tests {
     fn given_a_large_field_that_grows_should_read_back_after_every_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ag.json");
-        let mut stored = chat(3, 10);
+        let mut stored = chat(300, 1000);
         let mut writer = Writer::new(path.clone());
         let (mut wholes, mut lines) = (0, 0);
         for n in 0..12 {
             // Text that JSON writes in another way than it is.
-            let text = "\0\"\\🙂é\n".repeat(20_000);
+            let text = "\0\"\\🙂é\n".repeat(3_000);
             stored.host_state.insert(format!("k{n}"), text.into());
             stored.snapshot.revision += 1;
             match save(&mut writer, &stored) {
