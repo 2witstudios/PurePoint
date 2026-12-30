@@ -44,6 +44,7 @@ With MCP's own elicitation, in form mode, and one mark in the question's `_meta`
 ```
 
 - `message` is what will happen, in one line of at most 300 characters. Longer text isn't cut: the question is refused, since a person can't agree to what they weren't shown.
+- In PurePoint's apps, nothing can be allowed before the first and the last line of `message` have each been in view, in the window in front. The ways to say no work at once.
 - `app` is the app it happens in, at most 100 characters. It may be left out.
 - The schema has the one field `allow`. Its `enum` is `["once"]`, with `"job"` after it to offer **Allow for this job** too, and `"always"` last to offer [**Always**](#always-and-never).
 - The tool doesn't name the machine or itself. PurePoint does, from what it knows.

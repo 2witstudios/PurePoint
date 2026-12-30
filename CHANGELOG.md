@@ -136,6 +136,7 @@ relaunch. If recovery already ran, you're done.
 
 - **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
 - **On Windows, a question shows all of a long name.** The end of a long website name or path in a question's title, on its buttons or beside **Edit** could be cut off or run out of the card, and the end is often what says whose it is. Now it wraps.
+- **On Windows, you can allow what only you can decide once its whole title was in view.** Before, **Allow once** could be pressed while the beginning of the question was scrolled away. While it is, the card says so next to the buttons. You can say no at any time.
 
 ## [0.22.1] — 2026-12-29
 

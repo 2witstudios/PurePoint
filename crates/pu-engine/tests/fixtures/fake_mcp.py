@@ -55,6 +55,7 @@ def tool(name, about=""):
 tools = [
     tool("echo", "Says \x1b[31mwhat\x1b[0m it was told"),
     tool("ask"),
+    tool("only_the_person"),
     tool("slow"),
     tool("crash"),
     tool("huge"),

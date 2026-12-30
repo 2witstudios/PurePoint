@@ -11,6 +11,8 @@ import { stubSight } from './stubSight.ts';
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const snapshot: Snapshot = {
@@ -141,6 +143,7 @@ async function typeInto(box: HTMLElement, value: string) {
 
 describe('AgentChatView: a phone that could not answer', () => {
   it('should be confirmed or not by its ID, beside a question only the person answers', async () => {
+    stubSight();
     const [plain] = snapshot.requests;
     const question = { ...plain, id: 'person:rq-1', title: 'Send it?' };
     const confirm = vi.fn(() => Promise.resolve<string | null>('The disk is full.'));
@@ -1104,10 +1107,6 @@ describe('AgentChatView: approvals', () => {
     let sight: ReturnType<typeof stubSight>;
     beforeEach(() => {
       sight = stubSight();
-    });
-    afterEach(() => {
-      vi.unstubAllGlobals();
-      vi.restoreAllMocks();
     });
     const scrollsToTheEnd = async () => {
       // The card is there a moment before it watches for its end.

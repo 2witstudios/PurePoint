@@ -199,14 +199,18 @@ function useTitleSight(question: string | null): TitleSight {
   };
 }
 
-function CardTitle({ title, sight }: { title: string; sight: TitleSight }) {
+function CardTitle({
+  title,
+  first,
+  last,
+}: { title: string } & Pick<TitleSight, 'first' | 'last'>) {
   return (
     <>
       <PurePointLogo size={22} />
       <span className="agent-chat-card-title">
         {title}
-        <span ref={sight.first} className="agent-chat-card-title-first" aria-hidden="true" />
-        <span ref={sight.last} className="agent-chat-card-title-last" aria-hidden="true" />
+        <span ref={first} className="agent-chat-card-title-first" aria-hidden="true" />
+        <span ref={last} className="agent-chat-card-title-last" aria-hidden="true" />
       </span>
     </>
   );
@@ -757,7 +761,7 @@ function PlanQuestionCard({
   return (
     <div className="agent-chat-approval" data-testid="agent-chat-request">
       <div className="agent-chat-approval-title">
-        <CardTitle title={card.title} sight={sight} />
+        <CardTitle title={card.title} first={sight.first} last={sight.last} />
       </div>
       {has && (
         <>
@@ -1040,7 +1044,7 @@ function RequestCard({
         data-testid="agent-chat-request"
       >
         <div className="agent-chat-approval-title">
-          <CardTitle title={card.title} sight={sight} />
+          <CardTitle title={card.title} first={sight.first} last={sight.last} />
           {change !== null && (
             <>
               <span className="agent-chat-mono" title={change.path}>
@@ -1075,7 +1079,7 @@ function RequestCard({
     return (
       <div className="agent-chat-approval" data-testid="agent-chat-request">
         <div className="agent-chat-approval-title">
-          <CardTitle title={card.title} sight={sight} />
+          <CardTitle title={card.title} first={sight.first} last={sight.last} />
         </div>
         <ReasonLine reason={card.reason} />
         {steps === null ? (
@@ -1107,7 +1111,7 @@ function RequestCard({
   return (
     <div className="agent-chat-approval" data-testid="agent-chat-request">
       <div className="agent-chat-approval-title">
-        <CardTitle title={card.title} sight={sight} />
+        <CardTitle title={card.title} first={sight.first} last={sight.last} />
       </div>
       <ReasonLine reason={card.reason} />
       {detail !== '' &&
