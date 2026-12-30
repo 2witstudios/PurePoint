@@ -1,25 +1,29 @@
 diff --git a/crates/pu-engine/src/ipc_server/from_the_app_tests.rs b/crates/pu-engine/src/ipc_server/from_the_app_tests.rs
-index ef1c0b21d..b3040c37c 100644
+index c3a119cb0..38d34a184 100644
 --- a/crates/pu-engine/src/ipc_server/from_the_app_tests.rs
 +++ b/crates/pu-engine/src/ipc_server/from_the_app_tests.rs
-@@ -239,7 +239,6 @@ async fn answers_to(app: &Path, daemon: &Daemon, asked: &[Request]) -> Vec<Respo
-     let mut between = between
+@@ -237,10 +237,9 @@ async fn answers_to(app: &Path, daemon: &Daemon, asked: &[Request]) -> Vec<Respo
+     let me = concat!(module_path!(), "::speaks_as_what_it_is_copied_to");
+     let me = me.split_once("::").unwrap().1;
+     let mut between = tokio::process::Command::from(crate::test_isolation::program(app, home));
+-    let mut between = between
++    let between = between
          .args(["--exact", me])
          .env(SPEAKS, folder.path())
 -        .env(STEPS_ASIDE, "1")
          .stdin(std::process::Stdio::null())
          .stdout(std::process::Stdio::null())
          .stderr(std::process::Stdio::null())
-@@ -247,11 +246,9 @@ async fn answers_to(app: &Path, daemon: &Daemon, asked: &[Request]) -> Vec<Respo
+@@ -248,11 +247,10 @@ async fn answers_to(app: &Path, daemon: &Daemon, asked: &[Request]) -> Vec<Respo
          .unwrap();
      let pid = between.id().unwrap();
      let began = crate::win_proc::process_start_time(pid);
 -    assert!(between.wait().await.unwrap().success());
      // While anybody holds one that ended, its children are still seen to come
      // from it.
--    drop(between);
+     drop(between);
 -    is_gone(pid, began).await;
-+    let _held = (pid, began, &mut between);
++    let _ = (pid, began);
  
      let lines = asked.iter().map(|it| serde_json::to_string(it).unwrap());
      put(
