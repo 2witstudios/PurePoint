@@ -39,9 +39,14 @@ jobs:
       - name: Build the old test
         run: |
           cargo test -p pu-engine --lib --no-run
-          mkdir out; cp "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe out/; ls -l out; [ "$(ls out | wc -l)" = 1 ]
+          mkdir -p "$RUNNER_TEMP/out"; mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/old.exe"
+      - name: Build the test as it ships
+        run: |
+          git fetch -q --depth 1 origin 0b8f6d4fb8d7994f5166a6a84f7a27e0a82cdba4; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
+          cargo test -p pu-engine --lib --no-run
+          mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/new.exe"; ls -l "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: old-test, path: out, retention-days: 1 }
+        with: { name: old-test, path: '${{ runner.temp }}/out', retention-days: 1 }
   many:
     needs: windows
     runs-on: windows-latest
@@ -53,17 +58,33 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { name: old-test, path: 'D:\a\_temp\rust-ci-cargo\debug\deps' }
-      - name: The old test, a hundred new processes
+      - name: A hundred new processes of each form
         working-directory: crates/pu-engine
         run: |
-          $exe = (Get-Item "$env:DEPS\pu_engine-*.exe").FullName; $red = 0
-          foreach ($n in 1..100) {
-            $said = & $exe --exact ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it --nocapture 2>&1 | Out-String
-            if ($n -eq 1) { $said; if ($said -notmatch '1 passed|1 failed') { throw 'the test was not run' } }
-            if ($LASTEXITCODE) { $red++; if ($red -le 3) { $said } }
+          $one = 'ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it'; $bad = 0
+          foreach ($form in 'old', 'new') {
+            icacls "$env:DEPS\$form.exe"; $red = 0
+            foreach ($n in 1..100) {
+              $said = & "$env:DEPS\$form.exe" --exact $one --nocapture 2>&1 | Out-String; $code = $LASTEXITCODE
+              if ($said -notmatch '1 passed|1 failed') { $said; throw 'the test was not run' }
+              if ($n -eq 1) { $said }
+              if ($code) { $red++; if ($red -le 3) { $said } }
+            }
+            "MANY $form red $red of 100"; $bad += $red
           }
-          "MANY red $red of 100"; exit [int]($red -gt 0)
-      - name: And among all the others, as in the full job
+          exit [int]($bad -gt 0)
+      - name: The old form among all the others, as in the full job
         if: success() || failure()
         working-directory: crates/pu-engine
-        run: '& (Get-Item "$env:DEPS\pu_engine-*.exe").FullName'
+        run: '& "$env:DEPS\old.exe"'
+      # As on a machine whose folder others may write: what does each form say there?
+      - name: The same with others let in on purpose
+        if: success() || failure()
+        working-directory: crates/pu-engine
+        run: |
+          $one = 'ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it'
+          foreach ($form in 'old', 'new') {
+            icacls "$env:DEPS\$form.exe" /grant '*S-1-5-11:(M)'
+            $said = & "$env:DEPS\$form.exe" --exact $one --nocapture 2>&1 | Out-String; $said; "LET IN $form exit $LASTEXITCODE"
+          }
+          exit 0
