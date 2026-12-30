@@ -145,18 +145,6 @@ pub(crate) fn local_app_data() -> Option<PathBuf> {
     }
 }
 
-/// The folder that the app's installer put it in, as it wrote down: the person
-/// may have chosen another than the usual one.
-pub(crate) fn installed_in() -> Option<PathBuf> {
-    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PurePoint";
-    let values = read_string_values(HKEY_CURRENT_USER, UNINSTALL);
-    let (_, folder) = values
-        .into_iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("InstallLocation"))?;
-    let folder = PathBuf::from(folder.trim_matches('"'));
-    folder.is_absolute().then_some(folder)
-}
-
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
         .encode_wide()

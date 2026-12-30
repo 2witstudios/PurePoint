@@ -159,7 +159,7 @@ impl Engine {
     /// from the app, and does: `program` is what the caller runs. The refusal,
     /// if it doesn't.
     #[cfg(windows)]
-    pub(crate) fn from_the_app(
+    pub(crate) fn told_by_the_app(
         &self,
         program: Option<&std::path::Path>,
         request: &Request,

@@ -331,11 +331,11 @@ impl IpcServer {
                     let peer_allowed = self.peer_allowed;
                     tokio::spawn(async move {
                         let _permit = permit;
-                        let pid = peer.pid;
+                        // First: its process may be gone while it is waited for.
+                        let caller = Caller::of(&engine, peer.pid);
                         if !confirm_peer(&stream, peer, peer_allowed, first_line_timeout).await {
                             return; // dropping the stream closes it
                         }
-                        let caller = Caller::of(&engine, pid);
                         Self::handle_connection(
                             stream, engine, caller, shutdown, first_line_timeout,
                         )

@@ -81,41 +81,37 @@ pub(crate) fn is_the_app(program: &Path) -> bool {
 /// deceive: one can put itself in the app's place, or work the app's window.
 #[cfg(windows)]
 pub(crate) struct TheApp {
-    /// Where it may be installed, looked up each time: it may come later than
-    /// this daemon.
-    places: Box<dyn Fn() -> Vec<std::path::PathBuf> + Send + Sync>,
+    /// Where it may be installed. It may come later than this daemon.
+    places: Vec<std::path::PathBuf>,
 }
 
 #[cfg(windows)]
 impl TheApp {
-    /// For a daemon that was installed: with the app beside it, or where the
-    /// app and `pu` put it. One that somebody built goes on as it did.
+    /// For a daemon that was installed: with the app beside it, or where `pu`
+    /// starts it from. There, only the app's usual folder counts, as Windows
+    /// has it: neither the environment, nor the registry, nor what an app says
+    /// of itself, since an agent can write each. One that somebody built goes
+    /// on as it did.
     pub(crate) fn here() -> Option<Self> {
         let me = std::env::current_exe().ok()?;
         let me = pu_core::canon::canonicalize(&me).unwrap_or(me);
         let beside = me.with_file_name(EXE);
         let home = pu_core::paths::home_dir().ok();
         let by_pu = home.is_some_and(|home| same(me.parent(), &home.join(".pu").join("bin")));
-        (beside.is_file() || by_pu).then(|| {
-            Self::at(move || {
-                let mut places = vec![beside.clone()];
-                places.extend(crate::win_env::installed_in().map(|dir| dir.join(EXE)));
-                let usual = crate::win_env::local_app_data();
-                places.extend(usual.map(|dir| dir.join("PurePoint").join(EXE)));
-                places
-            })
-        })
+        let usual = crate::win_env::local_app_data();
+        let usual = usual.map(|dir| dir.join("PurePoint").join(EXE));
+        // Whatever lies beside the one of `pu`, no installer put it there.
+        let beside = Some(beside).filter(|it| !by_pu && it.is_file());
+        (by_pu || beside.is_some()).then(|| Self::at(beside.into_iter().chain(usual).collect()))
     }
 
-    pub(crate) fn at(places: impl Fn() -> Vec<std::path::PathBuf> + Send + Sync + 'static) -> Self {
-        Self {
-            places: Box::new(places),
-        }
+    pub(crate) fn at(places: Vec<std::path::PathBuf>) -> Self {
+        Self { places }
     }
 
     fn is(&self, program: &Path) -> bool {
-        let there = (self.places)();
-        there.iter().any(|place| same(Some(program), place))
+        let mut places = self.places.iter();
+        places.any(|place| same(Some(program), place))
             && pu_core::win_security::check_trusted_binary(program).is_ok()
     }
 
@@ -131,7 +127,7 @@ impl TheApp {
             Some(program) if is_the_app(program) => pu_core::protocol::Response::error(
                 crate::roles::APP_ONLY,
                 format!(
-                    "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu",
+                    "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu. If this is the one you installed, run `pu daemon stop` and open it again, so that it starts its own daemon",
                     program.display()
                 ),
             ),
@@ -259,8 +255,7 @@ mod windows_tests {
         let installed = put("PurePoint", EXE);
         let copy = put("agents", EXE);
         let shell = put("PurePoint", "powershell.exe");
-        let place = installed.clone();
-        let app = TheApp::at(move || vec!["C:\\nowhere\\x.exe".into(), place.clone()]);
+        let app = TheApp::at(vec!["C:\\nowhere\\x.exe".into(), installed.clone()]);
 
         let asked = Request::ComputerTrustSet { trust: Trust::Full };
         assert!(app.asks(Some(&installed), &asked).is_ok());

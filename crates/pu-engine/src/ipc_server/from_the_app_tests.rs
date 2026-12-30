@@ -113,9 +113,7 @@ async fn given_a_program_nobody_is_seen_behind_should_do_nothing_that_takes_the_
     // What an agent can put anywhere, by the app's own name.
     let copy = daemon.dir.path().join("purepoint-windows.exe");
     std::fs::write(&copy, "MZ").unwrap();
-    daemon
-        .engine
-        .take_it_from(TheApp::at(move || vec![copy.clone()]));
+    daemon.engine.take_it_from(TheApp::at(vec![copy]));
 
     assert_eq!(me(daemon.ask(&Request::WhoAmI).await), None);
     for asked in the_persons() {
@@ -169,9 +167,7 @@ async fn given_the_installed_app_should_take_the_persons_word_from_it() {
         .ask(&save(program("kept", "a"), Some("typed-in"), None))
         .await;
     let me = std::env::current_exe().unwrap();
-    daemon
-        .engine
-        .take_it_from(TheApp::at(move || vec![me.clone()]));
+    daemon.engine.take_it_from(TheApp::at(vec![me]));
 
     for asked in the_persons() {
         let answer = daemon.ask(&asked).await;

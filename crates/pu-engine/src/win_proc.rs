@@ -307,16 +307,62 @@ pub(crate) fn parent_of(pid: u32) -> Option<u32> {
         .flatten()
 }
 
-/// The file that `pid` runs, or None if it is gone or not ours to query.
-pub(crate) fn program_of(pid: u32) -> Option<std::path::PathBuf> {
+/// A process and what it runs, by a handle that is kept: its number can't
+/// become another's meanwhile.
+pub(crate) struct Held {
+    process: OwnedHandle,
+    program: std::path::PathBuf,
+}
+
+impl Held {
+    /// The process `pid`, which has just connected. None if it is gone, not
+    /// ours to query, or began only after this was asked, so is another that
+    /// was given the number.
+    pub(crate) fn caller(pid: u32) -> Option<Self> {
+        let now = SystemTime::now();
+        // SAFETY: OpenProcess has no pointer arguments.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: the handle was just opened, and nobody else has it.
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        // While the handle is open, the number stays this process's.
+        let began = filetime_to_system_time(creation_filetime(pid)?)?;
+        let held = Self {
+            program: program_of(&process)?,
+            process,
+        };
+        (began <= now && held.runs()).then_some(held)
+    }
+
+    fn runs(&self) -> bool {
+        let mut code = 0u32;
+        // SAFETY: the handle is open with query rights; `code` is a valid out-pointer.
+        let queried = unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0;
+        queried && code == STILL_ACTIVE as u32
+    }
+
+    /// The file that it ran as it connected, while it still runs.
+    pub(crate) fn program(&self) -> Option<&std::path::Path> {
+        self.runs().then_some(&*self.program)
+    }
+}
+
+/// The file that `process` runs.
+fn program_of(process: &OwnedHandle) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
-    let process = open_process(pid)?;
     // The longest path that Windows has.
     let mut path = vec![0u16; 1 << 15];
     let mut len = path.len() as u32;
     // SAFETY: the handle is open with query rights and `path` holds `len`.
     let ok = unsafe {
-        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len)
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            path.as_mut_ptr(),
+            &mut len,
+        )
     };
     (ok != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
 }
@@ -397,10 +443,23 @@ mod tests {
         let same = |a: &std::path::Path, b: &std::path::Path| {
             pu_core::canon::canonicalize(a).unwrap() == pu_core::canon::canonicalize(b).unwrap()
         };
-        let mine = program_of(std::process::id()).unwrap();
-        assert!(same(&mine, &std::env::current_exe().unwrap()), "{mine:?}");
-        assert!(!crate::desktop_app::is_the_app(&mine));
-        assert!(program_of(u32::MAX - 3).is_none());
+        let mine = Held::caller(std::process::id()).unwrap();
+        let me = std::env::current_exe().unwrap();
+        assert!(same(mine.program().unwrap(), &me));
+        assert!(Held::caller(u32::MAX - 3).is_none());
+
+        // Once it ended, nothing it ran counts, though the handle is kept.
+        let mut other = std::process::Command::new("cmd")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let held = Held::caller(other.id()).unwrap();
+        assert!(held.program().unwrap().ends_with("cmd.exe"));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert_eq!(held.program(), None);
+        assert!(Held::caller(other.id()).is_none());
     }
 
     #[test]

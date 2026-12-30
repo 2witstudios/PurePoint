@@ -16,9 +16,9 @@ pub(super) struct Caller {
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
-    /// What its process ran as it connected.
+    /// Its process, as it connected.
     #[cfg(windows)]
-    program: Option<std::path::PathBuf>,
+    held: Option<crate::win_proc::Held>,
     /// The request that it still has to prove to be the app's.
     #[cfg(any(target_os = "macos", test))]
     proving: Option<crate::app_proof::Proving>,
@@ -47,18 +47,23 @@ impl Caller {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
             #[cfg(windows)]
-            program: pid.and_then(crate::win_proc::program_of),
+            held: pid.and_then(crate::win_proc::Held::caller),
             #[cfg(any(target_os = "macos", test))]
             proving: None,
             proven: false,
         }
     }
 
+    #[cfg(windows)]
+    fn program(&self) -> Option<&std::path::Path> {
+        self.held.as_ref()?.program()
+    }
+
     /// Whether its process runs a PurePoint app, as a daemon that isn't
     /// installed can tell: by its name.
     #[cfg(windows)]
     fn is_the_app(&self) -> bool {
-        let program = self.program.as_deref();
+        let program = self.program();
         self.proven || program.is_some_and(crate::desktop_app::is_the_app)
     }
 
@@ -126,7 +131,7 @@ impl Caller {
         if self.principal == Principal::Local
             && let Ok(request) = &request
         {
-            match engine.from_the_app(self.program.as_deref(), request) {
+            match engine.told_by_the_app(self.program(), request) {
                 Ok(proven) => self.proven = proven,
                 Err(refusal) => return Said::Unreadable(refusal, None),
             }
