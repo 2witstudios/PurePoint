@@ -266,17 +266,18 @@ export function SettingsComputerUseView({
             <div className="computer-use-part">
               <Card title="On this PC itself">
                 <p className="machines-text">
-                  thirdhand takes only limits from PurePoint here: Off, Ask me first and your
-                  “Never” rules. With Full, or with Never ask me on in PurePoint, it still asks.
+                  thirdhand takes only limits from PurePoint here: Off, Ask me first, and your “Ask
+                  first” and “Never” rules. With Full, or with Never ask me on in PurePoint, it
+                  still asks. Each yes there is for one time only.
                 </p>
                 <p className="machines-text">
-                  To have it not ask, or to connect a phone that answers its questions, open its own
-                  settings: click its icon beside the clock, which Windows may keep under the arrow
-                  there, or run this in PowerShell: <code>{THIRDHAND_SETTINGS}</code>
+                  To have it not ask, open its own settings: click its icon beside the clock, which
+                  Windows may keep under the arrow there, or run this in PowerShell:{' '}
+                  <code>{THIRDHAND_SETTINGS}</code>
                 </p>
               </Card>
               <SettingsCaption>
-                Connected phones and its Never ask me count until thirdhand ends.
+                Its Never ask me counts until thirdhand ends or you stop agents there.
               </SettingsCaption>
             </div>
           )}

@@ -134,7 +134,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- **On Windows, Settings › Computer use says what counts for thirdhand.** It takes only limits from PurePoint there: with **Full**, or with **Never ask me** on, it still asks, though the page said otherwise. The page now also says how to open thirdhand's own settings, where you choose that and connect a phone.
+- **On Windows, Settings › Computer use says what counts for thirdhand.** It takes only limits from PurePoint there: with **Full**, or with **Never ask me** on, it still asks, though the page said otherwise. The page now also says how to open thirdhand's own settings, where you can choose that it doesn't ask.
 
 ## [0.22.2] — 2026-12-29
 
