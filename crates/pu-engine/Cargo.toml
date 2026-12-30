@@ -109,7 +109,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [build-dependencies]
-# The version in pu-engine.exe, which thirdhand reads.
+# The version in pu-engine.exe.
 winresource = { version = "0.1.34", default-features = false }
 
 [[bin]]

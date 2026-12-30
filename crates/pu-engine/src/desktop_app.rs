@@ -93,25 +93,28 @@ impl TheApp {
     /// the registry, nor what an app says of itself, since an agent can write
     /// each. One that somebody built goes on as it did.
     pub(crate) fn here() -> Option<Self> {
-        let me = std::env::current_exe().ok()?;
-        let me = pu_core::canon::canonicalize(&me).unwrap_or(me);
-        let usual = crate::win_env::local_app_data().map(|dir| dir.join("PurePoint"));
-        let by_pu = crate::win_env::profile().map(|home| home.join(".pu").join("bin"));
-        Self::of(&me, usual.as_deref(), by_pu.as_deref())
+        let me = std::env::current_exe().ok();
+        let me = me.map(|me| pu_core::canon::canonicalize(&me).unwrap_or(me));
+        Self::of(me.as_deref(), crate::win_env::profile().as_deref())
     }
 
-    /// `me` is the daemon's program, `usual` the app's folder, `by_pu` that of
-    /// `pu`.
-    fn of(me: &Path, usual: Option<&Path>, by_pu: Option<&Path>) -> Option<Self> {
-        let runs_in = |dir: Option<&Path>| dir.is_some_and(|dir| same(me.parent(), dir));
-        let by_pu = runs_in(by_pu);
+    /// `me` is the daemon's program, `profile` the account's own folder. If
+    /// Windows doesn't say one of them, nobody is the app.
+    fn of(me: Option<&Path>, profile: Option<&Path>) -> Option<Self> {
+        let (Some(me), Some(profile)) = (me, profile) else {
+            tracing::error!(
+                "Windows doesn't say where PurePoint is installed, so nobody is taken for the app"
+            );
+            return Some(Self::at(Vec::new()));
+        };
+        let usual = profile.join("AppData").join("Local").join("PurePoint");
+        let by_pu = same(me.parent(), &profile.join(".pu").join("bin"));
         let beside = me.with_file_name(EXE);
         // Whatever lies beside the one of `pu`, no installer put it there.
         let beside = Some(beside).filter(|it| !by_pu && it.is_file());
         // Also with the app gone from there: then nobody is the app.
-        let installed = by_pu || runs_in(usual) || beside.is_some();
-        let usual = usual.map(|dir| dir.join(EXE));
-        installed.then(|| Self::at(beside.into_iter().chain(usual).collect()))
+        let installed = by_pu || same(me.parent(), &usual) || beside.is_some();
+        installed.then(|| Self::at(beside.into_iter().chain([usual.join(EXE)]).collect()))
     }
 
     pub(crate) fn at(places: Vec<std::path::PathBuf>) -> Self {
@@ -298,12 +301,13 @@ mod windows_tests {
             std::fs::create_dir_all(&folder).unwrap();
             folder
         };
-        let (usual, by_pu) = (folder("PurePoint"), folder("bin"));
+        let usual = folder(r"AppData\Local\PurePoint");
+        let by_pu = folder(r".pu\bin");
         let (own, built) = (folder("own"), folder("built"));
         std::fs::write(own.join(EXE), "MZ").unwrap();
         let places = |from: &Path| {
             let me = from.join("pu-engine.exe");
-            TheApp::of(&me, Some(&usual), Some(&by_pu)).map(|app| app.places)
+            TheApp::of(Some(&me), Some(dir.path())).map(|app| app.places)
         };
         assert_eq!(places(&usual), Some(vec![usual.join(EXE)]));
         assert_eq!(places(&own), Some(vec![own.join(EXE), usual.join(EXE)]));
@@ -311,6 +315,15 @@ mod windows_tests {
         // Nothing but the usual folder counts for the one of `pu`.
         std::fs::write(by_pu.join(EXE), "MZ").unwrap();
         assert_eq!(places(&by_pu), Some(vec![usual.join(EXE)]));
+
+        // What Windows doesn't say is no reason to take anybody for the person.
+        let me = by_pu.join("pu-engine.exe");
+        for (me, profile) in [(Some(&*me), None), (None, Some(dir.path())), (None, None)] {
+            let app = TheApp::of(me, profile).expect("the app is wanted");
+            assert!(app.places.is_empty());
+            let asked = Request::ComputerTrustSet { trust: Trust::Full };
+            assert!(app.asks(Some(&usual.join(EXE)), &asked).is_err());
+        }
     }
 
     /// This test isn't installed, so a daemon of its making goes on as before.

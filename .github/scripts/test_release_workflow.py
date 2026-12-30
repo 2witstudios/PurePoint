@@ -831,7 +831,6 @@ answer(one)
         self.assertLess(names.index("Sign archives"), names.index("Sign installers for the updater and write latest-windows.json"))
 
     def test_the_daemons_version_is_read_from_the_finished_windows_files(self):
-        # thirdhand takes a daemon's word by this number, so a release without it mustn't go out.
         job = self.jobs["sign-windows"]
         names = [step.get("name") for step in steps(job)]
         read = names.index("Read pu-engine.exe's version from the finished files")

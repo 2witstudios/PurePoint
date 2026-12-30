@@ -132,8 +132,6 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
-## [Unreleased]
-
 ### Added
 
 - **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** With thirdhand 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. With an older thirdhand it stays as it was. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.

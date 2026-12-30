@@ -10,8 +10,9 @@
 //! Whether it knows us is thirdhand's to say: where it doesn't, it asks in its
 //! own window and tells us so. There is no other way to it: if it can't be
 //! joined or another program answers in its place, the call fails and says why.
-//! Only a thirdhand for Windows from before it could be joined (0.3.2) is
-//! started like any other tool. It asks in its own window, whoever calls.
+//! Only a thirdhand for Windows from before it could be joined (0.3.2, whose
+//! file says no version) is started like any other tool. It asks in its own
+//! window, whoever calls.
 //!
 //! A connection begins with a line each way:
 //!
@@ -61,6 +62,9 @@ pub(super) struct Thirdhand {
     starts: Does,
     /// Has it see to itself, after an update that was cut off.
     mends: Does,
+    /// Whether the installed one can be joined at all, by its file.
+    #[cfg(windows)]
+    joinable: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Whether it is thirdhand at the other end.
     is_it: Arc<dyn Fn(&Joined) -> Fallible + Send + Sync>,
 }
@@ -124,8 +128,17 @@ impl Thirdhand {
             app: std::env::current_exe().unwrap(),
             starts: Arc::new(starts),
             mends: Arc::new(mends),
+            #[cfg(windows)]
+            joinable: Arc::new(|| true),
             is_it: Arc::new(is_it),
         }
+    }
+
+    /// The same, but from before it could be joined.
+    #[cfg(all(test, windows))]
+    pub fn too_old(mut self) -> Self {
+        self.joinable = Arc::new(|| false);
+        self
     }
 
     /// The same, where it isn't installed.
@@ -138,11 +151,14 @@ impl Thirdhand {
     /// A connection that speaks MCP from here on. None if the one that is
     /// installed is from before it could be joined.
     pub async fn join(&self) -> Result<Option<Joined>, String> {
+        #[cfg(windows)]
+        if self.app.exists() && !(self.joinable)() {
+            tracing::info!("this thirdhand can't be joined yet: it is started as its entry says");
+            return Ok(None);
+        }
         let updated = Instant::now() + UPDATED_WITHIN;
         loop {
-            let Some(socket) = self.connect().await? else {
-                return Ok(None);
-            };
+            let socket = self.connect().await?;
             let (is_it, app) = (Arc::clone(&self.is_it), self.app.clone());
             // The first time, all of its files are read.
             let looked = tokio::task::spawn_blocking(move || {
@@ -187,16 +203,16 @@ impl Thirdhand {
         pu_transport::open_pipe(&self.socket.to_string_lossy()).await
     }
 
-    async fn connect(&self) -> Result<Option<Joined>, String> {
+    async fn connect(&self) -> Result<Joined, String> {
         if let Ok(socket) = self.dial().await {
-            return Ok(Some(socket));
+            return Ok(socket);
         }
         self.is_installed()?;
         // While it is updated, it can't be started for a moment.
         let updated = Instant::now() + UPDATED_WITHIN;
         while let Err(why) = apart(&self.starts).await {
             if let Ok(socket) = self.dial().await {
-                return Ok(Some(socket));
+                return Ok(socket);
             }
             if Instant::now() < updated {
                 tokio::time::sleep(START_AGAIN).await;
@@ -210,12 +226,7 @@ impl Thirdhand {
         let until = Instant::now() + STARTS_WITHIN;
         loop {
             match self.dial().await {
-                Ok(socket) => return Ok(Some(socket)),
-                // On Windows its program has just been answered by the process
-                // that stays, so that one has no such pipe.
-                Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(None);
-                }
+                Ok(socket) => return Ok(socket),
                 Err(error) if Instant::now() >= until => {
                     return Err(format!("its background process doesn't answer: {error}"));
                 }
@@ -422,13 +433,14 @@ mod win {
         let user = pu_transport::current_user()
             .inspect_err(|error| tracing::error!(%error, "thirdhand can't be joined"))
             .ok()?;
-        let (starts, is) = (program.clone(), program.clone());
+        let (starts, says, is) = (program.clone(), program.clone(), program.clone());
         Some(super::Thirdhand {
             socket: pipe_of(&user).into(),
             app: program,
             starts: Arc::new(move || start(&starts)),
             // It has nothing registered that could be missing.
             mends: Arc::new(|| Ok(())),
+            joinable: Arc::new(move || says_a_version(&says)),
             is_it: Arc::new(move |pipe| is_it(pipe, &is)),
         })
     }
@@ -439,8 +451,9 @@ mod win {
     pub fn start(program: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt as _;
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        /// It gives its process 5 s to answer.
-        const WITHIN: Duration = Duration::from_secs(20);
+        /// It gives its process 5 s to answer, and one that an update
+        /// replaced 20 s more to end.
+        const WITHIN: Duration = Duration::from_secs(45);
         pu_core::win_security::check_trusted_binary(program)
             .map_err(|why| format!("{} can't be trusted: {why}", program.display()))?;
         // What it starts may keep what it is given to write to.
@@ -472,6 +485,16 @@ mod win {
                 }
             }
         }
+    }
+
+    /// Whether the file `program` says which version it is. thirdhand's does
+    /// since it can be joined.
+    pub fn says_a_version(program: &Path) -> bool {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Storage::FileSystem::GetFileVersionInfoSizeW;
+        let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `name` ends in a NUL, and the other pointer may be null.
+        unsafe { GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut()) > 0 }
     }
 
     /// Whether `serves` is what an update of `program` moved aside:

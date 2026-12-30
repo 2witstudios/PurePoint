@@ -103,16 +103,22 @@ async fn given_no_pipe_should_start_it_and_join_what_comes() {
     assert!(why.contains("isn't installed"), "{why}");
 }
 
-/// 0.3.2 starts, and serves a pipe by another name only.
+/// 0.3.2 serves a pipe by another name only, so whoever has this one isn't it.
 #[tokio::test]
 async fn given_one_from_before_it_could_be_joined_should_leave_it_to_be_started() {
-    let hand = Thirdhand::at(
-        &a_name(),
-        || Ok(()),
-        || Ok(()),
-        |_| panic!("nobody was joined"),
-    );
-    assert!(matches!(hand.join().await, Ok(None)));
+    let name = a_name();
+    let _taken = serve(&name);
+    let hand = Thirdhand::at(&name, || Ok(()), || Ok(()), |_| panic!("nobody was joined"));
+    assert!(matches!(hand.too_old().join().await, Ok(None)));
+}
+
+/// Windows' own programs say their version, and this test doesn't.
+#[test]
+fn given_a_program_should_read_whether_it_says_a_version() {
+    let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
+    assert!(win::says_a_version(&cmd));
+    assert!(!win::says_a_version(&this_program()));
+    assert!(!win::says_a_version(Path::new(r"C:\nowhere\thirdhand.exe")));
 }
 
 /// One that doesn't start is no reason to start it in another way.

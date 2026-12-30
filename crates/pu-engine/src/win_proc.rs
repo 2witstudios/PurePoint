@@ -316,8 +316,9 @@ pub(crate) struct Held {
 
 impl Held {
     /// The process `pid`, which has just connected. None if it is gone, not
-    /// ours to query, or began only after this was asked, so is another that
-    /// was given the number.
+    /// ours to query, or began only just now, so is another that was given the
+    /// number. One that got it before this was asked can't be told. One that
+    /// began long after now is from before the PC's clock was set back.
     pub(crate) fn caller(pid: u32) -> Option<Self> {
         let now = SystemTime::now();
         // SAFETY: OpenProcess has no pointer arguments.
@@ -333,7 +334,8 @@ impl Held {
             program: program_of(&process)?,
             process,
         };
-        (began <= now && held.runs()).then_some(held)
+        let just_now = began > now && began <= now + Duration::from_secs(5);
+        (!just_now && held.runs()).then_some(held)
     }
 
     fn runs(&self) -> bool {
