@@ -87,7 +87,8 @@ try:
         bat.write_text(f'@"{SAYS}" {" ".join(yes)} > "{out}" 2>&1\r\n@echo done >> "{out}"\r\n')
         run("schtasks", "/create", "/f", "/tn", "pu-trial", "/sc", "once", "/st", "00:00", "/it", "/tr", str(bat)); run("schtasks", "/run", "/tn", "pu-trial")
         task = until("the scheduled task ran", lambda: out.exists() and "done" in (r := out.read_text("utf8", "replace")) and r); print(task); refused(task); ok("and so is one from a scheduled task")
-        copy = WORK / "purepoint-windows.exe"; shutil.copy(APP, copy); told = run(copy, *yes); print(told); refused(told, "isn't the one that is installed"); ok("and one from a copy of the app elsewhere")
+        print(run("icacls", SAYS))  # mkdtemp's own rights, for which PurePoint trusts no program there
+        copy = HOME / "elsewhere/purepoint-windows.exe"; copy.parent.mkdir(); shutil.copy(APP, copy); print(run("icacls", copy)); told = run(copy, *yes); print(told); refused(told, "isn't the one that is installed"); ok("and one from a copy of the app elsewhere")
         told = run(APP, *yes); assert '"error"' not in told, told
         done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the window was read")
         asks({"app": "contract-form", "steps": [{"do": "click", "target": "Go"}]}, "act"); card = until("a press is asked about in the chat", cards, 60); print(json.dumps(card, indent=1))
