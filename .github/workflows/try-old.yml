@@ -1,5 +1,5 @@
 name: Try - why the full Windows job fails (HAND-5.19)
-# Signs, publishes and keeps nothing. This branch is thrown away.
+# Signs and publishes nothing. This branch is thrown away, and the test program is gone after a day.
 on:
   push:
     branches: [trial/old-thirdhand]
@@ -8,7 +8,21 @@ concurrency: { group: try-old, cancel-in-progress: true }
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
+  DEPS: 'D:\a\_temp\rust-ci-cargo\debug\deps'
 jobs:
+  # Does one hosted machine give other rights than the next?
+  rights:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    steps:
+      - name: The rights that a program gets there
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:DEPS | Out-Null; Set-Content "$env:DEPS\x.exe" MZ
+          foreach ($at in "$env:DEPS\x.exe", $env:DEPS, 'D:\a\_temp', 'D:\a', 'D:\') { icacls $at }
+          $others = (Get-Acl "$env:DEPS\x.exe").Access | Where-Object { $_.IdentityReference -match 'Users|Everyone' -and $_.FileSystemRights -match 'Write|Modify|FullControl' }
+          "RIGHTS others may write: $(($others | ForEach-Object { "$($_.IdentityReference) $($_.FileSystemRights)" }) -join '; ')."
   # This name and key find the cache of the full job.
   windows:
     runs-on: windows-latest
@@ -22,5 +36,34 @@ jobs:
       - run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with: { key: windows, save-if: false }
-      - name: The test by itself, where the full job builds
-        run: cargo test -p pu-engine --lib from_the_app -- --nocapture --test-threads 1
+      - name: Build the old test
+        run: |
+          cargo test -p pu-engine --lib --no-run
+          mkdir out; cp "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe out/; ls -l out; [ "$(ls out | wc -l)" = 1 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: old-test, path: out, retention-days: 1 }
+  many:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: old-test, path: 'D:\a\_temp\rust-ci-cargo\debug\deps' }
+      - name: The old test, a hundred new processes
+        working-directory: crates/pu-engine
+        run: |
+          $exe = (Get-Item "$env:DEPS\pu_engine-*.exe").FullName; $red = 0
+          foreach ($n in 1..100) {
+            $said = & $exe --exact ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it --nocapture 2>&1 | Out-String
+            if ($n -eq 1) { $said; if ($said -notmatch '1 passed|1 failed') { throw 'the test was not run' } }
+            if ($LASTEXITCODE) { $red++; if ($red -le 3) { $said } }
+          }
+          "MANY red $red of 100"; exit [int]($red -gt 0)
+      - name: And among all the others, as in the full job
+        if: success() || failure()
+        working-directory: crates/pu-engine
+        run: '& (Get-Item "$env:DEPS\pu_engine-*.exe").FullName'

@@ -192,6 +192,20 @@ async fn given_the_installed_app_should_take_the_persons_word_from_it() {
             &answer,
             Response::Error { code, .. } if [APP_ONLY, crate::roles::PERSON_ONLY].contains(&&**code)
         );
+        if refused {
+            // Which of the three says no, asked again at once and a little later.
+            let me = std::env::current_exe().unwrap();
+            for wait in [0, 10, 500] {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                let held = crate::win_proc::Held::caller(std::process::id());
+                println!(
+                    "REASON after {wait} ms: trusted {:?}, held {:?}, canonical {:?}",
+                    pu_core::win_security::check_trusted_binary(&me),
+                    held.map(|it| it.program().map(|it| it.to_owned())),
+                    pu_core::canon::canonicalize(&me)
+                );
+            }
+        }
         assert!(!refused, "{asked:?}: {answer:?}");
     }
     daemon
