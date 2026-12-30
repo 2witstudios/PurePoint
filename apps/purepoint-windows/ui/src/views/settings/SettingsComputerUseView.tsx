@@ -42,6 +42,9 @@ type ComputerRequest = Extract<
 >;
 
 const COMPUTER = 'this PC';
+/** Where thirdhand's install.ps1 puts it. It isn't on PATH. */
+const THIRDHAND_SETTINGS =
+  '& "$env:LOCALAPPDATA\\Programs\\thirdhand\\thirdhand.exe" settings';
 /** How often the page reads again what a phone, a terminal or a card in a chat can change too. */
 const READ_EVERY_MS = 15_000;
 
@@ -270,10 +273,12 @@ export function SettingsComputerUseView({
                 <p className="machines-text">
                   To have it not ask, or to connect a phone that answers its questions, open its own
                   settings: click its icon beside the clock, which Windows may keep under the arrow
-                  there, or run <code>{'.\\thirdhand.exe settings'}</code> in the folder where you keep it.
+                  there, or run this in PowerShell: <code>{THIRDHAND_SETTINGS}</code>
                 </p>
               </Card>
-              <SettingsCaption>What you choose there counts until thirdhand ends.</SettingsCaption>
+              <SettingsCaption>
+                Connected phones and its Never ask me count until thirdhand ends.
+              </SettingsCaption>
             </div>
           )}
           <ConfirmMembersCard roster={roster} whose={saysWhose(mesh)} />
