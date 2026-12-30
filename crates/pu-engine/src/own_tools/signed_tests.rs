@@ -55,6 +55,20 @@ fn given_the_contracts_example_should_take_its_signature_and_no_other() {
     assert_eq!(other.yes("once", KEY, SIGNATURE), None);
 }
 
+/// The iPhone app's own code made it (`apps/shared/Signing/SigningTests.swift`), and thirdhand's
+/// tests check it too.
+#[test]
+fn given_the_phones_answer_to_the_example_should_take_it() {
+    let text = include_str!("../../../../docs/reference/fixtures/signed-answer/answer.json");
+    let phones: Value = serde_json::from_str(text).unwrap();
+    let said = |name: &str| phones[name].as_str().unwrap();
+    assert_eq!(said("question"), BASE64.encode(Q));
+    let it = read(&asks(Q, json!([said("key_id")]))).unwrap();
+    let yes = it.yes("once", said("key"), said("signature")).unwrap();
+    assert_eq!(yes.key, said("key_id"));
+    assert_eq!(it.yes("job", said("key"), said("signature")), None);
+}
+
 #[test]
 fn given_a_right_signature_should_still_take_only_a_known_phone_and_what_is_offered() {
     let once = Q.replace(r#"["once","job"]"#, r#"["once"]"#);

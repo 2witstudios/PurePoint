@@ -17,11 +17,18 @@ function Start-AndWait([string]$file, [string[]]$with) {
   $null = $process.Handle # without it the exit code can stay empty
   if (-not $process.WaitForExit(300000)) { $process.Kill(); throw "$file $with did not end" }
   if ($process.ExitCode -ne 0) { throw "$file $with ended with $($process.ExitCode)" }
+  $process
 }
-# The uninstaller goes on in a copy of itself, so its own end says nothing.
+# The uninstaller goes on in a copy of itself, so its own end says nothing. Neither does the end of
+# $dir: Tauri's template deletes "Launch at login" after it. While $process is held, no other
+# process gets its ID.
 function Uninstall([string[]]$with) {
-  Start-AndWait (Join-Path $dir 'uninstall.exe') $with
-  for ($i = 0; (Test-Path $dir) -and $i -lt 120; $i++) { Start-Sleep 1 }
+  $process = Start-AndWait (Join-Path $dir 'uninstall.exe') $with
+  $started = "ParentProcessId = $($process.Id)"
+  for ($i = 0; (Get-CimInstance Win32_Process -Filter $started) -and $i -lt 120; $i++) { Start-Sleep 1 }
+  $left = Get-CimInstance Win32_Process -Filter $started
+  if ($left) { throw "Still running after 120 s: $($left.CommandLine -join ', ')" }
+  Write-Output "the uninstaller's copy ran for about $i s more"
   if (Test-Path $dir) { throw "Still there: $((Get-ChildItem -Recurse $dir).FullName -join ', ')" }
 }
 function Set-Entries {
@@ -42,16 +49,16 @@ function Assert-Entries([string]$after, [string[]]$wanted) {
 
 if (Test-Path $dir) { throw "$dir is already there" }
 try {
-  Start-AndWait $Setup '/S'
+  $null = Start-AndWait $Setup '/S'
   if (-not (Test-Path $app)) { throw "$app was not installed" }
   Set-Entries
   # As the app's updater starts it, without /R, which opens the app.
-  Start-AndWait $Setup '/P', '/UPDATE'
+  $null = Start-AndWait $Setup '/P', '/UPDATE'
   if (-not (Test-Path $app)) { throw "$app is gone after the update" }
   Assert-Entries 'after an update' ($ours + $other)
   Uninstall '/S', '/UPDATE'
   Assert-Entries 'after the uninstall of an update' ($ours + $other)
-  Start-AndWait $Setup '/S'
+  $null = Start-AndWait $Setup '/S'
   Uninstall '/S'
   Assert-Entries 'after an uninstall' $other
 } finally {

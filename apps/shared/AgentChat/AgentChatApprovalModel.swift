@@ -14,6 +14,10 @@ nonisolated extension ConversationRequest {
     /// (`pu_core::conversation::PERSON_PLAN`): an app that doesn't know plans can't show the
     /// question without its plan.
     var bringsPlan: Bool { id.hasPrefix("person:plan:") }
+
+    /// It only stands in for a question that a phone or tablet shows and signs the yes to
+    /// (`pu_core::conversation::PERSON_SIGNED`). Its one answer here is no.
+    var needsSignature: Bool { id.hasPrefix("person:signed:") }
 }
 
 /// Whether this app may answer what only the person can. On a Mac it proves to the daemon that it is

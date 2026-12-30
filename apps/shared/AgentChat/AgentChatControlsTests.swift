@@ -142,6 +142,19 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.label), ["Allow", "Always allow", "Deny"])
     }
 
+    func testAQuestionThatAPhoneSignsOffersOnlyNoItself() {
+        let asked = decode(
+            ConversationRequest.self,
+            """
+            {"id":"person:signed:rq-1","kind":"tool","title":"thirdhand asks you something","status":"pending",
+             "options":[{"id":"no","label":"Don't allow","kind":"deny"}]}
+            """)
+        XCTAssertTrue(asked.needsSignature)
+        XCTAssertTrue(asked.isPersonOnly)
+        XCTAssertFalse(asked.bringsPlan)
+        XCTAssertEqual(AgentChatApproval(request: asked).buttons.map(\.label), ["Don't allow"])
+    }
+
     func testAQuestionThatOnlyThePersonCanAnswerShowsItsOwnAnswers() {
         let asked = decode(
             ConversationRequest.self,
