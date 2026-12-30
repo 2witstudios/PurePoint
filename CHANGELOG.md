@@ -132,6 +132,15 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **A rule of its own for saving on websites.** With thirdhand 0.3.0 or newer, rules can be about **Save on websites**: to save or create something on a web page, where other people may see it. Choose it in Settings › Computer use, or name it `keep` in `pu computer rule` or in a role's file. It was among the steps that nobody can tell (`unclear`) before, so what you said **Never** to there still holds for it until you say otherwise about saving. See [the rules](docs/reference/computer-trust.md).
+
+### Changed
+
+- **PurePoint works with thirdhand 0.3.0 and newer.** It doesn't use an older one that can be held to a level, since that would refuse rules it doesn't know. The tool's page and the agent's error say that it is too old and that you have to update it.
+- **What was missing from 0.22.0's notes: rules about giving websites files.** With thirdhand 0.3.0 or newer, agents at **Ask me first** ask before they give a website a file, and you see which file goes to which website. On a Mac, **Always** then counts for one folder and one website. No rule can allow every file: `pu computer`, Settings and a role's file say so and leave such a rule out. See [roles](docs/guide/roles.md#the-apps-on-your-computer).
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed

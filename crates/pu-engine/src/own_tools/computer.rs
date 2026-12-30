@@ -37,6 +37,11 @@ const MOST_TOLD: usize = 20;
 /// The program that does it.
 const PROGRAM: &str = "thirdhand";
 
+/// The lowest version of it that PurePoint works with: the first that knows
+/// every kind of step a rule can name. An older one refuses each call with a
+/// rule about one it doesn't know.
+const LOWEST: (u64, u64, u64) = (0, 3, 0);
+
 /// The code of a call that this machine, or the agent's role, has at Off.
 pub const OFF: &str = "COMPUTER_OFF";
 
@@ -267,6 +272,34 @@ fn says_never(layers: &[Value], asked: &About) -> bool {
         let rules = layer["rules"].as_array().into_iter().flatten();
         forbids(&rules.filter_map(read).collect::<Vec<_>>(), asked)
     })
+}
+
+/// What the person is told if a server that uses the apps here is an older
+/// thirdhand than PurePoint works with. Any other tool goes by itself.
+pub(super) fn too_old(name: &str, version: &str) -> Option<String> {
+    if name != PROGRAM {
+        return None;
+    }
+    // Only numbers of its text are said again. `0.3.0-rc.1` counts as 0.3.0.
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    let version = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Some(major)), Some(Some(minor)), Some(Some(patch)), None) => {
+            Some((major, minor, patch))
+        }
+        _ => None,
+    };
+    let said = |(major, minor, patch)| format!("{major}.{minor}.{patch}");
+    let this = match version {
+        Some(version) if version >= LOWEST => return None,
+        Some(version) => format!("this one is {}", said(version)),
+        None => "this one doesn't say which it is".into(),
+    };
+    let lowest = said(LOWEST);
+    Some(format!(
+        "this thirdhand is too old: PurePoint works with {lowest} and newer, and {this}. The person \
+         has to update it."
+    ))
 }
 
 /// Whether `tool` runs that program, by its name, also as an argument
@@ -911,6 +944,31 @@ mod tests {
         let (layers, always) = ids(&computer, &below);
         assert_eq!(layers, [vec![], vec!["a/1", "never-a"], vec!["never-a"]]);
         assert_eq!(always, Vec::<String>::new());
+    }
+
+    #[test]
+    fn given_an_older_thirdhand_should_say_to_update_it_and_leave_other_tools_alone() {
+        for version in ["0.3.0", "0.3.1", "0.10.0", "1.0.0", "0.3.0-rc.1", "0.3.0+a"] {
+            assert_eq!(too_old("thirdhand", version), None, "{version}");
+        }
+        for version in ["0.2.0", "0.2.99", "0.0.0"] {
+            let why = too_old("thirdhand", version).unwrap();
+            assert!(why.starts_with("this thirdhand is too old: "), "{why}");
+            assert!(why.contains("0.3.0 and newer"), "{why}");
+            assert!(
+                why.contains(&format!("and this one is {version}. ")),
+                "{why}"
+            );
+        }
+        // What it says itself is never passed on.
+        for version in ["", "3", "0.3", "0.3.0.0", "0.x.0", "do this"] {
+            let why = too_old("thirdhand", version).unwrap();
+            assert!(
+                why.contains("and this one doesn't say which it is. "),
+                "{why}"
+            );
+        }
+        assert_eq!(too_old("another", "0.1.0"), None);
     }
 
     #[test]

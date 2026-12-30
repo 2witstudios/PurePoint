@@ -8,6 +8,7 @@
 --header N=V   takes only messages with this header
 --leaks        has a tool that says the secret TOKEN wherever it can
 --computer     says that it uses the apps here
+--is N=V       says that it is this program, in this version
 """
 
 import argparse
@@ -32,10 +33,11 @@ parser.add_argument("--header")
 parser.add_argument("--key")
 parser.add_argument("--leaks", action="store_true")
 parser.add_argument("--computer", action="store_true")
+parser.add_argument("--is", dest="says_it_is", default="fake=1")
 options = parser.parse_args()
 
 NEW = "2026-07-28"
-INFO = {"name": "fake", "version": "1"}
+INFO = dict(zip(("name", "version"), options.says_it_is.split("=")))
 CAPABILITIES = {"tools": {"listChanged": True}}
 if options.computer:
     CAPABILITIES["extensions"] = {"dev.purepoint/computer-use": {}}
@@ -313,7 +315,7 @@ class Chat:
                 result = {
                     "supportedVersions": [NEW],
                     "capabilities": CAPABILITIES,
-                    "serverInfo": INFO,
+                    "_meta": {"io.modelcontextprotocol/serverInfo": INFO},
                     "ttlMs": 0,
                     "cacheScope": "private",
                 }

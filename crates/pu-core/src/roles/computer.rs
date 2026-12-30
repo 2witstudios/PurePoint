@@ -70,12 +70,14 @@ pub enum Step {
     SignIn,
     /// It needs the front of the screen.
     Front,
+    /// It saves or creates something on a web page, where others may see it.
+    Keep,
     /// Nobody can tell what it does.
     Unclear,
 }
 
 impl Step {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::See,
         Self::Change,
         Self::Send,
@@ -87,6 +89,7 @@ impl Step {
         Self::Upload,
         Self::SignIn,
         Self::Front,
+        Self::Keep,
         Self::Unclear,
     ];
 
@@ -104,6 +107,7 @@ impl Step {
             Self::Upload => "upload",
             Self::SignIn => "sign_in",
             Self::Front => "front",
+            Self::Keep => "keep",
             Self::Unclear => "unclear",
         }
     }
@@ -115,6 +119,7 @@ impl Step {
             Self::Change => "change things",
             Self::SignIn => "sign in",
             Self::Front => "come to the front of the screen",
+            Self::Keep => "save or create something",
             Self::Unclear => "do what nobody can tell the effect of",
             other => other.name(),
         }
@@ -381,6 +386,14 @@ impl About {
             .any(|it| it.as_deref() == Some(EVERY))
     }
 
+    fn near(&self) -> Near {
+        match (&self.app, &self.site) {
+            (None, None) => Near::Anywhere,
+            _ if self.is_every() => Near::Every,
+            _ => Near::Here,
+        }
+    }
+
     /// Whether it is about a place, whatever is done there.
     pub fn is_a_place(&self) -> bool {
         self.what.is_none() && self.control.is_none()
@@ -456,13 +469,21 @@ impl About {
         }
         let there = app.map(|app| format!("in {app}"));
         let there = there.or(site.as_ref().map(|site| format!("on {site}")));
-        let what = self.what.map(Step::says);
+        let what = self.what.map(|what| match (what, &self.site) {
+            // It is only on web pages, also where an app is named.
+            (Step::Keep, None) => format!("{} on websites", what.says()),
+            _ => what.says().to_owned(),
+        });
         match (what, there, button) {
             (None, Some(there), None) => format!("use {}", &there[3..]),
             (None, Some(there), Some(button)) => format!("use {button} {there}"),
             (Some(what), Some(there), None) => format!("{what} {there}"),
             (Some(what), Some(there), Some(button)) => {
                 format!("{what} {there} with {button}{exactly}")
+            }
+            // Also a rule about what nobody can tell is one, as `forbids` has it.
+            (Some(what), None, _) if self.what == Some(Step::Keep) => {
+                format!("{what}, unless a closer rule says otherwise")
             }
             (Some(what), None, _) => format!("{what} anywhere"),
             (None, None, _) => "do nothing".into(),
@@ -493,27 +514,79 @@ fn is_under(site: &str, rule: &str) -> bool {
     same && (on.is_none() || on == port)
 }
 
+/// How close a rule is to a place.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Near {
+    /// It names none.
+    Anywhere,
+    /// Every app or every website.
+    Every,
+    /// This very one.
+    Here,
+}
+
+/// Whether both are on the same port. A rule without one says never on every
+/// port, but is a page's own only on the usual one.
+fn on_one_port(own: &About, asked: &About) -> bool {
+    let port = |about: &About| {
+        let site = about.site.as_deref()?;
+        site.split_once(':').map(|(_, port)| port.to_owned())
+    };
+    port(own) == port(asked)
+}
+
+/// How close a rule about `keep` is to the place of `asked`, if it holds there.
+fn keeps(own: &About, asked: &About) -> Option<Near> {
+    let is_one = own.what == Some(Step::Keep) && own.control.is_none() && own.covers(asked);
+    let near = own.near();
+    (is_one && (near != Near::Here || on_one_port(own, asked))).then_some(near)
+}
+
 /// Whether `rules`, all of one layer, say never to what `asked` is about, as
 /// far as it says so. `*` is every place without a rule of its own about the
-/// same step.
+/// same step, except for a button: no rule about the place lifts that.
+///
+/// A never without a place holds everywhere, also where a closer rule allows
+/// the same step. The server lets the closer one count there. This is for tools
+/// that aren't told the rules, when PurePoint answers for a person who chose
+/// never to be asked: in doubt, it says no.
+///
+/// `keep` was `unclear` once. So a never about that holds for it too, unless a
+/// rule about `keep` is as close or closer. One for a button always holds.
 pub fn forbids(rules: &[Rule], asked: &About) -> bool {
+    if says_never(rules.iter(), asked) {
+        return true;
+    }
+    if asked.what != Some(Step::Keep) {
+        return false;
+    }
+    let lifted = rules.iter().filter_map(|it| keeps(&it.about, asked)).max();
+    let before = About {
+        what: Some(Step::Unclear),
+        ..asked.clone()
+    };
+    let holds = |rule: &&Rule| rule.about.control.is_some() || Some(rule.about.near()) > lifted;
+    says_never(rules.iter().filter(holds), &before)
+}
+
+fn says_never<'r>(rules: impl Iterator<Item = &'r Rule> + Clone, asked: &About) -> bool {
     let has_its_own = |every: &About| {
-        rules.iter().map(|rule| &rule.about).any(|own| {
+        rules.clone().map(|rule| &rule.about).any(|own| {
             let place = About {
                 what: None,
                 ..own.clone()
             };
             let a_place = own.app.is_some() || own.site.is_some();
             a_place && !own.is_every() && own.control.is_none() && own.what == every.what && {
-                place.covers(asked)
+                place.covers(asked) && on_one_port(own, asked)
             }
         })
     };
-    rules.iter().any(|rule| {
+    rules.clone().any(|rule| {
         let about = &rule.about;
         rule.answer == Answer::Never
             && about.covers(asked)
-            && !(about.is_every() && has_its_own(about))
+            && !(about.is_every() && about.control.is_none() && has_its_own(about))
     })
 }
 

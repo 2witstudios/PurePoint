@@ -282,6 +282,24 @@ describe('Settings › Computer use', () => {
     });
   });
 
+  it('should say what saving on websites means, and add a rule about it', async () => {
+    const { sent } = renderView('ask');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a rule…' }));
+    const means = 'Save or create something on a web page, where other people may see it.';
+    expect(screen.queryByText(means)).toBeNull();
+    const what = screen.getByRole('combobox', { name: 'What' });
+    fireEvent.change(what, { target: { value: 'keep' } });
+    expect(what).toHaveDisplayValue('Save on websites');
+    expect(screen.getByText(means)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Rule' }));
+    await waitFor(() => {
+      expect(sent.at(-1)).toEqual({
+        type: 'computer_rule_add',
+        rule: { answer: 'ask', about: { what: 'keep' } },
+      });
+    });
+  });
+
   it('should add a rule about one app, by its program', async () => {
     vi.mocked(pickProgram).mockResolvedValue(PROGRAM);
     const { sent } = renderView('full');
