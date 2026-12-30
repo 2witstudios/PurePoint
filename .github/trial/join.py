@@ -69,10 +69,10 @@ try:
     for line in (["init", "-q"], ["config", "user.email", "trial@example.invalid"], ["config", "user.name", "Trial"], ["commit", "-q", "--allow-empty", "-m", "first"]): run("git", *line)
     run(PU, "init"); shutil.copy(HERE / "agent.mjs", REPO / ".pu/agent.mjs"); node = shutil.which("node").replace("\\", "/")
     (REPO / ".pu/config.yaml").write_text(f"agents:\n  trial:\n    name: Trial\n    command: {json.dumps(chr(34) + node + chr(34) + ' .pu/agent.mjs')}\n    driver: codex\n    mode: chat\n")
-    # The entry before the person changes it: the same program in another folder, which is started and not joined.
+    # The entry before the person changes it: the same program in another folder. It doesn't start beside the installed one.
     OTHER = WORK / "before/thirdhand.exe"
     if mode == "edited": OTHER.parent.mkdir(); shutil.copy(THIRDHAND, OTHER)
-    run(PU, "tool", "add", "hand", "--", OTHER if mode == "edited" else THIRDHAND, "mcp")
+    added = run(PU, "tool", "add", "hand", "--", OTHER if mode == "edited" else THIRDHAND, "mcp", fails=mode == "edited"); assert "Added hand" in added, added
 
     said = run(SAYS, "level", "ask"); assert "APP_ONLY" in said, said; ok("the level is refused to a program that isn't the app")
     said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place")
@@ -84,10 +84,10 @@ try:
     def asked(): return (FOLDER / "asked").read_text("utf8").count("\n") if (FOLDER / "asked").exists() else 0
     asks({}); first = until("the agent has looked at what is open", lambda: (r := reads()) and "RAN 1 " in r and r, 90)
     if mode == "edited":
-        print(first[-900:]); assert relays(OTHER), "the entry as it was isn't in use"; ok("the agent runs, and its tool is the entry as it was")
+        print(first[-900:]); assert "RAN 1 exit 0" not in first, "the entry as it was works"; ok("the agent runs, and its tool fails with the entry as it was")
         assert asked() == 0; before = [p["ProcessId"] for p in processes() if "agent.mjs" in (p["CommandLine"] or "")]; assert before
         saved = run(APP, "save", "hand", THIRDHAND); assert '"error"' not in saved, saved; print(saved[:900])
-        until("the one from before has ended", lambda: not relays(OTHER)); ok("saved: the one from before has ended")
+        until("the one from before has ended", lambda: not relays(OTHER)); ok("saved, and nothing runs from the folder before")
         listed = until("its tools are listed without a call", lambda: (r := run(PU, "tool", "list", "--json")) and "look" in r and r, 60); print(listed[-1500:])
         time.sleep(10); assert asked() == 0; ok("PurePoint lists its tools by itself, and thirdhand has asked nothing")
     else: assert "RAN 1 exit 0" in first, first; ok("the agent reaches thirdhand")
