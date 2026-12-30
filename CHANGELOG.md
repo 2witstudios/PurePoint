@@ -134,7 +134,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Fixed
 
-- **Text that an agent types into a simulator replaces what the field had, also on a slow phone.** A phone that was behind could keep the old text beside the new, and the agent was told that it had worked. Now the text is typed again in its place, and if the old text is still there after that, the agent is told.
+- **Text that an agent types into a simulator replaces what the field had, also on a slow phone.** A phone that was behind could keep the old text beside the new, and the agent was told that it had worked. Now the text is typed again in its place, and if the old text can still be seen there after that, the agent is told.
 
 ## [0.22.2] — 2026-12-29
 

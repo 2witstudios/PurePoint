@@ -1321,11 +1321,14 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
         ("old", &["neold", "new"], 2, None),
         // The field's own, which stays.
         ("$", &["$new", "$new"], 2, None),
+        // Of a word nobody can tell whose it is.
+        ("USD ", &["USD new", "USD new"], 2, Some("the field's own")),
+        ("old", &["newold", "newold"], 2, Some("still there")),
         (
             "old",
             &["newold", "newnewold"],
             2,
-            Some("beside what the field had"),
+            Some("still there"),
         ),
     ] {
         w.fake.inputs.lock().unwrap().clear();
@@ -1361,6 +1364,45 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
             wrong.is_none(),
             "{had} {reads:?}"
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_phone_still_behind_should_wait_for_the_old_text_to_go() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Name", 100.0)]);
+    w.fake.nodes.lock().unwrap()[0].kind = "text-field".into();
+    // Before typing, after it, and three times after typing again.
+    let looks = ["old", "newold", "newold", "newold", "new"];
+    *w.fake.looks_next.lock().unwrap() = looks.map(String::from).into();
+    let into = r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"new"}"#;
+    assert_eq!(w.code(A, &ag, into).await, "ok");
+    assert!(w.fake.looks_next.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_text_that_may_have_submitted_should_not_be_typed_twice() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    for text in ["new\n", "new\t"] {
+        w.fake.show(&[("Name", 100.0)]);
+        {
+            let field = &mut w.fake.nodes.lock().unwrap()[0];
+            (field.kind, field.value) = ("text-field".into(), "old".into());
+        }
+        w.fake.inputs.lock().unwrap().clear();
+        *w.fake.reads_next.lock().unwrap() = ["newold".into()].into();
+        let target = serde_json::json!({ "by": "label", "label": "Name" });
+        let into = serde_json::json!({ "action": "type", "target": target, "text": text });
+        let error = w.run(A, &ag, &into.to_string()).await.unwrap_err();
+        assert!(error.message.contains("still there"), "{text:?}: {error:?}");
+        let inputs = w.fake.inputs.lock().unwrap();
+        let selected = inputs.iter().filter(|i| matches!(i, ScreenInput::SelectAll));
+        let texts = inputs.iter().filter(|i| matches!(i, ScreenInput::Text(_)));
+        assert_eq!((selected.count(), texts.count()), (1, 1), "{text:?}");
     }
 }
 

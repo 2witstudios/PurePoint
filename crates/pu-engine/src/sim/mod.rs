@@ -71,6 +71,12 @@ const LONGEST_HOLD: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// Why typing failed. What a field reads may be a secret, so neither says that.
+const ONLY_PART: &str = "the field has only part of the text: some was lost, or the field does \
+                         not take all of it; take a snapshot to see what it has";
+const STILL_THERE: &str = "what the field had before is still there beside the text; unless that \
+                           is the field's own, it was not replaced; take a snapshot to see what \
+                           it has";
 /// How long a field may take to show the text typed into it.
 const ARRIVES_IN: Duration = Duration::from_secs(2);
 /// How long an app that just came up may have nothing to read.
@@ -1590,13 +1596,46 @@ impl SimManager {
                 return Ok(Some(now.clone()));
             }
             if late {
-                // What it reads may be a secret, so that is not said.
                 let why = if part {
-                    "the field has only part of the text: some was lost, or the field does not \
-                     take all of it; take a snapshot to see what it has"
+                    ONLY_PART
                 } else {
                     "the text did not arrive: the field still reads as it did before"
                 };
+                return Err(SimError::new("SIM_FAILED", why));
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
+    /// Fails if the field, which `had` something and then read as `both` with the text beside
+    /// it, does not have `text` in its place now that this was typed again.
+    async fn check_replaced(
+        &self,
+        sim: &Sim,
+        had: &str,
+        both: &Node,
+        text: &str,
+    ) -> SimResult<()> {
+        let deadline = Instant::now() + ARRIVES_IN;
+        loop {
+            let nodes = self.look(sim).await.unwrap_or_default();
+            let Some(now) = outline::again(both, &nodes) else {
+                return Ok(());
+            };
+            // Read at once, this is no news: the phone is known to be behind.
+            let same = now.value == both.value;
+            let part = outline::holds_part(&now.value, text);
+            let old = outline::keeps_old(&now.value, had, text)
+                || outline::keeps_old(&now.value, &both.value, text);
+            if !same && !part && !old {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                // A sign that stays is the field's own. Of a word, nobody can tell.
+                if same && !had.contains(char::is_alphanumeric) {
+                    return Ok(());
+                }
+                let why = if part { ONLY_PART } else { STILL_THERE };
                 return Err(SimError::new("SIM_FAILED", why));
             }
             tokio::time::sleep(LOOK_EVERY).await;
@@ -1638,20 +1677,17 @@ impl SimManager {
             return Ok(());
         };
         // A phone that is behind took the tap only after everything was to be selected. By now
-        // it has caught up. A field that puts something of its own beside the text, as a
-        // currency sign, reads the same after this too.
+        // it has caught up, so the text is typed again; but not what may have submitted a
+        // form or gone on to the next field.
+        if text.contains(char::is_control) {
+            return Err(SimError::new("SIM_FAILED", STILL_THERE));
+        }
+        // This goes where the focus is, which no outline tells: a field that moves it on by
+        // itself is noticed only by what it reads after.
         right.check(true)?;
         sim.live()?.send(ScreenInput::SelectAll)?;
         self.enter(platform, right, text).await?;
-        match self.check_typed(sim, &both, text).await? {
-            None => Ok(()),
-            // Nor is it said here what it reads.
-            Some(_) => Err(SimError::new(
-                "SIM_FAILED",
-                "the text was put beside what the field had, not in its place; take a snapshot \
-                 to see what it has",
-            )),
-        }
+        self.check_replaced(sim, &field.value, &both, text).await
     }
 
     /// Types `text` where the keys go now.
