@@ -18,6 +18,10 @@ struct AgentChatPane: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var health: (scope: HealthScope, signedIn: Bool?)?
     @State private var computer = AgentChatComputer()
+    #if os(iOS)
+    /// The question being read whose yes this iPad signs.
+    @State private var reading: ConversationRequest?
+    #endif
     /// `deliveriesByMessage`, rebuilt only when the snapshot's deliveries change.
     @State private var deliveryIndex = AgentChatMemo<[String: ConversationDelivery], [String: ConversationDelivery]>()
 
@@ -58,6 +62,9 @@ struct AgentChatPane: View {
         .environment(\.agentChatIsCovered, appState.isWorkspaceCovered)
         .environment(\.agentChatRole, agent.role)
         .environment(\.agentChatComputer, computer)
+        #if os(iOS)
+        .signedQuestion($reading, in: conversation)
+        #endif
         .task(id: ComputerFollow(socket: clientSocket, agentId: agent.id, isShown: scenePhase != .background)) {
             await followComputer()
         }
@@ -194,6 +201,15 @@ struct AgentChatPane: View {
         #endif
     }
 
+    /// A Mac has no key that a PC would take.
+    private var onReadSigned: ((ConversationRequest) -> Void)? {
+        #if os(iOS)
+        { reading = $0 }
+        #else
+        nil
+        #endif
+    }
+
     private func transcriptContext(
         _ conversation: AgentConversation, workspace: AgentChatWorkspace?
     ) -> AgentChatTranscriptContext {
@@ -269,7 +285,8 @@ struct AgentChatPane: View {
             context: transcriptContext(conversation, workspace: workspace))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
-            fetchPlan: conversation.fetchPlan, confirming: confirming, onDecide: { conversation.respond(to: $0, decision: $1) })
+            fetchPlan: conversation.fetchPlan, confirming: confirming, onReadSigned: onReadSigned,
+            onDecide: { conversation.respond(to: $0, decision: $1) })
         AgentChatActivityIndicator(
             agentName: agentLabel, compacting: AgentChatCompacting.from(conversation.snapshot),
             showsWorking: (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty

@@ -76,6 +76,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/Notifications/PushKeys.swift` | 52 | — | — | excluded | Preview key in the Apple Keychain. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/PushPayload.swift` | 88 | — | — | excluded | Opening sealed `pp1` push previews with CryptoKit. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/checks/PushChecks.swift` | 43 | — | — | excluded | Standalone CI check for the Apple push sources (`check-push.sh`). |
+| `apps/shared/Signing/PhoneConnectView.swift` | 122 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
+| `apps/shared/Signing/PhoneConnecting.swift` | 181 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
+| `apps/shared/Signing/SignedAnswering.swift` | 203 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
+| `apps/shared/Signing/SignedQuestion.swift` | 258 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
+| `apps/shared/Signing/SignedQuestionView.swift` | 182 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
+| `apps/shared/Signing/SigningKeys.swift` | 159 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
 | `ContentView.swift` | 405 | `ui/src/views/shell/ContentView.tsx`, `ui/src/views/shell/bootstrap.ts`, `ui/src/views/shell/sidebarWidth.ts` | WIN-7.1 | ported | — |
 | `Models/AgentSignalPendingTaps.swift` | 21 | `ui/src/model/agentSignalPendingTaps.ts` | WIN-7.7 | ported | — |
 | `Models/AgentSignalPolicy.swift` | 59 | `ui/src/model/agentSignalPolicy.ts` | WIN-7.7 | ported | — |
@@ -216,6 +222,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `State/AgentConfigState.swift` | 243 | `ui/src/state/agentConfigState.ts` (added agents are the store's `addedAgents`, not a static) | WIN-8.7 | ported | — |
 | `State/AgentIndex.swift` | 51 | — | — | excluded | SwiftUI Observation granularity for panes (PERF-NAV-1); the Windows UI has its own state store and render scoping |
 | `State/AgentConversation+Composer.swift` | 57 | `ui/src/views/chat/AgentChatComposer.tsx`, `ui/src/views/chat/AgentChatView.tsx` | WIN-8.16 | ported | — |
+| `State/AgentConversation+Signing+iOS.swift` | 5 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AgentConversation.swift` | 227 | `ui/src/state/agentConversation.ts`, `ui/src/model/agentChatSession.ts` | WIN-8.16 | ported | — |
 | `State/AppState+LibraryScope+iOS.swift` | 132 | — | — | excluded | `+iOS` file (iPad build only) |
 | `State/AppState+Machines.swift` | 89 | `ui/src/views/settings/MachinesView.tsx` | WIN-9.5 | ported | V5: the rows of the list, read from the roster, the mesh stream and the live sessions |
@@ -436,6 +443,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `apps/shared/AgentChat/AgentChatComputerTests.swift` | all | `ui/src/state/chatComputer.test.ts`, `ui/src/views/chat/AgentChatHeader.test.tsx` | WIN-8.16 | ported | HAND-5.7 |
 | `apps/shared/AgentChat/AgentChatTests.swift` | all | `ui/src/state/agentConversation.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows state and chat presentation. |
 | `apps/shared/AgentChat/AgentChatTranscriptTests.swift` | all | `ui/src/model/agentChatTranscript.test.ts`, `ui/src/views/chat/AgentChatView.test.tsx` | WIN-8.16 | ported | Windows transcript projection, image retrieval and history pagination. |
+| `apps/shared/Signing/SigningTests.swift` | all | — | — | excluded | Tests `apps/shared/Signing`, which is excluded (an iPhone or iPad signs) |
 | `apps/shared/ChatMarkdown/ChatMarkdownTests.swift` | all | `ui/src/model/chatMarkdown.test.ts`, `ui/src/views/chat/ChatMarkdown.test.tsx` | WIN-9.6 | ported | Windows parser and renderer. The shared suite runs via `check-markdown.py` and includes render-script fixtures. |
 | `AttachmentPhotoTests.swift` | all | `ui/src/services/attachmentImport.test.ts` | WIN-9.7 | ported | Canvas bounds and bad images; platform-specific Photos naming stays with iPad. |
 | `AttachmentTypingTests.swift` | all | `ui/src/services/attachmentUpload.test.ts`, `ui/src/views/terminal/terminalPaneView.test.ts` | WIN-9.7 | ported | Quotes and spaces paths; reads and uploads in sequence; delivers without submitting. |
