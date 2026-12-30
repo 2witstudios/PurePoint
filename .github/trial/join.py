@@ -52,7 +52,15 @@ if new:
     left.append(subprocess.Popen([THIRDHAND, "serve", FOLDER], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     pipe = "thirdhand-" + re.search(r"S-1-5-[\d-]+", run("whoami", "/user"))[0]; until("thirdhand serves its pipe", lambda: pipe in os.listdir("\\\\.\\pipe\\"))
 FORM = WORK / "form"; left.append(subprocess.Popen([sys.argv[-1] + "/contract-form.exe", FORM]))
-def pressed(): return FORM.exists() and "Go" in FORM.read_text("utf8", "replace").splitlines()
+# A window with one button: what the form shows makes a question that is too long for a chat.
+ONE, PRESSED = WORK / "one-button.exe", WORK / "pressed"
+def one_button():
+    code = """using System; using System.IO; using System.Windows.Forms;
+class One { [STAThread] static void Main(string[] a) { var f = new Form { Text = "One button", Width = 320, Height = 160 }; var b = new Button { Text = "Go", Left = 20, Top = 20 }; b.Click += (s, e) => File.AppendAllText(a[0], "Go\\n"); f.Controls.Add(b); Application.Run(f); } }"""
+    (WORK / "one.cs").write_text(code)
+    run("powershell", "-NoProfile", "-Command", f"Add-Type -Path '{WORK / 'one.cs'}' -ReferencedAssemblies System.Windows.Forms -OutputType WindowsApplication -OutputAssembly '{ONE}'")
+    left.append(subprocess.Popen([ONE, PRESSED]))
+def pressed(): return PRESSED.exists()
 log = open(WORK / "daemon.log", "w")
 left.append(subprocess.Popen([ENGINE], stdin=subprocess.DEVNULL, stdout=log, stderr=log))
 try:
@@ -91,14 +99,14 @@ try:
         copy = HOME / "elsewhere/purepoint-windows.exe"; copy.parent.mkdir(); shutil.copy(APP, copy); print(run("icacls", copy)); told = run(copy, *yes); print(told); refused(told, "isn't the one that is installed"); ok("and one from a copy of the app elsewhere")
         told = run(APP, *yes); assert '"error"' not in told, told
         done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the window was read")
-        asks({"app": "contract-form", "steps": [{"do": "click", "target": "Go"}]}, "act"); card = until("a press is asked about in the chat", cards, 60); print(json.dumps(card, indent=1))
+        one_button(); time.sleep(3); asks({"app": "one-button", "steps": [{"do": "click", "target": "Go"}]}, "act"); card = until("a press is asked about in the chat", cards, 60); print(json.dumps(card, indent=1))
         def allow(program): return run(program, "answer", agent, card[0]["id"], next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"))
         told = allow(SAYS); assert "APP_ONLY" in told, told; time.sleep(4); assert not pressed() and "RAN 3 " not in reads(); ok("without the person's yes the button isn't pressed")
         def allowed():
             global card
             if card := cards(): allow(APP)
             return "RAN 3 " in reads()
-        until("the press is over", allowed, 60); print(reads()[-900:]); assert pressed(), FORM.read_text("utf8", "replace"); ok("with the yes from the app's place it is")
+        until("the press is over", allowed, 60); print(reads()[-900:]); assert pressed() and PRESSED.read_text() == "Go\n", "not pressed once"; ok("with the yes from the app's place it is")
     else:
         since = time.time(); told = until("the chat says that the question is in the window", lambda: (r := reads().split("RUN [")[-1]) and "has a question on" in r and r, 30); print(told)
         while time.time() < since + 10: assert cards() == [], "the question is in the chat"; time.sleep(.5)

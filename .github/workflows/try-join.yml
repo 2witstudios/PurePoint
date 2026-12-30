@@ -5,7 +5,7 @@ on:
     branches: [trial/windows-join]
 permissions: { contents: read }
 concurrency: { group: try-join, cancel-in-progress: true }
-env: { PYTHONUTF8: 1, THIRDHAND: 26774b96d504a4c6858bbce3e1c5c573ca706caf, WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can", WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can" }
+env: { PYTHONUTF8: 1, THIRDHAND: d1f4f3abec81eb94d31ee90012f6f26a85ab6ffc, WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can", WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can" }
 jobs:
   together:
     runs-on: windows-2025
