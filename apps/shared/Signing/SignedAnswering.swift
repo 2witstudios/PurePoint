@@ -155,6 +155,13 @@ final class SignedAnswering: Identifiable {
         }
     }
 
+    /// The person closes it. It ends at once, and not only when the view has gone: a yes they have just
+    /// confirmed isn't sent any more.
+    func close(_ dismiss: () -> Void) {
+        end()
+        dismiss()
+    }
+
     private func stopIfOver() {
         if let overMeanwhile { phase = .over(overMeanwhile) }
     }

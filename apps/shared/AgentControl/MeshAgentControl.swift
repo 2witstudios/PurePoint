@@ -57,7 +57,10 @@ extension AgentControlModel {
     private var members: AnyCancellable?
 
     /// Nil arguments are the device's own (tests give theirs).
-    init(membership: MeshMembershipModel? = nil, agentControl: AgentControlModel? = nil, defaults: UserDefaults = .standard) {
+    init(
+        membership: MeshMembershipModel? = nil, agentControl: AgentControlModel? = nil,
+        signingKeys: any SigningKeyStore = SigningKeychain(), defaults: UserDefaults = .standard
+    ) {
         let membership = membership ?? MeshMembershipModel()
         let agentControl = agentControl ?? AgentControlModel.forMesh()
         self.membership = membership
@@ -84,7 +87,7 @@ extension AgentControlModel {
             case .idle: break
             }
         }
-        membership.onLeave = { try? SigningKeychain().removeAll() }
+        membership.onLeave = { try? signingKeys.removeAll() }
         // Screens that show the session follow it through the mesh.
         forward = connection.objectWillChange.merge(with: keeper.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }

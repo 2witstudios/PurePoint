@@ -20,8 +20,9 @@ final class PhoneConnecting {
         case failed(String)
         /// More than one tool there takes answers.
         case choosing([String])
-        /// `code`: of the key that the tool lists; nil while it lists none.
-        case ready(code: [String]?)
+        /// `code`: of the key that the tool `entry` lists; nil while it lists none. Connecting is with that
+        /// same tool, so the code and what Connect means can't come apart.
+        case ready(entry: String, code: [String]?)
         /// The person compares this code with what the PC shows.
         case comparing([String])
     }
@@ -36,7 +37,6 @@ final class PhoneConnecting {
     @ObservationIgnored private let keys: any SigningKeyStore
     @ObservationIgnored private let open: () async throws -> SigningLink
     @ObservationIgnored private var link: SigningLink?
-    @ObservationIgnored private var entry: String?
     @ObservationIgnored private var isClosed = false
     /// Keys whose connecting hasn't ended: no list says anything of them yet. The app's, not the page's.
     private static var underWay: Set<String> = []
@@ -82,7 +82,7 @@ final class PhoneConnecting {
             guard !isClosed else { return }
             switch takes.count {
             case 0: phase = .failed(failure.map(\.localizedDescription) ?? "No tool on \(name) uses its apps. Set up thirdhand there first.")
-            case 1: await choose(takes[0])
+            case 1: await look(at: takes[0])
             default: phase = .choosing(takes)
             }
         } catch {
@@ -90,17 +90,18 @@ final class PhoneConnecting {
         }
     }
 
+    /// Only while the tools stand there: a second tap finds them gone.
     func choose(_ entry: String) async {
-        self.entry = entry
-        await look()
+        guard case .choosing = phase else { return }
+        phase = .opening
+        await look(at: entry)
     }
 
     /// Whether the tool lists this device now.
-    private func look() async {
-        guard let entry else { return }
+    private func look(at entry: String) async {
         do {
             let known = try await listed(by: entry)
-            if !isClosed { phase = .ready(code: known.first?.code) }
+            if !isClosed { phase = .ready(entry: entry, code: known.first?.code) }
         } catch {
             if !isClosed { phase = .failed(error.localizedDescription) }
         }
@@ -118,7 +119,7 @@ final class PhoneConnecting {
 
     /// One try, with a key of its own. The keys from before stay until the PC no longer lists them.
     func connect() async {
-        guard case .ready = phase, let entry else { return }
+        guard case .ready(let entry, _) = phase else { return }
         note = nil
         let key: SigningKey
         do {
@@ -145,7 +146,7 @@ final class PhoneConnecting {
             return
         }
         guard !isClosed else { return }
-        await look()
+        await look(at: entry)
         note = said
     }
 

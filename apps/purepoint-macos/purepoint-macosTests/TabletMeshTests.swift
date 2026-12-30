@@ -1,4 +1,5 @@
 #if os(iOS)
+import CryptoKit
 import Foundation
 import SwiftUI
 import XCTest
@@ -37,13 +38,17 @@ class TabletMeshTestCase: XCTestCase {
     }
 
     /// An iPad's mesh whose waits between rounds pass at once.
-    func mesh(sessions: MeshMachineSessions, defaults: UserDefaults? = nil, joined: Bool = true) throws -> TabletMesh {
+    func mesh(
+        sessions: MeshMachineSessions, defaults: UserDefaults? = nil, joined: Bool = true,
+        keys: (any SigningKeyStore)? = nil
+    ) throws -> TabletMesh {
         let store = MeshFleet.Store(joined ? MeshFleet.membership() : nil)
         let model = MeshMembershipModel(
             store: store, enrollStore: store,
             keychain: MeshDeviceKeychain(enclaveTag: "test.tablet.enclave", tlsTag: "test.tablet.tls", certificateLabel: "test.tablet.device"),
             clock: MeshFleet.StoppedClock())
-        let mesh = TabletMesh(membership: model, sessions: sessions, defaults: try defaults ?? self.defaults())
+        let mesh = TabletMesh(
+            membership: model, sessions: sessions, signingKeys: keys ?? TestSigningKeys(), defaults: try defaults ?? self.defaults())
         mesh.connection.dial = { [fleet] in try await fleet.session(to: $0.id) }
         mesh.connection.sleep = { _ in try await Task.sleep(for: .milliseconds(10)) }
         addTeardownBlock { @MainActor in mesh.connection.close() }
@@ -166,10 +171,12 @@ final class TabletMeshTests: TabletMeshTestCase {
         outside.start()
         try await settle()
         XCTAssertEqual(fleet.dials, [])
-        let sessions = MeshMachineSessions(), mesh = try mesh(sessions: sessions)
+        let keys = TestSigningKeys([TestSigningKeys.key()])
+        let sessions = MeshMachineSessions(), mesh = try mesh(sessions: sessions, keys: keys)
         mesh.start()
         try await until("a session") { mesh.connection.isOpen }
         mesh.membership.leave()
+        XCTAssertEqual(try keys.all().count, 0, "the keys it was given, and no others")
         try await until("its end") { if case .none = sessions.state { true } else { false } }
         XCTAssertNil(mesh.connection.computer)
     }
@@ -503,4 +510,23 @@ final class TabletMeshAppTests: TabletMeshTestCase {
         XCTAssertEqual(fleet.dials, [MeshFleet.studio], "over the one session")
     }
 }
+
+/// Keys that only a test has: what it does never touches those of the device it runs on.
+private final class TestSigningKeys: SigningKeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [SigningKey]
+    init(_ held: [SigningKey] = []) { self.held = held }
+
+    static func key() -> SigningKey {
+        SigningKey(
+            place: SigningPlace(machine: "m-office", entry: "thirdhand"), name: "Office PC",
+            point: P256.Signing.PrivateKey().publicKey.x963Representation, made: Date())
+    }
+
+    func make(for place: SigningPlace, name: String) throws -> SigningKey { throw CancellationError() }
+    func all() throws -> [SigningKey] { lock.withLock { held } }
+    func sign(_ data: Data, with key: SigningKey, asking prompt: SigningPrompt) throws -> Data { throw CancellationError() }
+    func remove(_ ids: [String]) throws { lock.withLock { held.removeAll { ids.contains($0.id) } } }
+}
+
 #endif

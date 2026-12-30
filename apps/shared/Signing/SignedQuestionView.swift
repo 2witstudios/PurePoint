@@ -52,7 +52,7 @@ struct SignedQuestionView: View {
             }
             .background(AgentChatTheme.surface)
             .navigationTitle("Question From a PC").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", action: close) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { answering.close(close) } } }
         }
         .task { await answering.load() }
         .onChange(of: isPending, initial: true) { _, pending in if pending == false { answering.end() } }
@@ -65,6 +65,8 @@ struct SignedQuestionView: View {
             guard answering.mayAllow, (try? await Task.sleep(for: Self.settling)) != nil else { return }
             isSettled = true
         }
+        // Swiped away, it would go on until it is gone. Close ends it at once.
+        .interactiveDismissDisabled(answering.phase == .signing || answering.phase == .sending)
         .onDisappear { answering.end() }
         .accessibilityIdentifier("signed-question")
     }
