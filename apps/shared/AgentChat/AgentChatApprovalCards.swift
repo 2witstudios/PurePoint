@@ -38,6 +38,8 @@ struct AgentChatRequestCard: View {
     var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
     /// Whom the person can confirm beside a question of this computer's chat.
     var confirming: AgentChatConfirming? = nil
+    /// Shows the question whose yes this device signs; nil where the app can't.
+    var onReadSigned: (() -> Void)? = nil
     let onDecide: (ConversationDecision) -> Void
 
     @Environment(\.agentChatComputer) private var computer
@@ -52,7 +54,10 @@ struct AgentChatRequestCard: View {
     /// Why this app's answer wouldn't count.
     private var unproven: String? { canAct && request.isPersonOnly ? AgentChatAppProof.shared.failure : nil }
     /// What the person has to do before this device's answer counts there.
-    private var confirmFirst: String? { canAct && request.isPersonOnly ? computer?.confirmFirst : nil }
+    /// A signed yes counts from any that is connected to the tool.
+    private var confirmFirst: String? {
+        canAct && request.isPersonOnly && !request.needsSignature ? computer?.confirmFirst : nil
+    }
     private var mayAnswer: Bool { mayRefuse && confirmFirst == nil }
     /// A no counts from a device that isn't confirmed too.
     private var mayRefuse: Bool { canAct && unproven == nil }
@@ -126,6 +131,11 @@ struct AgentChatRequestCard: View {
                         .padding(.horizontal, 14).padding(.vertical, 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+                }
+                if request.needsSignature, let onReadSigned {
+                    Button("Read the Question", action: onReadSigned)
+                        .buttonStyle(AgentChatButtonStyle(role: .primary)).disabled(isAnswering)
+                        .accessibilityIdentifier("chat-read-signed")
                 }
                 if mayRefuse {
                     buttonRow(confirmFirst == nil ? model.buttons : AgentChatApproval.refusing(model.buttons))
@@ -1004,6 +1014,7 @@ struct AgentChatRequestList: View {
     var canAct = true
     var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
     var confirming: AgentChatConfirming? = nil
+    var onReadSigned: ((ConversationRequest) -> Void)? = nil
     let onDecide: (ConversationRequest, ConversationDecision) -> Void
 
     var body: some View {
@@ -1011,7 +1022,8 @@ struct AgentChatRequestList: View {
             ForEach(snapshot.requests.filter { $0.status == "pending" }) { request in
                 AgentChatRequestCard(
                     request: request, items: snapshot.items, isAnswering: answering.contains(request.id), canAct: canAct,
-                    fetchPlan: fetchPlan, confirming: confirming, onDecide: { onDecide(request, $0) })
+                    fetchPlan: fetchPlan, confirming: confirming, onReadSigned: onReadSigned.map { read in { read(request) } },
+                    onDecide: { onDecide(request, $0) })
             }
         }
     }

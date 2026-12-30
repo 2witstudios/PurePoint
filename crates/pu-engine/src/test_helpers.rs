@@ -570,6 +570,12 @@ pub(crate) fn unchecked_peer(member_id: &str) -> crate::principal::Principal {
     })
 }
 
+/// Where connecting is refused at once. No system gives this port to somebody
+/// who asks for any free one, as it does with a port that a test gave back.
+/// Holding a port without listening doesn't do: macOS then answers nothing.
+pub(crate) const NOBODY_THERE: std::net::SocketAddr =
+    std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1);
+
 /// A git daemon stand-in that accepts connections and never answers, so a
 /// clone from it waits until it is cancelled.
 pub(crate) async fn silent_git_server() -> (String, tokio::task::JoinHandle<()>) {

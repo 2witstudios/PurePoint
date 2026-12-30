@@ -1205,6 +1205,9 @@ button.agent-chat-tool-line:focus-visible {
   border: 1px solid var(--ac-border-strong);
   border-radius: 16px;
   background: var(--ac-surface);
+  /* A website, a path or an app chooses much of the text in here, and its end can be what says
+     whose it is: one long word breaks, and never runs out of the card. */
+  overflow-wrap: anywhere;
 }
 
 .agent-chat-approval-edit {
@@ -1242,7 +1245,6 @@ button.agent-chat-tool-line:focus-visible {
   color: var(--ac-warning-text);
   font-size: 13px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
   user-select: text;
   cursor: text;
 }
@@ -1256,7 +1258,6 @@ button.agent-chat-tool-line:focus-visible {
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  overflow-wrap: anywhere;
 }
 
 .agent-chat-confirm-buttons {
@@ -1275,8 +1276,9 @@ button.agent-chat-tool-line:focus-visible {
   user-select: text;
 }
 
+/* The path takes the room that is left, and leaves the other words whole. */
 .agent-chat-approval-title .agent-chat-mono {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   font-size: 13px;
   font-weight: 400;
 }
@@ -1284,7 +1286,6 @@ button.agent-chat-tool-line:focus-visible {
 .agent-chat-approval-command {
   margin: 0;
   padding: 12px 14px;
-  overflow-x: auto;
   border-radius: 10px;
   background: var(--ac-code-bg);
   color: var(--ac-mono-text);
@@ -1297,8 +1298,6 @@ button.agent-chat-tool-line:focus-visible {
   color: var(--ac-text-2);
   font-size: 13.5px;
   white-space: pre-wrap;
-  /* An app can choose the text: one long word must not run out of the card. */
-  overflow-wrap: anywhere;
 }
 
 .agent-chat-approval-steps {
@@ -1338,7 +1337,6 @@ button.agent-chat-tool-line:focus-visible {
 .agent-chat-plan-lines li {
   padding: 2px 0;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
   user-select: text;
 }
 
@@ -1387,8 +1385,8 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 .agent-chat-approval-button {
-  height: 36px;
-  padding: 0 14px;
+  min-height: 36px;
+  padding: 6px 14px;
   border: 1px solid var(--ac-border-strong);
   border-radius: 10px;
   background: transparent;
@@ -1397,7 +1395,7 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 .agent-chat-approval-button[data-role='primary'] {
-  padding: 0 16px;
+  padding-inline: 16px;
   border-color: transparent;
   background: var(--ac-accent);
   color: var(--ac-on-accent);
@@ -1441,15 +1439,13 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 .agent-chat-question-topic {
-  overflow: hidden;
   color: var(--ac-text-2);
   font-size: 12.5px;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .agent-chat-question-count {
+  flex: none;
   color: var(--ac-text-3);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -1457,6 +1453,7 @@ button.agent-chat-tool-line:focus-visible {
 
 .agent-chat-question-progress {
   display: flex;
+  flex: none;
   gap: 4px;
 }
 
@@ -1652,12 +1649,12 @@ button.agent-chat-tool-line:focus-visible {
 }
 
 .agent-chat-question-foot .agent-chat-approval-button {
-  height: 32px;
-  padding: 0 12px;
+  min-height: 32px;
+  padding: 4px 12px;
 }
 
 .agent-chat-question-foot .agent-chat-approval-button[data-role='primary'] {
-  padding: 0 14px;
+  padding-inline: 14px;
 }
 
 .agent-chat-question-foot .agent-chat-approval-button[data-role='deny']:hover:not(:disabled) {
@@ -3048,8 +3045,9 @@ button.agent-chat-tool-line:focus-visible {
 
 .agent-chat-server-chip {
   flex: none;
+  max-width: 40%;
   padding: 1px 8px;
-  border-radius: 999px;
+  border-radius: 9px;
   background: var(--ac-chip);
   color: var(--ac-text-2);
   font-family: var(--ac-mono);

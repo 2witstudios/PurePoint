@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import XCTest
 @testable import PurePoint
@@ -19,7 +20,7 @@ final class PhoneMeshTests: XCTestCase {
     }
 
     /// An iPhone in the mesh, whose waits between rounds and between reads are short.
-    private func mesh(_ defaults: UserDefaults? = nil) throws -> DeviceMesh {
+    private func mesh(_ defaults: UserDefaults? = nil, keys: any SigningKeyStore = TestSigningKeys()) throws -> DeviceMesh {
         let defaults = try defaults ?? self.defaults()
         let store = MeshFleet.Store(MeshFleet.membership())
         let model = MeshMembershipModel(
@@ -28,7 +29,7 @@ final class PhoneMeshTests: XCTestCase {
             clock: MeshFleet.StoppedClock())
         let agents = AgentControlModel(defaults: defaults, inventoryRefreshNanoseconds: 50_000_000, patience: .milliseconds(100))
         agents.setInventoryVisible(true)
-        let mesh = DeviceMesh(membership: model, agentControl: agents, defaults: defaults)
+        let mesh = DeviceMesh(membership: model, agentControl: agents, signingKeys: keys, defaults: defaults)
         mesh.connection.dial = { [fleet] in try await fleet.session(to: $0.id) }
         mesh.connection.sleep = { _ in try await Task.sleep(for: .milliseconds(10)) }
         addTeardownBlock { @MainActor in mesh.connection.close() }
@@ -53,6 +54,33 @@ final class PhoneMeshTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    // MARK: Signing answers for a PC
+
+    func testGivenTheMeshIsLeftWhatElseWasKeptForItShouldGo() throws {
+        let keys = TestSigningKeys([TestSigningKeys.key()])
+        let mesh = try mesh(keys: keys)
+        var left = 0
+        let own = mesh.membership.onLeave
+        mesh.membership.onLeave = { own(); left += 1 }
+        mesh.membership.leave()
+        XCTAssertEqual(left, 1)
+        XCTAssertEqual(try keys.all().count, 0, "the keys it was given, and no others")
+    }
+
+    /// The app's own group, by the name its Info.plist gives: a wrong one is refused.
+    func testTheKeychainShouldTakeTheGroupOfTheKeysThatSign() throws {
+        XCTAssertNoThrow(try SigningKeychain().all())
+        XCTAssertNoThrow(try SigningKeychain().remove(["none"]))
+        XCTAssertThrowsError(try SigningKeychain(group: "OTHER.dev.purepoint.other").all())
+        XCTAssertThrowsError(try SigningKeychain(group: nil).all())
+    }
+
+    func testOnlyAWindowsPCShouldOfferToBeConnected() {
+        XCTAssertTrue(PhoneSigns.on(["C:\\Users\\ana\\shop"]))
+        XCTAssertFalse(PhoneSigns.on(["/Users/ana/shop", "/home/ana", ""]))
+        XCTAssertFalse(PhoneSigns.on([]))
     }
 
     // MARK: Connecting
@@ -395,4 +423,22 @@ final class PhoneMeshTests: XCTestCase {
             XCTAssertEqual(theirs.isEnabled, first == nil, "only once it is confirmed there")
         }
     }
+}
+
+/// Keys that only a test has: what it does never touches those of the device it runs on.
+private final class TestSigningKeys: SigningKeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [SigningKey]
+    init(_ held: [SigningKey] = []) { self.held = held }
+
+    static func key() -> SigningKey {
+        SigningKey(
+            place: SigningPlace(machine: "m-office", entry: "thirdhand"), name: "Office PC",
+            point: P256.Signing.PrivateKey().publicKey.x963Representation, made: Date())
+    }
+
+    func make(for place: SigningPlace, name: String) throws -> SigningKey { throw CancellationError() }
+    func all() throws -> [SigningKey] { lock.withLock { held } }
+    func sign(_ data: Data, with key: SigningKey, asking prompt: SigningPrompt) throws -> Data { throw CancellationError() }
+    func remove(_ ids: [String]) throws { lock.withLock { held.removeAll { ids.contains($0.id) } } }
 }

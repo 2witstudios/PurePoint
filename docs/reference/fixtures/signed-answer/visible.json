@@ -1,0 +1,25 @@
+{
+  "about": "How a text is shown whose every character counts: `visible` in pu-core's roles/computer.rs, and `SignedQuestion.exactly` in the iPhone and iPad app. Both read this file. `text` is what came, `seen` what stands on the screen.",
+  "cases": [
+    {"text": "Click “Tidy up”.", "seen": "Click “Tidy up”."},
+    {"text": "é und é", "seen": "é und é"},
+    {"text": "one\ntwo", "seen": "one⟨line break⟩two"},
+    {"text": "one\r\ntwo\tthree", "seen": "one⟨U+000D⟩⟨line break⟩two⟨U+0009⟩three"},
+    {"text": "a  b", "seen": "a ⟨space⟩b"},
+    {"text": " a", "seen": "⟨space⟩a"},
+    {"text": "a ", "seen": "a⟨space⟩"},
+    {"text": "a\u00a0b\u3000c", "seen": "a⟨U+00A0⟩b⟨U+3000⟩c"},
+    {"text": "⟨line break⟩", "seen": "⟨U+27E8⟩line break⟩"},
+    {"text": "pay\u202eevil\u202c", "seen": "pay⟨U+202E⟩evil⟨U+202C⟩"},
+    {"text": "\u2066a\u2069\u200e\u200f\u061c", "seen": "⟨U+2066⟩a⟨U+2069⟩⟨U+200E⟩⟨U+200F⟩⟨U+061C⟩"},
+    {"text": "a\u200bb\ufeffc\u00add\u2060e", "seen": "a⟨U+200B⟩b⟨U+FEFF⟩c⟨U+00AD⟩d⟨U+2060⟩e"},
+    {"text": "a\u200db", "seen": "a⟨U+200D⟩b"},
+    {"text": "a\ufe0fb", "seen": "a⟨U+FE0F⟩b"},
+    {"text": "❤\ufe0f 👩\u200d💻", "seen": "❤\ufe0f 👩\u200d💻"},
+    {"text": "\u2028\u2029\u0085", "seen": "⟨U+2028⟩⟨U+2029⟩⟨U+0085⟩"},
+    {"text": "\u0001\u007f\u009f", "seen": "⟨U+0001⟩⟨U+007F⟩⟨U+009F⟩"},
+    {"text": "\u2800\u3164\uffa0\u115f\u1160\u034f\u17b4\u180e\ufff9", "seen": "⟨U+2800⟩⟨U+3164⟩⟨U+FFA0⟩⟨U+115F⟩⟨U+1160⟩⟨U+034F⟩⟨U+17B4⟩⟨U+180E⟩⟨U+FFF9⟩"},
+    {"text": "\udb40\udc41\ud834\udd73\ud82f\udca0\ud80d\udc30", "seen": "⟨U+E0041⟩⟨U+1D173⟩⟨U+1BCA0⟩⟨U+13430⟩"},
+    {"text": "Привет שלום 你好", "seen": "Привет שלום 你好"}
+  ]
+}

@@ -14,6 +14,28 @@ struct MachinesView: View {
     }
 }
 
+/// Asks a machine that has no projects for its home folder, as the iPhone does. One that this iPad may
+/// not use the home of says nothing.
+private struct HomeFolderReader: ViewModifier {
+    let machine: MachineState?
+    @Binding var folder: String?
+
+    /// The machine to ask; nil while none has to be.
+    private var asks: String? {
+        guard let machine, machine.state.isDaemonRunning, machine.hasLoadedProjects, machine.projects.isEmpty else { return nil }
+        return machine.machine.meshMemberId
+    }
+
+    func body(content: Content) -> some View {
+        content.task(id: asks) {
+            folder = nil
+            guard asks != nil, let client = machine?.endpoint.makeClient() else { return }
+            let found = try? await ReplyDeadline.within(8) { try await client.machineHome().scope }
+            if !Task.isCancelled { folder = found }
+        }
+    }
+}
+
 private struct MachinesPageView: View {
     @ObservedObject var mesh: TabletMesh
     @ObservedObject var membership: MeshMembershipModel
@@ -29,6 +51,10 @@ private struct MachinesPageView: View {
     /// What the selected machine says of the apps there; nil where it doesn't tell this iPad.
     @State private var computerUse: ComputerUse?
     @State private var whoseAgents: WhoseAgentsState?
+    /// Of a machine without projects: tells whether it is a Windows PC.
+    @State private var homeFolder: String?
+    /// The PC that this iPad is being connected to, to sign answers.
+    @State private var connecting: MeshComputer?
 
     init(mesh: TabletMesh) {
         self.mesh = mesh
@@ -65,6 +91,7 @@ private struct MachinesPageView: View {
         .sheet(isPresented: $showJoin) {
             NavigationStack { MeshJoinView(model: membership, invite: nil, done: { showJoin = false }) }
         }
+        .sheet(item: $connecting) { PhoneConnectView(computer: $0, membership: membership) }
         .sheet(item: $showingLog) { machine in
             MachineConnectionLogView(machine: machine) { showingLog = nil }
         }
@@ -131,8 +158,7 @@ private struct MachinesPageView: View {
     @ViewBuilder
     private func machineDetail(_ item: MachineItem) -> some View {
         // Granted to this iPad by name; no access level includes it (C11).
-        let mayUpdate = item.machine?.meshGrants?.allowsOnComputer("daemon_update")
-        let canUpdate = mayUpdate == true
+        let canUpdate = item.machine?.meshGrants?.allowsOnComputer("daemon_update") == true
         MachineDetailHeader(
             name: item.name, symbol: "desktopcomputer", color: appState.machineColor(item.name), status: item.status,
             subtitle: mesh.connection.computer?.id == item.id ? mesh.statusText : ""
@@ -162,9 +188,10 @@ private struct MachinesPageView: View {
             }
         }
         MachineUpdateCard(item: item, canUpdate: canUpdate) { confirmUpdate(item) }
-        MachineConnectionCard(item: item, mayUpdate: mayUpdate)
+        MachineConnectionCard(item: item)
             .modifier(MachineComputerUseReader(machine: item.machine, current: $computerUse))
             .modifier(WhoseAgentsReader(machine: item.machine, state: $whoseAgents))
+            .modifier(HomeFolderReader(machine: item.machine, folder: $homeFolder))
         if let whoseAgents { WhoseAgentsCard(state: whoseAgents) }
         if let grants = item.machine?.meshGrants {
             SettingsCard(title: "What this iPad can do there") {
@@ -187,6 +214,17 @@ private struct MachinesPageView: View {
                 self.computerUse = use
             }
             .id(item.id)
+        }
+        if let machine = item.machine, PhoneSigns.on(machine.projects.map(\.projectRoot) + [homeFolder].compactMap { $0 }),
+            let computer = membership.membership?.computers.first(where: { $0.id == item.id })
+        {
+            SettingsCard(title: PhoneSigns.title) {
+                SettingsCardSection {
+                    Text(PhoneSigns.means)
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Connect…") { connecting = computer }.accessibilityIdentifier("machines-signs")
+                }
+            }
         }
         SettingsCard(title: "About") {
             let roster = appState.meshRoster

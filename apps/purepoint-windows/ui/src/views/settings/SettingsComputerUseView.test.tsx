@@ -106,11 +106,13 @@ describe('Settings › Computer use', () => {
 
   it('should say how to open thirdhand’s own settings only where there is one', async () => {
     renderView('ask', [], [true]);
-    expect(await screen.findByText('thirdhand settings')).toBeInTheDocument();
+    expect(await screen.findByText('.\\thirdhand.exe settings')).toBeInTheDocument();
+    // Its own word counts there, not PurePoint's: it lets nobody be spoken for.
+    expect(screen.getByText(/With Full, or with Never ask me on in PurePoint, it still asks/)).toBeVisible();
     cleanup();
     renderView('ask');
     expect(await level('Ask me first')).toBeChecked();
-    expect(screen.queryByText('thirdhand settings')).not.toBeInTheDocument();
+    expect(screen.queryByText('.\\thirdhand.exe settings')).not.toBeInTheDocument();
   });
 
   it('should choose Full only after it was confirmed', async () => {

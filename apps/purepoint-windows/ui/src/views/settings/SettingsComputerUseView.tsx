@@ -264,9 +264,13 @@ export function SettingsComputerUseView({
             <div className="computer-use-part">
               <Card title="On this PC itself">
                 <p className="machines-text">
-                  thirdhand has a window of its own, where you connect a phone to answer its
-                  questions, stop all agents, or have none of them ask. To open it, run{' '}
-                  <code>thirdhand settings</code> in a terminal, or click its icon beside the clock.
+                  thirdhand takes only limits from PurePoint here: Off, Ask me first and your
+                  “Never” rules. With Full, or with Never ask me on in PurePoint, it still asks.
+                </p>
+                <p className="machines-text">
+                  To have it not ask, or to connect a phone that answers its questions, open its own
+                  settings: click its icon beside the clock, which Windows may keep under the arrow
+                  there, or run <code>{'.\\thirdhand.exe settings'}</code> in the folder where you keep it.
                 </p>
               </Card>
               <SettingsCaption>What you choose there counts until thirdhand ends.</SettingsCaption>
