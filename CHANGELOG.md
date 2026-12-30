@@ -135,6 +135,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
+- **On Windows, a question shows all of a long name.** The end of a long website name or path in a question's title, on its buttons or beside **Edit** could be cut off or run out of the card, and the end is often what says whose it is. Now it wraps.
 
 ## [0.22.1] — 2026-12-29
 
