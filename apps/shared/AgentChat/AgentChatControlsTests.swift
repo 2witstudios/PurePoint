@@ -2355,3 +2355,239 @@ final class AgentChatContextLineLayeringTests: XCTestCase {
     }
 }
 #endif
+
+/// A question that only the person can answer, as it is drawn: nothing of it is cut, and it can be allowed only once
+/// its beginning has been in view.
+@MainActor
+final class AgentChatQuestionInViewTests: XCTestCase {
+    private static let host = "accounts.example.com." + String(repeating: "abcdefghi.", count: 20) + "evil.net"
+    private static let width: CGFloat = 300
+
+    private func request(_ title: String, detail: String = "Asked by: hand") throws -> ConversationRequest {
+        let options = [["id": "once", "label": "Allow once", "kind": "allow_once"], ["id": "no", "label": "Don't allow", "kind": "deny"]]
+        let json: [String: Any] = [
+            "id": "person:rq-1", "kind": "tool", "title": title, "status": "pending", "detail": detail, "options": options,
+        ]
+        return try JSONDecoder().decode(ConversationRequest.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    /// A window that shows a view and can be drawn, in the dark colors.
+    @MainActor
+    private final class Screen {
+        let size: CGSize
+        #if os(macOS)
+        private let window: NSWindow
+        private let host: NSHostingView<AnyView>
+
+        init(_ size: CGSize, _ view: some View) throws {
+            self.size = size
+            host = NSHostingView(rootView: AnyView(view))
+            window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = host
+            window.orderFrontRegardless()
+        }
+
+        func show(_ view: some View) { host.rootView = AnyView(view) }
+        func close() { window.close() }
+
+        private func image() throws -> CGImage {
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.cgImage)
+        }
+        #else
+        private let window: UIWindow
+        private let host: UIHostingController<AnyView>
+
+        init(_ size: CGSize, _ view: some View) throws {
+            self.size = size
+            host = UIHostingController(rootView: AnyView(view))
+            window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+            window.frame = CGRect(origin: .zero, size: size)
+            window.overrideUserInterfaceStyle = .dark
+            host.safeAreaRegions = []
+            window.rootViewController = host
+            window.isHidden = false
+        }
+
+        func show(_ view: some View) { host.rootView = AnyView(view) }
+        func close() { window.isHidden = true }
+
+        private func image() throws -> CGImage {
+            window.layoutIfNeeded()
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            }
+            return try XCTUnwrap(drawn.cgImage)
+        }
+        #endif
+
+        /// 4 bytes (RGBA) for each point.
+        func pixels() throws -> [UInt8] {
+            let image = try image(), width = Int(size.width), height = Int(size.height)
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            try bytes.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: CGRect(origin: .zero, size: size))
+            }
+            return bytes
+        }
+
+        func picture() throws -> XCTAttachment {
+            let image = try image()
+            #if os(macOS)
+            let attachment = XCTAttachment(image: NSImage(cgImage: image, size: size))
+            #else
+            let attachment = XCTAttachment(image: UIImage(cgImage: image))
+            #endif
+            attachment.lifetime = .keepAlways
+            return attachment
+        }
+    }
+
+    /// Gives a view less height than it needs, as a low window does, and all the room that it then takes.
+    private struct Low: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: 120))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: 120))
+        }
+    }
+
+    /// Each character in turn is another one. If it is cut or stands behind "…", the picture stays the same.
+    func testGivenALongWebsiteEveryCharacterOfItShouldBeDrawn() async throws {
+        func card(_ host: String) throws -> some View {
+            let asked = try request("Let “Release notes” use \(host)?")
+            return Low { AgentChatRequestCard(request: asked, canAct: false, onDecide: { _ in }) }
+                .frame(width: Self.width, height: 600, alignment: .top)
+        }
+        let screen = try Screen(CGSize(width: Self.width, height: 600), card(Self.host))
+        defer { screen.close() }
+        try await Task.sleep(for: .milliseconds(300))
+        let whole = try screen.pixels()
+        XCTAssertEqual(try screen.pixels(), whole, "the same is drawn the same")
+        add(try screen.picture())
+        var unseen: [Int] = []
+        for at in Self.host.indices {
+            var other = Self.host
+            other.replaceSubrange(at...at, with: Self.host[at] == "x" ? "o" : "x")
+            screen.show(try card(other))
+            await Task.yield()
+            if try screen.pixels() == whole { unseen.append(Self.host.distance(from: Self.host.startIndex, to: at)) }
+        }
+        XCTAssertEqual(unseen, [], "characters that aren’t drawn")
+        screen.show(try card(Self.host))
+        await Task.yield()
+        XCTAssertEqual(try screen.pixels(), whole, "and it was the character that made the difference")
+    }
+
+    @Observable @MainActor
+    final class Chat {
+        var request: ConversationRequest
+        var anchor = UnitPoint.bottom
+        var isInFront = true
+        init(_ request: ConversationRequest) { self.request = request }
+    }
+
+    /// The card in a chat that is lower than the card.
+    private struct Transcript: View {
+        let chat: Chat
+
+        var body: some View {
+            ScrollViewReader { reader in
+                ScrollView {
+                    AgentChatRequestCard(request: chat.request, onDecide: { _ in }).id("card")
+                }
+                .defaultScrollAnchor(.bottom)
+                .onChange(of: chat.anchor) { _, anchor in reader.scrollTo("card", anchor: anchor) }
+            }
+            .frame(width: AgentChatQuestionInViewTests.width, height: 200)
+            #if os(macOS)
+            .environment(\.controlActiveState, chat.isInFront ? .key : .inactive)
+            #else
+            .environment(\.scenePhase, chat.isInFront ? .active : .inactive)
+            #endif
+        }
+    }
+
+    /// Only a button that can be pressed has the accent; the logo is out of view at the end of the card.
+    private func canAllow(_ screen: Screen) throws -> Bool {
+        // The app that hosts the tests has no daemon to prove itself to.
+        AgentChatAppProof.shared.failure = nil
+        let bytes = try screen.pixels()
+        let accents = stride(from: 0, to: bytes.count, by: 4).count { bytes[$0] > 215 && (85...160).contains(bytes[$0 + 1]) && bytes[$0 + 2] < 90 }
+        return accents > 500
+    }
+
+    private func becomes(_ allowed: Bool, _ screen: Screen, _ what: String) async throws {
+        let end = ContinuousClock.now + .seconds(10)
+        while try canAllow(screen) != allowed, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(try canAllow(screen), allowed, what)
+    }
+
+    /// Longer than a beginning in view takes to count.
+    private func stays(_ allowed: Bool, _ screen: Screen, _ what: String) async throws {
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(try canAllow(screen), allowed, what)
+    }
+
+    private func scroll(_ chat: Chat, to anchor: UnitPoint, for time: Duration) async throws {
+        chat.anchor = anchor
+        try await Task.sleep(for: time)
+    }
+
+    func testGivenTheBeginningOutOfViewAllowShouldWaitForIt() async throws {
+        let title = "Let “Release notes” use \(Self.host)?"
+        let chat = Chat(try request(title, detail: (1...12).map { "Line \($0)" }.joined(separator: "\n")))
+        let screen = try Screen(CGSize(width: Self.width, height: 200), Transcript(chat: chat))
+        defer { screen.close() }
+
+        try await stays(false, screen, "it opened at its end")
+        add(try screen.picture())
+        chat.isInFront = false
+        try await scroll(chat, to: .top, for: .milliseconds(1500))
+        try await scroll(chat, to: .bottom, for: .zero)
+        try await stays(false, screen, "it was in view, but not in front")
+        chat.isInFront = true
+        try await stays(false, screen, "in front, at its end")
+
+        try await scroll(chat, to: .top, for: .milliseconds(1500))
+        try await scroll(chat, to: .bottom, for: .zero)
+        try await becomes(true, screen, "its beginning was in view")
+        add(try screen.picture())
+
+        // The same question with other words is another one.
+        chat.request = try request(title, detail: (2...13).map { "Line \($0)" }.joined(separator: "\n"))
+        try await becomes(false, screen, "its words changed")
+        try await stays(false, screen, "its new words")
+    }
+
+    func testTheWholeFirstLineOfTheTitleCounts() {
+        func place(_ minY: CGFloat, _ height: CGFloat = 200, of title: CGFloat = 60) -> AgentChatBeginning.Place {
+            AgentChatBeginning.place(height: title, visible: CGRect(x: 0, y: minY, width: 300, height: height))
+        }
+        XCTAssertEqual(place(-20), .inView)
+        XCTAssertEqual(place(0), .inView)
+        XCTAssertEqual(place(4), .outOfView, "the first line is cut at its top")
+        XCTAssertEqual(place(-190), .outOfView, "only its edge is in view, at the bottom")
+        XCTAssertEqual(place(-180), .inView)
+        XCTAssertEqual(AgentChatBeginning.place(height: 60, visible: nil), .untold)
+
+        var beginning = AgentChatBeginning(place: .outOfView)
+        XCTAssertTrue(beginning.isAbove(["a"]))
+        beginning.saw(["a"])
+        XCTAssertTrue(beginning.wasSeen(of: ["a"]))
+        XCTAssertFalse(beginning.wasSeen(of: ["a", "b"]))
+        beginning.place = .untold
+        XCTAssertTrue(beginning.wasSeen(of: ["b"]), "nothing tells where it stands")
+    }
+}
