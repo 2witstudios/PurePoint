@@ -92,12 +92,18 @@ const QUESTIONS: Record<string, { frames: object[]; no: string }> = {
   },
 };
 
-/** The card's texts that aren't wholly inside it, its buttons and whatever cuts them off. */
+/**
+ * The card's texts that aren't wholly inside it, its buttons and whatever cuts them off, or that
+ * aren't drawn at all; and the card itself, if it is wider than the chat.
+ */
 const textsOutside = () =>
   browser.execute(() => {
     const root = document.querySelector('[data-testid="agent-chat-request"]');
     if (!root) return ['no card'];
     const outside: string[] = [];
+    const chat = root.closest('.agent-chat-scroll')?.getBoundingClientRect();
+    const own = root.getBoundingClientRect();
+    if (!chat || own.left < chat.left - 1 || own.right > chat.right + 1) outside.push('the card');
     const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (texts.nextNode()) {
       const text = texts.currentNode;
@@ -109,15 +115,18 @@ const textsOutside = () =>
       }
       const range = document.createRange();
       range.selectNodeContents(text);
-      const inside = [...range.getClientRects()].every((line) =>
-        boxes.every(
-          (box) =>
-            line.left >= box.left - 1 &&
-            line.right <= box.right + 1 &&
-            line.top >= box.top - 1 &&
-            line.bottom <= box.bottom + 1,
-        ),
-      );
+      const lines = [...range.getClientRects()];
+      const inside =
+        lines.length > 0 &&
+        lines.every((line) =>
+          boxes.every(
+            (box) =>
+              line.left >= box.left - 1 &&
+              line.right <= box.right + 1 &&
+              line.top >= box.top - 1 &&
+              line.bottom <= box.bottom + 1,
+          ),
+        );
       if (!inside) {
         outside.push(`${text.parentElement?.className ?? ''}: ${text.textContent ?? ''}`);
       }
