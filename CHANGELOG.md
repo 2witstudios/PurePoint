@@ -147,7 +147,7 @@ relaunch. If recovery already ran, you're done.
 
 ### Added
 
-- **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** This starts once you have thirdhand 0.3.3, which comes after this release. You allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. Until then, and with any older thirdhand, it stays as it was. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
+- **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** thirdhand 0.3.3 isn't out yet; until it is, thirdhand on Windows asks in its own window as before. With 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
 - **The downloads for Linux and Windows are signed from this release on.** The installers check that by themselves, so installing no longer needs the GitHub CLI, or `PU_INSTALL_SKIP_VERIFY=1` to go without a check. If you set that variable somewhere, remove it. An older version that you ask for by its number still has no signature.
 
 ### Fixed
