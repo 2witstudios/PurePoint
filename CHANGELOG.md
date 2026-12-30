@@ -146,6 +146,9 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **On Windows, you can allow what only you can decide once its whole title was in view.** Before, **Allow once** could be pressed while the beginning of the question was scrolled away. While it is, the card says so next to the buttons. You can say no at any time.
+### Fixed
+
+- **On Windows, Settings › Computer use says what counts for thirdhand.** It takes only limits from PurePoint there: with **Full**, or with **Never ask me** on, it still asks, though the page said otherwise. The page now also says how to open thirdhand's own settings, where you can choose that it doesn't ask.
 
 ## [0.22.2] — 2026-12-29
 
