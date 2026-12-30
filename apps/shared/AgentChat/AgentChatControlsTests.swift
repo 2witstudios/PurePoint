@@ -2583,6 +2583,7 @@ final class AgentChatQuestionInViewTests: XCTestCase {
     }
 
     /// Shows that part for longer than it takes to count, and then the end with the buttons.
+    /// The chat has to be drawn already: a spot set before that scrolls nowhere.
     private func shows(_ spot: Spot, _ chat: Chat) async throws {
         chat.spot = spot
         try await Task.sleep(for: .milliseconds(1500))
@@ -2635,6 +2636,8 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         let screen = try Screen(CGSize(width: Self.width, height: Self.low), Transcript(chat: chat))
         defer { screen.close() }
 
+        chat.spot = .end
+        try await stays(false, screen, "it opened at its end")
         try await shows(.title, chat)
         try await stays(false, screen, "its title was in view, but behind something")
         chat.isCovered = false
@@ -2651,6 +2654,8 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         defer { screen.close() }
         screen.isInFront(false)
 
+        chat.spot = .end
+        try await stays(false, screen, "it opened at its end")
         try await shows(.title, chat)
         try await stays(false, screen, "its title was in view, but in a window behind another")
         screen.isInFront(true)
