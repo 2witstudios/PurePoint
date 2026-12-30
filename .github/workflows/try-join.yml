@@ -8,14 +8,16 @@ concurrency: { group: try-join, cancel-in-progress: true }
 env:
   PYTHONUTF8: 1
   # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
-  # Without the last two, both are built here, and PurePoint says 99.0.0.
+  # Without the last two, both are built here: PurePoint says 99.0.0, and thirdhand is built as if SINCE were 0.23.0.
   THIRDHAND: 8b4b826d9c6b6bdefaa76cb82869f2b3886d86cf
   THIRDHAND_RUN: ""
+  THIRDHAND_SAYS: "0.3.3"
+  # The sums of that run's two zips, as thirdhand's lane gave them. Exactly these are published later.
+  SUM_x64: ""
+  SUM_arm64: ""
   PUREPOINT: ""
   WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can"
   WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can"
-  # Once SINCE is set: PurePoint may ask you in its chat only once you have allowed that in thirdhand's own window
-  WHY_FINISHED: "no version of PurePoint for Windows is trusted with your answers yet"
 jobs:
   together:
     strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, chip: x64 }, { os: windows-11-arm, chip: arm64 }] } }
@@ -32,11 +34,17 @@ jobs:
           git clone -q https://github.com/2witstudios/thirdhand "$env:RUNNER_TEMP/thirdhand"; if ($LASTEXITCODE) { exit 1 }
           git -C "$env:RUNNER_TEMP/thirdhand" checkout -q $env:THIRDHAND; if ($LASTEXITCODE) { exit 1 }
           git -C "$env:RUNNER_TEMP/thirdhand" log -1 --oneline; git log -1 --oneline
-          Select-String 'const SINCE' "$env:RUNNER_TEMP/thirdhand/app/windows/src/callers.rs" | ForEach-Object Line
+          $callers = "$env:RUNNER_TEMP/thirdhand/app/windows/src/callers.rs"; $text = Get-Content $callers -Raw
+          "as committed: $(Select-String 'const SINCE' $callers | ForEach-Object Line)"
+          if ($env:THIRDHAND_RUN) {
+            if (-not $text.Contains("const SINCE: Option<Version> = Some([$($env:PUREPOINT.Replace('.', ', '))]);")) { throw "SINCE isn't $env:PUREPOINT" }
+          } elseif ($text.Contains('const SINCE: Option<Version> = None;')) {
+            Set-Content $callers $text.Replace('const SINCE: Option<Version> = None;', 'const SINCE: Option<Version> = Some([0, 23, 0]);') -NoNewline
+            "as built here: $(Select-String 'const SINCE' $callers | ForEach-Object Line)"
+          }
       - name: Finished files can be fetched here
-        if: env.PUREPOINT == '' && env.THIRDHAND_RUN == ''
+        if: env.THIRDHAND_RUN == ''
         run: |
-          ./.github/trial/finished.ps1 purepoint 0.22.2 "$env:RUNNER_TEMP/tried"
           ./.github/trial/finished.ps1 thirdhand 52681552821 "$env:RUNNER_TEMP/tried"
           ./.github/trial/chip.ps1 (Get-ChildItem "$env:RUNNER_TEMP/tried/*.exe").FullName
       - name: Build both
@@ -52,10 +60,14 @@ jobs:
           Copy-Item target/release/thirdhand.exe "$env:RUNNER_TEMP/finished"; Pop-Location
           "PU_BUILT=$PWD/target/debug" >> $env:GITHUB_ENV
       - name: The finished files in their place
+        id: placed
         run: |
-          if ($env:PUREPOINT) { ./.github/trial/finished.ps1 purepoint $env:PUREPOINT target/debug/engines/new }
-          if ($env:THIRDHAND_RUN) { ./.github/trial/finished.ps1 thirdhand $env:THIRDHAND_RUN "$env:RUNNER_TEMP/finished" }
-          $all = @('new', 'below', 'marked' | ForEach-Object { "target/debug/engines/$_/pu-engine.exe" }) + 'target/debug/engines/new/pu.exe', "$env:RUNNER_TEMP/finished/thirdhand.exe", "$env:RUNNER_TEMP/hand/vouching.exe"
+          $sum = [Environment]::GetEnvironmentVariable("SUM_$env:CHIP")
+          if ([bool]$env:PUREPOINT -ne [bool]$env:THIRDHAND_RUN -or [bool]$env:THIRDHAND_RUN -ne [bool]$sum) { throw 'all of the finished files with their sums, or none' }
+          if ($env:PUREPOINT) { ./.github/trial/finished.ps1 purepoint $env:PUREPOINT target/debug/engines/new $env:PUREPOINT }
+          if ($env:THIRDHAND_RUN) { ./.github/trial/finished.ps1 thirdhand $env:THIRDHAND_RUN "$env:RUNNER_TEMP/finished" $env:THIRDHAND_SAYS $env:THIRDHAND $sum }
+          ./.github/trial/finished.ps1 purepoint 0.22.2 target/debug/engines/before; Copy-Item target/debug/engines/new/says.exe target/debug/engines/before
+          $all = @('new', 'below', 'marked', 'before' | ForEach-Object { "target/debug/engines/$_/pu-engine.exe" }) + 'target/debug/engines/new/pu.exe', "$env:RUNNER_TEMP/finished/thirdhand.exe", "$env:RUNNER_TEMP/hand/vouching.exe"
           ./.github/trial/chip.ps1 @all
           Get-FileHash target/debug/engines/new/pu-engine.exe, "$env:RUNNER_TEMP/finished/thirdhand.exe" | ForEach-Object { "$($_.Hash) $($_.Path)" }
       - name: Clear the desktop
@@ -63,29 +75,36 @@ jobs:
       - name: The new thirdhand
         run: python .github/trial/join.py new "$env:RUNNER_TEMP/hand"
       - name: A PurePoint from before thirdhand's SINCE
-        if: success() || failure()
+        if: (success() || failure()) && steps.placed.outcome == 'success'
         run: |
           ./.github/trial/clean.ps1
           python .github/trial/join.py below "$env:RUNNER_TEMP/hand"
       - name: One that is marked as a trial
-        if: success() || failure()
+        if: (success() || failure()) && steps.placed.outcome == 'success'
         run: |
           ./.github/trial/clean.ps1
           python .github/trial/join.py marked "$env:RUNNER_TEMP/hand"
       - name: The entry gets the installed one's path while an agent runs
-        if: success() || failure()
+        if: (success() || failure()) && steps.placed.outcome == 'success'
         run: |
           ./.github/trial/clean.ps1
           python .github/trial/join.py edited "$env:RUNNER_TEMP/hand"
       - name: The thirdhand.exe that is given out
-        if: success() || failure()
+        if: (success() || failure()) && steps.placed.outcome == 'success'
         run: |
           ./.github/trial/clean.ps1
           New-Item -ItemType Directory -Force "$env:USERPROFILE/AppData/Local/Programs/thirdhand" | Out-Null
           Copy-Item "$env:RUNNER_TEMP/finished/thirdhand.exe" "$env:USERPROFILE/AppData/Local/Programs/thirdhand"
           python .github/trial/join.py finished "$env:RUNNER_TEMP/hand"
+      - name: The same with the published PurePoint 0.22.2
+        if: (success() || failure()) && steps.placed.outcome == 'success'
+        run: |
+          ./.github/trial/clean.ps1
+          New-Item -ItemType Directory -Force "$env:USERPROFILE/AppData/Local/Programs/thirdhand" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/finished/thirdhand.exe" "$env:USERPROFILE/AppData/Local/Programs/thirdhand"
+          python .github/trial/join.py before "$env:RUNNER_TEMP/hand"
       - name: The published 0.3.2, as before
-        if: success() || failure()
+        if: (success() || failure()) && steps.placed.outcome == 'success'
         run: |
           ./.github/trial/clean.ps1
           Invoke-WebRequest "https://github.com/2witstudios/thirdhand/releases/download/v0.3.2/thirdhand-windows-$env:CHIP.zip" -OutFile "$env:RUNNER_TEMP/hand-032.zip"

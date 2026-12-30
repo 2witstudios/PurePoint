@@ -4,20 +4,41 @@
   join.py below BUILD   a release from before thirdhand's SINCE: its questions come in thirdhand's window
   join.py marked BUILD  a build that is marked as a trial, whatever its number: the same
   join.py edited BUILD  the entry gets the installed one's path while an agent runs, as in the app
-  join.py finished BUILD  the thirdhand.exe that is given out: it joins, and nobody here can say its yes, so it asks in its window
+  join.py finished BUILD  the thirdhand.exe that is given out: it asks for its yes in its window, nobody here can say it, and nothing is done
+  join.py before BUILD  that one with the published PurePoint 0.22.2, which is never offered the chat
   join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+import ctypes, ctypes.wintypes as w, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time
 if "GITHUB_ACTIONS" not in os.environ: sys.exit("only on a hosted machine: it writes where the person's programs are")
 HERE, HOME = pathlib.Path(__file__).resolve().parent, pathlib.Path(os.environ["USERPROFILE"])
 LOCAL, BUILT = HOME / "AppData/Local", pathlib.Path(os.environ["PU_BUILT"])
 THIRDHAND, PLACE = LOCAL / "Programs/thirdhand/thirdhand.exe", LOCAL / "PurePoint"
 ENGINE, APP, PU = PLACE / "pu-engine.exe", PLACE / "purepoint-windows.exe", PLACE / "pu.exe"
 WORK = pathlib.Path(tempfile.mkdtemp(dir=HOME)); FOLDER = WORK / "says"; FOLDER.mkdir(); REPO = WORK / "repo"; REPO.mkdir()
-mode = sys.argv[1]; new = mode != "old"; vouching = new and mode != "finished"; BUILT = BUILT / "engines" / (mode if mode in ("below", "marked") else "new"); SAYS = WORK / "says.exe"
+mode = sys.argv[1]; joins, given = mode not in ("old", "before"), mode in ("old", "before", "finished"); BUILT = BUILT / "engines" / (mode if mode in ("below", "marked", "before") else "new"); SAYS = WORK / "says.exe"
 # Why the question isn't in the chat, in thirdhand's words.
-WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", ""), "finished": os.environ.get("WHY_FINISHED", "")}
+WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", ""), "finished": "PurePoint may ask you in its chat only once you have allowed that in thirdhand's own window", "before": "thirdhand can't tell that this program speaks for you"}
+# Every question that thirdhand's own window ever held, read from outside: the whole question is its name.
+HEADING, SHOWN, u, k = "Let PurePoint answer for you from now on?", {}, ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+u.FindWindowExW.restype = w.HWND; u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]; u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+u.IsWindowVisible.argtypes = [w.HWND]; u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+k.OpenProcess.restype = w.HANDLE; k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]; k.CloseHandle.argtypes = [w.HANDLE]
+def whose(h):
+    of, name, size = w.DWORD(), ctypes.create_unicode_buffer(1024), w.DWORD(1024); u.GetWindowThreadProcessId(h, ctypes.byref(of)); p = k.OpenProcess(0x1000, False, of.value)
+    if not p: return ""
+    k.QueryFullProcessImageNameW(p, 0, name, ctypes.byref(size)); k.CloseHandle(p); return name.value
+def watch():
+    while True:
+        h = None
+        while h := u.FindWindowExW(None, h, "thirdhand question", None):
+            words = ctypes.create_unicode_buffer(4096)
+            if u.IsWindowVisible(h) and u.GetWindowTextW(h, words, 4096) and words.value not in SHOWN: SHOWN[words.value] = whose(h); print("in thirdhand's window:", json.dumps(words.value), flush=True)
+        time.sleep(.1)
+threading.Thread(target=watch, daemon=True).start()
+def offered(): return [of for q, of in SHOWN.items() if q.startswith(HEADING)]
+def others(): return [of for q, of in SHOWN.items() if not q.startswith(HEADING)]
+def installed(of): return all(o.lower() == str(THIRDHAND).lower() for o in of)
 
 def run(*args, fails=False, seconds=60):
     p = subprocess.run([str(a) for a in args], cwd=REPO, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=seconds, stdin=subprocess.DEVNULL)
@@ -48,8 +69,8 @@ shutil.copy(BUILT / "pu-engine.exe", ENGINE); shutil.copy(BUILT / "pu.exe", PU)
 # In the app's place: a program that asks the daemon for what the app would.
 shutil.copy(BUILT / "says.exe", APP); shutil.copy(BUILT / "says.exe", SAYS)
 left = []
-if mode == "finished": print("thirdhand's version:", its_version(THIRDHAND))  # PurePoint starts it itself
-if vouching:
+if given: assert THIRDHAND.exists()  # PurePoint starts it itself
+else:
     THIRDHAND.parent.mkdir(parents=True, exist_ok=True); shutil.copy(pathlib.Path(sys.argv[2]) / "vouching.exe", THIRDHAND)
     print("thirdhand's version:", its_version(THIRDHAND)); (FOLDER / "says").write_text("yes")
     left.append(subprocess.Popen([THIRDHAND, "serve", FOLDER], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
@@ -76,7 +97,7 @@ try:
     if mode == "edited": OTHER.parent.mkdir(); shutil.copy(THIRDHAND, OTHER)
     added = run(PU, "tool", "add", "hand", "--", OTHER if mode == "edited" else THIRDHAND, "mcp", fails=mode == "edited"); assert "Added hand" in added, added
 
-    said = run(SAYS, "level", "ask"); assert "APP_ONLY" in said, said; ok("the level is refused to a program that isn't the app")
+    if mode != "before": said = run(SAYS, "level", "ask"); assert "APP_ONLY" in said, said; ok("the level is refused to a program that isn't the app")
     said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place")
 
     spawned = run(PU, "spawn", "--root", "--agent", "trial", "--chat", "--json"); agent = next(v for v in json.loads(spawned[spawned.index("{"):]).values() if isinstance(v, str) and v.startswith("ag-"))
@@ -95,8 +116,11 @@ try:
     else: assert "RAN 1 exit 0" in first, first; ok("the agent reaches thirdhand")
     print(first[-1500:])
 
-    if new: assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
-    else: assert relays(), "`thirdhand mcp` wasn't started"; ok("0.3.2 is started as its entry says")
+    if mode == "finished":
+        assert offered() and installed(offered()), SHOWN; ok(f"thirdhand's own window asked: {HEADING}")
+        assert not others(), SHOWN
+    if joins: assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
+    else: assert relays(), "`thirdhand mcp` wasn't started"; ok("`thirdhand mcp` is started, as its entry says")
     asks({"app": "contract-form"})
     if mode == "edited":
         card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
@@ -131,9 +155,15 @@ try:
         since = time.time(); told = until("the chat says that the question is in the window", lambda: (r := reads().split("RUN [")[-1]) and "has a question on" in r and r, 30); print(told)
         while time.time() < since + 10: assert cards() == [], "the question is in the chat"; time.sleep(.5)
         # The trial's thirdhand says no there at once, and the published one waits for the person.
-        assert new or "RAN 2 " not in reads(), "nobody was asked"; ok("its question is in thirdhand's window, and none in the chat")
-        if new: assert WHY[mode] and WHY[mode] in told, told; assert asked() == 0; ok("for its reason, and nobody was asked to let it answer")
-        done = until("nobody answered it", lambda: (r := reads()) and "RAN 2 " in r and r, 90); assert "RAN 2 exit 1" in done, done; print(done[-900:]); ok("without a yes there the agent hears so, and nothing was done")
+        assert not given or "RAN 2 " not in reads(), "nobody was asked"; ok("its question is in thirdhand's window, and none in the chat")
+        if mode in WHY: assert WHY[mode] and WHY[mode] in told, told; ok("for its reason")
+        if mode in ("finished", "before"): assert others() and installed(others()), SHOWN; ok("read there from outside")
+        if mode != "finished": assert asked() == 0 and not offered(), SHOWN; ok("nobody was asked to let PurePoint answer")
+        done = until("nobody answered it", lambda: (r := reads()) and "RAN 2 " in r and r, 180); assert "RAN 2 exit 1" in done, done; print(done[-900:]); ok("without a yes there the agent hears so, and nothing was done")
+        if mode == "finished":
+            one_button(); time.sleep(3); asks({"app": "one-button", "steps": [{"do": "click", "target": "Go"}]}, "act")
+            until("nobody answered the press either", lambda: "RAN 3 " in reads(), 180); print(reads()[-900:]); assert "RAN 3 exit 1" in reads() and not pressed() and cards() == []; ok("and a button isn't pressed without a yes")
+            assert len(offered()) == 1; ok("it asked once whether PurePoint may answer")
     print("all fine")
 except BaseException:
     try: print("the chat:", reads()[-3000:], "\nthe cards:", cards())
