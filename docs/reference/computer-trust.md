@@ -204,7 +204,7 @@ Agents run as the person's own user. One with a shell and full access that sets 
 
 - start the tool itself, or have it in its harness's own MCP settings. The tool then sees that PurePoint isn't asking, and asks in a window of its own;
 - have another do it: an agent with `message` can ask one that may do more. A role without it closes this. One without a role can also type `pu tool call` into a terminal of the person's, which has the machine's level. At `ask`, such a terminal has no chat to ask in, so what needs an answer isn't done;
-- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On a Mac or a Windows PC it still can't choose a level, a rule or a role, or answer a question, but it can let in and confirm a machine that then answers;
+- start a process that the daemon can't trace to it (`cron`, `ssh localhost`, Docker, on a Mac also `launchctl`), which then counts as the person. On a Mac or a Windows PC it still can't choose a level, a rule or a role, or answer a question. **Two ways to that are open there today, and are to be closed next.** It can let a phone or machine into the mesh and confirm it as the person's (`pu mesh approve`, `pu mesh confirm`), and that one then answers. And it can start an agent that counts as the person's own, which may do for them what theirs may while **Never ask me** is on;
 - change the file with the level and the rules (`computer.json` beside the daemon's other state), the daemon or the tool, on Windows also the app: it isn't signed there, so a program put in its place counts as it;
 - work the app's own window, with any program that may control the screen.
 

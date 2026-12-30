@@ -89,7 +89,7 @@ pub(crate) struct TheApp {
 impl TheApp {
     /// For a daemon that was installed: in the app's usual folder, with the
     /// app beside it, or where `pu` starts it from. There, only the app's usual
-    /// folder counts. Windows names the folders: neither the environment, nor
+    /// folder counts. The folders are the account's: neither the environment, nor
     /// the registry, nor what an app says of itself, since an agent can write
     /// each. One that somebody built goes on as it did.
     pub(crate) fn here() -> Option<Self> {

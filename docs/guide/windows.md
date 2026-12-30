@@ -104,6 +104,12 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.pu"
 
 Then remove `%USERPROFILE%\.pu\bin` from your user `PATH`: run `rundll32 sysdm.cpl,EditEnvironmentVariables`, select **Path** under your user variables, choose **Edit** and delete the entry. Delete a project's `.pu` folder only once you no longer need its worktrees.
 
+## A PC nobody sits at
+
+What only you may do takes the PurePoint app on the PC: answering a question that only you can answer, choosing how much agents may do with your apps, rules that allow something, turning **Never ask me** on, approving a role, and choosing a command that fetches a key. `pu` in a terminal is refused there, also over SSH, because an agent can have Windows start a program that looks as if you had. Looking works, and so does what only takes away.
+
+**Use Remote Desktop:** connect to the PC with it, signed in as the account PurePoint runs in, and open the PurePoint app there. A phone or machine you confirmed on that PC can answer the questions too, but it can't choose the level or approve a role. Do both once over Remote Desktop, and the PC works on without the app.
+
 ## Troubleshooting
 
 - **`pu` is not recognised.** Open a new terminal after the first app launch, or add `%USERPROFILE%\.pu\bin` to your user `PATH`.
