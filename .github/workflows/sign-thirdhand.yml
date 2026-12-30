@@ -15,8 +15,8 @@ env:
   COMMIT: b80d4eb6b4856552050d405c37e461793838f154
   # The run of its release.yml that built the app from this commit and tried it, and what GitHub says of the file it kept.
   RUN: "52653631380"
-  ARTIFACT: "0"
-  SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+  ARTIFACT: "18203776760"
+  SHA256: "6c1bbdd4baab44c0a259ff4d0047ae572b15e5ffcd0c31ee7278299e9608c63c"
 
 jobs:
   sign:
