@@ -176,11 +176,21 @@ openssl_can_verify() {
     esac
 }
 
+# Keeps why the signature could not be checked: verify_signature runs in a subshell.
+unchecked() {
+    printf '%s' "$1" > "$tmp/unchecked"
+    warn "$1"
+}
+
 # Prints "verified", "unavailable" (nothing to check with) or "failed".
 verify_signature() {
     file=$1 sig_url=$2
     if ! fetch "$sig_url" "$tmp/archive.minisig" 2>/dev/null; then
-        warn "the release has no signature ($sig_url)"
+        if [ "$code" = 22 ]; then
+            unchecked "GitHub gave no signature for this release"
+        else
+            unchecked "its signature could not be downloaded: $why"
+        fi
         echo unavailable
         return
     fi
@@ -197,7 +207,7 @@ verify_signature() {
             echo failed
         fi
     else
-        warn "install minisign or OpenSSL 3 to check the release signature"
+        unchecked "checking its signature takes minisign or OpenSSL 3, and neither is installed"
         echo unavailable
     fi
 }
@@ -231,7 +241,7 @@ verify_download() {
         warn "PU_INSTALL_SKIP_VERIFY=1: installing $(basename "$file") without verifying who built it"
         return 0
     fi
-    die "could not verify $(basename "$file"): install minisign or OpenSSL 3, or sign in with the GitHub CLI (gh auth login). To install anyway, set PU_INSTALL_SKIP_VERIFY=1."
+    die "could not verify $(basename "$file"): $(cat "$tmp/unchecked"). Signing in with the GitHub CLI (gh auth login) lets this check where it was built. To install it unchecked, set PU_INSTALL_SKIP_VERIFY=1."
 }
 
 tmp=$(mktemp -d)
@@ -263,7 +273,9 @@ else
 fi
 
 mkdir -p "$tmp/x"
-tar -xzf "$archive" -C "$tmp/x"
+# Root's tar would give the files to the user who packed them, who may not exist here: in a
+# container that fails.
+tar --no-same-owner -xzf "$archive" -C "$tmp/x"
 pu=$(find "$tmp/x" -type f -name pu | head -n 1)
 engine=$(find "$tmp/x" -type f -name pu-engine | head -n 1)
 [ -n "$pu" ] && [ -n "$engine" ] || die "archive does not contain pu and pu-engine"

@@ -14,7 +14,10 @@ on:
       - "evals/**"
       - ".github/workflows/rust.yml"
       - "scripts/windows-smoke.ps1"
+      # pu-engine compiles in both installers.
       - "scripts/install.sh"
+      - "scripts/install.ps1"
+      - ".github/scripts/test_install_ps1.py"
       - ".github/scripts/smoke-linux-archive.sh"
       - "docs/reference/cli-commands-map.csv"
       # pu-core and pu-engine tests include the cross-client fixtures.
@@ -143,6 +146,8 @@ jobs:
           if (!$edge) { throw 'Microsoft Edge is required on the Windows CI runner' }
           $env:PU_BROWSER = $edge
           cargo test -p pu-engine --test browser
+      - name: install.ps1 installs only what it could verify
+        run: python -X utf8 .github/scripts/test_install_ps1.py
       - run: cargo build -p pu-cli -p pu-engine
       # pu refuses a pu-engine other users can write, and the runner's temp folders grant that,
       # so stage the binaries as an install would: in a folder only this user, SYSTEM and
