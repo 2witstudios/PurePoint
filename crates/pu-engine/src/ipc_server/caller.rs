@@ -10,15 +10,17 @@ use crate::audit::Entry;
 use crate::callers::{Known, Refusal};
 use crate::engine::Engine;
 use crate::principal::Principal;
+#[cfg(windows)]
+use crate::win_proc::NotHeld;
 
 pub(super) struct Caller {
     /// Finds out who its process is, until it says who it is, or asks for
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
-    /// Its process, as it connected.
+    /// Its process, as it connected, or why that isn't known.
     #[cfg(windows)]
-    held: Option<crate::win_proc::Held>,
+    held: Result<crate::win_proc::Held, NotHeld>,
     /// The request that it still has to prove to be the app's.
     #[cfg(any(target_os = "macos", test))]
     proving: Option<crate::app_proof::Proving>,
@@ -38,6 +40,13 @@ pub(super) enum Said {
     Refused(Refusal),
 }
 
+#[cfg(windows)]
+fn held(pid: Option<u32>) -> Result<crate::win_proc::Held, NotHeld> {
+    let held = pid.ok_or(NotHeld::Gone);
+    held.and_then(crate::win_proc::Held::caller)
+        .inspect_err(|why| tracing::warn!(?pid, ?why, "a caller's program isn't known"))
+}
+
 impl Caller {
     /// The caller whose process is `pid`, as the system names it. It is looked
     /// at now: it may be gone by the time its request is read.
@@ -47,7 +56,7 @@ impl Caller {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
             #[cfg(windows)]
-            held: pid.and_then(crate::win_proc::Held::caller),
+            held: held(pid),
             #[cfg(any(target_os = "macos", test))]
             proving: None,
             proven: false,
@@ -55,8 +64,9 @@ impl Caller {
     }
 
     #[cfg(windows)]
-    fn program(&self) -> Option<&std::path::Path> {
-        self.held.as_ref()?.program()
+    fn program(&self) -> Result<&std::path::Path, NotHeld> {
+        let held = self.held.as_ref().map_err(|why| *why)?;
+        held.program().ok_or(NotHeld::Gone)
     }
 
     /// Whether its process runs a PurePoint app, as a daemon that isn't
@@ -64,7 +74,7 @@ impl Caller {
     #[cfg(windows)]
     fn is_the_app(&self) -> bool {
         let program = self.program();
-        self.proven || program.is_some_and(crate::desktop_app::is_the_app)
+        self.proven || program.is_ok_and(crate::desktop_app::is_the_app)
     }
 
     /// There is none for this system.

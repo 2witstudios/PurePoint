@@ -62,6 +62,9 @@ impl AppHost for System {
     }
 }
 
+#[cfg(windows)]
+use crate::win_proc::NotHeld;
+
 /// The app's program.
 #[cfg(windows)]
 const EXE: &str = "purepoint-windows.exe";
@@ -129,32 +132,49 @@ impl TheApp {
     /// Whether `program` may ask for `request`, or why not.
     pub(crate) fn asks(
         &self,
-        program: Option<&Path>,
+        program: Result<&Path, NotHeld>,
         request: &pu_core::protocol::Request,
     ) -> Result<(), Box<pu_core::protocol::Response>> {
-        let refusal = match program {
-            Some(program) if self.lies_there(program) => {
-                let Err(why) = pu_core::win_security::check_trusted_binary(program) else {
-                    return Ok(());
-                };
-                // As in a folder on a second drive, where every account writes.
-                pu_core::protocol::Response::error(
-                    crate::roles::APP_ONLY,
-                    format!(
-                        "the daemon doesn't take this PurePoint for yours, because another account on this PC may be able to change it: {} ({why}). Install it again in the folder that its installer suggests, %LOCALAPPDATA%\\PurePoint",
-                        program.display()
-                    ),
-                )
+        // Each of its requests connects anew, so the next one can be told.
+        let not_now = match program {
+            Err(NotHeld::JustNow) => {
+                Some("this PC's clock seems to have been set back just now, so".to_owned())
             }
+            Err(NotHeld::Unsaid(code)) => Some(format!("Windows didn't answer (error {code}), so")),
+            _ => None,
+        };
+        if let Some(why) = not_now {
+            return Err(Box::new(pu_core::protocol::Response::error(
+                crate::roles::APP_ONLY,
+                format!(
+                    "{why} the daemon can't tell which program asks. In the PurePoint app, try again in a few seconds"
+                ),
+            )));
+        }
+        let app = program.ok();
+        let app = app.filter(|it| is_named_so(it) || self.lies_there(it));
+        let trusted = app.map(|it| (it, pu_core::win_security::check_trusted_binary(it)));
+        let refusal = match trusted {
+            Some((program, Ok(()))) if self.lies_there(program) => return Ok(()),
+            // Wherever it lies, as in a folder on a second drive, where every
+            // account writes: the app starts no daemon from there, so the one
+            // that says this is that of `pu`, and knows only the usual folder.
+            Some((program, Err(why))) => pu_core::protocol::Response::error(
+                crate::roles::APP_ONLY,
+                format!(
+                    "the daemon doesn't take this PurePoint for yours, because another account on this PC may be able to change it: {} ({why}). Install it again in the folder that its installer suggests, %LOCALAPPDATA%\\PurePoint",
+                    program.display()
+                ),
+            ),
             // Another copy of it, as of the person's own making.
-            Some(program) if is_named_so(program) => pu_core::protocol::Response::error(
+            Some((program, Ok(()))) => pu_core::protocol::Response::error(
                 crate::roles::APP_ONLY,
                 format!(
                     "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu. If this is the one you installed, run `pu daemon stop` and open it again, so that it starts its own daemon",
                     program.display()
                 ),
             ),
-            _ => crate::roles::only_in_the_app(request),
+            None => crate::roles::only_in_the_app(request),
         };
         Err(Box::new(refusal))
     }
@@ -284,10 +304,10 @@ mod windows_tests {
         let app = TheApp::at(vec!["C:\\nowhere\\x.exe".into(), installed.clone()]);
 
         let asked = Request::ComputerTrustSet { trust: Trust::Full };
-        assert!(app.asks(Some(&installed), &asked).is_ok());
+        assert!(app.asks(Ok(&installed), &asked).is_ok());
         let shouted = installed.to_string_lossy().to_uppercase();
-        assert!(app.asks(Some(Path::new(&shouted)), &asked).is_ok());
-        let told = |program: Option<&Path>| {
+        assert!(app.asks(Ok(Path::new(&shouted)), &asked).is_ok());
+        let told_by = |app: &TheApp, program: Result<&Path, NotHeld>| {
             let refusal = app.asks(program, &asked).unwrap_err();
             let Response::Error { code, message, .. } = *refusal else {
                 panic!("{refusal:?}")
@@ -295,27 +315,36 @@ mod windows_tests {
             assert_eq!(code, crate::roles::APP_ONLY);
             message
         };
-        assert!(told(Some(&copy)).contains("isn't the one that is installed"));
-        for other in [Some(shell.as_path()), None] {
+        let told = |program| told_by(&app, program);
+        assert!(told(Ok(&copy)).contains("isn't the one that is installed"));
+        for (why, says) in [
+            (NotHeld::JustNow, "clock seems to have been set back"),
+            (NotHeld::Unsaid(5), "error 5"),
+        ] {
+            let why = told(Err(why));
+            assert!(why.contains(says) && why.contains("try again"), "{why}");
+        }
+        for other in [Ok(shell.as_path()), Err(NotHeld::Gone)] {
             assert!(told(other).contains("can't be done in a terminal"));
         }
         // Where every account may write, another one could put its own there.
-        // Whoever chose that folder has to hear why, in the app itself.
-        for (program, says) in [
-            (
-                &installed,
-                "another account on this PC may be able to change it",
-            ),
-            (&copy, "isn't the one that is installed"),
-        ] {
+        // Whoever chose that folder has to hear why, in the app itself, also
+        // from the daemon that `pu` starts: the app starts none from there.
+        let by_pu = dir.path().join(r".pu\bin\pu-engine.exe");
+        std::fs::create_dir_all(by_pu.parent().unwrap()).unwrap();
+        let by_pu = TheApp::of(Some(&by_pu), Some(dir.path())).unwrap();
+        for (daemon, program) in [(&app, &installed), (&app, &copy), (&by_pu, &copy)] {
             pu_core::win_security::grant_for_test(program, "AU").unwrap();
-            let why = told(Some(program));
-            assert!(why.contains(says), "{why}");
+            let why = told_by(daemon, Ok(program));
+            assert!(
+                why.contains("another account on this PC may be able to change it"),
+                "{why}"
+            );
             assert!(!why.contains("terminal"), "{why}");
         }
         // Once it is gone from there, nothing else goes for it.
         std::fs::remove_file(&installed).unwrap();
-        assert!(app.asks(Some(&installed), &asked).is_err());
+        assert!(app.asks(Ok(&installed), &asked).is_err());
     }
 
     /// Where the daemon runs from decides whether it wants the app, and not
@@ -350,7 +379,7 @@ mod windows_tests {
             let app = TheApp::of(me, profile).expect("the app is wanted");
             assert!(app.places.is_empty());
             let asked = Request::ComputerTrustSet { trust: Trust::Full };
-            assert!(app.asks(Some(&usual.join(EXE)), &asked).is_err());
+            assert!(app.asks(Ok(&usual.join(EXE)), &asked).is_err());
         }
     }
 
