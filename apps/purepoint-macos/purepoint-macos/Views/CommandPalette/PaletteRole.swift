@@ -124,7 +124,7 @@ struct PaletteRoleView: View {
                     .accessibilityIdentifier("command-palette-role-approve")
             }
         } else {
-            line("Approve it at that computer: pu role approve \(chosen.name)", blocks: true)
+            line("Approve it on that computer, in the PurePoint app. On Linux, run: pu role approve \(chosen.name)", blocks: true)
         }
     }
 }

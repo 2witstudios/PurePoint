@@ -841,7 +841,7 @@ jobs:
   # WIN-10.6), then the archives and installers with the release minisign key that
   # scripts/install.sh and scripts/install.ps1 embed, then each installer for the updater and
   # the combined latest-windows.json feed. Runs only signtool, this repository's OpenSSL and
-  # feed wrappers, and the lockfile's Tauri CLI (installed with scripts off). Each signature
+  # feed wrappers and its look at pu-engine.exe's version, and the lockfile's Tauri CLI (installed with scripts off). Each signature
   # is skipped with a warning until its secret exists, as for the Linux archives.
   sign-windows:
     name: Sign Windows artifacts
@@ -931,6 +931,13 @@ jobs:
           } finally {
             Remove-Item $pfx -Force -ErrorAction SilentlyContinue
           }
+
+      # As they are published, and before they are summed and signed. A dry run says 0.0.0 and is
+      # marked as a trial. No Windows build but the release may ever carry the release's number
+      # unmarked: thirdhand would take it for the release.
+      - name: Read pu-engine.exe's version from the finished files
+        shell: pwsh
+        run: ./.github/scripts/check-windows-version.ps1 -Version $env:VERSION -Dist dist
 
       - name: Write checksums
         run: |

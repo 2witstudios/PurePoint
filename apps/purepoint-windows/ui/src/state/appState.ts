@@ -762,7 +762,7 @@ export class AppState implements ProjectStateOwner {
         const same = (await here?.roles())?.some((own) => own.digest === role.digest) === true;
         return here != null && same
           ? here.approveRole(role)
-          : `This computer doesn't have the role as it is there. On that computer, run: pu role approve ${role.name}`;
+          : `This computer doesn't have the role as it is there. Approve it on that computer, in the PurePoint app. On Linux, run: pu role approve ${role.name}`;
       },
     };
   }

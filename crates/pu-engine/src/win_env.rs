@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
@@ -123,6 +124,35 @@ fn utf8_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(String
     vars.into_iter()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
+}
+
+/// The user's own folder, as Windows has it for the account that this process
+/// runs as. Not from the environment, which whoever starts a process can set,
+/// nor from `SHGetKnownFolderPath`, which goes by `USERPROFILE`.
+pub(crate) fn profile() -> Option<PathBuf> {
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `token` is a valid out-pointer.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // SAFETY: the handle was just opened, and nobody else has it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    // The longest path that Windows has.
+    let mut path = vec![0u16; 1 << 15];
+    let mut len = path.len() as u32;
+    // SAFETY: the handle is open with query rights and `path` holds `len`.
+    let ok =
+        unsafe { GetUserProfileDirectoryW(token.as_raw_handle(), path.as_mut_ptr(), &mut len) };
+    let end = path.iter().position(|&unit| unit == 0)?;
+    (ok != 0 && end > 0).then(|| PathBuf::from(OsString::from_wide(&path[..end])))
+}
+
+/// The user's folder for programs' own files, in the same way.
+pub(crate) fn local_app_data() -> Option<PathBuf> {
+    Some(profile()?.join("AppData").join("Local"))
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -247,6 +277,32 @@ mod tests {
                 ("KEEP".to_string(), "yes".to_string()),
             ]
         );
+    }
+
+    /// Whoever starts a daemon chooses its environment, and must not choose
+    /// with it which program goes for the app or for thirdhand.
+    #[test]
+    fn given_another_environment_should_find_the_accounts_own_folder() {
+        const EXPECTED: &str = "PU_TEST_PROFILE";
+        const THIS: &str =
+            "win_env::tests::given_another_environment_should_find_the_accounts_own_folder";
+        let mine = profile().unwrap();
+        assert!(mine.is_dir(), "{mine:?}");
+        assert_eq!(local_app_data().unwrap(), mine.join(r"AppData\Local"));
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            assert_ne!(std::env::var_os("USERPROFILE").unwrap(), expected);
+            assert_eq!(mine, PathBuf::from(expected));
+            return;
+        }
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", THIS]).env(EXPECTED, &mine);
+        for name in ["USERPROFILE", "HOME", "HOMEPATH", "LOCALAPPDATA"] {
+            again.env(name, elsewhere.path());
+        }
+        let done = again.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
     }
 
     struct FakeRegistry {

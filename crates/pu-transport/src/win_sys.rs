@@ -218,7 +218,8 @@ pub fn process_alive(pid: u32) -> bool {
     unsafe { GetExitCodeProcess(token_raw(&process), &mut code) != 0 && code == STILL_ACTIVE }
 }
 
-fn open_process(pid: u32) -> io::Result<OwnedHandle> {
+/// While it is held, `pid` can't become another process's number.
+pub fn open_process(pid: u32) -> io::Result<OwnedHandle> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return Err(io::Error::last_os_error());
@@ -344,6 +345,32 @@ pub fn peek(pipe: RawHandle) -> PeerState {
     } else {
         PeerState::Idle
     }
+}
+
+/// Who owns the pipe at the other end of `handle`, which needs READ_CONTROL
+/// (a client handle opened for GENERIC_READ has it).
+pub fn pipe_owner(handle: RawHandle) -> io::Result<Sid> {
+    let mut owner: PSID = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let err = unsafe {
+        GetSecurityInfo(
+            handle as HANDLE,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        )
+    };
+    if err != 0 {
+        return Err(io::Error::from_raw_os_error(err as i32));
+    }
+    // `owner` points into `sd`.
+    let sid = (!owner.is_null()).then(|| unsafe { Sid::copy_from(owner) });
+    unsafe { LocalFree(sd) };
+    sid.ok_or_else(|| io::Error::other("the pipe has no owner"))
 }
 
 /// Owner and DACL of a kernel object as SDDL. The handle needs READ_CONTROL
