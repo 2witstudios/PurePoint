@@ -85,32 +85,36 @@ async fn given_an_update_should_run_the_installer_that_came_with_the_daemon() {
     assert!(last.is_some_and(|last| last.ends_with(&why)), "{said}");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn given_an_update_should_install_both_programs() {
     let dir = tempfile::tempdir().unwrap();
-    let archive = dir.path().join("purepoint.tar.gz");
-    for name in ["pu", "pu-engine"] {
+    let programs =
+        ["pu", "pu-engine"].map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    for name in &programs {
         std::fs::write(dir.path().join(name), name).unwrap();
     }
-    let packed = std::process::Command::new("tar")
-        .args(["-C".as_ref(), dir.path().as_os_str(), "-czf".as_ref()])
-        .arg(&archive)
-        .args(["pu", "pu-engine"])
-        .status()
-        .unwrap();
-    assert!(packed.success());
+    let (archive, mut pack) = if cfg!(windows) {
+        let mut pack = std::process::Command::new("powershell.exe");
+        let zip = "Compress-Archive -Path *.exe -DestinationPath purepoint.zip";
+        pack.args(["-NoProfile", "-Command", zip]);
+        ("purepoint.zip", pack)
+    } else {
+        let mut pack = std::process::Command::new("tar");
+        pack.args(["-czf", "purepoint.tar.gz"]).args(&programs);
+        ("purepoint.tar.gz", pack)
+    };
+    assert!(pack.current_dir(&dir).status().unwrap().success());
     let bin = dir.path().join("bin");
-    let result = super::installer(false)
-        .env("PU_ARCHIVE", &archive)
+    let result = super::installer(cfg!(windows))
+        .env("PU_ARCHIVE", dir.path().join(archive))
         .env("PU_INSTALL_DIR", &bin)
         .output()
         .await
         .unwrap();
     let said = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{said}");
-    for name in ["pu", "pu-engine"] {
-        assert_eq!(std::fs::read_to_string(bin.join(name)).unwrap(), name);
+    for name in &programs {
+        assert_eq!(&std::fs::read_to_string(bin.join(name)).unwrap(), name);
     }
 }
 

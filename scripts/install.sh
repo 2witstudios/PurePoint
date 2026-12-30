@@ -187,7 +187,7 @@ verify_signature() {
     file=$1 sig_url=$2
     if ! fetch "$sig_url" "$tmp/archive.minisig" 2>/dev/null; then
         if [ "$code" = 22 ]; then
-            unchecked "this release has no signature"
+            unchecked "GitHub gave no signature for this release"
         else
             unchecked "its signature could not be downloaded: $why"
         fi

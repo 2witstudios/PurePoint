@@ -154,7 +154,7 @@ cp "$file" "$out"
         result = self.install()
         self.assertRefused(result, "could not verify")
         last = result.stderr.strip().splitlines()[-1]
-        self.assertIn("this release has no signature", last)
+        self.assertIn("GitHub gave no signature for this release", last)
         self.assertNotIn("OpenSSL", last)
 
     def test_a_signature_that_did_not_arrive_is_not_called_missing(self):
@@ -162,7 +162,7 @@ cp "$file" "$out"
         self.stub_curl("exit 28", "*.minisig")
         result = self.install()
         self.assertRefused(result, "its signature could not be downloaded: GitHub sent nothing for 30 seconds")
-        self.assertNotIn("has no signature", result.stderr)
+        self.assertNotIn("gave no signature", result.stderr)
 
     def test_says_what_checking_a_signature_takes(self):
         self.sign()
