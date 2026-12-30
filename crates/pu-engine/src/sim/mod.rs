@@ -1597,11 +1597,7 @@ impl SimManager {
                 return Ok(Some(now.clone()));
             }
             if late {
-                let why = if part {
-                    ONLY_PART
-                } else {
-                    NOT_THERE
-                };
+                let why = if part { ONLY_PART } else { NOT_THERE };
                 return Err(SimError::new("SIM_FAILED", why));
             }
             tokio::time::sleep(LOOK_EVERY).await;
