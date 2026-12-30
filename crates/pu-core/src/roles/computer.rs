@@ -536,6 +536,7 @@ fn on_one_port(own: &About, asked: &About) -> bool {
 }
 
 /// How close a rule about `keep` is to the place of `asked`, if it holds there.
+/// One for every website is about each on every port, as in thirdhand.
 fn keeps(own: &About, asked: &About) -> Option<Near> {
     let is_one = own.what == Some(Step::Keep) && own.control.is_none() && own.covers(asked);
     let near = own.near();

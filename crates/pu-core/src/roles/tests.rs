@@ -969,6 +969,10 @@ fn given_a_save_on_a_page_should_hold_to_what_is_said_of_unclear_unless_a_closer
         // Another place of the same page: only the rule that names it.
         (here, Some(keep_here), on_port, true),
         (here, Some(keep_port), on_port, false),
+        // Every website is that on every port, as thirdhand has it.
+        (every, Some(keep_every), on_port, false),
+        (every, Some(keep_here), on_port, true),
+        (here, Some(keep_every), on_port, true),
         (
             here,
             Some(r#"{"what":"keep","site":"*.com:8443"}"#),
