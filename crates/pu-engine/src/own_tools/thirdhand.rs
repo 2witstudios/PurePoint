@@ -509,13 +509,22 @@ mod win {
 
     /// Whether the file `program` says which version it is. thirdhand's does
     /// since it can be joined. Only a file that Windows read and found none in
-    /// says no.
+    /// says no: of one that somebody else holds it says the same, so it is
+    /// opened here first, and nobody writes to it meanwhile.
     pub fn says_a_version(program: &Path) -> Result<bool, String> {
         use std::os::windows::ffi::OsStrExt as _;
+        use std::os::windows::fs::OpenOptionsExt as _;
         use windows_sys::Win32::Foundation::{
             ERROR_RESOURCE_DATA_NOT_FOUND, ERROR_RESOURCE_TYPE_NOT_FOUND,
         };
-        use windows_sys::Win32::Storage::FileSystem::GetFileVersionInfoSizeW;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, GetFileVersionInfoSizeW,
+        };
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(program)
+            .map_err(|error| error.to_string())?;
         let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `name` ends in a NUL, and the other pointer may be null.
         if unsafe { GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut()) } > 0 {
