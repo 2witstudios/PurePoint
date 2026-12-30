@@ -5,8 +5,12 @@ on:
     branches: [trial/old-thirdhand]
 permissions: { contents: read }
 concurrency: { group: try-old, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
 jobs:
-  why:
+  # This name and key find the cache of the full job.
+  windows:
     runs-on: windows-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
@@ -20,6 +24,3 @@ jobs:
         with: { key: windows, save-if: false }
       - name: The test by itself, where the full job builds
         run: cargo test -p pu-engine --lib from_the_app -- --nocapture --test-threads 1
-      - name: The whole of pu-engine
-        if: success() || failure()
-        run: cargo test -p pu-engine --lib
