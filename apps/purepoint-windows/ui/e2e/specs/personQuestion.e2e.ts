@@ -79,12 +79,13 @@ describe('a question that only the person can answer', () => {
   });
 
   it('is not allowed while its title is out of view, and is once both of its ends were', async () => {
-    // Lower than the title: its ends can't be in view together.
+    // Lower than the title, so its ends can't be in view together, and high enough for the hint
+    // and the buttons.
     await browser.execute(() => {
       const chat = document.querySelector('.agent-chat-scroll');
       if (!(chat instanceof HTMLElement)) throw new Error('no chat');
       chat.style.flex = 'none';
-      chat.style.height = '60px';
+      chat.style.height = '150px';
     });
     await goTo(null);
     await asks({});
