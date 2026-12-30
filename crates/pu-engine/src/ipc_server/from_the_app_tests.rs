@@ -175,7 +175,8 @@ async fn speaks_as_what_it_is_copied_to() {
     if std::env::var_os(STEPS_ASIDE).is_some() {
         let mut speaks = std::process::Command::new(std::env::current_exe().unwrap());
         let speaks = speaks.args(std::env::args_os().skip(1));
-        speaks.env_remove(STEPS_ASIDE).spawn().unwrap();
+        #[allow(clippy::zombie_processes, reason = "it is left with nobody behind it")]
+        let _speaker = speaks.env_remove(STEPS_ASIDE).spawn().unwrap();
         return;
     }
     let speaks = async {
