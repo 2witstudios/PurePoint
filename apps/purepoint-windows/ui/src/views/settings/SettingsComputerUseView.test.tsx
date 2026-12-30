@@ -108,7 +108,9 @@ describe('Settings › Computer use', () => {
     renderView('ask', [], [true]);
     expect(await screen.findByText(/thirdhand\.exe" settings$/)).toBeInTheDocument();
     // Both what a newer one does and what an older one doesn't.
-    expect(screen.getByText(/After your yes, its questions come in the agent’s chat/)).toBeVisible();
+    expect(
+      screen.getByText(/After your yes, its questions come in the agent’s chat/),
+    ).toBeVisible();
     expect(screen.getByText(/with an older thirdhand, only limits count/)).toBeVisible();
     cleanup();
     // One that can't be held to a level keeps to no limit either.

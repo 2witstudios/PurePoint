@@ -123,20 +123,24 @@ fn given_a_program_should_read_whether_it_says_a_version() {
     assert_eq!(win::says_a_version(&this_program()), Ok(false));
     assert!(win::says_a_version(Path::new(r"C:\nowhere\thirdhand.exe")).is_err());
 
-    // Nobody else can open it, as while it is written.
+    // While somebody else holds it, that isn't known.
     use std::os::windows::fs::OpenOptionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     for (from, says) in [(cmd, true), (this_program(), false)] {
         let program = dir.path().join("thirdhand.exe");
         std::fs::copy(from, &program).unwrap();
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&program)
-            .unwrap();
-        let read = win::says_a_version(&program);
-        assert!(read.is_err(), "{read:?}");
-        drop(held);
+        // Alone, or as whoever writes it and lets others look.
+        for (alone, share) in [(true, 0), (false, 7)] {
+            let held = std::fs::OpenOptions::new()
+                .read(alone)
+                .write(!alone)
+                .share_mode(share)
+                .open(&program)
+                .unwrap();
+            let read = win::says_a_version(&program);
+            assert!(read.is_err(), "{alone}: {read:?}");
+            drop(held);
+        }
         assert_eq!(win::says_a_version(&program), Ok(says));
     }
 }
