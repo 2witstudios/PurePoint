@@ -37,7 +37,7 @@ def relays(): return [p for p in processes() if (p["ExecutablePath"] or "").lowe
 
 def its_version(path):
     """What thirdhand.exe says of itself. Without it PurePoint takes it for an old one."""
-    said = run("powershell", "-NoProfile", "-Command", f"(Get-Item '{path}').VersionInfo.FileVersion").strip(); assert said, "thirdhand.exe says no version"; return said
+    said = run("powershell", "-NoProfile", "-Command", f"(Get-Item '{path}').VersionInfo.FileVersionRaw.ToString()").strip(); assert said and said != "0.0.0.0", "thirdhand.exe says no version"; return said
 
 # --- what is installed
 for at in (ENGINE, APP, PU): assert not at.exists(), at
