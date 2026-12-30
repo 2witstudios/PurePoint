@@ -135,19 +135,23 @@ impl TheApp {
         program: Result<&Path, NotHeld>,
         request: &pu_core::protocol::Request,
     ) -> Result<(), Box<pu_core::protocol::Response>> {
-        // Each of its requests connects anew, so the next one can be told.
-        let not_now = match program {
-            Err(NotHeld::JustNow) => {
-                Some("this PC's clock seems to have been set back just now, so".to_owned())
-            }
-            Err(NotHeld::Unsaid(code)) => Some(format!("Windows didn't answer (error {code}), so")),
+        let not_known = match program {
+            // Each of its requests connects anew, so a later one can be told.
+            Err(NotHeld::JustNow) => Some((
+                "this PC's clock seems to have been set back just now".to_owned(),
+                "try again in a few seconds",
+            )),
+            Err(NotHeld::Unsaid(code)) => Some((
+                format!("Windows didn't answer (error {code})"),
+                "try again, and if it says this again, quit PurePoint and open it again",
+            )),
             _ => None,
         };
-        if let Some(why) = not_now {
+        if let Some((why, then)) = not_known {
             return Err(Box::new(pu_core::protocol::Response::error(
                 crate::roles::APP_ONLY,
                 format!(
-                    "{why} the daemon can't tell which program asks. In the PurePoint app, try again in a few seconds"
+                    "{why}, so the daemon can't tell which program asks. In the PurePoint app, {then}"
                 ),
             )));
         }
@@ -328,12 +332,12 @@ mod windows_tests {
         };
         let told = |program| told_by(&app, program);
         assert!(told(Ok(&copy)).contains("isn't the one that is installed"));
-        for (why, says) in [
-            (NotHeld::JustNow, "clock seems to have been set back"),
-            (NotHeld::Unsaid(5), "error 5"),
+        for (why, says, then) in [
+            (NotHeld::JustNow, "clock seems", "in a few seconds"),
+            (NotHeld::Unsaid(5), "error 5", "open it again"),
         ] {
             let why = told(Err(why));
-            assert!(why.contains(says) && why.contains("try again"), "{why}");
+            assert!(why.contains(says) && why.contains(then), "{why}");
         }
         for other in [Ok(shell.as_path()), Err(NotHeld::Gone)] {
             assert!(told(other).contains("can't be done in a terminal"));
