@@ -1622,7 +1622,10 @@ impl SimManager {
                     // Read at once, the same is no news: the phone is known to be behind.
                     let same = now.value == both.value;
                     let part = outline::holds_part(&now.value, text);
-                    let back = now.value == had && !outline::may_hold(had, text);
+                    // The text was just seen beside it, so signs alone tell enough here.
+                    let words = |text: &str| text.contains(char::is_alphanumeric);
+                    let may_hold = words(had) && words(text) && outline::may_hold(had, text);
+                    let back = now.value == had && !may_hold;
                     let beside_had = outline::keeps_old(&now.value, had, text);
                     let beside_both = outline::keeps_old(&now.value, &both.value, text);
                     if !same && !part && !back && !beside_had && !beside_both {
@@ -1687,8 +1690,10 @@ impl SimManager {
             return Err(SimError::new("SIM_FAILED", STILL_THERE));
         }
         // The field may have moved the focus on by itself, which no outline tells. So it is
-        // tapped again first, or another one's text would be replaced.
-        let at = sim.fraction(both.spot())?;
+        // tapped again first, or another one's text would be replaced. The tap itself can miss
+        // one that is still moving, or that the keyboard came up over.
+        let still = |_| SimError::new("SIM_FAILED", STILL_THERE);
+        let at = sim.fraction(both.spot()).map_err(still)?;
         self.drag(right, at, at, Duration::ZERO, TAP).await?;
         tokio::time::sleep(FOCUS).await;
         right.check(true)?;

@@ -1330,6 +1330,7 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
         ("old", &["newold", "newnewold"], 2, Some("still there")),
         // It went back to what it had.
         ("old", &["newold", "old"], 2, Some("did not arrive")),
+        ("$", &["$new", "$"], 2, Some("did not arrive")),
     ] {
         w.fake.inputs.lock().unwrap().clear();
         {
