@@ -62,6 +62,9 @@ impl AppHost for System {
     }
 }
 
+#[cfg(windows)]
+use crate::win_proc::NotHeld;
+
 /// The app's program.
 #[cfg(windows)]
 const EXE: &str = "purepoint-windows.exe";
@@ -129,10 +132,27 @@ impl TheApp {
     /// Whether `program` may ask for `request`, or why not.
     pub(crate) fn asks(
         &self,
-        program: Option<&Path>,
+        program: Result<&Path, NotHeld>,
         request: &pu_core::protocol::Request,
     ) -> Result<(), Box<pu_core::protocol::Response>> {
-        let app = program.filter(|it| is_named_so(it) || self.lies_there(it));
+        // Each of its requests connects anew, so the next one can be told.
+        let not_now = match program {
+            Err(NotHeld::JustNow) => {
+                Some("this PC's clock seems to have been set back just now, so".to_owned())
+            }
+            Err(NotHeld::Unsaid(code)) => Some(format!("Windows didn't answer (error {code}), so")),
+            _ => None,
+        };
+        if let Some(why) = not_now {
+            return Err(Box::new(pu_core::protocol::Response::error(
+                crate::roles::APP_ONLY,
+                format!(
+                    "{why} the daemon can't tell which program asks. In the PurePoint app, try again in a few seconds"
+                ),
+            )));
+        }
+        let app = program.ok();
+        let app = app.filter(|it| is_named_so(it) || self.lies_there(it));
         let trusted = app.map(|it| (it, pu_core::win_security::check_trusted_binary(it)));
         let refusal = match trusted {
             Some((program, Ok(()))) if self.lies_there(program) => return Ok(()),
@@ -284,10 +304,10 @@ mod windows_tests {
         let app = TheApp::at(vec!["C:\\nowhere\\x.exe".into(), installed.clone()]);
 
         let asked = Request::ComputerTrustSet { trust: Trust::Full };
-        assert!(app.asks(Some(&installed), &asked).is_ok());
+        assert!(app.asks(Ok(&installed), &asked).is_ok());
         let shouted = installed.to_string_lossy().to_uppercase();
-        assert!(app.asks(Some(Path::new(&shouted)), &asked).is_ok());
-        let told_by = |app: &TheApp, program: Option<&Path>| {
+        assert!(app.asks(Ok(Path::new(&shouted)), &asked).is_ok());
+        let told_by = |app: &TheApp, program: Result<&Path, NotHeld>| {
             let refusal = app.asks(program, &asked).unwrap_err();
             let Response::Error { code, message, .. } = *refusal else {
                 panic!("{refusal:?}")
@@ -295,9 +315,16 @@ mod windows_tests {
             assert_eq!(code, crate::roles::APP_ONLY);
             message
         };
-        let told = |program: Option<&Path>| told_by(&app, program);
-        assert!(told(Some(&copy)).contains("isn't the one that is installed"));
-        for other in [Some(shell.as_path()), None] {
+        let told = |program| told_by(&app, program);
+        assert!(told(Ok(&copy)).contains("isn't the one that is installed"));
+        for (why, says) in [
+            (NotHeld::JustNow, "clock seems to have been set back"),
+            (NotHeld::Unsaid(5), "error 5"),
+        ] {
+            let why = told(Err(why));
+            assert!(why.contains(says) && why.contains("try again"), "{why}");
+        }
+        for other in [Ok(shell.as_path()), Err(NotHeld::Gone)] {
             assert!(told(other).contains("can't be done in a terminal"));
         }
         // Where every account may write, another one could put its own there.
@@ -308,7 +335,7 @@ mod windows_tests {
         let by_pu = TheApp::of(Some(&by_pu), Some(dir.path())).unwrap();
         for (daemon, program) in [(&app, &installed), (&app, &copy), (&by_pu, &copy)] {
             pu_core::win_security::grant_for_test(program, "AU").unwrap();
-            let why = told_by(daemon, Some(program));
+            let why = told_by(daemon, Ok(program));
             assert!(
                 why.contains("another account on this PC may be able to change it"),
                 "{why}"
@@ -317,7 +344,7 @@ mod windows_tests {
         }
         // Once it is gone from there, nothing else goes for it.
         std::fs::remove_file(&installed).unwrap();
-        assert!(app.asks(Some(&installed), &asked).is_err());
+        assert!(app.asks(Ok(&installed), &asked).is_err());
     }
 
     /// Where the daemon runs from decides whether it wants the app, and not
@@ -352,7 +379,7 @@ mod windows_tests {
             let app = TheApp::of(me, profile).expect("the app is wanted");
             assert!(app.places.is_empty());
             let asked = Request::ComputerTrustSet { trust: Trust::Full };
-            assert!(app.asks(Some(&usual.join(EXE)), &asked).is_err());
+            assert!(app.asks(Ok(&usual.join(EXE)), &asked).is_err());
         }
     }
 

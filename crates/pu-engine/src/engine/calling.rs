@@ -161,7 +161,7 @@ impl Engine {
     #[cfg(windows)]
     pub(crate) fn told_by_the_app(
         &self,
-        program: Option<&std::path::Path>,
+        program: Result<&std::path::Path, crate::win_proc::NotHeld>,
         request: &Request,
     ) -> Result<bool, Box<Response>> {
         let Some(app) = self.the_app.get() else {

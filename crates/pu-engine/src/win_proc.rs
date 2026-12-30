@@ -307,6 +307,24 @@ pub(crate) fn parent_of(pid: u32) -> Option<u32> {
         .flatten()
 }
 
+/// Why nobody can say which program a caller runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotHeld {
+    /// It is gone.
+    Gone,
+    /// It began only just now, by the clock: it is another one that was given
+    /// the number, or the clock was set back since it began.
+    JustNow,
+    /// Windows doesn't say. The error's code.
+    Unsaid(i32),
+}
+
+impl NotHeld {
+    fn last() -> Self {
+        Self::Unsaid(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+    }
+}
+
 /// A process and what it runs, by a handle that is kept: its number can't
 /// become another's meanwhile.
 pub(crate) struct Held {
@@ -315,40 +333,58 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// The process `pid`, which has just connected. None if it is gone, not
-    /// ours to query, or began only just now, so is another that was given the
-    /// number. One that got it before this was asked can't be told. One that
-    /// began long after now is from before the PC's clock was set back.
-    pub(crate) fn caller(pid: u32) -> Option<Self> {
-        let now = SystemTime::now();
+    /// The process `pid`, which has just connected, or why it isn't known. One
+    /// that got the number before this was asked can't be told. One that began
+    /// long after now is from before the PC's clock was set back.
+    pub(crate) fn caller(pid: u32) -> Result<Self, NotHeld> {
+        Self::caller_at(pid, SystemTime::now())
+    }
+
+    fn caller_at(pid: u32, now: SystemTime) -> Result<Self, NotHeld> {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
         // SAFETY: OpenProcess has no pointer arguments.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle.is_null() {
-            return None;
+            // What it says of a number that nobody has.
+            return Err(match NotHeld::last() {
+                NotHeld::Unsaid(code) if code == ERROR_INVALID_PARAMETER as i32 => NotHeld::Gone,
+                why => why,
+            });
         }
         // SAFETY: the handle was just opened, and nobody else has it.
         let process = unsafe { OwnedHandle::from_raw_handle(handle) };
         // While the handle is open, the number stays this process's.
-        let began = filetime_to_system_time(creation_filetime(pid)?)?;
+        let began = creation_filetime(pid).and_then(filetime_to_system_time);
+        let began = began.ok_or_else(NotHeld::last)?;
+        let program = program_of(&process).ok_or_else(NotHeld::last);
+        // Of one that ended, Windows may not say what it ran.
+        if !runs(&process) {
+            return Err(NotHeld::Gone);
+        }
         let held = Self {
-            program: program_of(&process)?,
+            program: program?,
             process,
         };
-        let just_now = began > now && began <= now + Duration::from_secs(5);
-        (!just_now && held.runs()).then_some(held)
-    }
-
-    fn runs(&self) -> bool {
-        let mut code = 0u32;
-        // SAFETY: the handle is open with query rights; `code` is a valid out-pointer.
-        let queried = unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } != 0;
-        queried && code == STILL_ACTIVE as u32
+        match began > now && began <= now + Duration::from_secs(5) {
+            true => {
+                tracing::warn!(pid, ?began, ?now, "a caller began after it connected");
+                Err(NotHeld::JustNow)
+            }
+            false => Ok(held),
+        }
     }
 
     /// The file that it ran as it connected, while it still runs.
     pub(crate) fn program(&self) -> Option<&std::path::Path> {
-        self.runs().then_some(&*self.program)
+        runs(&self.process).then_some(&*self.program)
     }
+}
+
+fn runs(process: &OwnedHandle) -> bool {
+    let mut code = 0u32;
+    // SAFETY: the handle is open with query rights; `code` is a valid out-pointer.
+    let queried = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0;
+    queried && code == STILL_ACTIVE as u32
 }
 
 /// The file that `process` runs.
@@ -448,7 +484,17 @@ mod tests {
         let mine = Held::caller(std::process::id()).unwrap();
         let me = std::env::current_exe().unwrap();
         assert!(same(mine.program().unwrap(), &me));
-        assert!(Held::caller(u32::MAX - 3).is_none());
+        assert_eq!(Held::caller(u32::MAX - 3).err(), Some(NotHeld::Gone));
+
+        // The clock was set back since it began, or the number is another's.
+        let began = process_start_time(std::process::id()).unwrap();
+        let at = |now| Held::caller_at(std::process::id(), now).err();
+        assert_eq!(
+            at(began - Duration::from_millis(100)),
+            Some(NotHeld::JustNow)
+        );
+        assert_eq!(at(began), None);
+        assert_eq!(at(began - Duration::from_secs(60)), None);
 
         // Once it ended, nothing it ran counts, though the handle is kept.
         let mut other = std::process::Command::new("cmd")
@@ -461,7 +507,7 @@ mod tests {
         other.kill().unwrap();
         other.wait().unwrap();
         assert_eq!(held.program(), None);
-        assert!(Held::caller(other.id()).is_none());
+        assert_eq!(Held::caller(other.id()).err(), Some(NotHeld::Gone));
     }
 
     #[test]
