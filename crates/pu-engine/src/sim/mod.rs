@@ -71,6 +71,12 @@ const LONGEST_HOLD: Duration = Duration::from_secs(10);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// Why typing failed. What a field reads may be a secret, so neither says that.
+const ONLY_PART: &str = "the field has only part of the text: some was lost, or the field does \
+                         not take all of it; take a snapshot to see what it has";
+const STILL_THERE: &str = "what the field had before is still there beside the text; unless that \
+                           is the field's own, it was not replaced; take a snapshot to see what \
+                           it has";
 /// How long a field may take to show the text typed into it.
 const ARRIVES_IN: Duration = Duration::from_secs(2);
 /// How long an app that just came up may have nothing to read.
@@ -1568,29 +1574,70 @@ impl SimManager {
     }
 
     /// Fails if `field`, as it was before `text` was typed into it, still reads the same, or
-    /// has only part of the text.
+    /// has only part of the text. Gives the field as it is now if what it had is still there
+    /// beside the text.
     /// One that is gone, or cannot be read, tells nothing.
-    async fn check_typed(&self, sim: &Sim, field: &Node, text: &str) -> SimResult<()> {
+    async fn check_typed(&self, sim: &Sim, field: &Node, text: &str) -> SimResult<Option<Node>> {
         let deadline = Instant::now() + ARRIVES_IN;
         loop {
             let nodes = self.look(sim).await.unwrap_or_default();
             let Some(now) = outline::again(field, &nodes) else {
-                return Ok(());
+                return Ok(None);
             };
             let same = now.value == field.value && !outline::may_hold(&now.value, text);
             let part = outline::holds_part(&now.value, text);
-            if !same && !part {
-                return Ok(());
+            let old = outline::keeps_old(&now.value, &field.value, text);
+            if !same && !part && !old {
+                return Ok(None);
             }
-            if Instant::now() >= deadline {
-                // What it reads may be a secret, so that is not said.
+            let late = Instant::now() >= deadline;
+            // Until then, more of the text may be on its way.
+            if old && (late || now.value.len() >= field.value.len() + text.len()) {
+                return Ok(Some(now.clone()));
+            }
+            if late {
                 let why = if part {
-                    "the field has only part of the text: some was lost, or the field does not \
-                     take all of it; take a snapshot to see what it has"
+                    ONLY_PART
                 } else {
                     "the text did not arrive: the field still reads as it did before"
                 };
                 return Err(SimError::new("SIM_FAILED", why));
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
+    /// Fails if the field, which `had` something and then read as `both` with the text beside
+    /// it, does not have `text` in its place now that this was typed again.
+    async fn check_replaced(&self, sim: &Sim, had: &str, both: &Node, text: &str) -> SimResult<()> {
+        let deadline = Instant::now() + ARRIVES_IN;
+        loop {
+            let late = Instant::now() >= deadline;
+            match self.look(sim).await {
+                Ok(nodes) => {
+                    let Some(now) = outline::again(both, &nodes) else {
+                        return Ok(());
+                    };
+                    // Read at once, the same is no news: the phone is known to be behind.
+                    let same = now.value == both.value;
+                    let part = outline::holds_part(&now.value, text);
+                    let beside_had = outline::keeps_old(&now.value, had, text);
+                    let beside_both = outline::keeps_old(&now.value, &both.value, text);
+                    if !same && !part && !beside_had && !beside_both {
+                        return Ok(());
+                    }
+                    if late && part {
+                        return Err(SimError::new("SIM_FAILED", ONLY_PART));
+                    }
+                    if late {
+                        // A sign that stays is the field's own. Of a word, nobody can tell.
+                        let own = !had.contains(char::is_alphanumeric) && !beside_both;
+                        let still = || SimError::new("SIM_FAILED", STILL_THERE);
+                        return own.then_some(()).ok_or_else(still);
+                    }
+                }
+                Err(_) if late => return Ok(()),
+                Err(_) => {}
             }
             tokio::time::sleep(LOOK_EVERY).await;
         }
@@ -1625,6 +1672,28 @@ impl SimManager {
                 }
             }
         }
+        self.enter(platform, right, text).await?;
+        let Some(field) = field else { return Ok(()) };
+        let Some(both) = self.check_typed(sim, &field, text).await? else {
+            return Ok(());
+        };
+        // A phone that is behind took the tap only after everything was to be selected. By now
+        // it has caught up, so the text is typed again; but not what may have submitted a
+        // form or gone on to the next field.
+        if text.contains(char::is_control) {
+            return Err(SimError::new("SIM_FAILED", STILL_THERE));
+        }
+        // This goes where the focus is, which no outline tells: a field that moves it on by
+        // itself is noticed only by what it reads after.
+        right.check(true)?;
+        sim.live()?.send(ScreenInput::SelectAll)?;
+        self.enter(platform, right, text).await?;
+        self.check_replaced(sim, &field.value, &both, text).await
+    }
+
+    /// Types `text` where the keys go now.
+    async fn enter(&self, platform: &Platform, right: &Right<'_>, text: &str) -> SimResult<()> {
+        let sim = right.sim;
         right.check(true)?;
         let screen = sim.live()?;
         if screen.can_type(text) {
@@ -1654,10 +1723,7 @@ impl SimManager {
                 .type_text(&sim.native, &front, text)
                 .await?;
         }
-        match field {
-            Some(field) => self.check_typed(sim, &field, text).await,
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// One finger from `from` to `to`, staying `rest` before it lifts. It comes down only if

@@ -149,6 +149,9 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **On Windows, Settings › Computer use says what counts for thirdhand.** It takes only limits from PurePoint there: with **Full**, or with **Never ask me** on, it still asks, though the page said otherwise. The page now also says how to open thirdhand's own settings, where you can choose that it doesn't ask.
+### Fixed
+
+- **Text that an agent types into a simulator replaces what the field had, also on a slow phone.** A phone that was behind could keep the old text beside the new, and the agent was told that it had worked. Now the text is typed again in its place, and if the old text can still be seen there after that, the agent is told.
 
 ## [0.22.2] — 2026-12-29
 
