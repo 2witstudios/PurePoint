@@ -77,6 +77,7 @@ const ONLY_PART: &str = "the field has only part of the text: some was lost, or 
 const STILL_THERE: &str = "what the field had before is still there beside the text; unless that \
                            is the field's own, it was not replaced; take a snapshot to see what \
                            it has";
+const NOT_THERE: &str = "the text did not arrive: the field still reads as it did before";
 /// How long a field may take to show the text typed into it.
 const ARRIVES_IN: Duration = Duration::from_secs(2);
 /// How long an app that just came up may have nothing to read.
@@ -1599,7 +1600,7 @@ impl SimManager {
                 let why = if part {
                     ONLY_PART
                 } else {
-                    "the text did not arrive: the field still reads as it did before"
+                    NOT_THERE
                 };
                 return Err(SimError::new("SIM_FAILED", why));
             }
@@ -1621,13 +1622,15 @@ impl SimManager {
                     // Read at once, the same is no news: the phone is known to be behind.
                     let same = now.value == both.value;
                     let part = outline::holds_part(&now.value, text);
+                    let back = now.value == had && !outline::may_hold(had, text);
                     let beside_had = outline::keeps_old(&now.value, had, text);
                     let beside_both = outline::keeps_old(&now.value, &both.value, text);
-                    if !same && !part && !beside_had && !beside_both {
+                    if !same && !part && !back && !beside_had && !beside_both {
                         return Ok(());
                     }
-                    if late && part {
-                        return Err(SimError::new("SIM_FAILED", ONLY_PART));
+                    if late && (part || back) {
+                        let why = if part { ONLY_PART } else { NOT_THERE };
+                        return Err(SimError::new("SIM_FAILED", why));
                     }
                     if late {
                         // A sign that stays is the field's own. Of a word, nobody can tell.
@@ -1683,8 +1686,11 @@ impl SimManager {
         if text.contains(char::is_control) {
             return Err(SimError::new("SIM_FAILED", STILL_THERE));
         }
-        // This goes where the focus is, which no outline tells: a field that moves it on by
-        // itself is noticed only by what it reads after.
+        // The field may have moved the focus on by itself, which no outline tells. So it is
+        // tapped again first, or another one's text would be replaced.
+        let at = sim.fraction(both.spot())?;
+        self.drag(right, at, at, Duration::ZERO, TAP).await?;
+        tokio::time::sleep(FOCUS).await;
         right.check(true)?;
         sim.live()?.send(ScreenInput::SelectAll)?;
         self.enter(platform, right, text).await?;

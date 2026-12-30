@@ -1328,6 +1328,8 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
         ("USD ", &["USD new", "USD new"], 2, Some("the field's own")),
         ("old", &["newold", "newold"], 2, Some("still there")),
         ("old", &["newold", "newnewold"], 2, Some("still there")),
+        // It went back to what it had.
+        ("old", &["newold", "old"], 2, Some("did not arrive")),
     ] {
         w.fake.inputs.lock().unwrap().clear();
         {
@@ -1355,6 +1357,20 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
             (times, times),
             "{had} {reads:?}"
         );
+        // The field may have moved the focus on, so each time it was tapped first.
+        let (mut tapped, mut taps) = (false, 0);
+        for input in inputs.iter() {
+            match input {
+                ScreenInput::Touch { .. } => tapped = true,
+                ScreenInput::SelectAll => {
+                    assert!(tapped, "{had} {reads:?}: {inputs:?}");
+                    taps += 1;
+                }
+                ScreenInput::Text(_) => tapped = false,
+                _ => {}
+            }
+        }
+        assert_eq!(taps, times, "{had} {reads:?}");
         let entered =
             |i: &ScreenInput| matches!(i, ScreenInput::Key { code, .. } if code == "Enter");
         assert_eq!(
