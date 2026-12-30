@@ -605,7 +605,9 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/${TARGET}/release/pu" "target/${TARGET}/release/pu-engine" "dist/${NAME}/"
           cp LICENSE* README.md "dist/${NAME}/" 2>/dev/null || true
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          # Owned by root in the archive: root's tar on a server gives files to the owner it
+          # reads there, and a container may not have this runner's user.
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
 
@@ -1179,6 +1181,12 @@ jobs:
           FILES="$(node .github/scripts/check-release.mjs dist build "$VERSION")"
           printf '%s\n' "$FILES"
           printf 'files<<END_OF_FILES\n%s\nEND_OF_FILES\n' "$FILES" >> "$GITHUB_OUTPUT"
+
+      # Also as a server does it. publish puts out only these files, byte for byte.
+      - name: Check the signatures with minisign and OpenSSL
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign
+          .github/scripts/check-signatures.sh dist
 
   # The only job with a write token. It runs no repository code. It makes a draft
   # with every asset, which nobody else sees, compares what GitHub holds with what

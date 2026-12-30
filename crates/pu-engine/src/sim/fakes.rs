@@ -63,6 +63,10 @@ pub struct State {
     pub never_upside_down: AtomicBool,
     /// Text sent to it goes nowhere.
     pub deaf: AtomicBool,
+    /// What the field reads after each of the next texts, where that is not the text alone.
+    pub reads_next: Mutex<std::collections::VecDeque<String>>,
+    /// What the field reads at each of the next looks; `None` where nothing can be read.
+    pub looks_next: Mutex<std::collections::VecDeque<Option<String>>>,
     /// It loses its connection when it is sent text.
     pub loses_text: AtomicBool,
     /// Why it refuses text, if it does.
@@ -371,7 +375,8 @@ impl Screen for FakeScreen {
             let mut nodes = self.0.nodes.lock().unwrap();
             let field = nodes.iter_mut().find(|node| node.kind == "text-field");
             if let Some(field) = field.filter(|_| !self.0.deaf.load(Ordering::SeqCst)) {
-                field.value = text.to_string();
+                let reads = self.0.reads_next.lock().unwrap().pop_front();
+                field.value = reads.unwrap_or_else(|| text.to_string());
             }
             drop(nodes);
             let ms = self.0.type_ms.load(Ordering::SeqCst) * text.chars().count() as u64;
@@ -403,7 +408,14 @@ impl Screen for FakeScreen {
             if (blind.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)).is_ok() {
                 return Err(SimError::new("SIM_FAILED", "its outline could not be read"));
             }
-            Ok(self.0.nodes.lock().unwrap().clone())
+            let mut nodes = self.0.nodes.lock().unwrap();
+            if let Some(reads) = self.0.looks_next.lock().unwrap().pop_front() {
+                let unread = || SimError::new("SIM_FAILED", "its outline could not be read");
+                let reads = reads.ok_or_else(unread)?;
+                let field = nodes.iter_mut().find(|node| node.kind == "text-field");
+                field.unwrap().value = reads;
+            }
+            Ok(nodes.clone())
         })
     }
 

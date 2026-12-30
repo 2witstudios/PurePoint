@@ -129,54 +129,26 @@ impl TheApp {
         places.any(|place| same(Some(program), place))
     }
 
-    /// Whether `program` may ask for `request`, or why not.
+    /// Whether `program` may ask for `request`, or why not. Each no is in the
+    /// daemon's log with what was looked at, so that a person can be helped.
     pub(crate) fn asks(
         &self,
         program: Result<&Path, NotHeld>,
         request: &pu_core::protocol::Request,
     ) -> Result<(), Box<pu_core::protocol::Response>> {
-        // Each of its requests connects anew, so the next one can be told.
-        let not_now = match program {
-            Err(NotHeld::JustNow) => {
-                Some("this PC's clock seems to have been set back just now, so".to_owned())
-            }
-            Err(NotHeld::Unsaid(code)) => Some(format!("Windows didn't answer (error {code}), so")),
-            _ => None,
-        };
-        if let Some(why) = not_now {
-            return Err(Box::new(pu_core::protocol::Response::error(
-                crate::roles::APP_ONLY,
-                format!(
-                    "{why} the daemon can't tell which program asks. In the PurePoint app, try again in a few seconds"
-                ),
-            )));
+        let in_place = program.is_ok_and(|it| self.lies_there(it));
+        let trusted = program.map(pu_core::win_security::check_trusted_binary);
+        let answer = judged(program, in_place, trusted, request);
+        if answer.is_err() {
+            tracing::warn!(
+                ?program,
+                in_place,
+                ?trusted,
+                places = ?self.places,
+                "not taken for the PurePoint app"
+            );
         }
-        let app = program.ok();
-        let app = app.filter(|it| is_named_so(it) || self.lies_there(it));
-        let trusted = app.map(|it| (it, pu_core::win_security::check_trusted_binary(it)));
-        let refusal = match trusted {
-            Some((program, Ok(()))) if self.lies_there(program) => return Ok(()),
-            // Wherever it lies, as in a folder on a second drive, where every
-            // account writes: the app starts no daemon from there, so the one
-            // that says this is that of `pu`, and knows only the usual folder.
-            Some((program, Err(why))) => pu_core::protocol::Response::error(
-                crate::roles::APP_ONLY,
-                format!(
-                    "the daemon doesn't take this PurePoint for yours, because another account on this PC may be able to change it: {} ({why}). Install it again in the folder that its installer suggests, %LOCALAPPDATA%\\PurePoint",
-                    program.display()
-                ),
-            ),
-            // Another copy of it, as of the person's own making.
-            Some((program, Ok(()))) => pu_core::protocol::Response::error(
-                crate::roles::APP_ONLY,
-                format!(
-                    "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu. If this is the one you installed, run `pu daemon stop` and open it again, so that it starts its own daemon",
-                    program.display()
-                ),
-            ),
-            None => crate::roles::only_in_the_app(request),
-        };
-        Err(Box::new(refusal))
+        answer
     }
 }
 
@@ -184,6 +156,65 @@ impl TheApp {
 fn is_named_so(program: &Path) -> bool {
     let name = program.file_name();
     name.is_some_and(|name| name.eq_ignore_ascii_case(EXE))
+}
+
+/// The answer to `request`, from what was looked at.
+#[cfg(windows)]
+fn judged(
+    program: Result<&Path, NotHeld>,
+    in_place: bool,
+    trusted: Result<Result<(), &'static str>, NotHeld>,
+    request: &pu_core::protocol::Request,
+) -> Result<(), Box<pu_core::protocol::Response>> {
+    let not_known = match program {
+        // Each of its requests connects anew, so a later one can be told.
+        Err(NotHeld::JustNow) => Some((
+            "this PC's clock seems to have been set back just now".to_owned(),
+            "try again in a few seconds",
+        )),
+        Err(NotHeld::Unsaid(code)) => Some((
+            format!("Windows didn't answer (error {code})"),
+            "try again, and if it says this again, quit PurePoint and open it again",
+        )),
+        Err(NotHeld::Unnamed) => Some((
+            "Windows didn't say who connected".to_owned(),
+            "try again, and if it says this again, quit PurePoint and open it again",
+        )),
+        Err(NotHeld::Gone) | Ok(_) => None,
+    };
+    if let Some((why, then)) = not_known {
+        return Err(Box::new(pu_core::protocol::Response::error(
+            crate::roles::APP_ONLY,
+            format!(
+                "{why}, so the daemon can't tell which program asks. In the PurePoint app, {then}"
+            ),
+        )));
+    }
+    let app = program.ok().zip(trusted.ok());
+    let app = app.filter(|(it, _)| is_named_so(it) || in_place);
+    let refusal = match app {
+        Some((_, Ok(()))) if in_place => return Ok(()),
+        // Wherever it lies, as in a folder on a second drive, where every
+        // account writes: the app starts no daemon from there, so the one
+        // that says this is that of `pu`, and knows only the usual folder.
+        Some((program, Err(why))) => pu_core::protocol::Response::error(
+            crate::roles::APP_ONLY,
+            format!(
+                "the daemon doesn't take this PurePoint for yours, because another account on this PC may be able to change it: {} ({why}). Install it again in the folder that its installer suggests, %LOCALAPPDATA%\\PurePoint",
+                program.display()
+            ),
+        ),
+        // Another copy of it, as of the person's own making.
+        Some((program, Ok(()))) => pu_core::protocol::Response::error(
+            crate::roles::APP_ONLY,
+            format!(
+                "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu. If this is the one you installed, run `pu daemon stop` and open it again, so that it starts its own daemon",
+                program.display()
+            ),
+        ),
+        None => crate::roles::only_in_the_app(request),
+    };
+    Err(Box::new(refusal))
 }
 
 /// Whether both are the same file or folder, which is there.
@@ -317,12 +348,13 @@ mod windows_tests {
         };
         let told = |program| told_by(&app, program);
         assert!(told(Ok(&copy)).contains("isn't the one that is installed"));
-        for (why, says) in [
-            (NotHeld::JustNow, "clock seems to have been set back"),
-            (NotHeld::Unsaid(5), "error 5"),
+        for (why, says, then) in [
+            (NotHeld::JustNow, "clock seems", "in a few seconds"),
+            (NotHeld::Unsaid(5), "error 5", "open it again"),
+            (NotHeld::Unnamed, "who connected", "open it again"),
         ] {
             let why = told(Err(why));
-            assert!(why.contains(says) && why.contains("try again"), "{why}");
+            assert!(why.contains(says) && why.contains(then), "{why}");
         }
         for other in [Ok(shell.as_path()), Err(NotHeld::Gone)] {
             assert!(told(other).contains("can't be done in a terminal"));

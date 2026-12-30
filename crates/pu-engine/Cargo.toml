@@ -15,7 +15,7 @@ test-support = []
 pu-core = { path = "../pu-core" }
 pu-transport = { path = "../pu-transport" }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha3 = "0.12"
 thiserror = { workspace = true }
 chrono = { workspace = true }
