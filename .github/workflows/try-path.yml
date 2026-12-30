@@ -1,0 +1,44 @@
+name: Try - does the spelling of PATH fail three tests (HAND-5.19)
+# Signs and publishes nothing. This branch is thrown away.
+on:
+  push:
+    branches: [trial/path-name]
+permissions: { contents: read, actions: read }
+concurrency: { group: try-path, cancel-in-progress: true }
+jobs:
+  spelling:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: tests-windows-latest, path: '${{ runner.temp }}\t', run-id: '52788486642', github-token: '${{ github.token }}' }
+      - name: The three tests, with Windows' own Path and with PATH as cargo sets it
+        working-directory: crates/pu-engine
+        run: |
+          $three = 'engine::read::tests::given_two_codex_processes_in_one_directory_should_bind_their_owned_rollouts',
+            'engine::worktree_ops::tests::given_a_child_spawn_is_registering_should_refuse_concurrent_parent_removal',
+            'engine::worktree_ops::tests::given_spawn_is_in_progress_should_remove_the_agent_it_registers'
+          $value = $env:Path
+          foreach ($name in 'Path', 'PATH', 'Path', 'PATH') {
+            [Environment]::SetEnvironmentVariable('Path', $null)
+            [Environment]::SetEnvironmentVariable($name, $value)
+            $is = (& "$env:SystemRoot\System32\cmd.exe" /d /c set path) | ForEach-Object { ($_ -split '=')[0] } | Where-Object { $_ -ieq 'path' }
+            foreach ($form in 'old', 'new') {
+              $said = & "$env:RUNNER_TEMP\t\$form.exe" --exact @three 2>&1 | Out-String
+              ($said -split "`r?`n" | Select-String '^test ') | ForEach-Object { "SPELLED $is $form $_" }
+            }
+          }
+      - name: The mesh test alone, 20 times
+        working-directory: crates/pu-engine
+        run: |
+          foreach ($form in 'old', 'new') {
+            $red = 0
+            foreach ($n in 1..20) {
+              $said = & "$env:RUNNER_TEMP\t\$form.exe" --exact mesh::link::tests::given_32_concurrent_splices_should_keep_the_hubs_status_within_c15 2>&1 | Out-String
+              if ($said -notmatch '1 passed') { $red++; $said }
+            }
+            "ALONE $form red $red of 20"
+          }
