@@ -498,10 +498,16 @@ mod win {
     /// can take it.
     pub fn is_it(pipe: &Joined, program: &Path) -> Result<(), String> {
         let serves = pipe.served_by().map_err(|error| error.to_string())?;
-        let real = |path: &Path| pu_core::canon::canonicalize(path).ok();
-        let it = real(&serves)
-            .zip(real(program))
-            .is_some_and(|(one, other)| one.as_os_str().eq_ignore_ascii_case(other.as_os_str()));
+        // Windows names what runs by its real place. Only the account's own
+        // folder may be a link: what lies in it has to be there itself.
+        let real = program.ancestors().nth(3).and_then(|folder| {
+            let within = program.strip_prefix(folder).ok()?;
+            Some(pu_core::canon::canonicalize(folder).ok()?.join(within))
+        });
+        let it = real.is_some_and(|real| {
+            serves.as_os_str().to_string_lossy().to_lowercase()
+                == real.as_os_str().to_string_lossy().to_lowercase()
+        });
         match it {
             true => Ok(()),
             false => Err(format!("it is {}", serves.display())),

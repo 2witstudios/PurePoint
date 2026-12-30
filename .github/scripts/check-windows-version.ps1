@@ -7,7 +7,10 @@
   person's word from the app alone (HAND-5.19). A daemon without it, or with
   another number than its release, would quietly lose that.
 
-  -File reads one program. -Dist reads the one in every finished archive and
+  Only a release says that it is one: a dry run (0.0.0) and every other build
+  are marked as a trial (VS_FF_PRERELEASE), which thirdhand refuses.
+
+  -File reads one program that no release built. -Dist reads the one in every finished archive and
   installer of a release, for both architectures.
 #>
 param(
@@ -18,18 +21,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $engine = 'pu-engine.exe'
 
-function Assert-Version([string]$Path, [string]$From) {
+function Assert-Version([string]$Path, [string]$From, [bool]$Trial) {
     $info = (Get-Item -LiteralPath $Path).VersionInfo
     $numbers = [version]"$Version.0"
-    $said = "file $($info.FileVersionRaw) '$($info.FileVersion)', product $($info.ProductVersionRaw) '$($info.ProductVersion)'"
+    $said = "file $($info.FileVersionRaw) '$($info.FileVersion)', product $($info.ProductVersionRaw) '$($info.ProductVersion)', trial $($info.IsPreRelease)"
     if ($info.FileVersionRaw -ne $numbers -or $info.ProductVersionRaw -ne $numbers -or
-        $info.FileVersion -ne $Version -or $info.ProductVersion -ne $Version) {
-        throw "$engine in $From isn't version ${Version}: $said"
+        $info.FileVersion -ne $Version -or $info.ProductVersion -ne $Version -or $info.IsPreRelease -ne $Trial) {
+        throw "$engine in $From isn't version $Version with trial ${Trial}: $said"
     }
     Write-Host "$engine in ${From}: $said"
 }
 
-if ($File) { Assert-Version $File $File }
+if ($File) { Assert-Version $File $File $true }
 if ($Dist) {
     $finished = foreach ($name in
         "purepoint-$Version-x86_64-pc-windows-msvc.zip", "purepoint-$Version-aarch64-pc-windows-msvc.zip",
@@ -43,7 +46,7 @@ if ($Dist) {
         if ($LASTEXITCODE) { throw "7-Zip can't read $($one.Name)" }
         $found = @(Get-ChildItem $out -Recurse -Filter $engine)
         if ($found.Count -ne 1) { throw "$($one.Name) has $($found.Count) $engine, not one" }
-        Assert-Version $found[0].FullName $one.Name
+        Assert-Version $found[0].FullName $one.Name ($Version -eq '0.0.0')
         Remove-Item $out -Recurse -Force
     }
 }

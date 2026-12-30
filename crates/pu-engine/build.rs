@@ -20,6 +20,14 @@ fn main() {
         .chain([0; 4])
         .take(4)
         .fold(0, |all, part| all << 16 | u64::from(part));
+    // The release names its version, and a Windows dry run is 0.0.0. thirdhand
+    // trusts no other build, whatever its number.
+    let is_release = std::env::var("PU_RELEASE_VERSION").as_deref() == Ok(numbers) && packed != 0;
+    let trial = if is_release {
+        0
+    } else {
+        winresource::VersionInfo::VS_FF_PRERELEASE
+    };
     let mut about = winresource::WindowsResource::new();
     about
         .set("ProductName", "PurePoint")
@@ -27,7 +35,8 @@ fn main() {
         .set("FileVersion", &version)
         .set("ProductVersion", &version)
         .set_version_info(winresource::VersionInfo::FILEVERSION, packed)
-        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed);
+        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed)
+        .set_version_info(winresource::VersionInfo::FILEFLAGS, trial);
     about
         .compile_for("pu-engine")
         .expect("the version can be written into pu-engine.exe");
