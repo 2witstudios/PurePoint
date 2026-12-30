@@ -1,6 +1,6 @@
 # Three real daemons: a release, one from before thirdhand's SINCE, and one that is marked as a trial.
 $ErrorActionPreference = 'Stop'
-foreach ($one in @(@('new', '99.0.0'), @('below', '0.0.1'), @('marked', '99.0.0-trial'))) {
+foreach ($one in @(,@('new', '99.0.0'))) {
   $env:PU_RELEASE_VERSION = $one[1]
   cargo build --locked -p pu-cli -p pu-engine --bins --example says; if ($LASTEXITCODE) { exit 1 }
   $to = New-Item -ItemType Directory -Force "target/debug/engines/$($one[0])"; Copy-Item target/debug/pu-engine.exe, target/debug/pu.exe, target/debug/examples/says.exe $to

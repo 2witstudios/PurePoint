@@ -3,6 +3,7 @@
   join.py new BUILD     a release of PurePoint: a question in the chat, and whose yes counts
   join.py below BUILD   a release from before thirdhand's SINCE: its questions come in thirdhand's window
   join.py marked BUILD  a build that is marked as a trial, whatever its number: the same
+  join.py edited BUILD  the entry gets the installed one's path while an agent runs, as in the app
   join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
@@ -13,7 +14,7 @@ LOCAL, BUILT = HOME / "AppData/Local", pathlib.Path(os.environ["PU_BUILT"])
 THIRDHAND, PLACE = LOCAL / "Programs/thirdhand/thirdhand.exe", LOCAL / "PurePoint"
 ENGINE, APP, PU = PLACE / "pu-engine.exe", PLACE / "purepoint-windows.exe", PLACE / "pu.exe"
 WORK = pathlib.Path(tempfile.mkdtemp(dir=HOME)); FOLDER = WORK / "says"; FOLDER.mkdir(); REPO = WORK / "repo"; REPO.mkdir()
-mode = sys.argv[1]; new = mode != "old"; BUILT = BUILT / "engines" / (mode if new else "new"); SAYS = WORK / "says.exe"
+mode = sys.argv[1]; new = mode != "old"; BUILT = BUILT / "engines" / (mode if mode in ("below", "marked") else "new"); SAYS = WORK / "says.exe"
 # Why the question isn't in the chat, in thirdhand's words.
 WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", "")}
 
@@ -33,7 +34,7 @@ def ok(what): print("ok  ", what, flush=True)
 def processes():
     out = run("powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress")
     return json.loads(out)
-def relays(): return [p for p in processes() if (p["ExecutablePath"] or "").lower() == str(THIRDHAND).lower() and (p["CommandLine"] or "").strip().endswith(" mcp")]
+def relays(of=THIRDHAND): return [p for p in processes() if (p["ExecutablePath"] or "").lower() == str(of).lower() and (p["CommandLine"] or "").strip().endswith(" mcp")]
 
 def its_version(path):
     """What thirdhand.exe says of itself. Without it PurePoint takes it for an old one."""
@@ -68,7 +69,10 @@ try:
     for line in (["init", "-q"], ["config", "user.email", "trial@example.invalid"], ["config", "user.name", "Trial"], ["commit", "-q", "--allow-empty", "-m", "first"]): run("git", *line)
     run(PU, "init"); shutil.copy(HERE / "agent.mjs", REPO / ".pu/agent.mjs"); node = shutil.which("node").replace("\\", "/")
     (REPO / ".pu/config.yaml").write_text(f"agents:\n  trial:\n    name: Trial\n    command: {json.dumps(chr(34) + node + chr(34) + ' .pu/agent.mjs')}\n    driver: codex\n    mode: chat\n")
-    run(PU, "tool", "add", "hand", "--", THIRDHAND, "mcp")
+    # The entry before the person changes it: the same program in another folder, which is started and not joined.
+    OTHER = WORK / "before/thirdhand.exe"
+    if mode == "edited": OTHER.parent.mkdir(); shutil.copy(THIRDHAND, OTHER)
+    run(PU, "tool", "add", "hand", "--", OTHER if mode == "edited" else THIRDHAND, "mcp")
 
     said = run(SAYS, "level", "ask"); assert "APP_ONLY" in said, said; ok("the level is refused to a program that isn't the app")
     said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place")
@@ -79,13 +83,27 @@ try:
     def cards(): return json.loads(run(APP, "cards", agent))
     def asked(): return (FOLDER / "asked").read_text("utf8").count("\n") if (FOLDER / "asked").exists() else 0
     asks({}); first = until("the agent has looked at what is open", lambda: (r := reads()) and "RAN 1 " in r and r, 90)
-    assert "RAN 1 exit 0" in first, first; ok("the agent reaches thirdhand")
+    if mode == "edited":
+        print(first[-900:]); assert relays(OTHER), "the entry as it was isn't in use"; ok("the agent runs, and its tool is the entry as it was")
+        assert asked() == 0; before = [p["ProcessId"] for p in processes() if "agent.mjs" in (p["CommandLine"] or "")]; assert before
+        saved = run(APP, "save", "hand", THIRDHAND); assert '"error"' not in saved, saved; print(saved[:900])
+        until("the one from before has ended", lambda: not relays(OTHER)); ok("saved: the one from before has ended")
+        listed = until("its tools are listed without a call", lambda: (r := run(PU, "tool", "list", "--json")) and "look" in r and r, 60); print(listed[-1500:])
+        time.sleep(10); assert asked() == 0; ok("PurePoint lists its tools by itself, and thirdhand has asked nothing")
+    else: assert "RAN 1 exit 0" in first, first; ok("the agent reaches thirdhand")
     print(first[-1500:])
 
     if new: assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
     else: assert relays(), "`thirdhand mcp` wasn't started"; ok("0.3.2 is started as its entry says")
     asks({"app": "contract-form"})
-    if mode == "new":
+    if mode == "edited":
+        card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
+        assert asked() == 1; ok("the running agent's next look: thirdhand asked once whether PurePoint may answer, and then the card is in the chat")
+        assert before == [p["ProcessId"] for p in processes() if "agent.mjs" in (p["CommandLine"] or "")], "the agent was started again"; ok("the agent wasn't started again")
+        once = next(o for o in card[0]["options"] if o["kind"] == "allow_once"); print("the buttons:", [o["label"] for o in card[0]["options"]])
+        told = run(APP, "answer", agent, card[0]["id"], once["id"]); assert '"error"' not in told, told
+        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-900:]); ok("with the yes from the app's place the window was read")
+    elif mode == "new":
         card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
         once = next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"); yes = ("answer", agent, card[0]["id"], once)
         ok("the question is in the agent's chat"); assert asked() == 1; ok("thirdhand asked once whether PurePoint may answer")

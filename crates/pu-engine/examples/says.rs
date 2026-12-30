@@ -26,7 +26,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Decision::default()
             },
         },
-        _ => return Err("level TRUST | cards AGENT | answer AGENT CARD OPTION".into()),
+        // As the app saves an entry whose command the person changed.
+        ["save", name, command] => serde_json::from_value(serde_json::json!({
+            "type": "own_tool_save", "change": name,
+            "tool": { "name": name, "runs": { "kind": "server", "command": command, "args": ["mcp"], "env": [] } },
+        }))?,
+        _ => {
+            return Err(
+                "save NAME COMMAND | level TRUST | cards AGENT | answer AGENT CARD OPTION".into(),
+            );
+        }
     };
     let home = std::path::PathBuf::from(std::env::var("USERPROFILE")?);
     let socket = home.join(".pu").join("daemon.sock");

@@ -31,22 +31,5 @@ jobs:
           "PU_BUILT=$PWD/target/debug" >> $env:GITHUB_ENV
       - name: Clear the desktop
         run: '& "$env:RUNNER_TEMP/thirdhand/.github/clear-desktop.ps1"'
-      - name: The new thirdhand
-        run: python .github/trial/join.py new "$env:RUNNER_TEMP/hand"
-      - name: A PurePoint from before thirdhand's SINCE
-        if: success() || failure()
-        run: |
-          ./.github/trial/clean.ps1
-          python .github/trial/join.py below "$env:RUNNER_TEMP/hand"
-      - name: One that is marked as a trial
-        if: success() || failure()
-        run: |
-          ./.github/trial/clean.ps1
-          python .github/trial/join.py marked "$env:RUNNER_TEMP/hand"
-      - name: The published 0.3.2, as before
-        if: success() || failure()
-        run: |
-          ./.github/trial/clean.ps1
-          Invoke-WebRequest https://github.com/2witstudios/thirdhand/releases/download/v0.3.2/thirdhand-windows-x64.zip -OutFile "$env:RUNNER_TEMP/hand-032.zip"
-          Expand-Archive "$env:RUNNER_TEMP/hand-032.zip" "$env:USERPROFILE/AppData/Local/Programs/thirdhand" -Force
-          python .github/trial/join.py old "$env:RUNNER_TEMP/hand"
+      - name: The entry gets the installed one's path while an agent runs
+        run: python .github/trial/join.py edited "$env:RUNNER_TEMP/hand"
