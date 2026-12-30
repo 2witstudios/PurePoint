@@ -22,14 +22,13 @@ jobs:
       - run: printf 'CARGO_TARGET_DIR=%s/rust-ci-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: The old test, then the one that ships
         run: |
-          mkdir "$RUNNER_TEMP/out"
+          mkdir "$RUNNER_TEMP/out"; cp .github/trial/bare.patch "$RUNNER_TEMP/"
           build() { cargo test -p pu-engine --lib --no-run; mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/$1.exe"; }
           build old
-          git fetch -q --depth 1 origin eaed74bfa4dc956882e2e68a740fdc55c43e2a62; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
+          git fetch -q --depth 1 origin e7dd6c8724f6af592c144de74c553379b534ee62; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
           build new
-          # The planted fault: nobody registers the copy that speaks.
-          sed -i '/let _app = daemon.engine.callers().register_app/d' crates/pu-engine/src/ipc_server/from_the_app_tests.rs
-          git diff --stat; [ -n "$(git diff)" ]
+          # The planted fault: the copy that speaks is the daemon's child.
+          git apply "$RUNNER_TEMP/bare.patch"; git diff --stat
           build bare
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: 'tests-${{ matrix.os }}', path: '${{ runner.temp }}/out', retention-days: 1 }

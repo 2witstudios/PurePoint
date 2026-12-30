@@ -1,5 +1,5 @@
 # The test's check in the build folder, in a private one, and in one that others may write.
-$ErrorActionPreference = 'Stop'; $times = 300
+$ErrorActionPreference = 'Stop'; $times = 300 # of each form in each place
 $one = 'ipc_server::caller_tests::from_the_app::given_the_installed_app_should_take_the_persons_word_from_it'
 $private = "$env:RUNNER_TEMP\private"; $open = "$env:RUNNER_TEMP\open"
 foreach ($at in $private, $open) { New-Item -ItemType Directory $at | Out-Null }
@@ -23,7 +23,7 @@ foreach ($form in 'old', 'new') {
     if ($place[0] -eq 'build' -and $red -notin 0, $times) { $bad = $true }
   }
 }
-# Without the registration it has to go red at the first request.
+# As the daemon's child it has to go red at the first answer.
 $out = & "$env:DEPS\bare.exe" --exact $one --nocapture 2>&1 | Out-String; $code = $LASTEXITCODE; $out
 if (-not $code -or $out -notmatch 'CALLER_REFUSED') { $bad = $true }
 "PLACE $env:RUNNER_ARCH bare: exit $code, says CALLER_REFUSED: $($out -match 'CALLER_REFUSED')"
