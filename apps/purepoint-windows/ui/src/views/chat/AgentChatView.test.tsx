@@ -7,6 +7,7 @@ import * as conversationState from '../../state/agentConversation.ts';
 import { AgentChatBanners } from './AgentChatBanners.tsx';
 import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
 import { SettledRequests } from './AgentChatApprovals.tsx';
+import { stubSight } from './stubSight.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1100,36 +1101,24 @@ describe('AgentChatView: approvals', () => {
   });
 
   describe('given a question with a whole plan', () => {
-    let seen: (() => void)[] = [];
+    let sight: ReturnType<typeof stubSight>;
     beforeEach(() => {
-      seen = [];
-      vi.stubGlobal(
-        'IntersectionObserver',
-        class {
-          constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-            callback([{ isIntersecting: false }]);
-            seen.push(() => {
-              callback([{ isIntersecting: true }]);
-            });
-          }
-          observe() {}
-          disconnect() {}
-        },
-      );
+      sight = stubSight();
     });
     afterEach(() => {
       vi.unstubAllGlobals();
+      vi.restoreAllMocks();
     });
     const scrollsToTheEnd = async () => {
       // The card is there a moment before it watches for its end.
       await waitFor(() => {
-        expect(seen).not.toHaveLength(0);
+        expect(sight.has('.agent-chat-plan-end')).toBe(true);
       });
-      act(() => {
-        seen.forEach((see) => {
-          see();
-        });
-      });
+      sight.shows('.agent-chat-plan-end', true);
+    };
+    const readsTheTitle = () => {
+      sight.shows('.agent-chat-card-title-first', true);
+      sight.shows('.agent-chat-card-title-last', true);
     };
     const no = { id: 'no', label: "Don't allow", kind: 'deny' as const };
     const standIn = {
@@ -1177,6 +1166,14 @@ describe('AgentChatView: approvals', () => {
       expect(within(card).getByRole('button', { name: "Don't allow" })).toBeEnabled();
       await scrollsToTheEnd();
       expect(card).not.toHaveTextContent('more below');
+      // The end alone isn't enough: the title says what it is about.
+      sight.shows('.agent-chat-card-title-first', false);
+      expect(allow).toBeDisabled();
+      expect(allow).toHaveAccessibleDescription(/begins further up/);
+      readsTheTitle();
+      await waitFor(() => {
+        expect(allow).toBeEnabled();
+      });
       fireEvent.click(allow);
       await waitFor(() => {
         expect(sent).toContainEqual({
@@ -1200,8 +1197,11 @@ describe('AgentChatView: approvals', () => {
       renderChat(client);
       const list = await screen.findByRole('region', { name: /What it will do/ });
       await scrollsToTheEnd();
+      readsTheTitle();
       const allow = screen.getByRole('button', { name: 'Allow once' });
-      expect(allow).toBeEnabled();
+      await waitFor(() => {
+        expect(allow).toBeEnabled();
+      });
       expect(list).not.toHaveTextContent('Second line');
       // Only the line that has one.
       const unfold = within(list).getByRole('button', { name: 'Show the whole text of line 2' });
@@ -1232,7 +1232,7 @@ describe('AgentChatView: approvals', () => {
       expect(await screen.findByText('Replace the page?')).toBeInTheDocument();
       // Until it watches for its end: it would ask for what is unstubbed by then.
       await waitFor(() => {
-        expect(seen).not.toHaveLength(0);
+        expect(sight.has('.agent-chat-plan-end')).toBe(true);
       });
     });
   });
