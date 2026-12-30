@@ -6,8 +6,7 @@
   join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
-import ctypes, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
-from ctypes import wintypes as t
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 if "GITHUB_ACTIONS" not in os.environ: sys.exit("only on a hosted machine: it writes where the person's programs are")
 HERE, HOME = pathlib.Path(__file__).resolve().parent, pathlib.Path(os.environ["USERPROFILE"])
 LOCAL, BUILT = HOME / "AppData/Local", pathlib.Path(os.environ["PU_BUILT"])
@@ -36,19 +35,9 @@ def processes():
     return json.loads(out)
 def relays(): return [p for p in processes() if (p["ExecutablePath"] or "").lower() == str(THIRDHAND).lower() and (p["CommandLine"] or "").strip().endswith(" mcp")]
 
-def stamp(path):
-    """The version that thirdhand.exe will say from 0.3.3 on, taken from another file if it says none yet."""
-    v, k = ctypes.WinDLL("version"), ctypes.WinDLL("kernel32", use_last_error=True)
-    if v.GetFileVersionInfoSizeW(str(path), None): return "its own"
-    for f in ("LoadLibraryExW", "FindResourceW", "LoadResource", "LockResource", "BeginUpdateResourceW"): getattr(k, f).restype = ctypes.c_void_p
-    module = ctypes.c_void_p(k.LoadLibraryExW(str(ENGINE), None, 2)); one, kind = ctypes.c_void_p(1), ctypes.c_void_p(16)
-    k.FindResourceW.argtypes = [ctypes.c_void_p] * 3; found = ctypes.c_void_p(k.FindResourceW(module, one, kind)); assert found.value, "pu-engine.exe says no version"
-    k.SizeofResource.argtypes = k.LoadResource.argtypes = [ctypes.c_void_p] * 2; k.LockResource.argtypes = [ctypes.c_void_p]
-    size = k.SizeofResource(module, found); data = ctypes.string_at(k.LockResource(k.LoadResource(module, found)), size)
-    k.UpdateResourceW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, t.WORD, ctypes.c_char_p, t.DWORD]; k.EndUpdateResourceW.argtypes = [ctypes.c_void_p, t.BOOL]
-    update = ctypes.c_void_p(k.BeginUpdateResourceW(str(path), False)); assert update.value
-    assert k.UpdateResourceW(update, kind, one, 0, data, size) and k.EndUpdateResourceW(update, False), ctypes.get_last_error()
-    assert v.GetFileVersionInfoSizeW(str(path), None); return "put in for this trial"
+def its_version(path):
+    """What thirdhand.exe says of itself. Without it PurePoint takes it for an old one."""
+    said = run("powershell", "-NoProfile", "-Command", f"(Get-Item '{path}').VersionInfo.FileVersion").strip(); assert said, "thirdhand.exe says no version"; return said
 
 # --- what is installed
 for at in (ENGINE, APP, PU): assert not at.exists(), at
@@ -59,7 +48,7 @@ shutil.copy(BUILT / "says.exe", APP); shutil.copy(BUILT / "says.exe", SAYS)
 left = []
 if new:
     THIRDHAND.parent.mkdir(parents=True, exist_ok=True); shutil.copy(pathlib.Path(sys.argv[2]) / "vouching.exe", THIRDHAND)
-    print("thirdhand's version:", stamp(THIRDHAND)); (FOLDER / "says").write_text("yes")
+    print("thirdhand's version:", its_version(THIRDHAND)); (FOLDER / "says").write_text("yes")
     left.append(subprocess.Popen([THIRDHAND, "serve", FOLDER], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     pipe = "thirdhand-" + re.search(r"S-1-5-[\d-]+", run("whoami", "/user"))[0]; until("thirdhand serves its pipe", lambda: pipe in os.listdir("\\\\.\\pipe\\"))
 FORM = WORK / "form"; left.append(subprocess.Popen([sys.argv[-1] + "/contract-form.exe", FORM]))
