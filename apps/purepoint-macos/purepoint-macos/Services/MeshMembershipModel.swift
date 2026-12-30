@@ -29,6 +29,9 @@ import Foundation
     /// against the address rule. Asked again each session, so kept for this run only.
     @Published private(set) var presence: [String: [String]] = [:]
 
+    /// This device has left: what else it kept for that mesh's machines goes too.
+    var onLeave: () -> Void = {}
+
     var isJoining: Bool { joinTask != nil }
 
     private let store: any MeshMembershipStore
@@ -136,6 +139,7 @@ import Foundation
         do { try store.clear() } catch { self.error = "Couldn't remove the membership: \(error)"; return }
         membership = nil
         presence = [:]
+        onLeave()
         cancelJoin()
     }
 

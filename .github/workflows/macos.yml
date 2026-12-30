@@ -51,6 +51,7 @@ jobs:
       - run: node scripts/check-parity-matrix.mjs --no-todo
       - run: node --test scripts/check-parity-matrix.test.mjs
       - run: node --test scripts/heavy-build.test.mjs
+      - run: node --test .github/scripts/check-release.test.mjs
       - run: python3 -m unittest scripts/test_trim_targets.py
 
   # The cheap Linux gate: every macOS-runner job needs it, so an early red
@@ -78,12 +79,16 @@ jobs:
   changes:
     name: Changed components
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       macos: ${{ steps.paths.outputs.macos }}
       mobile_swift: ${{ steps.paths.outputs.mobile_swift }}
       release_archive: ${{ steps.paths.outputs.release_archive }}
       crates: ${{ steps.paths.outputs.crates }}
       rust: ${{ steps.paths.outputs.rust }}
+      mac_held_back: ${{ steps.paths.outputs.mac_held_back }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +102,8 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Detect changed components
         id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/ci.py changes
 
   mobile-swift:
@@ -121,6 +128,8 @@ jobs:
         run: defaults write -g AppleKeyboardUIMode -int 2
       - name: Shared agent chat tests (composer, highlighter, tokens)
         run: python3 ../shared/AgentChat/check-agent-chat.py
+      - name: Answers that a phone signs (the bytes, connecting, answering)
+        run: python3 ../shared/Signing/check-signing.py
       - name: Shared push sources (preview decryption, registration, extension typecheck)
         run: sh ../shared/Notifications/check-push.sh
       - name: Swift agent control and navigation checks
@@ -212,7 +221,9 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
-    timeout-minutes: 40
+    # With the run-lifetime proofs and no Rust cache it took 40 min on 2026-12-29 (#834):
+    # every test had passed, and saving the cache went over a limit of 40.
+    timeout-minutes: 60
     env:
       SCHEME: purepoint-macos
       PROJECT: apps/purepoint-macos/purepoint-macos.xcodeproj
@@ -425,8 +436,11 @@ jobs:
     if: needs.changes.outputs.release_archive == 'true'
     uses: ./.github/workflows/release-proof.yml
 
+  # "Build & Test" is the check main requires. A run that held back the macOS jobs
+  # of a draft or an integration pull request has another name: its green would
+  # stay on the commit after "Ready for review", until the full run ends.
   build-and-test:
-    name: Build & Test
+    name: ${{ needs.changes.outputs.mac_held_back == 'true' && 'Build & Test (no Mac jobs)' || 'Build & Test' }}
     if: always()
     needs: [changes, lint, windows-parity, macos, ipad, release-archive, mobile-swift, rust-tests]
     runs-on: ubuntu-latest

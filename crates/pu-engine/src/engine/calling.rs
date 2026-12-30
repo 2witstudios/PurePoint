@@ -13,6 +13,7 @@ use pu_core::types::AgentLocation;
 use super::Engine;
 use crate::audit::{Asked, Entry};
 use crate::callers::{Callers, Refusal};
+use crate::chat::person::{Gone, WhyGone};
 use crate::own_tools::Calling;
 use crate::own_tools::person::Ask;
 use crate::principal::{Principal, ResolvedProject, TerminalCaller};
@@ -90,6 +91,7 @@ impl Engine {
             answers: crate::audit::Answers::of(&self.agents_audit, principal),
             stopped: Default::default(),
             confirm_first: Default::default(),
+            phones: None,
         }
     }
 
@@ -166,17 +168,26 @@ impl Engine {
     }
 
     /// Put a tool's question to the person, in the chat of `agent_id`, which
-    /// called it here. Withdrawn once nobody waits for the answer.
-    pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask) {
+    /// called it here. Withdrawn once nobody waits for the answer: `why`, if
+    /// whoever drops this knows.
+    pub(crate) async fn ask_the_person(&self, agent_id: &str, ask: Ask, why: WhyGone) {
         let Ask {
             question,
             mut answer,
             kept,
         } = ask;
         let machine = self.machine_name(None);
+        // The question is dropped before what follows a branch runs, so it is
+        // said in the branch why.
+        let over = async {
+            answer.closed().await;
+            if self.own_tools().never_asks() {
+                let _ = why.set(Gone::NeverAsks);
+            }
+        };
         let said = tokio::select! {
-            said = self.answer_of_the_person(agent_id, &question, &machine) => said,
-            () = answer.closed() => return,
+            said = self.answer_of_the_person(agent_id, &question, &machine, Arc::clone(&why)) => said,
+            () = over => return,
         };
         let _ = answer.send(said);
         if !matches!(said, PersonAnswer::Always | PersonAnswer::Never) {
@@ -192,15 +203,37 @@ impl Engine {
         });
     }
 
+    /// Whether a question that a phone answers with a signature can be put to
+    /// the person for `principal`: it has a chat here.
+    pub(crate) fn has_a_chat(&self, principal: &Principal) -> bool {
+        let agent = principal.agent();
+        agent.is_some_and(|agent| self.live_chat(&agent.agent_id).is_some())
+    }
+
+    /// Put a question to the person's phones, in the chat of `agent_id`, which
+    /// called the tool on `machine`.
+    pub(crate) async fn ask_the_phones(
+        &self,
+        agent_id: &str,
+        ask: crate::own_tools::signed::Ask,
+        machine: &str,
+    ) {
+        let Some(chat) = self.live_chat(agent_id) else {
+            return;
+        };
+        chat.ask_signed(ask, machine).await;
+    }
+
     /// What the person says to `question`, about something on `machine`.
     pub(crate) async fn answer_of_the_person(
         &self,
         agent_id: &str,
         question: &PersonQuestion,
         machine: &str,
+        why: WhyGone,
     ) -> PersonAnswer {
         match self.live_chat(agent_id) {
-            Some(chat) => chat.ask_person(question, machine).await,
+            Some(chat) => chat.ask_person(question, machine, why).await,
             None => PersonAnswer::Nobody,
         }
     }

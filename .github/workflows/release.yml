@@ -3,23 +3,41 @@ name: Release
 # Build jobs hold no secrets and only read the repository. Signing and
 # notarization run in their own jobs, in the protected `release` environment,
 # on the builds the build jobs produced. Build provenance and SBOM
-# attestations come from a job that runs no repository code. Only the final
-# publish job can write to the repository, and it runs no build code either.
+# attestations come from a job that runs no repository code. A job that can only
+# read checks all of the finished files. Only the final publish job can write to
+# the repository: it runs no repository code, and puts out only those files.
 #
-# A manual run (workflow_dispatch, on any branch) is a Windows dry run: it builds
-# version 0.0.0 for both Windows architectures and runs sign-windows with no
-# environment and no secrets (its unsigned path). The macOS and Linux jobs,
-# attest and publish run only for a `v*` tag push, so a dry run publishes,
-# uploads and pushes nothing.
+# Three things start it:
+#
+# - A `vX.Y.Z` tag is a release: every job runs but sign-candidate, and publish
+#   puts it out as soon as check-release has found nothing wrong.
+# - A `candidate-X.Y.Z-N` tag makes a signed and notarized Mac app to try before
+#   a release. Only version, build-macos and sign-candidate run. sign-candidate
+#   runs in the `release` environment, with the Apple credentials alone: no
+#   update key, so no installed app can be offered a candidate. No release is
+#   made, but it isn't secret either: its DMG is an artifact of the run for 3
+#   days, and as this repository is public, anyone signed in to GitHub can
+#   download it and open it without a warning. It counts as version X.Y.Z for
+#   good: read DIST-010 (docs/architecture/distribution.md) before you tag.
+# - A manual run (workflow_dispatch, on any branch) is a Windows dry run: it
+#   builds version 0.0.0 for both Windows architectures and runs sign-windows
+#   with no environment and no secrets (its unsigned path). It signs and
+#   publishes nothing.
+#
+# Linux, Windows, SBOMs, attest, check-release and publish never run for a candidate.
+# .github/scripts/test_release_workflow.py works out which jobs run for each of
+# the three, and fails if that changes.
 
 on:
   push:
     tags:
       - 'v*'
+      - 'candidate-*'
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.event_name == 'push' && 'release' || format('release-dry-run-{0}', github.ref) }}
+  # A new run cancels one that waits in its group, so only releases share one.
+  group: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'release' || format('unpublished-{0}', github.ref) }}
   cancel-in-progress: false
 
 permissions: {}
@@ -40,7 +58,8 @@ jobs:
         id: version
         # The tag reaches the shell only through the environment, and must be a
         # plain X.Y.Z: later jobs interpolate the extracted version. A dry run
-        # (workflow_dispatch) builds 0.0.0, which no release ever carries.
+        # (workflow_dispatch) builds 0.0.0, which no release ever carries. A
+        # candidate has the version of the release it is for.
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
@@ -51,19 +70,53 @@ jobs:
             echo "build_number=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          TAG="${RELEASE_TAG#v}"
-          if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::release tag must be vX.Y.Z, got: $RELEASE_TAG"
+          if [[ "$RELEASE_TAG" == candidate-* ]]; then
+            # No leading zeros: 0.21.01 would pass for 0.21.1, whose tag it isn't.
+            NUMBER='(0|[1-9][0-9]*)'
+            if ! printf '%s' "$RELEASE_TAG" | grep -Eq "^candidate-$NUMBER\.$NUMBER\.$NUMBER-$NUMBER\$"; then
+              echo "::error::candidate tag must be candidate-X.Y.Z-N without leading zeros, got: $RELEASE_TAG"
+              exit 1
+            fi
+            echo "::notice::$RELEASE_TAG is a candidate; no release is made, but anyone signed in to GitHub can download its DMG from this run"
+            RELEASE_TAG="${RELEASE_TAG#candidate-}"
+            RELEASE_TAG="v${RELEASE_TAG%-*}"
+          fi
+          # The `v` is a small one and there are no leading zeros: conditions
+          # (startsWith) don't tell V from v, and v0.21.01 has v0.21.1's build number.
+          if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::release tag must be vX.Y.Z without leading zeros, got: $RELEASE_TAG"
             exit 1
           fi
+          TAG="${RELEASE_TAG#v}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "$TAG"
           BUILD_NUMBER=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
           echo "raw=${TAG}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Version: ${TAG} (build_number=${BUILD_NUMBER})"
 
+      # A second app of a version that is out could pass for it. Asked again
+      # right before the candidate can be downloaded, since the release can come
+      # while it is built. Without an answer (2 is "no such tag"), it ends here.
+      - &no-release-yet
+        name: Refuse a candidate of a version that is out
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/candidate-')
+        env:
+          CANDIDATE_TAG: ${{ github.ref_name }}
+        run: |
+          RELEASE_TAG="${CANDIDATE_TAG#candidate-}"
+          RELEASE_TAG="v${RELEASE_TAG%-*}"
+          FOUND=0
+          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$RELEASE_TAG" || FOUND=$?
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error::$RELEASE_TAG has a release already; a candidate is for a version that has none"
+            exit 1
+          elif [ "$FOUND" -ne 2 ]; then
+            echo "::error::could not tell whether $RELEASE_TAG has a release"
+            exit 1
+          fi
+
       - name: Checkout changelog
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -71,9 +124,10 @@ jobs:
       # The release notes are the tagged changelog's section for this version,
       # followed by every "Upgrading from" notice, for upgrades that skip
       # releases. Every feed and the GitHub release use them. A tag without
-      # its own changelog section fails here, before anything is built.
+      # its own changelog section fails here, before anything is built. A
+      # candidate needs none: its changes can still be under [Unreleased].
       - name: Read release notes
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         id: notes
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.raw }}
@@ -105,7 +159,7 @@ jobs:
   build-macos:
     name: Build macOS app (unsigned)
     needs: version
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/candidate-'))
     runs-on: macos-26
     # The universal archive alone takes 43-45 minutes on these runners (v0.16.3, v0.16.4), and
     # up to 70 on a busy one.
@@ -214,26 +268,30 @@ jobs:
       SPARKLE_VERSION: 2.9.0
       SPARKLE_SHA256: 01e0f0ebf6614061ea816d414de50f937d64ffa6822ad572243031ca3676fe19
       # create-dmg v1.3.0, fetched by commit so the archive can't move with the tag.
-      CREATE_DMG_COMMIT: a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f
-      CREATE_DMG_SHA256: 36577b966f16c12dd78d5bb5107c2ae3d069b044226b6ebbffa6a434ce142d0a
+      CREATE_DMG_COMMIT: &create-dmg-commit a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f
+      CREATE_DMG_SHA256: &create-dmg-sha256 36577b966f16c12dd78d5bb5107c2ae3d069b044226b6ebbffa6a434ce142d0a
     steps:
-      - name: Set signing paths
+      - &signing-paths
+        name: Set signing paths
         run: |
           echo "KEYCHAIN_PATH=$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
           echo "CERT_PATH=$RUNNER_TEMP/certificate.p12" >> "$GITHUB_ENV"
 
-      - name: Checkout
+      - &signing-checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Download unsigned app
+      - &download-unsigned
+        name: Download unsigned app
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-app-unsigned
           path: build
 
-      - name: Unpack unsigned app
+      - &unpack-unsigned
+        name: Unpack unsigned app
         run: |
           mkdir -p build/export
           tar -xf build/PurePoint-unsigned.tar -C build/export
@@ -251,7 +309,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sparkle"
           tar -xf "$ARCHIVE" -C "$RUNNER_TEMP/sparkle"
 
-      - name: Install create-dmg
+      - &install-create-dmg
+        name: Install create-dmg
         run: |
           ARCHIVE="$RUNNER_TEMP/create-dmg.tar.gz"
           curl -fsSL --proto '=https' \
@@ -262,7 +321,8 @@ jobs:
 
       # The key is not extractable (-x) and only codesign may use it (-T). The
       # keychain locks itself after 15 idle minutes; signing steps unlock it.
-      - name: Install Apple certificate
+      - &install-certificate
+        name: Install Apple certificate
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -281,12 +341,14 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
 
-      - name: Sign app
+      - &sign-app
+        name: Sign app
         run: |
           bash .github/scripts/sign-macos-app.sh "$APP_PATH" "Developer ID Application"
           security lock-keychain "$KEYCHAIN_PATH"
 
-      - name: Notarize app
+      - &notarize-app
+        name: Notarize app
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
@@ -307,7 +369,8 @@ jobs:
       # A non-zero exit is tolerated only when a complete, verifiable DMG was
       # still written (create-dmg reports some Finder layout steps that way);
       # anything else fails the release.
-      - name: Create DMG
+      - &create-dmg
+        name: Create DMG
         run: |
           STATUS=0
           "$RUNNER_TEMP/create-dmg-${CREATE_DMG_COMMIT}/create-dmg" \
@@ -332,7 +395,8 @@ jobs:
           ls -la "$DMG_PATH"
 
       # Last use of the signing identity: the keychain is deleted right after.
-      - name: Sign DMG
+      - &sign-dmg
+        name: Sign DMG
         env:
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
@@ -341,7 +405,8 @@ jobs:
             --options runtime "$DMG_PATH"
           security delete-keychain "$KEYCHAIN_PATH"
 
-      - name: Notarize DMG
+      - &notarize-dmg
+        name: Notarize DMG
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
@@ -354,6 +419,11 @@ jobs:
             --wait
 
           xcrun stapler staple "$DMG_PATH"
+
+      # As it will be downloaded. Nothing changes the DMG after this.
+      - &check-dmg
+        name: Check the finished DMG
+        run: bash .github/scripts/check-macos-dmg.sh "$DMG_PATH" "$VERSION" "$BUILD_NUMBER"
 
       - name: Sign DMG with Sparkle Ed25519
         id: sparkle_sign
@@ -418,11 +488,57 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Cleanup signing material
+      - &cleanup-signing
+        name: Cleanup signing material
         if: always()
         run: |
           security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
           rm -f "$CERT_PATH"
+
+  # A candidate: the app and the DMG signed and notarized by sign-macos's own
+  # steps (the same nodes, by YAML alias), and nothing after that. A job of its
+  # own, so that no step of it, run or skipped, names the Sparkle update key.
+  # Nothing needs this job, so nothing goes on from here.
+  sign-candidate:
+    name: Sign and notarize macOS candidate
+    needs: [version, build-macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/candidate-')
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.raw }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      APP_PATH: build/export/PurePoint.app
+      # Named after the tag, so nobody takes it for the release's.
+      DMG_PATH: build/PurePoint-${{ github.ref_name }}.dmg
+      CREATE_DMG_COMMIT: *create-dmg-commit
+      CREATE_DMG_SHA256: *create-dmg-sha256
+    steps:
+      - *signing-paths
+      - *signing-checkout
+      - *download-unsigned
+      - *unpack-unsigned
+      - *install-create-dmg
+      - *install-certificate
+      - *sign-app
+      - *notarize-app
+      - *create-dmg
+      - *sign-dmg
+      - *notarize-dmg
+      - *check-dmg
+      - *no-release-yet
+      # Anyone signed in to GitHub can download it from here, so not for long.
+      - name: Upload candidate DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-candidate-dmg
+          path: ${{ env.DMG_PATH }}
+          if-no-files-found: error
+          retention-days: 3
+      - *cleanup-signing
 
   # Static pu + pu-engine for Linux servers (installed by scripts/install.sh).
   # Built natively per arch against musl, so no glibc version floor applies.
@@ -626,6 +742,7 @@ jobs:
   windows:
     name: Build Windows (${{ matrix.arch }})
     needs: version
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     strategy:
       fail-fast: false
       matrix:
@@ -866,7 +983,7 @@ jobs:
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD; fi
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::warning title=No Windows update feed::TAURI_SIGNING_PRIVATE_KEY is not set in the release environment (WIN-10.6), so latest-windows.json is not updated."
+            echo "::warning title=No Windows update feed::TAURI_SIGNING_PRIVATE_KEY is not set in the release environment (WIN-10.6), so there is no latest-windows.json. A release stops at check-release without it."
           fi
           node scripts/sign-release-feed.mjs --version "$VERSION" --out "$GITHUB_WORKSPACE/build/appcast" \
             "$GITHUB_WORKSPACE/dist/PurePoint_${VERSION}_x64-setup.exe" \
@@ -903,7 +1020,8 @@ jobs:
   # repository code.
   attest:
     name: Attest release artifacts
-    needs: [version, sign-macos, linux, sbom, sign-windows]
+    # An attestation is public for good, so only checked files get one.
+    needs: [version, sign-macos, linux, sbom, sign-windows, check-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -967,14 +1085,103 @@ jobs:
             dist/*-setup.exe
           sbom-path: sbom/purepoint-${{ needs.version.outputs.raw }}-pu-engine.cdx.json
 
-  # The only job with a write token. It runs no build code: it creates the
-  # release with every asset in one step, then points the update feed at it.
-  # Versioned assets are never replaced; a re-run against an existing release
-  # only checks that the release already has them. Nothing is published until
-  # every artifact is signed and attested.
+  # Looks at every finished file before anything of the release is public: that
+  # none is missing or too much, the checksums and signatures, and that both update
+  # feeds offer this version with these files. It runs repository code, so it can
+  # only read, and hands publish the SHA-256 of each file.
+  check-release:
+    name: Check the release's files
+    needs: [version, sign-macos, linux, sbom, sign-linux, windows, sign-windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      files: ${{ steps.check.outputs.files }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+
+      - &release-linux-builds
+        name: Download Linux builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: purepoint-*
+          path: dist
+          merge-multiple: true
+
+      - &release-dmg
+        name: Download DMG
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-dmg
+          path: dist
+
+      - &release-windows-release
+        name: Download Windows release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release
+          path: dist
+
+      - &release-sboms
+        name: Download SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sboms
+          path: dist
+
+      # Absent when the release environment has no signing key yet.
+      - &release-linux-signatures
+        name: Download Linux signatures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-signatures
+          path: dist
+          merge-multiple: true
+
+      - &release-appcast
+        name: Download appcast
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-appcast
+          path: build
+
+      - &release-windows-update-feed
+        name: Download Windows update feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-appcast
+          path: build
+
+      - name: Check files, signatures and update feeds
+        id: check
+        env:
+          VERSION: ${{ needs.version.outputs.raw }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          FILES="$(node .github/scripts/check-release.mjs dist build "$VERSION")"
+          printf '%s\n' "$FILES"
+          printf 'files<<END_OF_FILES\n%s\nEND_OF_FILES\n' "$FILES" >> "$GITHUB_OUTPUT"
+
+  # The only job with a write token. It runs no repository code. It makes a draft
+  # with every asset, which nobody else sees, compares what GitHub holds with what
+  # check-release looked at, makes the draft public, and only then points the update
+  # feeds at it. Versioned assets are never replaced; a re-run against a public
+  # release only checks that it has these very files. "Latest" and the feeds stay
+  # with the highest version that is public, whichever run comes last.
   publish:
     name: Publish release
-    needs: [version, sign-macos, linux, sbom, sign-linux, windows, sign-windows, attest]
+    needs: [version, sign-macos, linux, sbom, sign-linux, windows, sign-windows, attest, check-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -984,89 +1191,121 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.raw }}
     steps:
-      - name: Download Linux builds
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: purepoint-*
-          path: dist
-          merge-multiple: true
+      - *release-linux-builds
+      - *release-dmg
+      - *release-windows-release
+      - *release-sboms
+      - *release-linux-signatures
+      - *release-appcast
+      - *release-windows-update-feed
 
-      - name: Download DMG
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-dmg
-          path: dist
-
-      - name: Download Windows release
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-release
-          path: dist
-
-      - name: Download SBOMs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: sboms
-          path: dist
-
-      # Absent when the release environment has no signing key yet.
-      - name: Download Linux signatures
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: linux-signatures
-          path: dist
-          merge-multiple: true
-
-      - name: Download appcast
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-appcast
-          path: build
-
-      # Absent when the release environment has no updater signing key yet.
-      - name: Download Windows update feed
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: windows-appcast
-          path: build
-          merge-multiple: true
+      - name: Compare with the checked files
+        env:
+          CHECKED: ${{ needs.check-release.outputs.files }}
+        run: |
+          if ! diff <(printf '%s\n' "$CHECKED" | LC_ALL=C sort) <(sha256sum dist/* build/* | LC_ALL=C sort); then
+            echo "::error::these are not the files check-release looked at"
+            exit 1
+          fi
 
       # A re-run of every job re-signs and re-notarizes the DMG, which changes
       # its bytes. The appcast must never carry a signature for a DMG other
-      # than the published one, so an existing release must match exactly.
+      # than the published one, so a public release must match exactly.
       - name: Create GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ needs.version.outputs.release_notes }}
         run: |
           TAG="v${VERSION}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" dist/* \
-              --verify-tag \
-              --title "PurePoint $TAG" \
-              --notes "$(printf '%s\n\n**Full changelog**: https://github.com/%s/blob/%s/CHANGELOG.md' "$RELEASE_NOTES" "$GH_REPO" "$TAG")"
-            exit 0
-          fi
-          echo "::notice::$TAG already exists; its assets are left unchanged"
-          PUBLISHED=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | "\(.digest) \(.name)"')
-          for FILE in dist/*; do
-            EXPECTED="sha256:$(sha256sum "$FILE" | cut -d' ' -f1) $(basename "$FILE")"
-            if ! grep -qxF "$EXPECTED" <<< "$PUBLISHED"; then
-              echo "::error::$TAG assets already published with different content ($(basename "$FILE")); delete the release, or use Re-run failed jobs instead of re-running all jobs"
+          releases() {
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"$TAG\" and .draft == $1) | $2"
+          }
+          # What GitHub holds, against dist: the same names and bytes, and nothing else.
+          same_files() {
+            diff <(cd dist && sha256sum -- * | sed 's/^/sha256:/; s/  / /' | LC_ALL=C sort) \
+              <(gh api "repos/$GH_REPO/releases/$1" --jq '.assets[] | "\(.digest) \(.name)"' | LC_ALL=C sort)
+          }
+
+          # The tag can be moved or deleted while a run builds or waits, and GitHub makes a
+          # tag that is gone anew, at the default branch's newest commit.
+          tag_is_ours() {
+            local NOW
+            NOW="$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)" || NOW='no commit'
+            if [ "$NOW" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG is at $NOW now, and these files are from $GITHUB_SHA"
               exit 1
             fi
+          }
+          tag_is_ours
+
+          # By itself, not in the pipe below: there a failed call would pass for "none is higher".
+          TAGS="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')"
+          if ! grep -qx appcast <<< "$TAGS"; then
+            echo "::error::GitHub's list of releases lacks the one with the update feeds, so it is not complete"
+            exit 1
+          fi
+          HIGHEST="$(printf '%s\n' "$TAGS" "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          NEWEST=true
+          if [ "$HIGHEST" != "$TAG" ]; then
+            NEWEST=false
+            echo "::warning::$HIGHEST is public already, so $TAG does not become \"Latest\" and the update feeds stay as they are"
+          fi
+          echo "newest=$NEWEST" >> "$GITHUB_OUTPUT"
+
+          PUBLIC="$(releases false .id)"
+          if [ -n "$PUBLIC" ]; then
+            echo "::notice::$TAG is already public; its assets are left unchanged"
+            if ! same_files "$PUBLIC"; then
+              echo "::error::$TAG is already public with different files; delete the release, or use Re-run failed jobs instead of re-running all jobs"
+              exit 1
+            fi
+            exit 0
+          fi
+
+          # A draft of an earlier try that broke off can be incomplete. Only this
+          # workflow's own is replaced.
+          OTHERS="$(releases true 'select(.author.login != "github-actions[bot]") | .html_url')"
+          if [ -n "$OTHERS" ]; then
+            echo "::error::somebody made a draft of $TAG by hand: $OTHERS"
+            exit 1
+          fi
+          LEFT="$(releases true .id)"
+          for ID in $LEFT; do
+            echo "::notice::removing the draft an earlier try left"
+            gh api --method DELETE "repos/$GH_REPO/releases/$ID"
           done
+
+          gh release create "$TAG" dist/* \
+            --draft \
+            --verify-tag \
+            --title "PurePoint $TAG" \
+            --notes "$(printf '%s\n\n**Full changelog**: https://github.com/%s/blob/%s/CHANGELOG.md' "$RELEASE_NOTES" "$GH_REPO" "$TAG")"
+          # The list of releases can be a moment behind.
+          for _ in 1 2 3 4 5 6; do
+            DRAFT="$(releases true .id)"
+            [ -z "$DRAFT" ] || break
+            sleep 5
+          done
+          if ! [[ "$DRAFT" =~ ^[0-9]+$ ]]; then
+            echo "::error::found no single draft of $TAG, so nothing was made public"
+            exit 1
+          fi
+          if ! same_files "$DRAFT"; then
+            echo "::error::GitHub holds other files for $TAG than were checked, so the draft was not made public"
+            exit 1
+          fi
+          tag_is_ours
+          gh api --method PATCH "repos/$GH_REPO/releases/$DRAFT" -F draft=false -f make_latest="$NEWEST" --jq .html_url
 
       # The `appcast` release is the moving update feed, so its appcast.xml and
       # latest-windows.json are the only assets replaced on every release. The
       # signing jobs generated and signed them.
       - name: Upload appcast
+        if: steps.release.outputs.newest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload appcast build/appcast.xml --clobber
-          if [ -f build/latest-windows.json ]; then
-            gh release upload appcast build/latest-windows.json --clobber
-          else
-            echo "::warning::no signed latest-windows.json, so the Windows update feed is unchanged"
-          fi
+          gh release upload appcast build/latest-windows.json --clobber

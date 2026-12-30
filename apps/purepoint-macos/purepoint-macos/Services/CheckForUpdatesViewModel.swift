@@ -50,6 +50,9 @@ final class CheckForUpdatesViewModel: ObservableObject {
         }
     }
 
+    /// The app's first window is up, so Sparkle may ask its question.
+    func windowIsUp() { driver.firstWindow.cameUp() }
+
     func checkForUpdates() {
         updater.checkForUpdates()
     }

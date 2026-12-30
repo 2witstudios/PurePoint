@@ -53,7 +53,7 @@ A server on the web is added to your mesh's hub, and anything else to the machin
 A tool's own tools are named `<name>__<tool>`, such as `linear__search_issues`. A program is `<name>__run`.
 
 - **Guide.** Markdown that tells agents how to use the tool well. They see its first paragraph, or its `description` field, with each tool, and read the rest when they need it.
-- **A question from a server** comes to you in the chat, as a card. So does a page it wants you to open. Some questions are yours alone: the card says what will happen, in which app and on which machine, and only you can answer it, here or on your phone. If it brings a list of all that the tool will do, scroll to its end: only then can you allow it. No answer in 10 minutes is a no.
+- **A question from a server** comes to you in the chat, as a card. So does a page it wants you to open. Some questions are yours alone: the card says what will happen, in which app and on which machine, and only you can answer it, here or on your phone. If it brings a list of all that the tool will do, scroll to its end: only then can you allow it. No answer in 10 minutes is a no. If the agent stops waiting before that, the card goes, what it asked about isn't done, and the chat says so. A Gemini chat does that 10 minutes after its call began, also when other steps came before the question. If the agent then asks the same again, the card is back for 5 minutes, without another notification. After that it isn't asked any more, and the agent hears that nobody answered, until you write in that chat or answer something there.
 - **Time limit.** A call stops after 5 minutes unless you say otherwise, up to an hour.
 - **Each chat gets its own copy** (`--per-chat`) is for a server that remembers what a chat did, such as a browser. Otherwise one copy serves every chat. It starts when it is first needed and stops when it has been idle for a while.
 - **[Roles](roles.md).** A role with `commands` has none of your tools unless its `tools` names them. A role without has them all.
@@ -71,7 +71,9 @@ PurePoint works with thirdhand 0.3.0 and newer. With an older one that takes a l
 
 The first thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
-On a Mac, thirdhand's questions come in the agent's chat, on any of your devices, so nobody has to be at the Mac. That takes thirdhand in Applications, with the tool entry `/Applications/thirdhand.app/Contents/MacOS/thirdhand mcp` (one you built or keep elsewhere asks as it did before), and PurePoint's app there: it tells thirdhand which program is PurePoint. If the app didn't start PurePoint's service itself, as after `pu daemon start` or on a Mac that runs without the app, thirdhand asks on that Mac's screen for a minute instead. The chat then says so, and why.
+On a Mac, thirdhand's questions come in the agent's chat, on any of your devices, so nobody has to be at the Mac. That takes thirdhand in Applications, with the tool entry `/Applications/thirdhand.app/Contents/MacOS/thirdhand mcp` (one you built or keep elsewhere asks as it did before), and PurePoint's app there: it tells thirdhand which program is PurePoint. If the app didn't start PurePoint's service itself, as after `pu daemon start` or on a Mac that runs without the app, thirdhand asks on that Mac's screen for a minute instead. The chat then says so, and why. On Windows it asks in its own window, on that PC, and on the phones and tablets that you connect to it.
+
+**To answer a PC's questions on your iPhone or iPad**, connect it once. On the PC, open thirdhand's settings (`thirdhand settings`) and press **Connect a phone**. On the iPhone, open **Devices** and choose the PC under **Answer its questions here**. On an iPad, that is in **Settings › Machines & devices**, on the PC's page. There, choose **Connect**: your phone or iPad shows a code of four groups. The PC then asks for one after another. Press the one that stands on your device, or **None of these** if it isn't there. When an agent then needs your leave there, its chat has **Read the Question**. Read it to the end, and allow it with Face ID, Touch ID or your passcode. The device has to have a passcode, and it has to reach the PC itself while you connect it. When thirdhand ends on the PC, it forgets the phone, and you connect it again. A phone can't answer with a thirdhand that has no **Connect a phone** in its settings.
 
 On Windows and Linux, also in a terminal outside PurePoint. On a Mac, `pu computer` only shows it, and `pu computer rule never …` works, without `--until`:
 
@@ -87,7 +89,7 @@ It is off until you switch it on. If you had the tool before there was this choi
 
 A chat shows the level of its agent beside its status; click it to read what it means and why the agent has it. While the agent uses an app, a line under the header says which one and on which computer. You see both on the computer the agent runs on, and on a phone or tablet that may answer your agents' questions, while it is connected to that computer itself and not through another one.
 
-At `ask`, the question comes to the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
+A tool that can be held to a level asks at `ask` in the agent's chat, and only you can answer it. An agent in a terminal has no such chat: the answer is no, and it is told why. Use a chat for work that needs your yes. Some questions can be answered for good: **Always** or **Never**. For a button, **Always** is about that button with exactly what is filled in, and **Never** about the button whatever is filled in. The card says what each would be about and which agents it counts for. If a card on a Mac has no buttons and says that the Mac can't tell that it's PurePoint that answers, answer on your phone, or quit PurePoint and open it again. You get these two buttons in the app on the computer that has the apps, and on your phone.
 
 ### Who can add and change tools
 
@@ -109,7 +111,7 @@ If you want agents to work without you, turn on **Never ask me** in Settings ›
 
 ### Rules of your own
 
-You can also make rules yourself, for every agent on that computer: **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
+You can also make rules yourself, for every agent on that computer. They count for a tool that can be held to a level, so not for an older thirdhand. A **Never** also counts while **Never ask me** is on, where a tool says what its question is about. **Add a rule…** on the same page has **Ask first** and **Never**, for a step or an app. In a terminal:
 
 ```sh
 pu computer rule never delete             # nobody deletes anything

@@ -180,6 +180,7 @@ operations! {
         ];
         Read, Tool("agent_read"): [
             Read, ConversationGet, ConversationPoll, ConversationAttachmentRead, ConversationPlan,
+            ConversationSigned,
         ];
         Read, Tool("agent_wait"): [ConversationSubscribe, ConversationDelivery];
         Read, Tool("worktree_diff"): [WorktreeChanges];
@@ -241,6 +242,7 @@ operations! {
             OwnToolSignIn, OwnToolSignedIn, OwnToolSignOut,
         ];
         Approve, Tool("agent_respond"): [ConversationRespond];
+        Approve, App("the person signs it on their phone"): [ConversationSign];
         TerminalInput, App("the apps' terminals"): [SpawnShell, ClaimSize, Resize];
         Delete, Tool("worktree_remove"): [DeleteWorktreeLocal, DeleteWorktree];
         Automate, Tool("trigger_change"): [
@@ -270,6 +272,7 @@ operations! {
         Admin, Tool("role_approve"): [RoleApprove];
         Admin, Cli("only the person can say what agents may do with their apps"): [RoleTrustSet, ComputerTrustSet, NeverAskSet, ComputerRuleAdd, ComputerRuleRemove];
         Admin, Cli("only the person can say which agents are theirs"): [AgentsWhose, AgentsSayWhose];
+        Admin, App("the person connects their phone on it"): [OwnToolPhoneConnect, OwnToolPhones];
         Admin, Cli("only the person can say what is run to fetch a secret"): [OwnToolFetch];
         Admin, Tool("project_change"): [
             ReopenProject, RemoveProject, PublishProject, ProjectSettingsUpdate,

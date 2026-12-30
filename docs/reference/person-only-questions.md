@@ -116,7 +116,7 @@ For `input_required`, the same call again, with the same arguments, the `request
 | Allow for this job | the same with `"job"` |
 | Always | the same with `"always"`. If PurePoint couldn't keep the rule, with `"once"` |
 | Don't allow, Never | `{"action": "decline", "_meta": {"dev.purepoint/answered-by": "person"}}` |
-| didn't answer in 10 minutes | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
+| didn't answer in 10 minutes, or in 5 when the same is asked again | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "timeout"}}` |
 | can't answer any more: the turn was stopped | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "withdrawn"}}` |
 | can't be shown a `plan` where the agent's chat is | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "plan"}}` |
 | wasn't asked: the question is wrong | `{"action": "cancel", "_meta": {"dev.purepoint/unanswered": "invalid", "dev.purepoint/why": "PurePoint doesn't know the field `steps`"}}` |
@@ -132,7 +132,7 @@ The tool's side of it:
 
 - `requestState` names the exact step that was asked about and can be used once. If the step would now do something else than the message or the plan said, ask again. A yes to a plan is for these lines, in this order, once.
 - Never take an answer to a question that this state doesn't hold: agents can call with `inputResponses` of their own.
-- Don't end the wait before 10 minutes, with a plan or without. The time limit of the call doesn't run meanwhile. The person sees when it ends: `Open until: 18:04, for 10 minutes. No answer by then is a no`.
+- Don't end the wait before 10 minutes, with a plan or without. The time limit of the call doesn't run meanwhile. The person sees when it ends: `Open until: 18:04, for 10 minutes. No answer by then is a no`. If nobody answered and the agent asks the same again, it is open for 5 minutes, and after that the answer comes at once, until the person writes in that chat or answers something there.
 
 If the harness gives up on the call, or the turn is stopped, the tool isn't called again. For `elicitation/create` it gets `notifications/cancelled`.
 
@@ -229,3 +229,23 @@ Agents run as the person's own user. One with a shell and full access that sets 
 - change or replace the tool, the daemon or their files. A daemon that was built on this Mac, not delivered with the app, has no signature to go by, and doesn't ask the app for proof.
 
 A role with `commands` closes the first and the last two, and keeps the agent from other programs. What closes them for every agent is a sandbox (ROLE-10). See [who is calling](../architecture/daemon-engine.md).
+
+## 7. A question that a phone signs
+
+On Windows a tool can't tell that the daemon speaks for the person. So the person's phone signs the answer, and the tool checks that itself. PurePoint only carries both: it can hold them back, and it can't make a yes. thirdhand's [`docs/questions.md`](https://github.com/2witstudios/thirdhand/blob/main/docs/questions.md), part 7, has the bytes. This is what PurePoint does with them.
+
+- **It names `dev.purepoint/signed-question`** to a tool that says it uses the apps, on a connection that belongs to one chat. An agent in a terminal gets a connection without it.
+- **The question** is an `elicitation/create` in an `input_required` result, alone in it, with `dev.thirdhand/question` and `dev.thirdhand/keys` in its `_meta`. It goes to the phone byte for byte. If it is longer than 16,384 bytes, isn't clean base64url, names no key or more than 16, or would have to have a saved value taken out, the tool gets `{"action": "cancel"}` and nobody is asked. In the middle of a call, or on a connection without the extension, it gets the same.
+- **No agent gets it**, and "Never ask me" doesn't answer it. It counts towards the 16 of a call.
+- **In the chat** stands only that there is a question: which tool asks, on which machine, and where to answer. Its one answer there is "Don't allow", which any of the person's apps can give. The tool gets `{"action": "decline"}`.
+- **A yes** comes from a phone, confirmed in PurePoint or not: the signature decides. The daemon checks it first, so that a wrong one leaves the question open. The tool gets `{"action": "accept", "content": {"allow": "once"}, "_meta": {"dev.thirdhand/signed": {"key": "…", "signature": "…"}}}`, without PurePoint's word on who answered.
+- **When the tool says that it is over** (`notifications/dev.thirdhand/ended`), the question goes from the chat and the phone, with the reason. The daemon calls the tool once more with `{"action": "cancel", "_meta": {"dev.thirdhand/ended": "…"}}`, with the rules as they are then, and the agent gets that result.
+- **After `time`, `stopped` or `locked` the call is over**, whatever comes back. If no result does, the agent hears from PurePoint why the question ended, that nothing was done at that step, and that the steps before it may have been done. It hears the same if the connection goes while the question waits.
+- **An answer that the tool refuses** (an error with `"dev.thirdhand/refused": true` in its `data`) doesn't end a question that is still open. The agent hears nothing of it, and its call waits until the tool says that the question is over. If the end came just before the refusal, the daemon tells the tool once that it heard, as above.
+- **As long as the question is open the call's time doesn't count**, also while an answer is out: the tool says nothing of one that is wrong. It says `phone` when it took a phone's answer, before the step. The time counts from then on, and nobody is told that the step was done. After 10 minutes and 15 seconds the time counts in any case.
+- **When the agent stops waiting**, the tool gets `notifications/cancelled` for the request that brought the question, and for the one that is out, if there is one.
+- **A phone is connected at the PC.** The daemon passes `own_tool_phone_connect` on as `dev.thirdhand/connect`, and `own_tool_phones` as `dev.thirdhand/phones`, for the person alone. The tool keeps the phones and forgets them when it ends. PurePoint's word that a phone is connected proves nothing: the tool's own settings on that PC show which are.
+- **An agent on another machine:** its daemon says `"signs": true` with the call. The tool's daemon sends it the question as `own_tool_signs`, and gets back what the person said there, with the signature. This counts also if the person hasn't confirmed that machine: the tool checks the signature. When the question is over first, `own_tool_signed` says how.
+- **What the phone shows and signs** is in `apps/shared/Signing`, for iPhone and iPad. It reads the question once, shows none that isn't just as the contract has it, and marks what nobody would see. The yes can be pressed once the end of the text was in view. Each signature takes Face ID, Touch ID or the passcode anew. Afterwards the phone asks for the question once more: if it is another one, or doesn't come, the signature is thrown away. A device that may only view the chat can sign too.
+- **Its key** is made in the Secure Enclave for each try to connect, for one tool on one PC, and is in no backup. It goes when the tool no longer lists it, or when the device leaves the mesh. If a question names keys that the device made for different PCs, it signs nothing. PurePoint's tests and thirdhand's check the same signature, made by the app's code (`docs/reference/fixtures/signed-answer`).
+- **`notifications/dev.thirdhand/phones` isn't passed on.** An app asks `own_tool_phones` when it needs to know which phones can answer.

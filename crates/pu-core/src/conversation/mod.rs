@@ -61,6 +61,16 @@ pub fn is_person_plan(id: &str) -> bool {
     id.starts_with(PERSON_PLAN)
 }
 
+/// What the ID of one begins with that a phone answers with a signature. The
+/// request in the chat only says so: a phone that can asks for the question
+/// (`ConversationSigned`), and everything else can only refuse it.
+pub const PERSON_SIGNED: &str = "person:signed:";
+
+/// Whether the request `id` stands in for a question that a phone signs.
+pub fn is_person_signed(id: &str) -> bool {
+    id.starts_with(PERSON_SIGNED)
+}
+
 /// How an ended question reads in text: "Answered: Which colour? (Blue)",
 /// "Declined linear's request: Sign in". `None` for other items.
 pub fn question_line(body: &ItemBody) -> Option<String> {

@@ -131,7 +131,12 @@ export const MESH_IMPLIED: Readonly<Record<string, readonly string[]>> = {
   ],
   diff: ['worktree_changes'],
   delete_worktree: ['host_branch'],
-  conversation_get: ['agent_triggers_get', 'conversation_plan'],
+  conversation_get: [
+    'agent_triggers_get',
+    'conversation_plan',
+    'conversation_signed',
+    'conversation_sign',
+  ],
   conversation_submit: [
     'list_templates',
     'get_template',

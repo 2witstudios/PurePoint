@@ -855,14 +855,10 @@ async fn given_four_listings_of_a_device_should_have_the_fifth_wait() {
 /// that dialed it would fail to connect, not be refused.
 async fn unreachable_peer(a: &MeshComputer) -> MeshComputer {
     let b = MeshComputer::join(a, "b");
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     a.engine
         .handle_request(Request::MeshPeerAdd {
             member: b.member_id.clone(),
-            address: closed.to_string(),
+            address: crate::test_helpers::NOBODY_THERE.to_string(),
         })
         .await;
     b

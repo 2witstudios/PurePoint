@@ -474,6 +474,7 @@ impl IpcServer {
                     person,
                     asks,
                     plans,
+                    signs,
                     job,
                     request: inner,
                 }) => {
@@ -495,6 +496,7 @@ impl IpcServer {
                         person,
                         asks,
                         plans,
+                        signs,
                         job,
                     };
                     line = inner_line;

@@ -317,6 +317,24 @@ export type Request =
       offset: number;
     }
   | { type: 'conversation_plan'; agent_id: string; request_id: string }
+  | { type: 'conversation_signed'; agent_id: string; request_id: string }
+  | {
+      type: 'conversation_sign';
+      agent_id: string;
+      request_id: string;
+      /**
+       * One of the answers that the question offers: `once`.
+       */
+      allow: string;
+      /**
+       * The phone's public key: the point, 65 bytes in base64url.
+       */
+      key: string;
+      /**
+       * Over P-256 and SHA-256, r and s: 64 bytes in base64url.
+       */
+      signature: string;
+    }
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }
   | { type: 'conversation_set_effort'; agent_id: string; effort: string }
@@ -570,6 +588,16 @@ export type Request =
   | { type: 'own_tool_sign_in'; name: string; return_to: string }
   | { type: 'own_tool_signed_in'; name: string; address: Secret }
   | { type: 'own_tool_sign_out'; name: string }
+  | {
+      type: 'own_tool_phone_connect';
+      entry: string;
+      key: string;
+      /**
+       * What the phone calls itself.
+       */
+      name: string;
+    }
+  | { type: 'own_tool_phones'; entry: string }
   | { type: 'own_tool_catalog'; after?: string }
   | { type: 'own_tool_call'; call: OwnToolCall }
   | { type: 'delete_agent_def'; project_root: string; name: string; scope: string }
@@ -806,6 +834,10 @@ export type Request =
        * It can show them a whole plan too.
        */
       plans?: boolean | null;
+      /**
+       * And one that a phone answers with a signature (`OwnToolSigns`).
+       */
+      signs?: boolean | null;
       /**
        * What the agent is at there, for a call of a tool: the turn of its
        * chat.

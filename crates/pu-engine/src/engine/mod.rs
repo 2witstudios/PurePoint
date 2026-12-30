@@ -337,6 +337,9 @@ pub struct Engine {
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
+    /// The writers of retired chats whose last save still runs, by agent id,
+    /// with their project. Each goes when its writer has ended.
+    late_writers: chat::LateWriters,
     /// Who is behind each process this daemon started.
     pub(crate) callers: Arc<crate::callers::Callers>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
@@ -516,6 +519,7 @@ fn is_long_read(request: &Request) -> bool {
             | Request::OwnToolList { .. }
             | Request::OwnToolCatalog { .. }
             | Request::ComputerTrust
+            | Request::OwnToolPhones { .. }
     )
 }
 
@@ -754,6 +758,7 @@ impl Engine {
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
+            late_writers: Arc::default(),
             checks: crate::gate::RunningChecks::known_to(Arc::clone(&callers)),
             callers,
             chat_epochs: None,
@@ -855,7 +860,7 @@ impl Engine {
     /// the foreground of it, stops its whole process group, the daemon too.
     #[cfg(unix)]
     fn login_env_command(shell: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(shell);
+        let mut command = tokio::process::Command::from(pu_core::process::command(shell));
         command
             .args(["-li", "-c", "env -0"])
             .stdin(std::process::Stdio::null())
@@ -1736,6 +1741,24 @@ impl Engine {
                 self.handle_conversation_plan(principal, &agent_id, &request_id)
                     .await
             }
+            Request::ConversationSigned {
+                agent_id,
+                request_id,
+            } => {
+                self.handle_conversation_signed(&agent_id, &request_id)
+                    .await
+            }
+            Request::ConversationSign {
+                agent_id,
+                request_id,
+                allow,
+                key,
+                signature,
+            } => {
+                let yes = (&*allow, &*key, &*signature);
+                self.handle_conversation_sign(principal, &agent_id, &request_id, yes)
+                    .await
+            }
             Request::ConversationSetModel { agent_id, model } => {
                 self.handle_conversation_set_model(&agent_id, &model).await
             }
@@ -2059,6 +2082,17 @@ impl Engine {
                     let device = device.map(|id| (id.to_owned(), self.machine_name(Some(id))));
                     self.own_tools().set_never_ask(on, device)
                 }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolPhoneConnect { entry, key, name } => match principal.is_the_person() {
+                true => {
+                    let tools = Arc::clone(self.own_tools());
+                    tools.connect_phone(&entry, &key, &name).await
+                }
+                false => crate::roles::not_the_persons_choice(),
+            },
+            Request::OwnToolPhones { entry } => match principal.is_the_person() {
+                true => self.own_tools().phones(&entry).await,
                 false => crate::roles::not_the_persons_choice(),
             },
             Request::ComputerRuleAdd { rule } => match principal.is_the_person() {
@@ -2422,6 +2456,10 @@ impl Engine {
         if initialize_git && let Err(error) = crate::git::initialize_project(Path::new(root)).await
         {
             return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
+        }
+        // A chat's files are read and written below.
+        if let Err(error) = self.await_late_writers(root, None).await {
+            return error;
         }
         let added = !self.is_registered(root).await;
         if added {

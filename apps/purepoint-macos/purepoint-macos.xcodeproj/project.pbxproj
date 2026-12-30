@@ -173,6 +173,12 @@
 		51A00000000000000000A910 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A90F /* SimView.swift */; };
 		51A00000000000000000A911 /* SimView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A00000000000000000A90F /* SimView.swift */; };
 		DD09000000000000000010F1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */; };
+		C3B700000000000000000103 /* SignedQuestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B700000000000000000101 /* SignedQuestion.swift */; };
+		C3B700000000000000000203 /* SigningKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B700000000000000000201 /* SigningKeys.swift */; };
+		C3B700000000000000000303 /* PhoneConnecting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B700000000000000000301 /* PhoneConnecting.swift */; };
+		C3B700000000000000000403 /* SignedAnswering.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B700000000000000000401 /* SignedAnswering.swift */; };
+		C3B700000000000000000503 /* SignedQuestionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B700000000000000000501 /* SignedQuestionView.swift */; };
+		C3B700000000000000000603 /* PhoneConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B700000000000000000601 /* PhoneConnectView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -273,6 +279,12 @@
 		51A00000000000000000AB0F /* SimPick.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimPick.swift"; path = "../shared/Simulator/SimPick.swift"; sourceTree = SOURCE_ROOT; };
 		51A00000000000000000A90F /* SimView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimView.swift"; path = "../shared/Simulator/SimView.swift"; sourceTree = SOURCE_ROOT; };
 		DD09000000000000000000F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = ../shared/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
+		C3B700000000000000000101 /* SignedQuestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SignedQuestion.swift; path = ../shared/Signing/SignedQuestion.swift; sourceTree = SOURCE_ROOT; };
+		C3B700000000000000000201 /* SigningKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SigningKeys.swift; path = ../shared/Signing/SigningKeys.swift; sourceTree = SOURCE_ROOT; };
+		C3B700000000000000000301 /* PhoneConnecting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneConnecting.swift; path = ../shared/Signing/PhoneConnecting.swift; sourceTree = SOURCE_ROOT; };
+		C3B700000000000000000401 /* SignedAnswering.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SignedAnswering.swift; path = ../shared/Signing/SignedAnswering.swift; sourceTree = SOURCE_ROOT; };
+		C3B700000000000000000501 /* SignedQuestionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SignedQuestionView.swift; path = ../shared/Signing/SignedQuestionView.swift; sourceTree = SOURCE_ROOT; };
+		C3B700000000000000000601 /* PhoneConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PhoneConnectView.swift; path = ../shared/Signing/PhoneConnectView.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -473,6 +485,12 @@
 				C3B600000000000000007C01 /* AgentChatTriggersViews.swift */,
 				C3B600000000000000007D01 /* CommitChecksModel.swift */,
 				C3B600000000000000000501 /* AgentChatApprovalCards.swift */,
+				C3B700000000000000000601 /* PhoneConnectView.swift */,
+				C3B700000000000000000501 /* SignedQuestionView.swift */,
+				C3B700000000000000000401 /* SignedAnswering.swift */,
+				C3B700000000000000000301 /* PhoneConnecting.swift */,
+				C3B700000000000000000201 /* SigningKeys.swift */,
+				C3B700000000000000000101 /* SignedQuestion.swift */,
 				C3B600000000000000000401 /* AgentChatComposerModel.swift */,
 				C3B600000000000000000301 /* AgentChatHeaderModel.swift */,
 				C3B600000000000000000201 /* AgentChatApprovalModel.swift */,
@@ -909,6 +927,12 @@
 				C3B600000000000000007C03 /* AgentChatTriggersViews.swift in Sources */,
 				C3B600000000000000007D03 /* CommitChecksModel.swift in Sources */,
 				C3B600000000000000000503 /* AgentChatApprovalCards.swift in Sources */,
+				C3B700000000000000000603 /* PhoneConnectView.swift in Sources */,
+				C3B700000000000000000503 /* SignedQuestionView.swift in Sources */,
+				C3B700000000000000000403 /* SignedAnswering.swift in Sources */,
+				C3B700000000000000000303 /* PhoneConnecting.swift in Sources */,
+				C3B700000000000000000203 /* SigningKeys.swift in Sources */,
+				C3B700000000000000000103 /* SignedQuestion.swift in Sources */,
 				C3B600000000000000000403 /* AgentChatComposerModel.swift in Sources */,
 				C3B600000000000000000303 /* AgentChatHeaderModel.swift in Sources */,
 				C3B600000000000000000203 /* AgentChatApprovalModel.swift in Sources */,
@@ -1039,7 +1063,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 28;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1049,7 +1073,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad;
 				PRODUCT_NAME = PurePoint;
 				SDKROOT = iphoneos;
@@ -1075,7 +1099,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 28;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1085,7 +1109,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad;
 				PRODUCT_NAME = PurePoint;
 				SDKROOT = iphoneos;
@@ -1109,11 +1133,11 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 28;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad.Tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -1133,11 +1157,11 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 27;
+				CURRENT_PROJECT_VERSION = 28;
 				DEVELOPMENT_TEAM = M96WTV3CKX;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.2witstudios.PurePoint.ipad.Tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

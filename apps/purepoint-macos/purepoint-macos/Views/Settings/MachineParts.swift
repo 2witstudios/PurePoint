@@ -213,8 +213,9 @@ struct MachineConnectionMenuItems: View {
 struct MachineConnectionCard: View {
     private typealias Words = MachinesPage.Words
     let item: MachineItem
-    /// Whether this app may update it; nil while that isn't known.
-    let mayUpdate: Bool?
+    /// Why Update… is missing. Only the Mac app says it: the iPad app's version counts by itself, so
+    /// it can't be compared with a machine's.
+    var updateNotAllowed: String?
 
     var body: some View {
         SettingsCard(title: "Connection") {
@@ -232,9 +233,7 @@ struct MachineConnectionCard: View {
                         SettingsCardSection { Text(Words.machineNeedsUpdateFirst).foregroundStyle(.secondary) }
                     }
                 }
-                if let text = MachinesPage.updateNotAllowed(
-                    name: item.name, version: item.daemonVersion, mine: Bundle.main.appVersion, allowed: mayUpdate)
-                {
+                if let text = updateNotAllowed {
                     SettingsCardSection {
                         Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("machines-update-not-allowed")

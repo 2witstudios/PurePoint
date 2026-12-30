@@ -267,6 +267,46 @@ async fn given_mark_running_fails_should_record_the_run_failed_and_free_its_capa
     assert!(matches!(second, Response::SpawnResult { .. }), "{second:?}");
 }
 
+/// The same for one that is over at once, perhaps before it was identified.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn given_a_run_over_at_once_should_kill_what_it_left_too() {
+    let project = project(Some(Limits::default())).await;
+    for turn in 0..10 {
+        let mark = Path::new(&project.root).join(format!("left-{turn}.pid"));
+        let command = format!(
+            "sh -c 'trap \"\" HUP TERM; sleep 120 & echo $! > {}'",
+            mark.display()
+        );
+        let spawned = project
+            .engine
+            .handle_request(spawn_command(&project.root, &command))
+            .await;
+        let Response::SpawnResult { agent_id, .. } = spawned else {
+            panic!("{spawned:?}")
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let run = report(&project.engine, &project.root, &agent_id).await.run;
+                if run.lifecycle.as_deref() == Some("exited") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run exited");
+        let left = std::fs::read_to_string(&mark).unwrap();
+        let left: i32 = left.trim().parse().unwrap();
+        // SAFETY: signal 0 only asks; the other ends a process this test made.
+        let survived = unsafe { libc::kill(left, 0) } == 0 && !crate::os::is_zombie(left);
+        if survived {
+            unsafe { libc::kill(left, libc::SIGKILL) };
+        }
+        assert!(!survived, "what run {turn} left outlived it");
+    }
+}
+
 /// P0 gate A2 (C14 Rev 2.2.6 for every run): a run whose root exits
 /// normally while a backgrounded child lives has that child killed before
 /// the run is recorded `exited` and its capacity released.

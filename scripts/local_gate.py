@@ -146,6 +146,7 @@ def lane_steps(lane):
             borders,
             step(mac, job, "Shared chat Markdown parser tests"),
             step(mac, job, "Shared agent chat tests (composer, highlighter, tokens)"),
+            step(mac, job, "Answers that a phone signs (the bytes, connecting, answering)"),
             step(mac, job, "Shared push sources (preview decryption, registration, extension typecheck)"),
             step(mac, job, "Swift agent control and navigation checks"),
             step(mac, job, "Prepare pinned iPhone tree-sitter grammars"),

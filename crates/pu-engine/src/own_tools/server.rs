@@ -12,10 +12,10 @@ use pu_core::protocol::own_tools::{Secrets, fill};
 use pu_core::protocol::{OwnTool, Runs};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientCapabilities,
-    ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ElicitationCapability, Implementation, MetaObject, NotificationMetaObject,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, RequestMetaObject,
-    RequestParamsMeta as _, ServerResult, SubscriptionFilter,
+    ClientConfig, ClientRequest, CustomNotification, CustomRequest, ElicitRequestParams,
+    ElicitResult, ElicitationAction, ElicitationCapability, Implementation, MetaObject,
+    NotificationMetaObject, ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId,
+    RequestMetaObject, RequestParamsMeta as _, ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, NotificationContext, Peer, PeerRequestOptions,
@@ -54,6 +54,13 @@ const LONGEST_LINE: usize = 16 * 1024 * 1024;
 /// How long the person has at a window of the tool's own: five minutes while
 /// they are at it, and some for what is left to do then.
 const AT_THE_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 6 * 60 });
+
+/// The same for `window`, which may stay open longer.
+fn at_the_window(window: &Window) -> Duration {
+    let its = Duration::from_secs(u64::from(window.seconds) + 60);
+    AT_THE_WINDOW.max(its)
+}
+
 /// In the `_meta` of a call's progress: its server asks the person in a window
 /// of its own, and why not in the chat.
 const ASKED_IN_WINDOW: &str = "dev.purepoint/asked-in-window";
@@ -78,6 +85,8 @@ pub(super) struct Start<'a> {
     pub secrets: &'a Secrets,
     pub env: Vec<(String, String)>,
     pub home: &'a Path,
+    /// It is for a chat whose person can answer on their phone.
+    pub signs: bool,
     /// It is thirdhand, which is joined instead of started.
     #[cfg(unix)]
     pub thirdhand: Option<&'a Thirdhand>,
@@ -107,6 +116,9 @@ struct Follower {
 struct Shared {
     calls: tokio::sync::Mutex<HashMap<ProgressToken, Follower>>,
     tools_changed: Notify,
+    signs: bool,
+    /// What it said of questions for a phone.
+    over: super::signed::Over,
     /// Takes what it started with out of what it says.
     blank: Blank,
 }
@@ -115,6 +127,7 @@ impl Shared {
     fn of(start: &Start<'_>) -> Arc<Self> {
         Arc::new(Self {
             blank: Blank::of(start.secrets),
+            signs: start.signs,
             ..Self::default()
         })
     }
@@ -139,9 +152,10 @@ impl ClientHandler for Handler {
                 .with_form(Default::default())
                 .with_url(Default::default()),
         );
-        let can = [super::person::MARK, super::person::PLANS];
+        let can = [super::person::MARK, super::person::PLANS].into_iter();
+        let can = can.chain(self.0.signs.then_some(super::signed::SIGNS));
         let can = can.map(|name| (name.to_owned(), Default::default()));
-        capabilities.extensions = Some(can.into());
+        capabilities.extensions = Some(can.collect());
         let me = Implementation::new("purepoint", pu_core::VERSION).with_title("PurePoint");
         ClientConfig::new(capabilities, me)
     }
@@ -194,6 +208,16 @@ impl ClientHandler for Handler {
         tokio::select! {
             answer = answered => Ok(answer.unwrap_or(ElicitResult::new(ElicitationAction::Cancel))),
             () = context.ct.cancelled() => Ok(ElicitResult::new(ElicitationAction::Cancel)),
+        }
+    }
+
+    async fn on_custom_notification(
+        &self,
+        said: CustomNotification,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if self.0.signs && said.method == super::signed::ENDED_NOW {
+            self.0.over.note(said.params.as_ref());
         }
     }
 
@@ -416,6 +440,16 @@ impl Server {
         said
     }
 
+    /// Whether it was told that the person can answer on their phone.
+    pub fn signs(&self) -> bool {
+        self.shared.signs
+    }
+
+    /// Which of those questions are over.
+    pub fn over(&self) -> &super::signed::Over {
+        &self.shared.over
+    }
+
     pub fn has_ended(&self) -> bool {
         self.peer.is_transport_closed()
     }
@@ -539,6 +573,38 @@ impl Server {
             left: limit,
             windows: 0,
         })
+    }
+
+    /// Ask it something that is no tool, and what it says to that within
+    /// `limit`. Cancelled when dropped.
+    pub async fn ask(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let request = CustomRequest::new(method, Some(params));
+        let request = ClientRequest::CustomRequest(request);
+        let options = PeerRequestOptions::no_options();
+        let sent = self.peer.send_cancellable_request(request, options).await;
+        let mut sent = sent.map_err(|_| "it ended".to_owned())?;
+        self.used().calls += 1;
+        let end = End {
+            server: Arc::clone(self),
+            token: sent.progress_token.clone(),
+            id: sent.id.clone(),
+            answered: AtomicBool::new(false),
+        };
+        let said = tokio::time::timeout(limit, &mut sent.rx).await;
+        let said = said.map_err(|_| "it took too long".to_owned())?;
+        end.answered.store(true, Ordering::Relaxed);
+        match said {
+            Ok(Ok(said)) => Ok(self.public_value(json!(said))),
+            Ok(Err(ServiceError::McpError(error))) => {
+                Err(self.public(&clean::line(&error.message, 400)))
+            }
+            _ => Err("it ended".to_owned()),
+        }
     }
 
     /// `what` happened, and why as far as anyone knows.
@@ -697,8 +763,15 @@ impl Drop for End {
 }
 
 impl Call {
-    /// Wait for what comes next, telling `report` how far it is.
-    pub async fn next(&mut self, report: &mut (dyn FnMut(Update) + Send)) -> Next {
+    /// Wait for what comes next, telling `report` how far it is. Its time runs
+    /// only from when `starts` completes.
+    pub async fn next(
+        &mut self,
+        report: &mut (dyn FnMut(Update) + Send),
+        starts: impl Future<Output = ()>,
+    ) -> Next {
+        tokio::pin!(starts);
+        let mut waits = true;
         let due = tokio::time::sleep(self.left);
         tokio::pin!(due);
         let next = loop {
@@ -708,9 +781,9 @@ impl Call {
                     // Of no other tool the chat says that.
                     let told = self.windows < MOST_WINDOWS && self.end.server.uses_computer();
                     update.window = update.window.filter(|_| told);
-                    if update.window.is_some() {
+                    if let Some(window) = &update.window {
                         self.windows += 1;
-                        let answered = Instant::now() + AT_THE_WINDOW;
+                        let answered = Instant::now() + at_the_window(window);
                         let until = answered.max(due.deadline());
                         due.as_mut().reset(until);
                     }
@@ -731,9 +804,17 @@ impl Call {
                     };
                 }
                 Some(question) = self.asked.recv() => break Next::Asks(question),
-                () = &mut due => break Next::TooSlow,
+                () = &mut starts, if waits => {
+                    waits = false;
+                    let until = (Instant::now() + self.left).max(due.deadline());
+                    due.as_mut().reset(until);
+                }
+                () = &mut due, if !waits => break Next::TooSlow,
             }
         };
+        if waits {
+            return next;
+        }
         self.left = due.deadline().saturating_duration_since(Instant::now());
         next
     }

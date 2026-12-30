@@ -49,7 +49,10 @@ struct MachineDetail: View {
             LetInNotices(member: item.id)
             ConfirmMembersCard(only: item.id)
             MachineUpdateCard(item: item, canUpdate: allowed.contains(.update), update: confirmUpdate)
-            MachineConnectionCard(item: item, mayUpdate: mayUpdate)
+            MachineConnectionCard(
+                item: item,
+                updateNotAllowed: MachinesPage.updateNotAllowed(
+                    name: item.name, version: item.daemonVersion, mine: Bundle.main.appVersion, allowed: mayUpdate))
             SettingsCard(title: "What this machine can do") {
                 SettingsCardSection {
                     Text(MachinesPage.Words.text(MachinesPage.Words.machineCanDo, name: item.name))

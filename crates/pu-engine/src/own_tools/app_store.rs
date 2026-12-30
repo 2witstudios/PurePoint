@@ -74,7 +74,7 @@ fn start(
 ) -> Result<((AgentChild, Containment), Secretly), String> {
     let failed = |error: std::io::Error| format!("it couldn't be started: {error}");
     let (read, write) = std::io::pipe().map_err(failed)?;
-    let mut process = Command::new(loose);
+    let mut process = Command::from(pu_core::process::command(loose));
     process
         .args(["responsible-exec", "--or-nothing", "--", place])
         .args(args)
