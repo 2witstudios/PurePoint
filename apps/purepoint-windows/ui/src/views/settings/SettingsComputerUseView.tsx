@@ -43,8 +43,7 @@ type ComputerRequest = Extract<
 
 const COMPUTER = 'this PC';
 /** Where thirdhand's install.ps1 puts it. It isn't on PATH. */
-const THIRDHAND_SETTINGS =
-  '& "$env:LOCALAPPDATA\\Programs\\thirdhand\\thirdhand.exe" settings';
+const THIRDHAND_SETTINGS = '& "$env:LOCALAPPDATA\\Programs\\thirdhand\\thirdhand.exe" settings';
 /** How often the page reads again what a phone, a terminal or a card in a chat can change too. */
 const READ_EVERY_MS = 15_000;
 
