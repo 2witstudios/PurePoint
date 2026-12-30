@@ -66,47 +66,57 @@ async fn given_a_wake_outside_a_mesh_should_refuse_it() {
     );
 }
 
-/// Review of MESH-ADMIN: the installer comes from the release being
-/// installed, or the running one, never from `main`.
-#[test]
-fn given_an_update_should_fetch_the_installer_of_a_release_tag() {
-    assert_eq!(
-        super::installer_url("install.sh", Some("1.4.0")),
-        "https://raw.githubusercontent.com/2witstudios/PurePoint/v1.4.0/scripts/install.sh"
-    );
-    assert_eq!(
-        super::installer_url("install.ps1", Some("v1.4.0")),
-        "https://raw.githubusercontent.com/2witstudios/PurePoint/v1.4.0/scripts/install.ps1"
-    );
-    let running = super::installer_url("install.sh", None);
-    assert!(
-        running.contains(&format!("/v{}/", pu_core::VERSION.trim_start_matches('v'))),
-        "{running}"
-    );
-    assert!(!running.contains("/main/"), "{running}");
+/// The installer is there without a download, and says why it failed in its
+/// last line. With an archive named it needs no network.
+#[tokio::test]
+async fn given_an_update_should_run_the_installer_that_came_with_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.tar.gz");
+    let result = super::installer(cfg!(windows))
+        .env("PU_ARCHIVE", &missing)
+        .env("PU_INSTALL_DIR", dir.path().join("bin"))
+        .output()
+        .await
+        .unwrap();
+    assert!(!result.status.success());
+    let said = String::from_utf8_lossy(&result.stderr);
+    let last = said.lines().rfind(|line| !line.trim().is_empty());
+    let why = format!("PU_ARCHIVE not found: {}", missing.display());
+    assert!(last.is_some_and(|last| last.ends_with(&why)), "{said}");
 }
 
-/// Code review 3: the update fails when the download does, or when the
-/// installer does, and succeeds only when both do.
 #[cfg(unix)]
-#[test]
-fn given_a_failed_installer_download_should_fail_the_update() {
+#[tokio::test]
+async fn given_an_update_should_install_both_programs() {
     let dir = tempfile::tempdir().unwrap();
-    let run = |url: &str| {
-        std::process::Command::new("sh")
-            .args(["-c", &super::installer_script(false, url)])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    };
-    let ok = dir.path().join("ok.sh");
-    std::fs::write(&ok, "exit 0\n").unwrap();
-    let failing = dir.path().join("failing.sh");
-    std::fs::write(&failing, "exit 3\n").unwrap();
-    let missing = dir.path().join("missing.sh");
-    let url = |path: &std::path::Path| format!("file://{}", path.display());
-    assert!(run(&url(&ok)), "a good installer should succeed");
-    assert!(!run(&url(&missing)), "a failed download should fail");
-    assert!(!run(&url(&failing)), "a failed installer should fail");
+    let archive = dir.path().join("purepoint.tar.gz");
+    for name in ["pu", "pu-engine"] {
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    let packed = std::process::Command::new("tar")
+        .args(["-C".as_ref(), dir.path().as_os_str(), "-czf".as_ref()])
+        .arg(&archive)
+        .args(["pu", "pu-engine"])
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    let bin = dir.path().join("bin");
+    let result = super::installer(false)
+        .env("PU_ARCHIVE", &archive)
+        .env("PU_INSTALL_DIR", &bin)
+        .output()
+        .await
+        .unwrap();
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{said}");
+    for name in ["pu", "pu-engine"] {
+        assert_eq!(std::fs::read_to_string(bin.join(name)).unwrap(), name);
+    }
+}
+
+/// Windows holds no longer variable, and Linux no longer argument.
+#[test]
+fn given_the_installers_should_fit_where_they_are_handed_over() {
+    assert!(INSTALL_PS1.encode_utf16().count() < 32_000);
+    assert!(INSTALL_SH.len() < 128 * 1024);
 }

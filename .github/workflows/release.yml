@@ -605,7 +605,9 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/${TARGET}/release/pu" "target/${TARGET}/release/pu-engine" "dist/${NAME}/"
           cp LICENSE* README.md "dist/${NAME}/" 2>/dev/null || true
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          # Owned by root in the archive: root's tar on a server gives files to the owner it
+          # reads there, and a container may not have this runner's user.
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
 

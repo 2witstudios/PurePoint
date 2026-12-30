@@ -151,7 +151,35 @@ cp "$file" "$out"
         self.assertRefused(self.install(), "signature check failed")
 
     def test_refuses_an_unsigned_release(self):
-        self.assertRefused(self.install(), "could not verify")
+        result = self.install()
+        self.assertRefused(result, "could not verify")
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertIn("this release has no signature", last)
+        self.assertNotIn("OpenSSL", last)
+
+    def test_a_signature_that_did_not_arrive_is_not_called_missing(self):
+        self.sign()
+        self.stub_curl("exit 28", "*.minisig")
+        result = self.install()
+        self.assertRefused(result, "its signature could not be downloaded: GitHub sent nothing for 30 seconds")
+        self.assertNotIn("has no signature", result.stderr)
+
+    def test_says_what_checking_a_signature_takes(self):
+        self.sign()
+        (self.bin / "openssl").unlink()
+        write_executable(self.bin / "openssl", "#!/bin/sh\necho OpenSSL 1.1.1\n")
+        self.assertRefused(self.install(), "takes minisign or OpenSSL 3, and neither is installed")
+
+    def test_unpacks_as_root_without_the_packers_user(self):
+        """Root's tar in a container can't give files to a user that isn't there."""
+        self.sign()
+        real = shutil.which("tar", path=SYSTEM_PATH)
+        write_executable(self.bin / "tar", f"""#!/bin/sh
+case " $* " in *" --no-same-owner "*) exec {real} "$@" ;; esac
+echo "tar: pu: Cannot change ownership to uid 1001, gid 1001: Invalid argument" >&2
+exit 2
+""")
+        self.assertInstalled(self.install())
 
     def test_opt_out_installs_an_unsigned_release_with_a_warning(self):
         result = self.install(PU_INSTALL_SKIP_VERIFY="1")
@@ -179,11 +207,11 @@ cp "$file" "$out"
         write_executable(self.bin / "gh", "#!/bin/sh\nexit 1\n")
         self.assertInstalled(self.install())
 
-    def stub_curl(self, body):
-        """A curl that counts its calls for the archive, then runs `body`."""
+    def stub_curl(self, body, asked="*.tar.gz"):
+        """A curl that counts its calls for the file `asked`, then runs `body`."""
         calls = self.work / "calls"
         stub = (self.bin / "curl").read_text().replace(
-            'case "$url" in', f'case "$url" in *.tar.gz) echo >> "{calls}"; {body} ;; esac\ncase "$url" in', 1)
+            'case "$url" in', f'case "$url" in {asked}) echo >> "{calls}"; {body} ;; esac\ncase "$url" in', 1)
         write_executable(self.bin / "curl", stub)
         write_executable(self.bin / "sleep", "#!/bin/sh\n")
         return lambda: len(calls.read_text().splitlines())

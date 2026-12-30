@@ -137,6 +137,9 @@ relaunch. If recovery already ran, you're done.
 - **Saving a chat with many long messages waiting takes less work again.** Since v0.22.2 such a chat was prepared about three times at each save.
 - **Text that an agent types into a simulator replaces what the field had, also on a slow phone.** A phone that was behind could keep the old text beside the new, and the agent was told that it had worked. Now the text is typed again in its place, and if the old text can still be seen there after that, the agent is told.
 - **On Linux, PurePoint waits a moment for an agent's program that is just being installed or updated.** Asked at that moment, it didn't learn the version, and could offer a chat with a pi that is too old for one.
+- **On Linux, PurePoint can be installed and updated as root in a container.** Unpacking tried to give the files to a user that a container may not have, and stopped with "Cannot change ownership".
+- **Updating a Linux or Windows machine from another no longer downloads the installer first.** It comes with PurePoint now. Some networks don't let a machine reach the website it came from, though they let it download the release.
+- **The installers say why they can't check a download.** On a computer with OpenSSL 3 you were told to install it, though what was missing was the release's signature.
 
 ## [0.22.2] — 2026-12-29
 

@@ -14,7 +14,9 @@ on:
       - "evals/**"
       - ".github/workflows/rust.yml"
       - "scripts/windows-smoke.ps1"
+      # pu-engine compiles in both installers.
       - "scripts/install.sh"
+      - "scripts/install.ps1"
       - ".github/scripts/smoke-linux-archive.sh"
       - "docs/reference/cli-commands-map.csv"
       # pu-core and pu-engine tests include the cross-client fixtures.
