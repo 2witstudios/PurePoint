@@ -600,6 +600,27 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(machine.requests.map { $0["request_id"] as? String }, ["person:plan:rq-1"])
     }
 
+    /// The signature decides, not what this iPhone may do in the chat.
+    func testGivenViewOnlyAQuestionFromAPCShouldStillBeReadAndSigned() async throws {
+        let machine = machine()
+        let conversation = conversation(machine, access: .read)
+        let channel = conversation.channel(for: "person:signed:rq-1")
+        machine.next(
+            "conversation_signed",
+            #"{"type":"conversation_signed","question":"eyJ2","keys":["k"],"entry":"thirdhand","machine":"Office PC"}"#)
+        let asked = try await channel.fetch()
+        XCTAssertEqual(asked, SignedQuestionPayload(question: "eyJ2", keys: ["k"], entry: "thirdhand", machine: "Office PC"))
+        machine.next("conversation_sign", #"{"type":"ok"}"#)
+        try await channel.send("once", "BK_z", "rnpv")
+        XCTAssertEqual(machine.requests("conversation_sign").first?["signature"] as? String, "rnpv")
+        machine.fail("conversation_sign", "It is over.", code: "NOT_FOUND")
+        do {
+            try await channel.send("once", "BK_z", "rnpv")
+            XCTFail("the daemon refused it")
+        } catch let failure as AgentControlFailure { XCTAssertEqual(failure.code, "NOT_FOUND") }
+        XCTAssertEqual(Set(machine.requests.compactMap { $0["request_id"] as? String }), ["person:signed:rq-1"])
+    }
+
     func testGivenTheAgentsFolderShouldListItsFilesOnceAndHideTheMenuWhenItCannot() async throws {
         let machine = machine()
         func entry(_ path: String) -> String {

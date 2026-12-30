@@ -999,3 +999,18 @@ fn given_a_rule_for_every_file_should_leave_out_that_one_alone_and_say_where_it_
     let why = Role::parse(&file(broken)).unwrap_err();
     assert!(why.contains("rule 2 of `computer`"), "{why}");
 }
+
+/// The iPhone app shows a question with the same marks, and reads the same samples.
+#[test]
+fn given_the_shared_samples_should_mark_what_nobody_sees() {
+    let text = include_str!("../../../../docs/reference/fixtures/signed-answer/visible.json");
+    let samples: serde_json::Value = serde_json::from_str(text).unwrap();
+    let cases = samples["cases"].as_array().unwrap();
+    assert!(cases.len() > 10);
+    for case in cases {
+        assert_eq!(
+            visible(case["text"].as_str().unwrap()),
+            case["seen"].as_str().unwrap()
+        );
+    }
+}

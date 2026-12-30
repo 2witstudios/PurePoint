@@ -20,13 +20,15 @@ import Foundation
     private var watches: Set<AnyCancellable> = []
 
     init(
-        membership: MeshMembershipModel? = nil, sessions: MeshMachineSessions = .shared, defaults: UserDefaults = .standard
+        membership: MeshMembershipModel? = nil, sessions: MeshMachineSessions = .shared,
+        signingKeys: any SigningKeyStore = SigningKeychain(), defaults: UserDefaults = .standard
     ) {
         let membership = membership ?? MeshMembershipModel()
         self.membership = membership
         self.sessions = sessions
         connection = MeshDeviceConnection(membership: membership)
         keeper = MeshSessionKeeper(membership: membership, connection: connection, defaults: defaults)
+        membership.onLeave = { try? signingKeys.removeAll() }
         connection.onOpen = { session, _ in sessions.set(.open(session)) }
         connection.onGrants = { [weak self] _ in self?.onGrants() }
         connection.onEnd = { _ in sessions.set(.connecting) }

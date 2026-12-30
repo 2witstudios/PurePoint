@@ -9,7 +9,6 @@ use std::sync::Arc;
 use pu_core::types::Naming;
 
 use super::Engine;
-use crate::chat::StoredConversation;
 
 const MARKER: &str = "point-guard-names-replaced";
 
@@ -102,9 +101,8 @@ fn rename(root: &str) -> Vec<String> {
         .into_iter()
         .filter(|agent| generated(&agent.name))
         .filter_map(|agent| {
-            let saved = std::fs::read(Engine::chat_store(path, &agent.id)).ok()?;
-            let title = StoredConversation::decode(&saved)
-                .ok()?
+            let title = crate::chat::disk::read(&Engine::chat_store(path, &agent.id))
+                .ok()??
                 .snapshot
                 .session
                 .title?;

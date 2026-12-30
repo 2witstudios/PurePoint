@@ -27,7 +27,7 @@ use pu_core::{config, paths};
 use super::Engine;
 use crate::chat::{
     Ask, ChatError, ChatSession, Launch, Recovery, Restore, StoredConversation, TransferError,
-    Update,
+    Update, disk,
 };
 use crate::parts::Parts;
 use crate::principal::Principal;
@@ -156,6 +156,17 @@ pub(super) fn keeps_its_mode(session: &ChatSession) -> Option<Response> {
         )
     })
 }
+
+/// How long opening a chat, or adding its project, waits for the last save of
+/// the chat retired before.
+#[cfg(not(test))]
+const LATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// See `Engine::late_writers`.
+pub(super) type LateWriters =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, (String, crate::chat::LateWriter)>>>;
 
 /// The ID a loop stuck since `at_ms` asks for the person under.
 pub(super) fn stuck_request(at_ms: i64) -> String {
@@ -576,9 +587,9 @@ impl Engine {
             .into_iter()
             .filter(|agent| agent.mode.is_chat() && agent.status.is_alive() && !agent.suspended)
             .filter_map(|agent| {
-                let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
+                let has_queue = disk::read(&Self::chat_store(root, &agent.id))
                     .ok()
-                    .and_then(|bytes| StoredConversation::decode(&bytes).ok())
+                    .flatten()
                     .is_some_and(|stored| stored.has_held_message());
                 let intent = if has_queue {
                     Some(Restore::Queued)
@@ -616,7 +627,7 @@ impl Engine {
     }
 
     /// Don't reopen this chat as running, and leave what waits in it unsent,
-    /// saying why.
+    /// saying why. What it leaves is one whole file, with no changes beside it.
     fn make_chat_inert(root: &Path, id: &str, reason: &str) -> Result<(), PuError> {
         // One that does not exist has nothing to act on.
         fn found<T>(done: std::io::Result<T>) -> std::io::Result<Option<T>> {
@@ -628,23 +639,32 @@ impl Engine {
         let running = Self::chat_recovery_path(root, id);
         found(pu_core::fs_retry::remove_file(&running))?;
         let path = Self::chat_store(root, id);
-        let Some(bytes) = found(std::fs::read(&path))? else {
-            return Ok(());
-        };
-        let mut stored = match StoredConversation::decode(&bytes) {
-            Ok(stored) => stored,
+        let changes = disk::changes_path(&path);
+        let has_changes = found(changes.symlink_metadata())?.is_some();
+        let mut stored = match disk::read(&path) {
+            Ok(Some(stored)) => stored,
+            // Changes without their whole file are never read: they go.
+            Ok(None) => {
+                found(pu_core::fs_retry::remove_file(&changes))?;
+                return Ok(());
+            }
             // A later version may decode it, and send what waits in it.
-            Err(error) => {
-                let aside =
-                    path.with_extension(format!("{}.unreadable", pu_core::id::session_id()));
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                let set_aside = pu_core::id::session_id();
+                let aside = path.with_extension(format!("{set_aside}.unreadable"));
                 pu_core::fs_retry::rename(&path, &aside)?;
+                if has_changes {
+                    let beside = path.with_extension(format!("{set_aside}.changes.unreadable"));
+                    found(pu_core::fs_retry::rename(&changes, &beside))?;
+                }
                 pu_core::private_fs::sync_dir(&Self::chats_dir(root))?;
                 tracing::warn!(agent_id = id, %error, aside = %aside.display(), "set aside a chat that can't be read");
                 return Ok(());
             }
+            Err(error) => return Err(error.into()),
         };
-        if stored.keep_unsent(reason) {
-            pu_core::private_fs::write_private_file(&path, &serde_json::to_vec(&stored)?)?;
+        if stored.keep_unsent(reason) || has_changes {
+            disk::write_whole(&path, &stored)?;
         }
         Ok(())
     }
@@ -668,8 +688,9 @@ impl Engine {
     async fn make_tracked_chat_inert(root: &str, agent_id: &str) -> Result<bool, PuError> {
         const REASON: &str = "This chat's file or .pu/manifest-v2.json is in Git, so someone else may have changed it.";
         let chat = format!(".pu/conversations/{agent_id}.json");
+        let changes = format!(".pu/conversations/{agent_id}.changes.ndjson");
         let running = format!(".pu/conversations/{agent_id}.running.json");
-        let files = [".pu/manifest-v2.json", &chat, &running];
+        let files = [".pu/manifest-v2.json", &chat, &changes, &running];
         let root = PathBuf::from(root);
         if !crate::git::any_tracked(&root, &files).await? {
             return Ok(false);
@@ -878,6 +899,8 @@ impl Engine {
             message: format!("could not read the stored conversation: {error}"),
             detail: None,
         };
+        self.await_late_writers(&project_root, Some(agent_id))
+            .await?;
         let store = Self::chat_store(Path::new(&project_root), agent_id);
         let mut stored = Self::read_stored_chat(store.clone())
             .await
@@ -908,15 +931,9 @@ impl Engine {
     }
 
     async fn read_stored_chat(path: PathBuf) -> std::io::Result<Option<StoredConversation>> {
-        tokio::task::spawn_blocking(move || match std::fs::read(path) {
-            Ok(bytes) => StoredConversation::decode(&bytes)
-                .map(Some)
-                .map_err(std::io::Error::other),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        })
-        .await
-        .map_err(std::io::Error::other)?
+        tokio::task::spawn_blocking(move || disk::read(&path))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     pub(super) async fn lock_chat(
@@ -946,15 +963,84 @@ impl Engine {
             .collect()
     }
 
+    /// Wait, at most [`LATE_WAIT`], for the last saves still running of the
+    /// chats retired in `root` (of `agent_id` only, if given). Refused while
+    /// one runs: the chat opened anew would share its files with it.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn await_late_writers(
+        &self,
+        root: &str,
+        agent_id: Option<&str>,
+    ) -> Result<(), Response> {
+        let late: Vec<_> = {
+            let writers = self.late_writers.lock().unwrap_or_else(|e| e.into_inner());
+            writers
+                .iter()
+                .filter(|(id, (project, _))| {
+                    pu_core::canon::same_path(project, root)
+                        && agent_id.is_none_or(|agent| agent == id.as_str())
+                })
+                .map(|(_, (_, writer))| writer.clone())
+                .collect()
+        };
+        let deadline = tokio::time::Instant::now() + LATE_WAIT;
+        for writer in late {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if !writer.wait(left).await {
+                return Err(Response::Error {
+                    code: "CHAT_SAVING".into(),
+                    message: "A chat's last save hasn't finished yet. Try again in a moment."
+                        .into(),
+                    detail: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn retire_project_chats(&self, root: &str) {
-        for chat in self.project_chats(root) {
-            chat.retire().await;
-            self.chats
+        let chats = self.project_chats(root);
+        // Each writer is in the map before anything waits for it, and goes
+        // when it has ended: a request cut off while retiring loses none.
+        for chat in &chats {
+            let Some(writer) = chat.writer() else {
+                continue;
+            };
+            let writers = self.late_writers.clone();
+            let id = chat.agent_id.clone();
+            writers
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&chat.agent_id);
-            self.checks.stop(std::slice::from_ref(&chat.agent_id)).await;
+                .insert(id.clone(), (root.to_owned(), writer.clone()));
+            tokio::spawn(async move {
+                writer.ended().await;
+                let mut writers = writers.lock().unwrap_or_else(|e| e.into_inner());
+                if writers.get(&id).is_some_and(|(_, it)| it.same(&writer)) {
+                    writers.remove(&id);
+                }
+            });
         }
+        // Each a task of its own: begun, it finishes, whether or not this
+        // request is still there to wait (a device's session may close). And
+        // together: on a disk that hangs, one limit for all, not one each.
+        let retiring = chats.into_iter().map(|chat| {
+            let map = self.chats.clone();
+            let checks = self.checks.clone();
+            tokio::spawn(async move {
+                chat.retire().await;
+                {
+                    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+                    if map
+                        .get(&chat.agent_id)
+                        .is_some_and(|it| Arc::ptr_eq(it, &chat))
+                    {
+                        map.remove(&chat.agent_id);
+                    }
+                }
+                checks.stop(std::slice::from_ref(&chat.agent_id)).await;
+            })
+        });
+        futures_util::future::join_all(retiring.collect::<Vec<_>>()).await;
     }
 
     /// Stop chat agents' processes, keeping their conversations.
@@ -991,6 +1077,12 @@ impl Engine {
                 .filter_map(|id| {
                     let _ =
                         std::fs::remove_file(Self::chat_recovery_path(Path::new(project_root), id));
+                    // Its last save still runs: it removes both files itself.
+                    let late = self.late_writers.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((_, writer)) = late.get(id) {
+                        writer.forget();
+                    }
+                    drop(late);
                     let matches = chats.get(id).is_some_and(|session| {
                         pu_core::canon::same_path(&session.project_root, Path::new(project_root))
                     });
@@ -1014,7 +1106,7 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             Self::remove_finished_output(&project, &agent_ids);
             for id in agent_ids {
-                let _ = std::fs::remove_file(Self::chat_store(&project, &id));
+                let _ = disk::remove(&Self::chat_store(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_args_path(&project, &id));
                 let _ = std::fs::remove_file(Self::chat_origin_path(&project, &id));
                 crate::chat_attachments::remove_agent_cache(&id);
@@ -4447,6 +4539,9 @@ mod tests {
             .join(format!("{agent_id}.json"));
         saved(&engine, &agent_id, &done).await;
         assert!(store.exists());
+        // A large chat keeps its changes beside it.
+        let changes = crate::chat::disk::changes_path(&store);
+        std::fs::write(&changes, b"{\"changes\":\"x\"}\n").unwrap();
 
         // when
         engine
@@ -4459,6 +4554,7 @@ mod tests {
 
         // then
         assert!(!store.exists());
+        assert!(!changes.exists());
         let response = engine
             .handle_request(Request::ConversationGet {
                 queue_preview: false,
@@ -4468,6 +4564,192 @@ mod tests {
             })
             .await;
         assert!(matches!(response, Response::Error { .. }), "{response:?}");
+    }
+
+    /// A chat of `engine`'s, opened in `pr`, with its process stopped and its
+    /// saves hanging.
+    async fn hanging(engine: &Engine, pr: &str) -> std::sync::Arc<crate::chat::ChatSession> {
+        let agent_id = spawned(engine, pr, "").await;
+        let opened = until(engine, &agent_id, |s| s.thread.native_session_id.is_some()).await;
+        saved(engine, &agent_id, &opened).await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        chat.stop().await;
+        chat.slow_saves(3000);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        chat
+    }
+
+    /// Retiring a project's chats cut off while it waits for their last
+    /// saves, as a closing session's request is: each is still waited for.
+    #[tokio::test]
+    async fn given_a_retire_cut_off_while_it_waits_should_keep_the_writer() {
+        let (engine, pr, _tmp) = project().await;
+        let chat = hanging(&engine, &pr).await;
+        let cut =
+            tokio::time::timeout(Duration::from_millis(150), engine.retire_project_chats(&pr))
+                .await;
+        assert!(cut.is_err(), "it was still waiting");
+
+        let waited = engine.await_late_writers(&pr, Some(&chat.agent_id)).await;
+        assert!(
+            matches!(&waited, Err(Response::Error { code, .. }) if code == "CHAT_SAVING"),
+            "{waited:?}"
+        );
+
+        // Once the save is done: the project is added, the chat opened.
+        let agent_id = chat.agent_id.clone();
+        drop(chat);
+        settles(&engine, &pr, &agent_id).await;
+    }
+
+    /// Within a few seconds: the chat out of the map, its last save done and
+    /// its last change on disk, the project added again and the chat opened.
+    async fn settles(engine: &Engine, pr: &str, agent_id: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while (engine.live_chat(agent_id).is_some()
+            || engine.await_late_writers(pr, Some(agent_id)).await.is_err())
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(engine.live_chat(agent_id).is_none(), "still in the map");
+        engine.await_late_writers(pr, Some(agent_id)).await.unwrap();
+        let stored = crate::chat::disk::read(&Engine::chat_store(Path::new(pr), agent_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.host_state.get("k"),
+            Some(&1.into()),
+            "its last change"
+        );
+        let added = engine
+            .handle_request(Request::ReopenProject {
+                project_root: pr.to_owned(),
+            })
+            .await;
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        let opened = engine.chat(agent_id).await.unwrap();
+        assert_eq!(opened.host_state("k").await, Some(1.into()));
+    }
+
+    /// Retiring cut off while a chat's process is slow to stop, before its
+    /// writer was told to end: the retirement still finishes by itself.
+    #[tokio::test]
+    async fn given_a_retire_cut_off_while_a_process_stops_should_still_finish() {
+        let (engine, pr, tmp) = project().await;
+        let asked = tmp.path().join("asked-to-stop");
+        std::fs::write(
+            tmp.path().join("agent.sh"),
+            format!(
+                r#"
+trap 'touch '{}'; sleep 2; exit 0' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+  esac
+done
+"#,
+                asked.display()
+            ),
+        )
+        .unwrap();
+        let agent_id = spawned(&engine, &pr, "").await;
+        let opened = until(&engine, &agent_id, |s| s.thread.native_session_id.is_some()).await;
+        saved(&engine, &agent_id, &opened).await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        assert!(chat.pid().await.is_some(), "its process runs");
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        drop(chat);
+
+        // The request goes at the end of this block, as a cut off one does.
+        let cut = {
+            let retiring = engine.retire_project_chats(&pr);
+            tokio::pin!(retiring);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    () = &mut retiring => false,
+                    () = async {
+                        while !asked.exists() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    } => true,
+                }
+            })
+            .await
+            .unwrap()
+        };
+        assert!(cut, "cut off while the process stops");
+
+        settles(&engine, &pr, &agent_id).await;
+    }
+
+    /// Chats retire together: on a disk that hangs, the project's lock is held
+    /// for one limit, not one per chat.
+    #[tokio::test]
+    async fn given_chats_whose_saves_hang_should_retire_them_together() {
+        let (engine, pr, _tmp) = project().await;
+        let _first = hanging(&engine, &pr).await;
+        let _second = hanging(&engine, &pr).await;
+        let started = std::time::Instant::now();
+        engine.retire_project_chats(&pr).await;
+        let took = started.elapsed();
+        // One after the other takes at least twice the limit.
+        assert!(took < crate::chat::RETIRE_LIMIT * 2, "{took:?}");
+    }
+
+    /// A project removed while a chat's last save still hangs: it isn't added
+    /// again, nor the chat opened, until that save is done; then both work.
+    #[tokio::test]
+    async fn given_a_chats_last_save_still_running_should_not_open_it_anew() {
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        saved(&engine, &agent_id, &done).await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        chat.slow_saves(4000);
+        chat.apply_host_change(vec![], "k", Some(1.into())).await;
+        drop(chat);
+        let removed = engine
+            .handle_request(Request::RemoveProject {
+                project_root: pr.clone(),
+                suspend_agents: true,
+            })
+            .await;
+        assert!(
+            matches!(removed, Response::ProjectRemoved { removed: true, .. }),
+            "{removed:?}"
+        );
+
+        let init = || Request::ReopenProject {
+            project_root: pr.clone(),
+        };
+        let refused = engine.handle_request(init()).await;
+        assert!(
+            matches!(&refused, Response::Error { message, .. } if message.contains("last save")),
+            "{refused:?}"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let added = loop {
+            let added = engine.handle_request(init()).await;
+            if matches!(added, Response::InitResult { .. }) || std::time::Instant::now() > deadline
+            {
+                break added;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        let stored = crate::chat::disk::read(&Engine::chat_store(Path::new(&pr), &agent_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.host_state.get("k"),
+            Some(&1.into()),
+            "the last save landed first"
+        );
     }
 
     #[tokio::test]
@@ -5852,12 +6134,44 @@ done
     #[tokio::test]
     async fn given_a_known_project_whose_chats_are_in_git_should_not_act_for_them() {
         for tracked in [".pu/conversations", ".pu/manifest-v2.json"] {
-            assert_inert_when_tracked(tracked).await;
+            assert_inert_when_tracked(tracked, false).await;
         }
     }
 
+    /// What waits may be in the changes beside the chat's file, and only that
+    /// file in Git.
     #[cfg(unix)]
-    async fn assert_inert_when_tracked(tracked: &str) {
+    #[tokio::test]
+    async fn given_a_held_message_only_in_a_chats_changes_in_git_should_not_send_it() {
+        assert_inert_when_tracked("changes", true).await;
+        assert_inert_when_tracked(".pu/conversations", true).await;
+    }
+
+    /// Move what waits in the chat at `path` out of its file, into a changes
+    /// file beside it.
+    fn wait_in_changes(path: &Path) {
+        let mut whole: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let queued = whole.as_object_mut().unwrap().remove("queued").unwrap();
+        let len = whole["items"].as_array().unwrap().len();
+        whole["changes"] = "theirs".into();
+        std::fs::write(path, whole.to_string()).unwrap();
+        let line = serde_json::json!({"len": len, "set": {"queued": queued}});
+        std::fs::write(
+            crate::chat::disk::changes_path(path),
+            format!("{{\"changes\":\"theirs\"}}\n{line}\n"),
+        )
+        .unwrap();
+        let stored = crate::chat::disk::read(path).unwrap().unwrap();
+        assert!(stored.has_held_message(), "it waits in the changes");
+        let only_whole = super::StoredConversation::decode(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!only_whole.has_held_message());
+    }
+
+    /// `tracked` is in Git: a path, or `changes` for the chat's changes file
+    /// alone. With `in_changes`, what waits is only in its changes.
+    #[cfg(unix)]
+    async fn assert_inert_when_tracked(tracked: &str, in_changes: bool) {
         let (theirs, project, tmp) = project_with_pi().await;
         let env = theirs.login_env.get().unwrap().clone();
         let registry = tmp.path().join("projects.json");
@@ -5881,17 +6195,37 @@ done
             })
             .unwrap();
         }
+        let chat = Engine::chat_store(Path::new(&project), &agent_id);
+        if in_changes {
+            wait_in_changes(&chat);
+        }
+        let changes = format!(".pu/conversations/{agent_id}.changes.ndjson");
+        let tracked = if tracked == "changes" {
+            &changes
+        } else {
+            tracked
+        };
         for args in [&["init", "-q"][..], &["add", "--force", tracked]] {
             let mut git = crate::test_isolation::git();
             let output = git.args(args).current_dir(&project).output().unwrap();
             assert!(output.status.success(), "{output:?}");
         }
-        let files = [
-            Engine::chat_store(Path::new(&project), &agent_id),
+        let mut files = vec![
+            chat.clone(),
             Engine::chat_recovery_path(Path::new(&project), &agent_id),
         ];
-        let kept = files.each_ref().map(|file| std::fs::read(file).unwrap());
+        if in_changes {
+            files.push(crate::chat::disk::changes_path(&chat));
+        }
+        let kept: Vec<_> = files
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect();
         assert_inert_once_added(&project, &agent_id, start).await;
+        assert!(
+            !crate::chat::disk::changes_path(&chat).exists(),
+            "left as one whole file"
+        );
 
         // Opened by a client before the daemon looked at it.
         for (file, bytes) in files.iter().zip(&kept) {
@@ -5983,6 +6317,9 @@ done
         let bytes = serde_json::to_vec(&stored).unwrap();
         assert!(super::StoredConversation::decode(&bytes).is_err());
         std::fs::write(&path, &bytes).unwrap();
+        // Its changes go aside with it, never to be applied to another file.
+        let changes = crate::chat::disk::changes_path(&path);
+        std::fs::write(&changes, b"{\"changes\":\"x\"}\n").unwrap();
 
         let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
         let added = engine
@@ -5994,13 +6331,52 @@ done
         assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
         assert_eq!(engine.registered_projects().len(), 1);
         assert!(!path.exists());
-        let aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        assert!(!changes.exists());
+        let mut aside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|e| e == "unreadable"))
             .collect();
-        assert_eq!(aside.len(), 1, "{aside:?}");
-        assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes);
+        aside.sort();
+        assert_eq!(aside.len(), 2, "{aside:?}");
+        assert_eq!(std::fs::read(&aside[1]).unwrap(), bytes);
+        assert!(aside[0].to_string_lossy().ends_with(".changes.unreadable"));
+    }
+
+    /// A saved line that can't be read makes the chat unreadable: set aside
+    /// with its file, not cut short.
+    #[tokio::test]
+    async fn given_a_chat_whose_changes_cannot_be_read_should_set_both_aside() {
+        let (theirs, project, tmp) = project().await;
+        let agent_id = left_waiting(&theirs, &project, "fake").await;
+        let path = Engine::chat_store(Path::new(&project), &agent_id);
+        let whole: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut whole = whole;
+        whole["changes"] = "mine".into();
+        std::fs::write(&path, whole.to_string()).unwrap();
+        let changes = crate::chat::disk::changes_path(&path);
+        std::fs::write(
+            &changes,
+            b"{\"changes\":\"mine\"}\n{\"len\":999}\n{\"len\":0}\n",
+        )
+        .unwrap();
+
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let added = engine
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+
+        assert!(matches!(added, Response::InitResult { .. }), "{added:?}");
+        assert!(!path.exists() && !changes.exists());
+        let aside = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "unreadable"))
+            .count();
+        assert_eq!(aside, 2);
     }
 
     /// Adding a project whose `folder` is a link to another project's, beside
