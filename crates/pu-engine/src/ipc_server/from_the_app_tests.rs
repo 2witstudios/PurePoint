@@ -167,6 +167,23 @@ async fn given_the_installed_app_should_take_the_persons_word_from_it() {
         .ask(&save(program("kept", "a"), Some("typed-in"), None))
         .await;
     let me = std::env::current_exe().unwrap();
+    println!(
+        "TRIAL {}: {:?}",
+        me.display(),
+        pu_core::win_security::check_trusted_binary(&me)
+    );
+    let held = crate::win_proc::Held::caller(std::process::id());
+    println!(
+        "TRIAL held {:?}",
+        held.as_ref().map(|it| it.program().map(|it| it.to_owned()))
+    );
+    for at in me.ancestors().take(6) {
+        let said = std::process::Command::new("icacls")
+            .arg(at)
+            .output()
+            .unwrap();
+        println!("TRIAL {}", String::from_utf8_lossy(&said.stdout));
+    }
     daemon.engine.take_it_from(TheApp::at(vec![me]));
 
     for asked in the_persons() {
