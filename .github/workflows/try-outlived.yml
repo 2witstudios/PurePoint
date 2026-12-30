@@ -1,0 +1,49 @@
+name: Try - does anything outlive a check on ARM (HAND-ISSUE.52)
+# Signs and publishes nothing. This branch is thrown away, and the test programs are gone after a day.
+on:
+  push:
+    branches: [trial/outlived]
+permissions: { contents: read }
+concurrency: { group: try-outlived, cancel-in-progress: true }
+env: { CARGO_TERM_COLOR: always, RUSTFLAGS: "-D warnings" }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { form: main, sha: 878df742c3f8832de8770d620b1519747627b4da }
+          - { form: new, sha: 31041a22c790ddff3536a3fe2612d5d22fe7b0c1 }
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with: { toolchain: "1.95" }
+      - run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rust-ci-cargo"; mkdir "$RUNNER_TEMP/out"; cp .github/trial/swap.py "$RUNNER_TEMP/"
+          git fetch -q --depth 1 origin ${{ matrix.sha }}; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
+          python "$RUNNER_TEMP/swap.py"; git diff --stat
+          cargo test -p pu-engine --lib --no-run; mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/${{ matrix.form }}.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: 'outlived-${{ matrix.form }}', path: '${{ runner.temp }}/out', retention-days: 1 }
+  turns:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { how: alone, turns: "main,new,main,new,main,new,main,new,main,new,main,new" }
+          - { how: suite, turns: "main,new,main,new" }
+          - { how: suite, turns: "new,main,new,main" }
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { pattern: 'outlived-*', merge-multiple: true, path: '${{ runner.temp }}\t' }
+      - run: python ../../.github/trial/outlived.py ${{ matrix.how }} "${{ matrix.turns }}"
+        shell: pwsh
+        working-directory: crates/pu-engine
