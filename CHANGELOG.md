@@ -132,6 +132,8 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.22.2] — 2026-12-29
+
 ### Fixed
 
 - **On a Mac, PurePoint's window comes up also when it asks "Check for updates automatically?"** Sometimes only the question came up, after an update or at any other start, and a click in the Dock didn't bring the window until it was answered.
