@@ -180,6 +180,12 @@ final class AgentConversation {
         return asked
     }
 
+    /// The machine's answer, whatever it says.
+    func ask(_ request: DaemonRequest) async throws -> DaemonResponse {
+        guard let client else { throw CancellationError() }
+        return try await ReplyDeadline.within(30) { try await client.send(request) }
+    }
+
     /// Submit a message with files uploaded by `attach_file` and files named with `@`.
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: nil,

@@ -214,6 +214,15 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
     case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// The question with a whole plan that a request stands in for.
     case conversationPlan(agentId: String, requestId: String)
+    /// The question that a request stands in for, for this device to show and sign the answer to.
+    case conversationSigned(agentId: String, requestId: String)
+    /// The person's yes to it: `key` is the public point, and `signature` r and s, both in base64url.
+    case conversationSign(agentId: String, requestId: String, allow: String, key: String, signature: String)
+    /// Asks the tool `entry` to take answers that `key` signs. Answered once the person has compared its
+    /// code at that computer, within 5 minutes.
+    case ownToolPhoneConnect(entry: String, key: String, name: String)
+    /// Which keys can sign for the tool `entry` now.
+    case ownToolPhones(entry: String)
     /// What Review… can target in the agent's folder (protocol 20).
     case conversationReviewSources(agentId: String)
     /// How much the agent may do with the apps on its computer, and which it uses now. With
@@ -624,6 +633,25 @@ nonisolated enum DaemonRequest: Encodable, Sendable {
             try container.encode("conversation_plan", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(requestId, forKey: .key("request_id"))
+        case .conversationSigned(let agentId, let requestId):
+            try container.encode("conversation_signed", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
+        case .conversationSign(let agentId, let requestId, let allow, let key, let signature):
+            try container.encode("conversation_sign", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(allow, forKey: .key("allow"))
+            try container.encode(key, forKey: .key("key"))
+            try container.encode(signature, forKey: .key("signature"))
+        case .ownToolPhoneConnect(let entry, let key, let name):
+            try container.encode("own_tool_phone_connect", forKey: .key("type"))
+            try container.encode(entry, forKey: .key("entry"))
+            try container.encode(key, forKey: .key("key"))
+            try container.encode(name, forKey: .key("name"))
+        case .ownToolPhones(let entry):
+            try container.encode("own_tool_phones", forKey: .key("type"))
+            try container.encode(entry, forKey: .key("entry"))
         case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
             try container.encode("conversation_attachment_read", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -1260,6 +1288,10 @@ nonisolated enum DaemonResponse: Decodable {
     case conversation(ConversationSnapshot)
     case conversationAttachmentData(Data)
     case conversationPlan(AgentChatPlanQuestion)
+    case conversationSigned(SignedQuestionPayload)
+    case ownToolPhone(OwnToolPhonePayload)
+    /// The IDs of the keys that can sign.
+    case ownToolPhones([String])
     /// Part of an answer sent in batches; only `DaemonReplyBatches` sees one.
     case batch(DaemonReplyBatch)
     case conversationReviewSources(AgentChatReviewSourcesReply)
@@ -1510,6 +1542,12 @@ nonisolated enum DaemonResponse: Decodable {
             self = .conversationAttachmentData(try DataBase64Payload(from: decoder).data)
         case "conversation_plan":
             self = .conversationPlan(try AgentChatPlanQuestion(from: decoder))
+        case "conversation_signed":
+            self = .conversationSigned(try SignedQuestionPayload(from: decoder))
+        case "own_tool_phone":
+            self = .ownToolPhone(try OwnToolPhonePayload(from: decoder))
+        case "own_tool_phones":
+            self = .ownToolPhones(try OwnToolPhonesPayload(from: decoder).keys)
         case "conversation_items":
             let p = try ConversationItemsPayload(from: decoder)
             self = .batch(.items(p.items, start: p.start))
@@ -2412,6 +2450,28 @@ private nonisolated struct FsWriteResultPayload: Decodable {
 private nonisolated struct AttachFileResultPayload: Decodable {
     let received: UInt64
     let path: String?
+}
+
+/// A question for this device to show and sign the answer to.
+nonisolated struct SignedQuestionPayload: Decodable, Equatable, Sendable {
+    /// As the tool wrote it, in base64url (`SignedQuestion`).
+    let question: String
+    /// The IDs of the keys that can sign.
+    let keys: [String]
+    /// What PurePoint says itself: which tool asks, and on which machine.
+    let entry: String
+    let machine: String
+}
+
+/// Whether a tool takes this device's answers now.
+nonisolated struct OwnToolPhonePayload: Decodable, Equatable, Sendable {
+    let connected: Bool
+    /// Why not, in the tool's word.
+    let why: String?
+}
+
+private nonisolated struct OwnToolPhonesPayload: Decodable {
+    let keys: [String]
 }
 
 private nonisolated struct FsEventPayload: Decodable {
