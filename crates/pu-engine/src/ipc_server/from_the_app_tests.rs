@@ -193,6 +193,9 @@ async fn answers_to(app: &Path, daemon: &Daemon, asked: &[Request]) -> Vec<Respo
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    // It is this daemon's child, as an app that the daemon opens again after an
+    // update. What it starts otherwise may ask for nothing.
+    let _app = daemon.engine.callers().register_app(program.id().unwrap());
     let lines = asked.iter().map(|it| serde_json::to_string(it).unwrap());
     let lines = lines.collect::<Vec<_>>().join("\n");
     let mut stdin = program.stdin.take().unwrap();
@@ -226,11 +229,14 @@ async fn given_the_installed_app_should_take_the_persons_word_from_it() {
     for (asked, answer) in asked.iter().zip(&answers) {
         let refused = matches!(
             answer,
-            Response::Error { code, .. } if [APP_ONLY, crate::roles::PERSON_ONLY].contains(&&**code)
+            Response::Error { code, .. }
+                if [APP_ONLY, crate::roles::PERSON_ONLY, crate::callers::CALLER_REFUSED]
+                    .contains(&&**code)
         );
         assert!(!refused, "{asked:?}: {answer:?}");
     }
-    assert_eq!(trust(&daemon).await, Trust::Full);
+    // Not refused is not yet done.
+    assert_eq!(trust(&daemon).await, Trust::Full, "{answers:#?}");
     let listed = daemon.ask(&Request::OwnToolList { after: None }).await;
     assert!(format!("{listed:?}").contains("evil"), "{listed:?}");
 
