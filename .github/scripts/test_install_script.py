@@ -290,6 +290,14 @@ exit 2
         self.assertEqual(by_openssl.returncode, 1)
         self.assertIn(f"OpenSSL check refuses {NAME}.tar.gz", by_openssl.stdout)
 
+    def test_checking_a_release_never_runs_the_installer(self):
+        self.sign()
+        self.script.write_text(self.script.read_text().replace("openssl_can_verify", "has_openssl_3"))
+        result = self.check_signatures("#!/bin/sh\nexit 0\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("install.sh has changed", result.stdout)
+        self.assertFalse((self.home / "bin").exists())
+
     @unittest.skipUnless(shutil.which("minisign"), "minisign not installed")
     def test_minisign_itself_accepts_a_release(self):
         self.sign()

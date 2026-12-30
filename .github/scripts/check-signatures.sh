@@ -13,6 +13,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Its functions from b64decode up to openssl_can_verify: the code that runs on a server.
 sed -n '/^b64decode() {$/,/^openssl_can_verify() {$/p' "$install" | sed '$d' > "$tmp/verify.sh"
+# Never what comes after them: that would run the installer here.
+! grep -qx 'tmp=$(mktemp -d)' "$tmp/verify.sh" ||
+  { echo "::error::install.sh has changed: its OpenSSL check can't be taken out of it"; exit 1; }
 # shellcheck source=/dev/null
 . "$tmp/verify.sh"
 declare -F openssl_minisign_verify > /dev/null
