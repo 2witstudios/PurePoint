@@ -30,7 +30,7 @@ jobs:
             @("doesn't say", 'purepoint', '0.22.2', '0.22.2'))
           foreach ($one in $wrong) {
             $env:RUNNER_TEMP = (New-Item -ItemType Directory "$env:TEMP/$([guid]::NewGuid())").FullName
-            $more = @($one[4], $one[5]) | Where-Object { $null -ne $_ }
+            $more = @(@($one[4], $one[5]) | Where-Object { $null -ne $_ })
             $why = try { ./.github/trial/finished.ps1 $one[1] $one[2] "$env:RUNNER_TEMP/got" $one[3] @more | Out-Null; 'it was taken' } catch { "$_" }
             "$($one[1]) $($one[2]): $why"; if (-not $why.Contains($one[0])) { throw 'not refused for its reason' }
           }
