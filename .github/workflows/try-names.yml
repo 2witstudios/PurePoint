@@ -1,13 +1,13 @@
-name: Try - which tests fail on ARM (HAND-5.19)
+name: Try - which tests fail on ARM, started as before (HAND-5.19)
 # Signs and publishes nothing. This branch is thrown away.
 on:
   push:
-    branches: [trial/suite-names]
+    branches: [trial/suite-names-before]
 permissions: { contents: read, actions: read }
-concurrency: { group: try-names, cancel-in-progress: true }
+concurrency: { group: try-names-before, cancel-in-progress: true }
 jobs:
   suite:
-    strategy: { fail-fast: false, matrix: { forms: ["main,new,main", "new,main,new"] } }
+    strategy: { fail-fast: false, matrix: { forms: ["new,main,new,main"] } }
     runs-on: windows-11-arm
     timeout-minutes: 40
     steps:
