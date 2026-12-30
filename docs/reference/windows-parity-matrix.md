@@ -162,6 +162,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Services/ReplyDeadline.swift` | 45 | — | — | excluded | Swift concurrency helper: a time limit on one reply, for Mac, iPad and iPhone |
 | `Services/RequestedUpdate.swift` | 356 | `src-tauri/src/remote_update.rs` | WIN-10.3 | ported | MESH-ADMIN: installs the update another machine asked for and reports each phase |
 | `Services/UpdateUserDriver.swift` | 241 | `src-tauri/src/updater.rs` | WIN-10.3 | ported | MESH-ADMIN: Sparkle's steps, shown to the person or answered by a requested update; tauri-plugin-updater asks nothing by itself |
+| `Services/FirstWindow.swift` | 42 | — | — | excluded | Holds Sparkle's question back until SwiftUI has opened its window; tauri-plugin-updater asks nothing by itself |
 | `Services/ClaudeConversationIndex.swift` | 497 | `src-tauri/src/conversations/claude.rs`, `src-tauri/src/conversations/util.rs`, `ui/src/services/conversations.ts` | WIN-8.12 | ported | — |
 | `Services/ClaudeProcess.swift` | 175 | — | — | excluded | DEC-11: legacy chat; nothing constructs it (its only caller, `State/ChatState.swift`, was deleted in CHAT-3.1, which moved `ClaudeProcessProvider` here) and only `ClaudeProcessTests` uses it |
 | `Services/CodexConversationIndex.swift` | 160 | `src-tauri/src/conversations/codex.rs` | WIN-8.12 | ported | — |
@@ -534,6 +535,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `PublishProjectTests.swift` | all | `ui/src/model/publishProject.test.ts` (with `ui/src/state/appStatePublish.test.ts` for the regroup and the UI-state move, and `ui/src/views/sidebar/PublishProjectSheet.test.tsx` for the sheet) | WIN-6.5 | ported | MESH-PROJ.3: the same C4 request and result fixtures on both platforms |
 | `RemoteFolderPickerTests.swift` | `FsBrowseRequestTests` | `ui/src/state/machineState.fsBrowse.test.ts` (the Windows picker's browsing: `ui/src/state/remoteFolderBrowser.test.ts`) | WIN-8.14 | ported | Only `FsBrowseRequestTests` is platform-neutral; the rest is `#if os(iOS)` |
 | `RequestedUpdateTests.swift` | all | `src-tauri/src/remote_update.rs` (#[cfg(test)]), `src-tauri/tests/updater.rs` | WIN-10.3 | ported | MESH-ADMIN |
+| `FirstWindowTests.swift` | all | — | — | excluded | See `Services/FirstWindow.swift` |
 | `RolesTests.swift` | all | `ui/src/model/roles.test.ts`, `ui/src/views/palette/PaletteRole.test.tsx` | WIN-7.5 | ported | ROLE-13 |
 | `OwnToolsTests.swift` | all | `ui/src/model/ownTools.test.ts` | WIN-8.7 | ported | — |
 | `ScheduleColorCleanupTests.swift` | all | `ui/src/views/shell/bootstrap.test.ts` | WIN-7.1 | ported | Launch deletes the calendar's saved `scheduleColor:*` keys |

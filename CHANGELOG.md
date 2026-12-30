@@ -132,9 +132,15 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [0.22.2] — 2026-12-29
+
 ### Fixed
 
+- **On a Mac, PurePoint's window comes up also when it asks "Check for updates automatically?"** Sometimes only the question came up, after an update or at any other start, and a click in the Dock didn't bring the window until it was answered.
 - **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
+- **A long chat is no longer written out whole at every change.** It was, many times a minute, so a few long chats could write well over a gigabyte a minute, which wears the disk and costs time. Now only what changed is added beside it, and a chat is written whole again only now and then. A chat that couldn't be saved, for example because the disk was full, is now tried again by itself after a few seconds, and no longer only at its next change. If you go back to an older version afterwards, a long chat opens there without its latest changes, and the first save there drops them for good.
+- **On Windows, a question shows all of a long name.** The end of a long website name or path in a question's title, on its buttons or beside **Edit** could be cut off or run out of the card, and the end is often what says whose it is. Now it wraps.
+- **On Windows, a question from Codex has one Deny.** It showed two buttons with that word, and one of them also stopped the agent. Now **Deny** only says no, as on the Mac; **Stop** stops the agent.
 
 ## [0.22.1] — 2026-12-29
 
@@ -149,6 +155,10 @@ relaunch. If recovery already ran, you're done.
 - **A long question from a tool on another machine comes in the chat.** One with a list or long texts in it was never shown where the agent is, so nobody could answer it and it ended as a no.
 - **On a Mac, an agent or tool gets none of the daemon's own connections.** One that was started in the instant in which the daemon opened a connection could get a copy of it, such as of the one to thirdhand. Now each program that the daemon starts has only what it is given.
 - thirdhand knows PurePoint again after either of them was updated or began again, without you doing anything. This needs thirdhand 0.3.0.
+
+### Known problem
+
+- After the update, PurePoint can ask "Check for updates automatically?" without showing its window. Answer the question, then click PurePoint in the Dock.
 
 ## [0.22.0] — 2026-12-29
 

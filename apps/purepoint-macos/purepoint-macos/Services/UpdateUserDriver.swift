@@ -17,6 +17,9 @@ final class UpdateUserDriver: NSObject, SPUUserDriver {
     /// The question about automatic checks was answered for the person, who is still to be asked.
     private var owesQuestion = false
 
+    /// The question about automatic checks waits for it.
+    let firstWindow = FirstWindow()
+
     private var owns: Bool { update?.owns ?? false }
 
     /// Notes the step, and shows it with `show` unless it is the requested update's.
@@ -64,7 +67,11 @@ final class UpdateUserDriver: NSObject, SPUUserDriver {
             self?.owesQuestion = true
             reply(SUUpdatePermissionResponse(automaticUpdateChecks: false, sendSystemProfile: false))
         } show: { answer in
-            standard.show(request) { response in self.person(answer) { reply(response) } }
+            firstWindow.then { [self] in
+                // A requested update may have answered meanwhile.
+                guard !owns, !answer.isUsed else { return }
+                standard.show(request) { response in self.person(answer) { reply(response) } }
+            }
         }
     }
 
@@ -178,6 +185,7 @@ final class UpdateUserDriver: NSObject, SPUUserDriver {
 
     func dismissUpdateInstallation() {
         current = nil
+        firstWindow.drop()
         update?.sessionEnded()
         standard.dismissUpdateInstallation()
     }
