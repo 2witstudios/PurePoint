@@ -145,6 +145,20 @@ fn given_a_program_should_read_whether_it_says_a_version() {
     }
 }
 
+/// thirdhand's installer moves the old one aside and the new one there.
+#[test]
+fn given_a_file_whose_version_is_being_read_should_let_an_update_replace_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::copy(this_program(), at("thirdhand.exe")).unwrap();
+    std::fs::copy(this_program(), at("new.exe")).unwrap();
+    let held = win::held(&at("thirdhand.exe")).unwrap();
+    std::fs::rename(at("thirdhand.exe"), at("thirdhand.exe.1.old")).unwrap();
+    std::fs::rename(at("new.exe"), at("thirdhand.exe")).unwrap();
+    drop(held);
+    assert_eq!(win::says_a_version(&at("thirdhand.exe")), Ok(false));
+}
+
 /// Started as its entry says, a new one would ask in its window and nobody
 /// would know why.
 #[tokio::test]
