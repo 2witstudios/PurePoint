@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pu_core::conversation::Item;
+use serde::ser::SerializeMap as _;
 use serde::{Serialize, ser};
-use serde_json::Value;
+use serde_json::value::{RawValue, to_raw_value};
 
 use super::StoredConversation;
 
@@ -59,7 +60,7 @@ pub(crate) fn read(path: &Path) -> io::Result<Option<StoredConversation>> {
 /// changes a chat no session has open.
 pub(crate) fn write_whole(path: &Path, stored: &StoredConversation) -> io::Result<()> {
     let id = pu_core::id::session_id();
-    write_whole_file(path, stored, &id)?;
+    write_whole_file(path, &stored.snapshot.items, &rest_of(stored)?, &id)?;
     remove_changes(path)
 }
 
@@ -94,15 +95,29 @@ fn whole_id(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<Whole>(bytes).ok()?.changes
 }
 
-fn write_whole_file(path: &Path, stored: &StoredConversation, id: &str) -> io::Result<usize> {
-    #[derive(Serialize)]
-    struct Whole<'a> {
-        #[serde(flatten)]
-        stored: &'a StoredConversation,
-        changes: &'a str,
+/// The whole file: the chat's fields, its items, and the ID of its changes.
+struct Whole<'a> {
+    rest: &'a Rest,
+    items: &'a [Item],
+    changes: &'a str,
+}
+
+impl Serialize for Whole<'_> {
+    fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in self.rest {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry(ITEMS, self.items)?;
+        map.serialize_entry("changes", self.changes)?;
+        map.end()
     }
+}
+
+fn write_whole_file(path: &Path, items: &[Item], rest: &Rest, id: &str) -> io::Result<usize> {
     let bytes = serde_json::to_vec(&Whole {
-        stored,
+        rest,
+        items,
         changes: id,
     })?;
     if let Some(dir) = path.parent() {
@@ -112,8 +127,10 @@ fn write_whole_file(path: &Path, stored: &StoredConversation, id: &str) -> io::R
     Ok(bytes.len())
 }
 
-/// Every top-level field of a chat but `items`, as JSON.
-type Rest = BTreeMap<String, Value>;
+/// Every top-level field of a chat but `items`, as the JSON text it is saved
+/// as: a large one, such as a long queue, is made into text once a save, then
+/// compared and written as that.
+type Rest = BTreeMap<String, Box<RawValue>>;
 
 /// The first line of a changes file.
 #[derive(Serialize, serde::Deserialize)]
@@ -143,7 +160,7 @@ struct LineOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     items: Vec<(usize, &'a Item)>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    set: BTreeMap<&'a str, &'a Value>,
+    set: BTreeMap<&'a str, &'a RawValue>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unset: Vec<&'a str>,
 }
@@ -236,12 +253,11 @@ fn step(items: &mut Vec<Item>, rest: &mut Rest, line: Line) -> Result<(), String
 
 /// The chat `rest` and `items` make, taking the items.
 fn rebuild(rest: &Rest, items: &mut Vec<Item>) -> serde_json::Result<StoredConversation> {
-    let mut fields: serde_json::Map<String, Value> = rest
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    fields.insert(ITEMS.into(), Value::Array(Vec::new()));
-    let mut stored: StoredConversation = serde_json::from_value(Value::Object(fields))?;
+    let none = to_raw_value(&[(); 0])?;
+    let mut fields: BTreeMap<&str, &RawValue> =
+        rest.iter().map(|(key, value)| (&**key, &**value)).collect();
+    fields.insert(ITEMS, &none);
+    let mut stored: StoredConversation = serde_json::from_slice(&serde_json::to_vec(&fields)?)?;
     stored.snapshot.items = std::mem::take(items);
     Ok(stored)
 }
@@ -346,7 +362,7 @@ impl Writer {
         // next save is whole too: the old changes are no longer read.
         self.base = None;
         let id = pu_core::id::session_id();
-        let whole_len = write_whole_file(&self.path, stored, &id)?;
+        let whole_len = write_whole_file(&self.path, &stored.snapshot.items, &rest, &id)?;
         #[cfg(test)]
         if self.fault.take_if(|f| *f == Fault::AfterRename).is_some() {
             return Err(io::Error::other("the folder could not be synced"));
@@ -382,8 +398,8 @@ impl Writer {
             .collect();
         let set: BTreeMap<_, _> = rest
             .iter()
-            .filter(|(key, value)| base.rest.get(*key) != Some(*value))
-            .map(|(key, value)| (key.as_str(), value))
+            .filter(|(key, value)| base.rest.get(*key).map(|b| b.get()) != Some(value.get()))
+            .map(|(key, value)| (key.as_str(), &**value))
             .collect();
         let unset: Vec<_> = base
             .rest
@@ -641,7 +657,7 @@ impl ser::Serializer for Fields {
 impl Collect {
     fn field<T: ?Sized + Serialize>(&mut self, key: String, value: &T) -> serde_json::Result<()> {
         if key != ITEMS {
-            self.rest.insert(key, serde_json::to_value(value)?);
+            self.rest.insert(key, to_raw_value(value)?);
         }
         Ok(())
     }
@@ -652,7 +668,7 @@ impl ser::SerializeMap for Collect {
     type Error = serde_json::Error;
 
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> serde_json::Result<()> {
-        let Value::String(key) = serde_json::to_value(key)? else {
+        let serde_json::Value::String(key) = serde_json::to_value(key)? else {
             return Err(ser::Error::custom("a chat's fields are named"));
         };
         self.key = Some(key);
@@ -690,6 +706,7 @@ impl ser::SerializeStruct for Collect {
 mod tests {
     use super::*;
     use pu_core::conversation::{Capabilities, Conversation, DriverKind, Thread};
+    use serde_json::Value;
 
     fn item(id: usize, bytes: usize) -> Item {
         let text = format!("{id}:{}", "x".repeat(bytes));
@@ -1271,7 +1288,29 @@ mod tests {
         let mut all = serde_json::to_value(&stored).unwrap();
         let all = all.as_object_mut().unwrap();
         all.remove(ITEMS);
-        let all: Rest = all.clone().into_iter().collect();
-        assert_eq!(rest, all);
+        let rest = serde_json::to_value(&rest).unwrap();
+        assert_eq!(rest.as_object().unwrap(), all);
+    }
+
+    #[test]
+    fn given_a_large_field_that_grows_should_read_back_after_every_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ag.json");
+        let mut stored = chat(3, 10);
+        let mut writer = Writer::new(path.clone());
+        let (mut wholes, mut lines) = (0, 0);
+        for n in 0..12 {
+            // Text that JSON writes in another way than it is.
+            let text = "\0\"\\🙂é\n".repeat(20_000);
+            stored.host_state.insert(format!("k{n}"), text.into());
+            stored.snapshot.revision += 1;
+            match save(&mut writer, &stored) {
+                Written::Whole(_) => wholes += 1,
+                Written::Line(_) => lines += 1,
+                Written::Nothing => panic!("nothing saved"),
+            }
+            assert_eq!(reread(&path), json(&stored), "save {n}");
+        }
+        assert!(wholes > 1 && lines > 1, "{wholes} whole, {lines} lines");
     }
 }
