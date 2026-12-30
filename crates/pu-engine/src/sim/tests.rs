@@ -1324,12 +1324,7 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
         // Of a word nobody can tell whose it is.
         ("USD ", &["USD new", "USD new"], 2, Some("the field's own")),
         ("old", &["newold", "newold"], 2, Some("still there")),
-        (
-            "old",
-            &["newold", "newnewold"],
-            2,
-            Some("still there"),
-        ),
+        ("old", &["newold", "newnewold"], 2, Some("still there")),
     ] {
         w.fake.inputs.lock().unwrap().clear();
         {
@@ -1400,7 +1395,9 @@ async fn given_text_that_may_have_submitted_should_not_be_typed_twice() {
         let error = w.run(A, &ag, &into.to_string()).await.unwrap_err();
         assert!(error.message.contains("still there"), "{text:?}: {error:?}");
         let inputs = w.fake.inputs.lock().unwrap();
-        let selected = inputs.iter().filter(|i| matches!(i, ScreenInput::SelectAll));
+        let selected = inputs
+            .iter()
+            .filter(|i| matches!(i, ScreenInput::SelectAll));
         let texts = inputs.iter().filter(|i| matches!(i, ScreenInput::Text(_)));
         assert_eq!((selected.count(), texts.count()), (1, 1), "{text:?}");
     }

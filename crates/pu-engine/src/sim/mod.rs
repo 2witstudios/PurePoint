@@ -1609,13 +1609,7 @@ impl SimManager {
 
     /// Fails if the field, which `had` something and then read as `both` with the text beside
     /// it, does not have `text` in its place now that this was typed again.
-    async fn check_replaced(
-        &self,
-        sim: &Sim,
-        had: &str,
-        both: &Node,
-        text: &str,
-    ) -> SimResult<()> {
+    async fn check_replaced(&self, sim: &Sim, had: &str, both: &Node, text: &str) -> SimResult<()> {
         let deadline = Instant::now() + ARRIVES_IN;
         loop {
             let nodes = self.look(sim).await.unwrap_or_default();
