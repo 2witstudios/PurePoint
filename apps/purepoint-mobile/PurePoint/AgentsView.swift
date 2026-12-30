@@ -1365,6 +1365,12 @@ struct AgentScreen: View {
         return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
     }
 
+    /// One of this screen's sheets is over the chat.
+    private var hasSheet: Bool {
+        launchTarget != nil || creatingWorktree != nil || chatPanel != nil
+            || usagePresented || levelPresented || triggersPresented || planPresented
+    }
+
     private struct ComputerFollow: Equatable {
         let scope: AgentScope?
         let isShown: Bool
@@ -1403,6 +1409,7 @@ struct AgentScreen: View {
                     }
                 }
                 .opacity(coversChat ? 0 : 1).accessibilityHidden(coversChat).allowsHitTesting(!coversChat)
+                .environment(\.agentChatIsCovered, coversChat || hasSheet)
                 if coversChat, let inactiveSurface {
                     if inactiveSurface.kind == "browser", let browserTab = inactiveSurface.browserTab,
                        let scope = model.selected, let target, let workspace = layoutInScope?.id {

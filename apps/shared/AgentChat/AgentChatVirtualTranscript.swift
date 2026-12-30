@@ -15,7 +15,9 @@ import AppKit
 // - Toggle with `PU_VIRTUAL_TRANSCRIPT=1` (environment) or `PP_virtualTranscript` (UserDefaults).
 
 /// Feature flag selecting the virtualized macOS `NSTableView` transcript over the legacy eager
-/// SwiftUI `VStack`. Defaults to `false` until Xcode parity and perf runs pass.
+/// SwiftUI `VStack`. Defaults to `false` until Xcode parity and perf runs pass, and until a row tells its
+/// card whether it is in view (`AgentChatRequestCard.isInTable`): here a question that only the person can
+/// answer can be allowed without its title ever having been in view.
 nonisolated enum AgentChatVirtualTranscriptPreference {
     static let envKey = "PU_VIRTUAL_TRANSCRIPT"
     static let defaultsKey = "PP_virtualTranscript"
@@ -1554,7 +1556,7 @@ private struct VirtualTranscriptRowContent: View {
             AgentChatRequestCard(
                 request: request, items: allItems,
                 isAnswering: answering.contains(request.id), canAct: canAct,
-                fetchPlan: context.fetchPlan, confirming: context.confirming, onDecide: { onDecide?(request, $0) })
+                fetchPlan: context.fetchPlan, confirming: context.confirming, isInTable: true, onDecide: { onDecide?(request, $0) })
         case .working(let agentName):
             AgentChatWorkingIndicator(agentName: agentName)
         case .compacting(let agentName, let compacting):
