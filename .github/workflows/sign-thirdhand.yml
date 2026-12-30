@@ -1,0 +1,69 @@
+name: Sign Third Hand
+# Signs one build of github.com/2witstudios/thirdhand and has Apple check it, since the credentials for that are here. That
+# repository is public and builds the app in a run of its own, without secrets. Here nothing is built and nothing of the
+# app is started: the scripts are thirdhand's own, at the same commit, and use Apple's tools alone.
+#
+# What is signed stands below and nowhere else, so whoever reads this commit knows it. Only a tag sign-thirdhand-* on it
+# starts it. It writes to no repository: the signed zip stays with the run, and a person takes it from there.
+on:
+  push: { tags: ["sign-thirdhand-*"] }
+permissions: { contents: read }
+concurrency: { group: sign-thirdhand, cancel-in-progress: false }
+
+env:
+  FROM: 2witstudios/thirdhand
+  COMMIT: b80d4eb6b4856552050d405c37e461793838f154
+  # The run of its release.yml that built the app from this commit and tried it, and what GitHub says of the file it kept.
+  RUN: "52653631380"
+  ARTIFACT: "0"
+  SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+
+jobs:
+  sign:
+    name: Sign, and have Apple check it
+    runs-on: macos-26
+    timeout-minutes: 45
+    environment: release
+    steps:
+      - name: Third Hand's scripts, at this commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ env.FROM }}", ref: "${{ env.COMMIT }}", persist-credentials: false }
+      - name: The unsigned app, and whether it is the one named above
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          is() { [ "$2" = "$3" ] || { echo "$1 is $2, not $3" >&2; exit 1; }; echo "ok  $1: $2"; }
+          is "the commit of the scripts" "$(git rev-parse HEAD)" "$COMMIT"
+          run() { gh api "repos/$FROM/actions/runs/$RUN" --jq "$1"; }
+          is "the run's commit" "$(run .head_sha)" "$COMMIT"
+          is "its repository" "$(run .head_repository.full_name)" "$FROM"
+          is "its workflow" "$(run .path)" .github/workflows/release.yml
+          is "how it ended" "$(run .conclusion)" success
+          kept() { gh api "repos/$FROM/actions/artifacts/$ARTIFACT" --jq "$1"; }
+          is "whose file it is" "$(kept .workflow_run.id)" "$RUN"
+          is "its name" "$(kept .name)" mac-unsigned
+          mkdir "$RUNNER_TEMP/in"
+          gh api "repos/$FROM/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/in.zip"
+          is "its sum" "$(shasum -a 256 "$RUNNER_TEMP/in.zip" | cut -d' ' -f1)" "$SHA256"
+          is "what is in it" "$(unzip -Z1 "$RUNNER_TEMP/in.zip")" thirdhand.tar
+          unzip -q "$RUNNER_TEMP/in.zip" -d "$RUNNER_TEMP/in"
+          app/mac/bundle/unpack.sh "$RUNNER_TEMP/in/thirdhand.tar" "$RUNNER_TEMP/app"
+      # From here on as the job mac-sign in its release.yml.
+      - name: Sign
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          grep -qx "TEAM=$TEAM" app/mac/install.sh || { echo "install.sh would refuse this release: it names another team, or none" >&2; exit 1; }
+          app/mac/bundle/certificate.sh "$RUNNER_TEMP/app/thirdhand.app"
+      - name: Have Apple check it
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          app/mac/bundle/notarize.sh "$RUNNER_TEMP/app/thirdhand.app" thirdhand-mac.zip
+          shasum -a 256 thirdhand-mac.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: thirdhand-mac, path: thirdhand-mac.zip, if-no-files-found: error, retention-days: 7 }
