@@ -1,0 +1,36 @@
+name: Try - fetching the finished files (HAND-5.19)
+# Reads what is published, and keeps nothing. This branch is thrown away.
+on:
+  push:
+    branches: [trial/windows-files]
+permissions: { contents: read }
+jobs:
+  files:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, chip: x64 }, { os: windows-11-arm, chip: arm64 }] } }
+    name: files (${{ matrix.chip }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults: { run: { shell: pwsh } }
+    env: { CHIP: "${{ matrix.chip }}", GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: What is right is taken
+        run: |
+          $to = "$env:RUNNER_TEMP/got"
+          ./.github/trial/finished.ps1 purepoint 0.22.2 $to
+          ./.github/trial/finished.ps1 thirdhand 52681552821 $to '' e04f31df532fb0207e6ad365915122e0b15f4366
+          ./.github/trial/chip.ps1 (Get-ChildItem "$to/*.exe").FullName
+      - name: What is wrong is refused, for its reason
+        run: |
+          $e = 'e04f31df532fb0207e6ad365915122e0b15f4366'
+          $wrong = @(
+            @("isn't a green run", 'thirdhand', '52694174033', '', ''), @("isn't on", 'thirdhand', '52681552821', '', ('0' * 40)),
+            @('and not', 'thirdhand', '52681552821', '', $e, ('0' * 64)), @("doesn't say", 'thirdhand', '52681552821', '0.3.3', $e),
+            @("doesn't say", 'purepoint', '0.22.2', '0.22.2'))
+          foreach ($one in $wrong) {
+            $env:RUNNER_TEMP = (New-Item -ItemType Directory "$env:TEMP/$([guid]::NewGuid())").FullName
+            $more = @($one[4], $one[5]) | Where-Object { $null -ne $_ }
+            $why = try { ./.github/trial/finished.ps1 $one[1] $one[2] "$env:RUNNER_TEMP/got" $one[3] @more | Out-Null; 'it was taken' } catch { "$_" }
+            "$($one[1]) $($one[2]): $why"; if (-not $why.Contains($one[0])) { throw 'not refused for its reason' }
+          }
