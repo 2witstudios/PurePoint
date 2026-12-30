@@ -2,11 +2,13 @@
 .SYNOPSIS
   Fails unless pu-engine.exe says which version it is.
 .DESCRIPTION
-  A PC can have two of them, the app's and the one of `pu`, and an update can
-  leave an older one running. The file says which release it is from.
+  thirdhand reads the version from the installed file, and puts its questions
+  into the chat only for a daemon from the first version that takes the
+  person's word from the app alone (HAND-5.19). A daemon without it, or with
+  another number than its release, would quietly lose that.
 
   Only a release says that it is one: a dry run (0.0.0) and every other build
-  are marked as a trial (VS_FF_PRERELEASE).
+  are marked as a trial (VS_FF_PRERELEASE), which thirdhand refuses.
 
   -File reads one program that no release built. -Dist reads the one in every finished archive and
   installer of a release, for both architectures.

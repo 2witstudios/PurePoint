@@ -931,8 +931,8 @@ jobs:
           }
 
       # As they are published, and before they are summed and signed. A dry run says 0.0.0 and is
-      # marked as a trial. No Windows build but the release may ever carry the release's number:
-      # an unmarked file is taken for the release by it.
+      # marked as a trial. No Windows build but the release may ever carry the release's number
+      # unmarked: thirdhand would take it for the release.
       - name: Read pu-engine.exe's version from the finished files
         shell: pwsh
         run: ./.github/scripts/check-windows-version.ps1 -Version $env:VERSION -Dist dist
