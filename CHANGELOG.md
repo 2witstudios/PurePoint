@@ -5,7 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## Upgrading from v0.22
 
 - **You can update one machine at a time.** v0.23 works with v0.22 in one mesh. What's new on Windows is there once that PC is updated.
-- **If you use a Windows PC only over SSH**, open the app there over Remote Desktop to choose the level for your apps, approve a role or choose a command that fetches a key. `pu computer ask`, `pu role approve` and `pu tool fetch` are now refused in every terminal on Windows. Questions that only you can answer can also be answered on a phone or machine that you confirmed on that PC. [What to do on such a PC](docs/guide/windows.md#a-pc-nobody-sits-at).
+- **If you use a Windows PC only over SSH**, open the app there over Remote Desktop to choose the level for your apps, approve a role or choose a command that fetches a key. `pu computer ask`, `pu role approve` and `pu tool fetch` are now refused in every terminal on Windows; only `pu tool fetch … --stop` still works. Questions that only you can answer can also be answered on a phone or machine that you confirmed on that PC. [What to do on such a PC](docs/guide/windows.md#a-pc-nobody-sits-at).
 
 ## Upgrading from v0.21
 
@@ -141,14 +141,14 @@ relaunch. If recovery already ran, you're done.
 
 ### Changed
 
-- **On Windows, `pu computer ask`, `pu role approve` and `pu tool fetch` no longer work in a terminal. Do these in the PurePoint app.** If you reach the PC only over SSH, connect with Remote Desktop and [open the app there](docs/guide/windows.md#a-pc-nobody-sits-at).
+- **On Windows, `pu computer ask`, `pu role approve` and `pu tool fetch` no longer work in a terminal. Do these in the PurePoint app.** If you reach the PC only over SSH, connect with Remote Desktop and [open the app there](docs/guide/windows.md#a-pc-nobody-sits-at). `pu tool fetch … --stop` still works.
 - **On Windows, only the PurePoint app speaks for you.** Answering a question that is only for you, the level for the apps, rules that allow something, turning **Never ask me** on, approving a role, choosing a command that fetches a key, and changing what a tool with a saved key runs: all of these now take the installed app, or a phone or machine you confirmed where it may do them. Before, any program that PurePoint couldn't trace to an agent counted as you, and an agent can have Windows start one. In a terminal, `pu computer` still shows what holds, and what only takes away still works, such as `pu computer rule never …`. **If you installed PurePoint in a folder that other accounts on the PC can write to**, as on a second drive, the app is refused too and says so: install it again in the folder that the installer suggests. Linux has no app, so nothing changes there. Agents run under your account, so this [isn't a real limit](docs/reference/computer-trust.md#7-what-this-cant-stop) for one that sets out to cheat.
 - **On Windows, thirdhand goes on when PurePoint ends its tool**, so what you allowed it in its own window lasts.
 
 ### Added
 
 - **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** thirdhand 0.3.3 isn't out yet; until it is, thirdhand on Windows asks in its own window as before. With 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
-- **The downloads for Linux and Windows are signed from this release on.** The installers check that by themselves, so installing no longer needs the GitHub CLI, or `PU_INSTALL_SKIP_VERIFY=1` to go without a check. If you set that variable somewhere, remove it. An older version that you ask for by its number still has no signature.
+- **The downloads for Linux and Windows are signed from this release on.** The installers check that by themselves, so installing no longer needs the GitHub CLI. On Linux that takes OpenSSL 3, which most systems have, or `minisign`. If you set `PU_INSTALL_SKIP_VERIFY=1` somewhere to install without a check, remove it. Only an older version that you ask for by its number still has no signature.
 
 ### Fixed
 
