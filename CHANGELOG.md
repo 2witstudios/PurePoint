@@ -132,6 +132,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **On Linux, PurePoint waits a moment for an agent's program that is just being installed or updated.** Asked at that moment, it didn't learn the version, and could offer a chat with a pi that is too old for one.
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed
