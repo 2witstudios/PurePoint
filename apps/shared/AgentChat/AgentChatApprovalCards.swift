@@ -27,40 +27,63 @@ nonisolated enum AgentChatControlsStyle {
     static let buttonFont = Font.system(size: 13.5)
 }
 
-/// Whether the person has had the beginning of a question in view. What allows it stands below all of its
-/// text, so whoever saw where it begins and got to the buttons has had all of it in view.
-nonisolated struct AgentChatBeginning: Equatable {
-    enum Place { case unknown, inView, outOfView, untold }
-
-    /// `untold` where nothing says where the card stands, as in the table transcript.
-    var place = Place.unknown
-    /// The question that it was in view for.
-    private(set) var seen: [String]?
-
-    func wasSeen(of question: [String]) -> Bool { place == .untold || seen == question }
-    func isAbove(_ question: [String]) -> Bool { place == .outOfView && !wasSeen(of: question) }
-    mutating func saw(_ question: [String]) { seen = question }
-
-    /// `visible`: what the scroll view shows, from the top of a title of this `height`. The whole first line counts,
-    /// and not its edge.
-    static func place(height: CGFloat, visible: CGRect?) -> Place {
-        guard let visible else { return .untold }
-        return visible.minY <= 0.5 && visible.maxY >= min(height, firstLine) ? .inView : .outOfView
+/// Whether the person has had the title of a question in view, its first line and its last. The title says who may do
+/// what, and a long name in it can say at its very end whose it is. The two needn't be in view together, so a title
+/// higher than the chat can be read too. The details below it may be jumped over.
+nonisolated struct AgentChatTitleSight: Equatable {
+    nonisolated struct Ends: OptionSet, Hashable {
+        let rawValue: Int
+        static let first = Ends(rawValue: 1)
+        static let last = Ends(rawValue: 2)
+        static let both: Ends = [.first, .last]
     }
 
-    /// Of `AgentChatTheme.titleFont`, which has one size.
-    static let firstLine: CGFloat = 18
+    /// Nil until it is known.
+    var inView: Ends?
+    private var question: [String]?
+    private var seen: Ends = []
+
+    init(inView: Ends? = nil) { self.inView = inView }
+
+    func wasSeen(of question: [String]) -> Bool { ends(of: question) == .both }
+
+    /// Whether the person has to scroll for it.
+    func isMissing(of question: [String]) -> Bool {
+        inView.map { !ends(of: question).union($0).contains(.both) } ?? false
+    }
+
+    mutating func saw(_ end: Ends, of question: [String]) {
+        seen = ends(of: question).union(end)
+        self.question = question
+    }
+
+    /// With another word it is another question, and nothing of it was seen.
+    private func ends(of question: [String]) -> Ends { self.question == question ? seen : [] }
+
+    /// `visible`: what the scroll view shows, from the top of a title of this `height`. A whole line counts, and not its
+    /// edge. Where no scroll view tells it, nothing is in view.
+    static func ends(height: CGFloat, visible: CGRect?) -> Ends {
+        guard let visible else { return [] }
+        let line = min(height, self.line)
+        var ends: Ends = []
+        if visible.minY <= 0.5, visible.maxY >= line - 0.5 { ends.insert(.first) }
+        if visible.minY <= height - line + 0.5, visible.maxY >= height - 0.5 { ends.insert(.last) }
+        return ends
+    }
+
+    /// One line of `AgentChatTheme.titleFont`, which has one size.
+    static let line: CGFloat = 18
     static let settling: Duration = .milliseconds(500)
-    static let hint = "The question begins further up. Scroll up to allow this."
+    static let hint = "The question begins further up. Scroll up and read it before you allow it."
 }
 
-/// The title of a card, whole. Of a `question` that only the person can answer, it notes when its beginning has been in
+/// The title of a card, whole. Of a `question` that only the person can answer, it notes when each of its ends has been in
 /// view for a moment, in the window that is in front.
 struct AgentChatCardTitle: View {
     let title: String
-    /// All that the question says: with another word it is another question.
+    /// All that the question says.
     var question: [String]? = nil
-    @Binding var beginning: AgentChatBeginning
+    @Binding var sight: AgentChatTitleSight
     @AccessibilityFocusState private var isRead: Bool
     #if os(macOS)
     @Environment(\.controlActiveState) private var window
@@ -73,27 +96,31 @@ struct AgentChatCardTitle: View {
     private struct Look: Equatable {
         let question: [String]?
         let isInView: Bool
-        let isInFront: Bool
     }
 
     var body: some View {
-        let look = Look(question: question, isInView: beginning.place == .inView || isRead, isInFront: isInFront)
         HStack(spacing: 10) {
             AgentChatCardLogo(size: 22)
             Text(title).font(AgentChatTheme.titleFont).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityFocused($isRead)
-                .onGeometryChange(for: AgentChatBeginning.Place.self) {
-                    AgentChatBeginning.place(height: $0.size.height, visible: $0.bounds(of: .scrollView))
-                } action: { beginning.place = $0 }
+                .onGeometryChange(for: AgentChatTitleSight.Ends.self) {
+                    AgentChatTitleSight.ends(height: $0.size.height, visible: $0.bounds(of: .scrollView))
+                } action: { sight.inView = $0 }
         }
-        .task(id: look) {
-            guard let question, look.isInView, look.isInFront,
-                (try? await Task.sleep(for: AgentChatBeginning.settling)) != nil
-            else { return }
-            beginning.saw(question)
-        }
+        .task(id: look(at: .first)) { await note(.first) }
+        .task(id: look(at: .last)) { await note(.last) }
+    }
+
+    private func look(at end: AgentChatTitleSight.Ends) -> Look {
+        Look(question: question, isInView: isInFront && (isRead || sight.inView?.contains(end) == true))
+    }
+
+    private func note(_ end: AgentChatTitleSight.Ends) async {
+        guard let question, look(at: end).isInView, (try? await Task.sleep(for: AgentChatTitleSight.settling)) != nil
+        else { return }
+        sight.saw(end, of: question)
     }
 }
 
@@ -108,6 +135,8 @@ struct AgentChatRequestCard: View {
     var fetchPlan: ((String) async -> AgentChatPlanQuestion?)? = nil
     /// Whom the person can confirm beside a question of this computer's chat.
     var confirming: AgentChatConfirming? = nil
+    /// The table transcript can't tell a card whether it is in view, so nothing waits for that there.
+    var isInTable = false
     /// Shows the question whose yes this device signs; nil where the app can't.
     var onReadSigned: (() -> Void)? = nil
     let onDecide: (ConversationDecision) -> Void
@@ -115,7 +144,7 @@ struct AgentChatRequestCard: View {
     @Environment(\.agentChatComputer) private var computer
     @State private var showsAllLines = false
     @State private var isSettled = false
-    @State private var beginning = AgentChatBeginning()
+    @State private var sight = AgentChatTitleSight()
     /// The sign-in page was opened: the card waits for the browser.
     @State private var openedSignIn = false
     @Environment(\.openURL) private var openURL
@@ -154,7 +183,7 @@ struct AgentChatRequestCard: View {
         if request.bringsPlan {
             AgentChatPlanQuestionCard(
                 request: request, enabled: enabled, canAct: mayRefuse, unproven: unproven, confirmFirst: confirmFirst,
-                confirming: confirming, fetch: fetchPlan, onDecide: onDecide)
+                confirming: confirming, isInTable: isInTable, fetch: fetchPlan, onDecide: onDecide)
         } else {
             card
         }
@@ -162,7 +191,7 @@ struct AgentChatRequestCard: View {
 
     /// What decides where the buttons are, for a question that only the person can answer.
     private var shown: [String] {
-        question + [isBeginningAbove ? "above" : ""] + (confirming?.offers.map(\.id) ?? [])
+        question + [isTitleMissing ? "missing" : ""] + (confirming?.offers.map(\.id) ?? [])
     }
 
     /// All that such a question says.
@@ -171,10 +200,11 @@ struct AgentChatRequestCard: View {
         return [request.id, model.title, model.reason ?? "", request.detail] + model.buttons.map(\.label)
     }
 
-    /// Whether it could be allowed here if its beginning had been in view.
-    private var isBeginningAbove: Bool {
-        request.isPersonOnly && !request.needsSignature && mayAnswer && beginning.isAbove(question)
+    /// Whether it could be allowed here if its title had been in view.
+    private var isTitleMissing: Bool {
+        request.isPersonOnly && !request.needsSignature && mayAnswer && !isInTable && sight.isMissing(of: question)
     }
+    private var wasSeen: Bool { !request.isPersonOnly || isInTable || sight.wasSeen(of: question) }
 
     @ViewBuilder private var card: some View {
         let model = self.model
@@ -221,8 +251,8 @@ struct AgentChatRequestCard: View {
                         .buttonStyle(AgentChatButtonStyle(role: .primary)).disabled(isAnswering)
                         .accessibilityIdentifier("chat-read-signed")
                 }
-                if isBeginningAbove {
-                    Text(AgentChatBeginning.hint).font(.system(size: 13)).foregroundStyle(AgentChatTheme.textSecondary)
+                if isTitleMissing {
+                    Text(AgentChatTitleSight.hint).font(.system(size: 13)).foregroundStyle(AgentChatTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if mayRefuse {
@@ -271,7 +301,7 @@ struct AgentChatRequestCard: View {
     }
 
     private func titleRow(_ title: String) -> some View {
-        AgentChatCardTitle(title: title, question: request.isPersonOnly ? question : nil, beginning: $beginning)
+        AgentChatCardTitle(title: title, question: request.isPersonOnly ? question : nil, sight: $sight)
     }
 
     @ViewBuilder
@@ -294,7 +324,7 @@ struct AgentChatRequestCard: View {
     private func button(_ button: AgentChatApproval.Button) -> some View {
         Button(button.label) { onDecide(ConversationDecision(optionId: button.optionId)) }
             .buttonStyle(AgentChatButtonStyle(role: request.kind == "plan" && button.role == .deny ? .secondary : button.role))
-            .disabled(!enabled || button.role != .deny && request.isPersonOnly && !beginning.wasSeen(of: question))
+            .disabled(!enabled || button.role != .deny && !wasSeen)
     }
 
     // MARK: Edit
@@ -933,6 +963,7 @@ struct AgentChatPlanQuestionCard: View {
     let unproven: String?
     let confirmFirst: String?
     let confirming: AgentChatConfirming?
+    let isInTable: Bool
     let fetch: ((String) async -> AgentChatPlanQuestion?)?
     let onDecide: (ConversationDecision) -> Void
 
@@ -943,7 +974,7 @@ struct AgentChatPlanQuestionCard: View {
     /// How far down the list is, for the keys that move it.
     @State private var offset: CGFloat = 0
     @State private var sawEnd = false
-    @State private var beginning = AgentChatBeginning()
+    @State private var sight = AgentChatTitleSight()
     /// The lines whose whole text is shown.
     @State private var unfolded: Set<Int> = []
     @AccessibilityFocusState private var onLastLine: Bool
@@ -954,14 +985,14 @@ struct AgentChatPlanQuestionCard: View {
     private var question: [String]? {
         asked.map { [$0.request.id, $0.request.title, $0.request.detail] + $0.plan }
     }
-    private var sawAll: Bool { sawEnd && question.map { beginning.wasSeen(of: $0) } == true }
+    private var sawAll: Bool { sawEnd && question.map { isInTable || sight.wasSeen(of: $0) } == true }
 
     var body: some View {
         // Until it is here, only the ways to say no: the request's own words are for apps that
         // can't show a plan.
         let model = AgentChatApproval(request: asked?.request ?? request)
         VStack(alignment: .leading, spacing: 12) {
-            AgentChatCardTitle(title: model.title, question: question, beginning: $beginning)
+            AgentChatCardTitle(title: model.title, question: question, sight: $sight)
             if let asked {
                 Text(asked.request.detail)
                     .font(AgentChatControlsStyle.monoSmallFont).foregroundStyle(AgentChatControlsStyle.codeText)
@@ -972,8 +1003,8 @@ struct AgentChatPlanQuestionCard: View {
                 list(asked)
                 if canAct, confirmFirst == nil, !sawEnd {
                     hint("There is more below. Scroll to the end to allow this.")
-                } else if canAct, confirmFirst == nil, let question, beginning.isAbove(question) {
-                    hint(AgentChatBeginning.hint)
+                } else if canAct, confirmFirst == nil, !isInTable, let question, sight.isMissing(of: question) {
+                    hint(AgentChatTitleSight.hint)
                 }
             } else if failed {
                 hint("The question couldn't be loaded.")

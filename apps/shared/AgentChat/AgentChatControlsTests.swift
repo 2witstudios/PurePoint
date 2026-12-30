@@ -2357,11 +2357,13 @@ final class AgentChatContextLineLayeringTests: XCTestCase {
 #endif
 
 /// A question that only the person can answer, as it is drawn: nothing of it is cut, and it can be allowed only once
-/// its beginning has been in view.
+/// its whole title has been in view.
 @MainActor
 final class AgentChatQuestionInViewTests: XCTestCase {
     private static let host = "accounts.example.com." + String(repeating: "abcdefghi.", count: 20) + "evil.net"
     private static let width: CGFloat = 300
+    /// Lower than the card, and higher than its title.
+    private static let low: CGFloat = 240
 
     private func request(_ title: String, detail: String = "Asked by: hand") throws -> ConversationRequest {
         let options = [["id": "once", "label": "Allow once", "kind": "allow_once"], ["id": "no", "label": "Don't allow", "kind": "deny"]]
@@ -2463,14 +2465,15 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         }
     }
 
-    /// Each character in turn is another one. If it is cut or stands behind "…", the picture stays the same.
-    func testGivenALongWebsiteEveryCharacterOfItShouldBeDrawn() async throws {
-        func card(_ host: String) throws -> some View {
-            let asked = try request("Let “Release notes” use \(host)?")
-            return Low { AgentChatRequestCard(request: asked, canAct: false, onDecide: { _ in }) }
+    /// Which characters of the long name aren't drawn. Each in turn is another one: if it is cut or stands behind "…",
+    /// the picture stays the same.
+    private func unseen<Drawn: View>(_ drawn: (String) throws -> Drawn) async throws -> [Int] {
+        func view(_ host: String) throws -> some View {
+            let title = try drawn("Let “Release notes” use \(host)?")
+            return Low { title }
                 .frame(width: Self.width, height: 600, alignment: .top)
         }
-        let screen = try Screen(CGSize(width: Self.width, height: 600), card(Self.host))
+        let screen = try Screen(CGSize(width: Self.width, height: 600), view(Self.host))
         defer { screen.close() }
         try await Task.sleep(for: .milliseconds(300))
         let whole = try screen.pixels()
@@ -2480,37 +2483,72 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         for at in Self.host.indices {
             var other = Self.host
             other.replaceSubrange(at...at, with: Self.host[at] == "x" ? "o" : "x")
-            screen.show(try card(other))
+            screen.show(try view(other))
             await Task.yield()
             if try screen.pixels() == whole { unseen.append(Self.host.distance(from: Self.host.startIndex, to: at)) }
         }
-        XCTAssertEqual(unseen, [], "characters that aren’t drawn")
-        screen.show(try card(Self.host))
+        screen.show(try view(Self.host))
         await Task.yield()
         XCTAssertEqual(try screen.pixels(), whole, "and it was the character that made the difference")
+        return unseen
     }
 
+    func testGivenALongWebsiteEveryCharacterOfItShouldBeDrawn() async throws {
+        let unseen = try await unseen { title in
+            AgentChatRequestCard(request: try request(title), canAct: false, onDecide: { _ in })
+        }
+        XCTAssertEqual(unseen, [], "characters that aren’t drawn")
+    }
+
+    /// A title that may be cut, in the same place: the test above notices it.
+    func testGivenATitleThatIsCutItShouldBeNoticed() async throws {
+        let unseen = try await unseen { title in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(AgentChatTheme.titleFont)
+                Text("Asked by: hand").fixedSize()
+                Color.gray.frame(height: 60)
+            }
+        }
+        XCTAssertTrue(unseen.contains(Self.host.count - 1), "the end of the name, which says whose it is: \(unseen)")
+    }
+
+    fileprivate enum Spot: Hashable { case nowhere, end, title, firstLine }
+
     @Observable @MainActor
-    final class Chat {
+    fileprivate final class Chat {
         var request: ConversationRequest
-        var anchor = UnitPoint.bottom
+        var plan: AgentChatPlanQuestion?
+        var spot = Spot.nowhere
         var isInFront = true
         init(_ request: ConversationRequest) { self.request = request }
     }
 
-    /// The card in a chat that is lower than the card.
+    /// The card in a chat that is lower than the card, with more above it.
     private struct Transcript: View {
         let chat: Chat
 
         var body: some View {
             ScrollViewReader { reader in
                 ScrollView {
-                    AgentChatRequestCard(request: chat.request, onDecide: { _ in }).id("card")
+                    Color.clear.frame(height: 600)
+                    AgentChatRequestCard(request: chat.request, fetchPlan: { [plan = chat.plan] _ in plan }, onDecide: { _ in })
+                        .overlay(alignment: .top) {
+                            // The card's edge, the first line of its title, and a little of the second.
+                            Color.clear.frame(height: 40).allowsHitTesting(false).id(Spot.firstLine)
+                        }
+                        .id(Spot.title)
                 }
                 .defaultScrollAnchor(.bottom)
-                .onChange(of: chat.anchor) { _, anchor in reader.scrollTo("card", anchor: anchor) }
+                .onChange(of: chat.spot) { _, spot in
+                    switch spot {
+                    case .nowhere: break
+                    case .end: reader.scrollTo(Spot.title, anchor: .bottom)
+                    case .title: reader.scrollTo(Spot.title, anchor: .top)
+                    case .firstLine: reader.scrollTo(Spot.firstLine, anchor: .bottom)
+                    }
+                }
             }
-            .frame(width: AgentChatQuestionInViewTests.width, height: 200)
+            .frame(width: AgentChatQuestionInViewTests.width, height: AgentChatQuestionInViewTests.low)
             #if os(macOS)
             .environment(\.controlActiveState, chat.isInFront ? .key : .inactive)
             #else
@@ -2540,54 +2578,109 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         XCTAssertEqual(try canAllow(screen), allowed, what)
     }
 
-    private func scroll(_ chat: Chat, to anchor: UnitPoint, for time: Duration) async throws {
-        chat.anchor = anchor
-        try await Task.sleep(for: time)
+    /// Shows that part for longer than it takes to count, and then the end with the buttons.
+    private func shows(_ spot: Spot, _ chat: Chat) async throws {
+        chat.spot = spot
+        try await Task.sleep(for: .milliseconds(1500))
+        chat.spot = .end
     }
 
-    func testGivenTheBeginningOutOfViewAllowShouldWaitForIt() async throws {
+    private static func lines(_ first: Int) -> String {
+        (first..<(first + 14)).map { "Line \($0)" }.joined(separator: "\n")
+    }
+
+    func testGivenTheTitleOutOfViewAllowShouldWaitForAllOfIt() async throws {
         let title = "Let “Release notes” use \(Self.host)?"
-        let chat = Chat(try request(title, detail: (1...12).map { "Line \($0)" }.joined(separator: "\n")))
-        let screen = try Screen(CGSize(width: Self.width, height: 200), Transcript(chat: chat))
+        let chat = Chat(try request(title, detail: Self.lines(1)))
+        let screen = try Screen(CGSize(width: Self.width, height: Self.low), Transcript(chat: chat))
         defer { screen.close() }
 
+        chat.spot = .end
         try await stays(false, screen, "it opened at its end")
         add(try screen.picture())
+
+        chat.spot = .firstLine
+        try await Task.sleep(for: .milliseconds(1500))
+        add(try screen.picture())
+        chat.spot = .end
+        try await stays(false, screen, "only its first line was in view, and not whose website it is")
+
         chat.isInFront = false
-        try await scroll(chat, to: .top, for: .milliseconds(1500))
-        try await scroll(chat, to: .bottom, for: .zero)
+        try await shows(.title, chat)
         try await stays(false, screen, "it was in view, but not in front")
         chat.isInFront = true
         try await stays(false, screen, "in front, at its end")
 
-        try await scroll(chat, to: .top, for: .milliseconds(1500))
-        try await scroll(chat, to: .bottom, for: .zero)
-        try await becomes(true, screen, "its beginning was in view")
+        chat.spot = .title
+        try await Task.sleep(for: .milliseconds(1500))
+        add(try screen.picture())
+        chat.spot = .end
+        try await becomes(true, screen, "its whole title was in view")
         add(try screen.picture())
 
         // The same question with other words is another one.
-        chat.request = try request(title, detail: (2...13).map { "Line \($0)" }.joined(separator: "\n"))
+        chat.request = try request(title, detail: Self.lines(2))
         try await becomes(false, screen, "its words changed")
         try await stays(false, screen, "its new words")
     }
 
-    func testTheWholeFirstLineOfTheTitleCounts() {
-        func place(_ minY: CGFloat, _ height: CGFloat = 200, of title: CGFloat = 60) -> AgentChatBeginning.Place {
-            AgentChatBeginning.place(height: title, visible: CGRect(x: 0, y: minY, width: 300, height: height))
-        }
-        XCTAssertEqual(place(-20), .inView)
-        XCTAssertEqual(place(0), .inView)
-        XCTAssertEqual(place(4), .outOfView, "the first line is cut at its top")
-        XCTAssertEqual(place(-190), .outOfView, "only its edge is in view, at the bottom")
-        XCTAssertEqual(place(-180), .inView)
-        XCTAssertEqual(AgentChatBeginning.place(height: 60, visible: nil), .untold)
+    /// The end of its list is in view at once, and that alone doesn't do.
+    func testGivenAPlanWithItsTitleOutOfViewAllowShouldWaitForThatToo() async throws {
+        let options = [["id": "once", "label": "Allow once", "kind": "allow_once"], ["id": "no", "label": "Don't allow", "kind": "deny"]]
+        let asked: [String: Any] = [
+            "id": "person:plan:rq-1", "kind": "tool", "title": "Replace the page?", "status": "pending",
+            "detail": Self.lines(1), "options": options,
+        ]
+        let json: [String: Any] = ["type": "conversation_plan", "plan": ["Replace the name"], "request": asked]
+        let plan = try JSONDecoder().decode(AgentChatPlanQuestion.self, from: JSONSerialization.data(withJSONObject: json))
+        let chat = Chat(plan.request)
+        chat.plan = plan
+        // Until the plan is here the card is low, and its title can be in view.
+        chat.isInFront = false
+        let screen = try Screen(CGSize(width: Self.width, height: Self.low), Transcript(chat: chat))
+        defer { screen.close() }
+        try await Task.sleep(for: .milliseconds(1000))
+        chat.spot = .end
+        try await Task.sleep(for: .milliseconds(500))
+        chat.isInFront = true
 
-        var beginning = AgentChatBeginning(place: .outOfView)
-        XCTAssertTrue(beginning.isAbove(["a"]))
-        beginning.saw(["a"])
-        XCTAssertTrue(beginning.wasSeen(of: ["a"]))
-        XCTAssertFalse(beginning.wasSeen(of: ["a", "b"]))
-        beginning.place = .untold
-        XCTAssertTrue(beginning.wasSeen(of: ["b"]), "nothing tells where it stands")
+        try await stays(false, screen, "the list's end is in view, and the title wasn't")
+        add(try screen.picture())
+        try await shows(.title, chat)
+        try await becomes(true, screen, "the title was in view too")
+    }
+
+    func testAWholeLineAtEachEndOfTheTitleCounts() {
+        func ends(_ minY: CGFloat, _ height: CGFloat = 200, of title: CGFloat = 60) -> AgentChatTitleSight.Ends {
+            AgentChatTitleSight.ends(height: title, visible: CGRect(x: 0, y: minY, width: 300, height: height))
+        }
+        XCTAssertEqual(ends(0), .both)
+        XCTAssertEqual(ends(-140), .both)
+        XCTAssertEqual(ends(4), .last, "the first line is cut at its top")
+        XCTAssertEqual(ends(-141), .first, "the last line is cut at the chat's lower edge")
+        XCTAssertEqual(ends(-182), .first)
+        XCTAssertEqual(ends(-190), [], "only its edge is in view")
+        XCTAssertEqual(ends(42), .last)
+        XCTAssertEqual(ends(50), [], "only the edge of its last line")
+        XCTAssertEqual(ends(0, 100, of: 300), .first, "higher than the chat")
+        XCTAssertEqual(ends(200, 100, of: 300), .last)
+        XCTAssertEqual(ends(100, 100, of: 300), [])
+        XCTAssertEqual(ends(0, of: 17), .both, "one line")
+        XCTAssertEqual(AgentChatTitleSight.ends(height: 60, visible: nil), [], "nothing tells where it stands")
+
+        var sight = AgentChatTitleSight()
+        XCTAssertFalse(sight.isMissing(of: ["a"]), "not known yet")
+        XCTAssertFalse(sight.wasSeen(of: ["a"]))
+        sight.inView = []
+        sight.saw(.first, of: ["a"])
+        XCTAssertFalse(sight.wasSeen(of: ["a"]))
+        XCTAssertTrue(sight.isMissing(of: ["a"]))
+        sight.inView = .last
+        XCTAssertFalse(sight.isMissing(of: ["a"]), "the rest is in view now")
+        sight.saw(.last, of: ["a"])
+        XCTAssertTrue(sight.wasSeen(of: ["a"]), "one after the other")
+        XCTAssertFalse(sight.wasSeen(of: ["a", "b"]))
+        sight.saw(.last, of: ["b"])
+        XCTAssertFalse(sight.wasSeen(of: ["b"]), "nothing is kept from another question")
     }
 }
