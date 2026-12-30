@@ -1321,6 +1321,9 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
         ("old", &["neold", "new"], 2, None),
         // The field's own, which stays.
         ("$", &["$new", "$new"], 2, None),
+        ("$", &["$ne", "$new"], 2, None),
+        ("$", &["$ne", "$ne"], 2, Some("only part")),
+        ("$", &["$new", "$newnew"], 2, Some("still there")),
         // Of a word nobody can tell whose it is.
         ("USD ", &["USD new", "USD new"], 2, Some("the field's own")),
         ("old", &["newold", "newold"], 2, Some("still there")),
@@ -1369,9 +1372,16 @@ async fn given_a_phone_still_behind_should_wait_for_the_old_text_to_go() {
     w.open(A, &ag, OPEN).await;
     w.fake.show(&[("Name", 100.0)]);
     w.fake.nodes.lock().unwrap()[0].kind = "text-field".into();
-    // Before typing, after it, and three times after typing again.
-    let looks = ["old", "newold", "newold", "newold", "new"];
-    *w.fake.looks_next.lock().unwrap() = looks.map(String::from).into();
+    // Before typing, after it, and after typing again, where one look fails.
+    let looks = [
+        Some("old"),
+        Some("newold"),
+        Some("newold"),
+        None,
+        Some("newold"),
+        Some("new"),
+    ];
+    *w.fake.looks_next.lock().unwrap() = looks.map(|reads| reads.map(String::from)).into();
     let into = r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"new"}"#;
     assert_eq!(w.code(A, &ag, into).await, "ok");
     assert!(w.fake.looks_next.lock().unwrap().is_empty());

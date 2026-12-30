@@ -65,8 +65,8 @@ pub struct State {
     pub deaf: AtomicBool,
     /// What the field reads after each of the next texts, where that is not the text alone.
     pub reads_next: Mutex<std::collections::VecDeque<String>>,
-    /// What the field reads at each of the next looks.
-    pub looks_next: Mutex<std::collections::VecDeque<String>>,
+    /// What the field reads at each of the next looks; `None` where nothing can be read.
+    pub looks_next: Mutex<std::collections::VecDeque<Option<String>>>,
     /// It loses its connection when it is sent text.
     pub loses_text: AtomicBool,
     /// Why it refuses text, if it does.
@@ -410,6 +410,8 @@ impl Screen for FakeScreen {
             }
             let mut nodes = self.0.nodes.lock().unwrap();
             if let Some(reads) = self.0.looks_next.lock().unwrap().pop_front() {
+                let unread = || SimError::new("SIM_FAILED", "its outline could not be read");
+                let reads = reads.ok_or_else(unread)?;
                 let field = nodes.iter_mut().find(|node| node.kind == "text-field");
                 field.unwrap().value = reads;
             }

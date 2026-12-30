@@ -1612,25 +1612,32 @@ impl SimManager {
     async fn check_replaced(&self, sim: &Sim, had: &str, both: &Node, text: &str) -> SimResult<()> {
         let deadline = Instant::now() + ARRIVES_IN;
         loop {
-            let nodes = self.look(sim).await.unwrap_or_default();
-            let Some(now) = outline::again(both, &nodes) else {
-                return Ok(());
-            };
-            // Read at once, this is no news: the phone is known to be behind.
-            let same = now.value == both.value;
-            let part = outline::holds_part(&now.value, text);
-            let old = outline::keeps_old(&now.value, had, text)
-                || outline::keeps_old(&now.value, &both.value, text);
-            if !same && !part && !old {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                // A sign that stays is the field's own. Of a word, nobody can tell.
-                if same && !had.contains(char::is_alphanumeric) {
-                    return Ok(());
+            let late = Instant::now() >= deadline;
+            match self.look(sim).await {
+                Ok(nodes) => {
+                    let Some(now) = outline::again(both, &nodes) else {
+                        return Ok(());
+                    };
+                    // Read at once, the same is no news: the phone is known to be behind.
+                    let same = now.value == both.value;
+                    let part = outline::holds_part(&now.value, text);
+                    let beside_had = outline::keeps_old(&now.value, had, text);
+                    let beside_both = outline::keeps_old(&now.value, &both.value, text);
+                    if !same && !part && !beside_had && !beside_both {
+                        return Ok(());
+                    }
+                    if late && part {
+                        return Err(SimError::new("SIM_FAILED", ONLY_PART));
+                    }
+                    if late {
+                        // A sign that stays is the field's own. Of a word, nobody can tell.
+                        let own = !had.contains(char::is_alphanumeric) && !beside_both;
+                        let still = || SimError::new("SIM_FAILED", STILL_THERE);
+                        return own.then_some(()).ok_or_else(still);
+                    }
                 }
-                let why = if part { ONLY_PART } else { STILL_THERE };
-                return Err(SimError::new("SIM_FAILED", why));
+                Err(_) if late => return Ok(()),
+                Err(_) => {}
             }
             tokio::time::sleep(LOOK_EVERY).await;
         }
