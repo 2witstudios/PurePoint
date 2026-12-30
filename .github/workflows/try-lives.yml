@@ -8,7 +8,7 @@ concurrency: { group: try-lives, cancel-in-progress: true }
 env: { CARGO_TERM_COLOR: always, RUSTFLAGS: "-D warnings" }
 jobs:
   turns:
-    strategy: { fail-fast: false, matrix: { include: [{ how: alone, rounds: 150 }, { how: beside, rounds: 20 }, { how: beside, rounds: 21 }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ how: alone, rounds: 400 }, { how: alone, rounds: 401 }, { how: beside, rounds: 40 }, { how: beside, rounds: 41 }, { how: beside, rounds: 42 }, { how: beside, rounds: 43 }] } }
     runs-on: windows-11-arm
     timeout-minutes: 50
     steps:
@@ -22,6 +22,7 @@ jobs:
         shell: pwsh
         working-directory: crates/pu-engine
   held:
+    if: false
     strategy:
       fail-fast: false
       matrix: { include: [{ form: main, sha: 878df742c3f8832de8770d620b1519747627b4da }, { form: new, sha: 31041a22c790ddff3536a3fe2612d5d22fe7b0c1 }] }

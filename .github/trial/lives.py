@@ -1,5 +1,5 @@
 import os, re, subprocess, sys
-T = "callers::tests::given_a_registered_process_should_know_whether_it_still_runs"
+T = "callers::tests::given_a_process_that_is_gone_should_be_nobody"
 at = os.path.join(os.environ["RUNNER_TEMP"], "t"); how, rounds = sys.argv[1], int(sys.argv[2])
 env = {k: v for k, v in os.environ.items() if k.upper() != "PATH"}; env["PATH"] = os.environ["PATH"]
 args = {"alone": ["--exact", T], "beside": ["callers::", "ipc_server::", "win_proc::", "own_tools::thirdhand", "engine_state::process_identity"]}[how]
@@ -13,5 +13,5 @@ for n in range(rounds):
         for name in re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M):
             if name == T: count[f]["red"] += 1
             else: others[(f, name)] = others.get((f, name), 0) + 1
-            i = out.find(f"thread '{name}'"); print("LIVES RED", n, f, name, repr(out[i:i + 260]), flush=True)
+            i = out.find(f"thread '{name}'"); print("LIVES RED", n, f, name, repr(out[i:i + 420]), flush=True)
 print("LIVES COUNT", how, count, others, flush=True)
