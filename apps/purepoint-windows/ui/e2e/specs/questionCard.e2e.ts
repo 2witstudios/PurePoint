@@ -142,7 +142,10 @@ describe('a question about something with a very long name', () => {
       await browser.saveScreenshot(join(workspace.artifactsDir, 'questionCard', `${name}.png`));
       const outside = await textsOutside();
       // Answered first, so that the next question comes in either case.
-      await card().$(`button=${no}`).click();
+      // "Deny" and "Deny and stop" are both called Deny.
+      const [answer] = await card().$$(`button=${no}`);
+      if (!answer) throw new Error(`Expected a ${no} button`);
+      await answer.click();
       await card().waitForExist({ reverse: true });
       expect(outside).toEqual([]);
     });

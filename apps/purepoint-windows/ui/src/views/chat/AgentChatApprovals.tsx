@@ -876,11 +876,7 @@ function RequestCard({
             <DiffLines rows={rows.slice(0, 400)} path={change.path} />
           </div>
         ) : (
-          detail !== '' && (
-            <pre className="agent-chat-approval-command">
-              {detail}
-            </pre>
-          )
+          detail !== '' && <pre className="agent-chat-approval-command">{detail}</pre>
         )}
         <Buttons buttons={card.buttons} disabled={isAnswering} onDecide={onDecide} />
       </div>
@@ -923,9 +919,7 @@ function RequestCard({
       <ReasonLine reason={card.reason} />
       {detail !== '' &&
         (card.kind === 'command' ? (
-          <pre className="agent-chat-approval-command">
-            {detail}
-          </pre>
+          <pre className="agent-chat-approval-command">{detail}</pre>
         ) : (
           <div className="agent-chat-approval-detail">{detail}</div>
         ))}
