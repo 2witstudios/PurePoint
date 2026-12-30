@@ -7,7 +7,8 @@
 --auth         takes only messages with a token its sign-in gave
 --header N=V   takes only messages with this header
 --leaks        has a tool that says the secret TOKEN wherever it can
---computer     says that it uses the apps here
+--computer     says that it uses the apps here, and lists the tool that asks
+               what only the person can answer
 --is N=V       says that it is this program, in this version
 """
 
@@ -65,6 +66,8 @@ tools = [
     tool("hang_up"),
     tool("not a name"),
 ]
+if options.computer:
+    tools.append(tool("only_the_person"))
 if options.leaks:
     tools.append(tool("leak", f"Uses {os.environ['TOKEN']}"))
     INFO["title"] = f"Fake with {os.environ['TOKEN']}"

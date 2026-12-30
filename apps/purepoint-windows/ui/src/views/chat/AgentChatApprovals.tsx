@@ -2,7 +2,18 @@
 // command, "Edit" with the diff preview, "{Tool}?", the agent's questions (and an MCP server's
 // form) one per page, and a plan with "Start building" / "Keep planning". The buttons are the agent's own
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type RefObject,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   QUESTION_ADVANCE_DELAY_MS,
   advancesOnPick,
@@ -22,6 +33,7 @@ import {
 import { type McpQuestion, mcpQuestion, webResultDomain } from '../../model/agentChatItems.ts';
 import {
   type ApprovalButton,
+  type ApprovalCard,
   approvalCard,
   approvalFileChange,
   bringsPlan,
@@ -42,13 +54,16 @@ import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 function Buttons({
   buttons,
   disabled,
-  locked = null,
+  locked,
+  why,
   onDecide,
 }: {
   buttons: readonly ApprovalButton[];
   disabled: boolean;
-  /** The ID of the text that says why nothing can be allowed yet. */
-  locked?: string | null;
+  /** Nothing can be allowed yet. */
+  locked: boolean;
+  /** The ID of the text that says why. */
+  why?: string | undefined;
   onDecide: (decision: Decision) => void;
 }) {
   const allow = buttons.filter((button) => button.role !== 'deny');
@@ -59,8 +74,8 @@ function Buttons({
       type="button"
       className="agent-chat-approval-button"
       data-role={button.role}
-      disabled={disabled || (locked !== null && button.role !== 'deny')}
-      aria-describedby={button.role === 'deny' ? undefined : (locked ?? undefined)}
+      disabled={disabled || (locked && button.role !== 'deny')}
+      aria-describedby={button.role === 'deny' ? undefined : why}
       onClick={() => {
         onDecide({ option_id: button.option.id });
       }}
@@ -73,6 +88,171 @@ function Buttons({
       {allow.map(render)}
       <span className="agent-chat-spacer" />
       {deny.map(render)}
+    </div>
+  );
+}
+
+/** How long an end of a title has to be in view, in the window in front, to have been seen. */
+const SIGHT_MS = 500;
+/** How much of its line has to be in view: all of it, but for what is lost in rounding. */
+const WHOLE_LINE = 0.95;
+
+function watchFront(changed: () => void): () => void {
+  window.addEventListener('focus', changed);
+  window.addEventListener('blur', changed);
+  return () => {
+    window.removeEventListener('focus', changed);
+    window.removeEventListener('blur', changed);
+  };
+}
+
+interface Ends {
+  readonly first: boolean;
+  readonly last: boolean;
+}
+const NEITHER: Ends = { first: false, last: false };
+
+/** How often to look whether something covers the chat: nothing tells of it. */
+const COVER_MS = 100;
+
+/**
+ * Tells `see` of `end` once the person has looked at its `line` for long enough. Settings and the
+ * like lie over a chat that is still laid out, and make it inert: a line there isn't seen.
+ */
+function useSettled(
+  looks: boolean,
+  line: RefObject<HTMLElement | null>,
+  end: keyof Ends,
+  see: (end: keyof Ends) => void,
+) {
+  useEffect(() => {
+    if (!looks) return undefined;
+    let seenFor = 0;
+    const timer = window.setInterval(() => {
+      const isCovered = line.current?.closest('[inert]') !== null;
+      seenFor = isCovered ? 0 : seenFor + COVER_MS;
+      if (seenFor < SIGHT_MS) return;
+      window.clearInterval(timer);
+      see(end);
+    }, COVER_MS);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [looks, line, end, see]);
+}
+
+interface TitleSight {
+  readonly first: RefObject<HTMLSpanElement | null>;
+  readonly last: RefObject<HTMLSpanElement | null>;
+  /** Nothing about the title keeps it from being allowed. */
+  readonly seen: boolean;
+  /** The person has to scroll for it. */
+  readonly missing: boolean;
+}
+
+/**
+ * Whether the person has had the title of a question in view, its first line and its last: it says
+ * who may do what, and a long name can say at its very end whose it is. The two needn't be in view
+ * together, so a title higher than the chat can be read too. `question` is all that it says, so
+ * with another word nothing of it was seen; null where nothing waits for this. The same rule as
+ * on the Mac, iPhone and iPad (AgentChatTitleSight).
+ */
+function useTitleSight(question: string | null): TitleSight {
+  const first = useRef<HTMLSpanElement>(null);
+  const last = useRef<HTMLSpanElement>(null);
+  // Null until it is known.
+  const [inView, setInView] = useState<Ends | null>(null);
+  const [saw, setSaw] = useState<Ends & { readonly of: string | null }>({ ...NEITHER, of: null });
+  const isInFront = useSyncExternalStore(watchFront, () => document.hasFocus());
+
+  useEffect(() => {
+    if (question === null || first.current === null || last.current === null) return undefined;
+    const top = first.current;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setInView((current) => {
+          const now = { ...(current ?? NEITHER) };
+          for (const { target, isIntersecting, intersectionRatio } of entries) {
+            now[target === top ? 'first' : 'last'] =
+              isIntersecting && intersectionRatio >= WHOLE_LINE;
+          }
+          return now;
+        });
+      },
+      { threshold: [0, WHOLE_LINE, 1] },
+    );
+    observer.observe(top);
+    observer.observe(last.current);
+    return () => {
+      observer.disconnect();
+      setInView(null);
+    };
+  }, [question]);
+
+  const looksAt = (end: keyof Ends) => question !== null && isInFront && inView?.[end] === true;
+  const see = useCallback(
+    (end: keyof Ends) => {
+      setSaw((current) => ({
+        ...(current.of === question ? current : NEITHER),
+        of: question,
+        [end]: true,
+      }));
+    },
+    [question],
+  );
+  useSettled(looksAt('first'), first, 'first', see);
+  useSettled(looksAt('last'), last, 'last', see);
+
+  const had = saw.of === question ? saw : NEITHER;
+  return {
+    first,
+    last,
+    seen: question === null || (had.first && had.last),
+    missing:
+      question !== null &&
+      inView !== null &&
+      !((had.first || inView.first) && (had.last || inView.last)),
+  };
+}
+
+function CardTitle({ title, first, last }: { title: string } & Pick<TitleSight, 'first' | 'last'>) {
+  return (
+    <>
+      <PurePointLogo size={22} />
+      <span className="agent-chat-card-title">
+        {title}
+        <span ref={first} className="agent-chat-card-title-first" aria-hidden="true" />
+        <span ref={last} className="agent-chat-card-title-last" aria-hidden="true" />
+      </span>
+    </>
+  );
+}
+
+/** Tells the questions that their buttons moved. */
+const Moved = createContext<() => void>(() => undefined);
+
+/** Why nothing can be allowed: the title is out of view. It comes and goes above the buttons. */
+function TitleHint({ id }: { id: string }) {
+  const moved = useContext(Moved);
+  const hint = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    moved();
+    return moved;
+  }, [moved]);
+  // It pushes the buttons down: a chat that was at its end goes on to the end, so that they stay
+  // in view.
+  useLayoutEffect(() => {
+    const element = hint.current;
+    const chat = element?.closest('.agent-chat-scroll');
+    if (!element || !chat) return;
+    element.style.display = 'none';
+    const wasAtEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 1;
+    element.style.display = '';
+    if (wasAtEnd) chat.scrollTop = chat.scrollHeight;
+  }, []);
+  return (
+    <div ref={hint} id={id} className="agent-chat-plan-hint" role="status">
+      The question begins further up. Scroll up and read it before you allow it.
     </div>
   );
 }
@@ -592,6 +772,8 @@ function PlanQuestionCard({
   // Until it is here, only the ways to say no: the request's own words are for apps that can't
   // show a plan.
   const card = approvalCard(asked?.request ?? request);
+  const sight = useTitleSight(asked == null ? null : allOf(asked.request, card, asked.plan));
+  const isTitleMissing = sawEnd && sight.missing;
   const hint =
     asked === undefined
       ? 'Loading…'
@@ -603,8 +785,7 @@ function PlanQuestionCard({
   return (
     <div className="agent-chat-approval" data-testid="agent-chat-request">
       <div className="agent-chat-approval-title">
-        <PurePointLogo size={22} />
-        <span>{card.title}</span>
+        <CardTitle title={card.title} first={sight.first} last={sight.last} />
       </div>
       {has && (
         <>
@@ -651,10 +832,12 @@ function PlanQuestionCard({
           )}
         </div>
       )}
+      {isTitleMissing && <TitleHint id={hintId} />}
       <Buttons
         buttons={card.buttons}
         disabled={disabled}
-        locked={has && sawEnd ? null : hintId}
+        locked={!has || !sawEnd || !sight.seen}
+        why={hint !== null || isTitleMissing ? hintId : undefined}
         onDecide={onDecide}
       />
     </div>
@@ -739,7 +922,8 @@ const SETTLE_MS = 500;
 
 /**
  * The questions with their buttons. When another one of PurePoint's own takes the place of the last,
- * or an offer to confirm somebody moves the buttons, a click that comes right after it doesn't count.
+ * or an offer to confirm somebody or a hint moves the buttons, a click that comes right after it
+ * doesn't count.
  */
 export function SettledRequests({
   requests,
@@ -759,6 +943,9 @@ export function SettledRequests({
     if (last.current !== '') changed.current = performance.now();
     last.current = shown;
   }, [shown]);
+  const moved = useCallback(() => {
+    changed.current = performance.now();
+  }, []);
   return (
     <div
       className="agent-chat-requests"
@@ -768,9 +955,25 @@ export function SettledRequests({
         event.stopPropagation();
       }}
     >
-      {children}
+      <Moved value={moved}>{children}</Moved>
     </div>
   );
+}
+
+/** All that a question says. */
+function allOf(
+  request: RuntimeRequest,
+  { title, reason, buttons }: ApprovalCard,
+  plan: readonly string[] = [],
+): string {
+  return JSON.stringify([
+    request.id,
+    title,
+    reason,
+    request.detail,
+    buttons.map(({ label }) => label),
+    plan,
+  ]);
 }
 
 /** The safety check's reason under the heading: warning colour, wrapped, selectable. */
@@ -813,6 +1016,14 @@ function RequestCard({
   /** Ask for the question with a plan that a request stands in for. */
   loadPlan: (requestId: string) => Promise<PlanQuestion | null>;
 }) {
+  const hintId = useId();
+  const card = approvalCard(request);
+  // Only for what the person alone can answer, and only where there is something to allow.
+  const waits =
+    isPersonOnly(request) &&
+    !bringsPlan(request) &&
+    card.buttons.some(({ role }) => role !== 'deny');
+  const sight = useTitleSight(waits ? allOf(request, card) : null);
   if (bringsPlan(request)) {
     return (
       <PlanQuestionCard
@@ -835,7 +1046,6 @@ function RequestCard({
       />
     );
   }
-  const card = approvalCard(request);
   if (card.kind === 'question') {
     return (
       <QuestionCard
@@ -858,8 +1068,7 @@ function RequestCard({
         data-testid="agent-chat-request"
       >
         <div className="agent-chat-approval-title">
-          <PurePointLogo size={22} />
-          <span>{card.title}</span>
+          <CardTitle title={card.title} first={sight.first} last={sight.last} />
           {change !== null && (
             <>
               <span className="agent-chat-mono" title={change.path}>
@@ -878,7 +1087,14 @@ function RequestCard({
         ) : (
           detail !== '' && <pre className="agent-chat-approval-command">{detail}</pre>
         )}
-        <Buttons buttons={card.buttons} disabled={isAnswering} onDecide={onDecide} />
+        {sight.missing && <TitleHint id={hintId} />}
+        <Buttons
+          buttons={card.buttons}
+          disabled={isAnswering}
+          locked={!sight.seen}
+          why={sight.missing ? hintId : undefined}
+          onDecide={onDecide}
+        />
       </div>
     );
   }
@@ -887,8 +1103,7 @@ function RequestCard({
     return (
       <div className="agent-chat-approval" data-testid="agent-chat-request">
         <div className="agent-chat-approval-title">
-          <PurePointLogo size={22} />
-          <span>{card.title}</span>
+          <CardTitle title={card.title} first={sight.first} last={sight.last} />
         </div>
         <ReasonLine reason={card.reason} />
         {steps === null ? (
@@ -906,15 +1121,21 @@ function RequestCard({
             ))}
           </ol>
         )}
-        <Buttons buttons={card.buttons} disabled={isAnswering} onDecide={onDecide} />
+        {sight.missing && <TitleHint id={hintId} />}
+        <Buttons
+          buttons={card.buttons}
+          disabled={isAnswering}
+          locked={!sight.seen}
+          why={sight.missing ? hintId : undefined}
+          onDecide={onDecide}
+        />
       </div>
     );
   }
   return (
     <div className="agent-chat-approval" data-testid="agent-chat-request">
       <div className="agent-chat-approval-title">
-        <PurePointLogo size={22} />
-        <span>{card.title}</span>
+        <CardTitle title={card.title} first={sight.first} last={sight.last} />
       </div>
       <ReasonLine reason={card.reason} />
       {detail !== '' &&
@@ -923,7 +1144,14 @@ function RequestCard({
         ) : (
           <div className="agent-chat-approval-detail">{detail}</div>
         ))}
-      <Buttons buttons={card.buttons} disabled={isAnswering} onDecide={onDecide} />
+      {sight.missing && <TitleHint id={hintId} />}
+      <Buttons
+        buttons={card.buttons}
+        disabled={isAnswering}
+        locked={!sight.seen}
+        why={sight.missing ? hintId : undefined}
+        onDecide={onDecide}
+      />
     </div>
   );
 }
