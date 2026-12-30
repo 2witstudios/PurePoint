@@ -1,0 +1,38 @@
+name: Try - the published thirdhand 0.3.2 by its file (HAND-5.19)
+# Signs, publishes and keeps nothing. This branch is thrown away.
+on:
+  push:
+    branches: [trial/old-thirdhand]
+permissions: { contents: read }
+concurrency: { group: try-old, cancel-in-progress: true }
+jobs:
+  old:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: The published files, by their sums
+        run: |
+          $from = 'https://github.com/2witstudios/thirdhand/releases/download/v0.3.2'
+          $to = New-Item -ItemType Directory "$env:RUNNER_TEMP/old"
+          Invoke-WebRequest "$from/SHA256SUMS" -OutFile "$to/SHA256SUMS"
+          $files = foreach ($cpu in 'x64', 'arm64') {
+            $zip = "thirdhand-windows-$cpu.zip"
+            Invoke-WebRequest "$from/$zip" -OutFile "$to/$zip"
+            $sum = (Get-FileHash "$to/$zip" -Algorithm SHA256).Hash.ToLower()
+            if (-not (Select-String -Quiet -Path "$to/SHA256SUMS" -Pattern "^$sum\s+\*?(\./)?$([regex]::Escape($zip))$")) { throw "$zip has another sum" }
+            Expand-Archive "$to/$zip" "$to/$cpu"
+            $exe = @(Get-ChildItem "$to/$cpu" -Recurse -Filter thirdhand.exe)
+            if ($exe.Count -ne 1) { throw "$zip has $($exe.Count) thirdhand.exe" }
+            $exe[0].FullName
+          }
+          $files; "PU_TRIAL_THIRDHANDS=$($files -join ';')" >> $env:GITHUB_ENV
+      - name: What the daemon takes them for, and all of the joining
+        run: |
+          cargo test --locked -p pu-engine --lib -- thirdhand desktop_app win_env from_the_app --nocapture 2>&1 | Tee-Object said.txt
+          if ($LASTEXITCODE) { exit 1 }
+          if (-not (Select-String -Quiet 'trial_given_the_published_0_3_2_should_take_it_for_an_old_one \.\.\. ok|arm64.*Ok\(false\)' said.txt)) { throw 'the trial did not run' }
+      - name: The real daemon in both folders
+        if: success() || failure()
+        run: cargo test --locked -p pu-engine --test installed_on_windows -- --nocapture

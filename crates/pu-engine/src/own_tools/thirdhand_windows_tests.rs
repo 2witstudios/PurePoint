@@ -263,3 +263,22 @@ fn given_an_entry_should_join_only_the_one_that_is_installed() {
     }
     assert!(!runs("ssh", &["laptop", "thirdhand", "mcp"]));
 }
+
+/// This trial's alone: the files that are out there, x64 and ARM.
+#[test]
+fn trial_given_the_published_0_3_2_should_take_it_for_an_old_one() {
+    let files = std::env::var("PU_TRIAL_THIRDHANDS").expect("the trial says where they are");
+    let files: Vec<_> = files.split(';').collect();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        let file = Path::new(file);
+        assert!(file.is_file(), "{}", file.display());
+        let says = win::says_a_version(file);
+        println!(
+            "{}: {says:?}, {}",
+            file.display(),
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(says, Ok(false), "{}", file.display());
+    }
+}
