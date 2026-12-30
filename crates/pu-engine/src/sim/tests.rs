@@ -1301,6 +1301,161 @@ async fn given_an_agents_text_that_does_not_arrive_should_not_answer_ok() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Name", 100.0)]);
+    let into =
+        r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"new","submit":true}"#;
+    // What it had, what it reads after each time the text is typed, and how that ends.
+    for (had, reads, times, wrong) in [
+        // Replaced at once.
+        ("old", &["new"][..], 1, None),
+        ("ne", &["new"], 1, None),
+        // The tap came after everything was to be selected.
+        ("old", &["newold", "new"], 2, None),
+        ("old", &["oldnew", "new"], 2, None),
+        // Some of the text was lost as well.
+        ("old", &["neold", "new"], 2, None),
+        // The field's own, which stays.
+        ("$", &["$new", "$new"], 2, None),
+        ("$", &["$ne", "$new"], 2, None),
+        ("$", &["$ne", "$ne"], 2, Some("only part")),
+        ("$", &["$new", "$newnew"], 2, Some("still there")),
+        // Of a word nobody can tell whose it is.
+        ("USD ", &["USD new", "USD new"], 2, Some("the field's own")),
+        ("old", &["newold", "newold"], 2, Some("still there")),
+        ("old", &["newold", "newnewold"], 2, Some("still there")),
+        // It went back to what it had.
+        ("old", &["newold", "old"], 2, Some("did not arrive")),
+    ] {
+        w.fake.inputs.lock().unwrap().clear();
+        {
+            let field = &mut w.fake.nodes.lock().unwrap()[0];
+            (field.kind, field.value) = ("text-field".into(), had.into());
+        }
+        *w.fake.reads_next.lock().unwrap() = reads.iter().map(|read| read.to_string()).collect();
+        let result = w.run(A, &ag, into).await;
+        match (wrong, result) {
+            (None, result) => assert!(result.is_ok(), "{had} {reads:?}: {:?}", result.err()),
+            (Some(why), result) => {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, "SIM_FAILED");
+                assert!(error.message.contains(why), "{error:?}");
+                assert!(!error.message.contains("newold"), "{error:?}");
+            }
+        }
+        let inputs = w.fake.inputs.lock().unwrap();
+        let selected = inputs
+            .iter()
+            .filter(|i| matches!(i, ScreenInput::SelectAll));
+        let texts = inputs.iter().filter(|i| matches!(i, ScreenInput::Text(_)));
+        assert_eq!(
+            (selected.count(), texts.count()),
+            (times, times),
+            "{had} {reads:?}"
+        );
+        // The field may have moved the focus on, so each time it was tapped first.
+        let (mut tapped, mut taps) = (false, 0);
+        for input in inputs.iter() {
+            match input {
+                ScreenInput::Touch { .. } => tapped = true,
+                ScreenInput::SelectAll => {
+                    assert!(tapped, "{had} {reads:?}: {inputs:?}");
+                    taps += 1;
+                }
+                ScreenInput::Text(_) => tapped = false,
+                _ => {}
+            }
+        }
+        assert_eq!(taps, times, "{had} {reads:?}");
+        let entered =
+            |i: &ScreenInput| matches!(i, ScreenInput::Key { code, .. } if code == "Enter");
+        assert_eq!(
+            inputs.iter().any(entered),
+            wrong.is_none(),
+            "{had} {reads:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_a_phone_still_behind_should_wait_for_the_old_text_to_go() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Name", 100.0)]);
+    w.fake.nodes.lock().unwrap()[0].kind = "text-field".into();
+    // Before typing, after it, and after typing again, where one look fails.
+    let looks = [
+        Some("old"),
+        Some("newold"),
+        Some("newold"),
+        None,
+        Some("newold"),
+        Some("new"),
+    ];
+    *w.fake.looks_next.lock().unwrap() = looks.map(|reads| reads.map(String::from)).into();
+    let into = r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"new"}"#;
+    assert_eq!(w.code(A, &ag, into).await, "ok");
+    assert!(w.fake.looks_next.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn given_text_that_may_have_submitted_should_not_be_typed_twice() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    for text in ["new\n", "new\t"] {
+        w.fake.show(&[("Name", 100.0)]);
+        {
+            let field = &mut w.fake.nodes.lock().unwrap()[0];
+            (field.kind, field.value) = ("text-field".into(), "old".into());
+        }
+        w.fake.inputs.lock().unwrap().clear();
+        *w.fake.reads_next.lock().unwrap() = ["newold".into()].into();
+        let target = serde_json::json!({ "by": "label", "label": "Name" });
+        let into = serde_json::json!({ "action": "type", "target": target, "text": text });
+        let error = w.run(A, &ag, &into.to_string()).await.unwrap_err();
+        assert!(error.message.contains("still there"), "{text:?}: {error:?}");
+        let inputs = w.fake.inputs.lock().unwrap();
+        let selected = inputs
+            .iter()
+            .filter(|i| matches!(i, ScreenInput::SelectAll));
+        let texts = inputs.iter().filter(|i| matches!(i, ScreenInput::Text(_)));
+        assert_eq!((selected.count(), texts.count()), (1, 1), "{text:?}");
+    }
+}
+
+#[test]
+fn given_a_field_should_tell_old_text_beside_the_new_from_the_new_alone() {
+    let keeps = outline::keeps_old;
+    for (value, was, text) in [
+        ("foxwas", "was", "fox"),
+        ("wasfox", "was", "fox"),
+        ("wfoxas", "was", "fox"),
+        ("fowas", "was", "fox"),
+        ("é é", " é", "é"),
+        ("aa", "a", "a"),
+    ] {
+        assert!(keeps(value, was, text), "{value} {was} {text}");
+    }
+    for (value, was, text) in [
+        ("fox", "was", "fox"),
+        ("fox", "", "fox"),
+        ("fox", "x", "fox"),
+        ("was", "was", "fox"),
+        ("", "was", "fox"),
+        ("(555) 1234", "555", "555-1234"),
+        ("éa", "é", "b"),
+        ("•••••", "•••", "fo"),
+    ] {
+        assert!(!keeps(value, was, text), "{value} {was} {text}");
+    }
+}
+
 #[test]
 fn given_a_field_should_tell_lost_text_from_what_it_shows_differently() {
     let part = outline::holds_part;
