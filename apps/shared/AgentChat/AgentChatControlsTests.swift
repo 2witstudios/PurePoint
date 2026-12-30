@@ -2417,6 +2417,8 @@ final class AgentChatQuestionInViewTests: XCTestCase {
 
         func show(_ view: some View) { host.rootView = AnyView(view) }
         func close() { window.isHidden = true }
+        /// As the system tells it of a window that is behind another one of the app.
+        func isInFront(_ isInFront: Bool) { window.traitOverrides.activeAppearance = isInFront ? .active : .inactive }
 
         private func image() throws -> CGImage {
             window.layoutIfNeeded()
@@ -2520,6 +2522,7 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         var plan: AgentChatPlanQuestion?
         var spot = Spot.nowhere
         var isInFront = true
+        var isCovered = false
         init(_ request: ConversationRequest) { self.request = request }
     }
 
@@ -2549,6 +2552,7 @@ final class AgentChatQuestionInViewTests: XCTestCase {
                 }
             }
             .frame(width: AgentChatQuestionInViewTests.width, height: AgentChatQuestionInViewTests.low)
+            .environment(\.agentChatIsCovered, chat.isCovered)
             #if os(macOS)
             .environment(\.controlActiveState, chat.isInFront ? .key : .inactive)
             #else
@@ -2623,6 +2627,38 @@ final class AgentChatQuestionInViewTests: XCTestCase {
         try await becomes(false, screen, "its words changed")
         try await stays(false, screen, "its new words")
     }
+
+    /// The chat stays in place behind Settings and the Library.
+    func testGivenTheChatCoveredItsTitleShouldNotCountAsSeen() async throws {
+        let chat = Chat(try request("Let “Release notes” use \(Self.host)?", detail: Self.lines(1)))
+        chat.isCovered = true
+        let screen = try Screen(CGSize(width: Self.width, height: Self.low), Transcript(chat: chat))
+        defer { screen.close() }
+
+        try await shows(.title, chat)
+        try await stays(false, screen, "its title was in view, but behind something")
+        chat.isCovered = false
+        try await stays(false, screen, "nothing is over it now, and it shows its end")
+        try await shows(.title, chat)
+        try await becomes(true, screen, "its title was in view with nothing over it")
+    }
+
+    #if !os(macOS)
+    /// On an iPad the scene of a window behind another one of the app is active too.
+    func testGivenTheWindowBehindAnotherItsTitleShouldNotCountAsSeen() async throws {
+        let chat = Chat(try request("Let “Release notes” use \(Self.host)?", detail: Self.lines(1)))
+        let screen = try Screen(CGSize(width: Self.width, height: Self.low), Transcript(chat: chat))
+        defer { screen.close() }
+        screen.isInFront(false)
+
+        try await shows(.title, chat)
+        try await stays(false, screen, "its title was in view, but in a window behind another")
+        screen.isInFront(true)
+        try await stays(false, screen, "in front now, and it shows its end")
+        try await shows(.title, chat)
+        try await becomes(true, screen, "its title was in view in the window in front")
+    }
+    #endif
 
     /// The end of its list is in view at once, and that alone doesn't do.
     func testGivenAPlanWithItsTitleOutOfViewAllowShouldWaitForThatToo() async throws {

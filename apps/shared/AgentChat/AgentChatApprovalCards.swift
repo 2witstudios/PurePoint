@@ -78,19 +78,22 @@ nonisolated struct AgentChatTitleSight: Equatable {
 }
 
 /// The title of a card, whole. Of a `question` that only the person can answer, it notes when each of its ends has been in
-/// view for a moment, in the window that is in front.
+/// view for a moment, with nothing over the chat, in the window that is in front.
 struct AgentChatCardTitle: View {
     let title: String
     /// All that the question says.
     var question: [String]? = nil
     @Binding var sight: AgentChatTitleSight
     @AccessibilityFocusState private var isRead: Bool
+    /// The chat stays in place behind Settings and the Library, and a title there has not been seen.
+    @Environment(\.agentChatIsCovered) private var isCovered
     #if os(macOS)
     @Environment(\.controlActiveState) private var window
     private var isInFront: Bool { window != .inactive }
     #else
     @Environment(\.scenePhase) private var scenePhase
-    private var isInFront: Bool { scenePhase == .active }
+    @State private var isWindowInFront = false
+    private var isInFront: Bool { scenePhase == .active && isWindowInFront }
     #endif
 
     private struct Look: Equatable {
@@ -109,12 +112,15 @@ struct AgentChatCardTitle: View {
                     AgentChatTitleSight.ends(height: $0.size.height, visible: $0.bounds(of: .scrollView))
                 } action: { sight.inView = $0 }
         }
+        #if !os(macOS)
+        .background { AgentChatWindowWatch(isInFront: $isWindowInFront) }
+        #endif
         .task(id: look(at: .first)) { await note(.first) }
         .task(id: look(at: .last)) { await note(.last) }
     }
 
     private func look(at end: AgentChatTitleSight.Ends) -> Look {
-        Look(question: question, isInView: isInFront && (isRead || sight.inView?.contains(end) == true))
+        Look(question: question, isInView: isInFront && !isCovered && (isRead || sight.inView?.contains(end) == true))
     }
 
     private func note(_ end: AgentChatTitleSight.Ends) async {
@@ -123,6 +129,46 @@ struct AgentChatCardTitle: View {
         sight.saw(end, of: question)
     }
 }
+
+#if !os(macOS)
+/// Tells whether the view's window is the one in front. An iPad shows several of the app's windows, and `scenePhase` is
+/// `.active` also in one that is behind another.
+private struct AgentChatWindowWatch: UIViewRepresentable {
+    @Binding var isInFront: Bool
+
+    func makeUIView(context: Context) -> Watch {
+        let view = Watch()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Watch, context: Context) { view.tell = { isInFront = $0 } }
+
+    final class Watch: UIView {
+        var tell: ((Bool) -> Void)?
+        private weak var watched: UIWindow?
+        private var registration: (any UITraitChangeRegistration)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let registration { watched?.unregisterForTraitChanges(registration) }
+            watched = window
+            registration = window?.registerForTraitChanges([UITraitActiveAppearance.self]) { [weak self] (_: UIWindow, _) in
+                self?.look()
+            }
+            look()
+        }
+
+        /// Not at once: SwiftUI may be in the middle of an update.
+        private func look() {
+            Task { [weak self] in
+                guard let self else { return }
+                tell?(window.map { $0.traitCollection.activeAppearance != .inactive } ?? false)
+            }
+        }
+    }
+}
+#endif
 
 /// One approval, question or plan card for a pending request.
 struct AgentChatRequestCard: View {
