@@ -5,7 +5,7 @@ on:
     branches: [trial/windows-join]
 permissions: { contents: read }
 concurrency: { group: try-join, cancel-in-progress: true }
-env: { PYTHONUTF8: 1, THIRDHAND: 81e8ecb4 }
+env: { PYTHONUTF8: 1, THIRDHAND: e5550e2342e4a32afad287c0d2344540ba7dfe0f, WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can", WHY_MARKED: "PurePoint" }
 jobs:
   together:
     runs-on: windows-2025
@@ -22,7 +22,7 @@ jobs:
         run: |
           $jobs = @(
             (Start-Process pwsh '-File .github/trial/engines.ps1' -NoNewWindow -PassThru),
-            (Start-Process cargo 'build --release --locked -p thirdhand-windows --bins --examples' -WorkingDirectory "$env:RUNNER_TEMP/thirdhand" -NoNewWindow -PassThru))
+            (Start-Process cargo 'build --release --locked -p thirdhand-windows --example vouching' -WorkingDirectory "$env:RUNNER_TEMP/thirdhand" -NoNewWindow -PassThru))
           foreach ($job in $jobs) { $null = $job.Handle }
           foreach ($job in $jobs) { $job.WaitForExit(); if ($job.ExitCode) { exit 1 } }
           Push-Location "$env:RUNNER_TEMP/thirdhand"; cargo build --release --locked -p windows-hands --bin contract-form; if ($LASTEXITCODE) { exit 1 }
@@ -33,11 +33,20 @@ jobs:
         run: '& "$env:RUNNER_TEMP/thirdhand/.github/clear-desktop.ps1"'
       - name: The new thirdhand
         run: python .github/trial/join.py new "$env:RUNNER_TEMP/hand"
+      - name: A PurePoint from before thirdhand's SINCE
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          python .github/trial/join.py below "$env:RUNNER_TEMP/hand"
+      - name: One that is marked as a trial
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          python .github/trial/join.py marked "$env:RUNNER_TEMP/hand"
       - name: The published 0.3.2, as before
         if: success() || failure()
         run: |
-          Get-Process pu-engine, thirdhand, contract-form, pu -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
-          Remove-Item "$env:USERPROFILE/AppData/Local/PurePoint", "$env:USERPROFILE/AppData/Local/Programs/thirdhand", "$env:USERPROFILE/.pu" -Recurse -Force -ErrorAction SilentlyContinue
+          ./.github/trial/clean.ps1
           Invoke-WebRequest https://github.com/2witstudios/thirdhand/releases/download/v0.3.2/thirdhand-windows-x64.zip -OutFile "$env:RUNNER_TEMP/hand-032.zip"
           Expand-Archive "$env:RUNNER_TEMP/hand-032.zip" "$env:USERPROFILE/AppData/Local/Programs/thirdhand" -Force
           python .github/trial/join.py old "$env:RUNNER_TEMP/hand"

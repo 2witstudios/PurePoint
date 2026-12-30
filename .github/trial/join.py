@@ -6,7 +6,7 @@
   join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
-import ctypes, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import ctypes, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 from ctypes import wintypes as t
 if "GITHUB_ACTIONS" not in os.environ: sys.exit("only on a hosted machine: it writes where the person's programs are")
 HERE, HOME = pathlib.Path(__file__).resolve().parent, pathlib.Path(os.environ["USERPROFILE"])
@@ -61,7 +61,9 @@ if new:
     THIRDHAND.parent.mkdir(parents=True, exist_ok=True); shutil.copy(pathlib.Path(sys.argv[2]) / "vouching.exe", THIRDHAND)
     print("thirdhand's version:", stamp(THIRDHAND)); (FOLDER / "says").write_text("yes")
     left.append(subprocess.Popen([THIRDHAND, "serve", FOLDER], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-left.append(subprocess.Popen([sys.argv[-1] + "/contract-form.exe", WORK / "form"]))
+    pipe = "thirdhand-" + re.search(r"S-1-5-[\d-]+", run("whoami", "/user"))[0]; until("thirdhand serves its pipe", lambda: pipe in os.listdir("\\\\.\\pipe\\"))
+FORM = WORK / "form"; left.append(subprocess.Popen([sys.argv[-1] + "/contract-form.exe", FORM]))
+def pressed(): return FORM.exists() and "Go" in FORM.read_text("utf8", "replace").splitlines()
 log = open(WORK / "daemon.log", "w")
 left.append(subprocess.Popen([ENGINE], stdin=subprocess.DEVNULL, stdout=log, stderr=log))
 try:
@@ -75,7 +77,7 @@ try:
     said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place")
 
     spawned = run(PU, "spawn", "--root", "--agent", "trial", "--chat", "--json"); agent = next(v for v in json.loads(spawned[spawned.index("{"):]).values() if isinstance(v, str) and v.startswith("ag-"))
-    def asks(args): run(PU, "send", agent, "RUN " + json.dumps([str(PU), "tool", "call", "hand__look", json.dumps(args)]))
+    def asks(args, tool="look"): run(PU, "send", agent, "RUN " + json.dumps([str(PU), "tool", "call", "hand__" + tool, json.dumps(args)]))
     def reads(): return run(PU, "read", agent)
     def cards(): return json.loads(run(APP, "cards", agent))
     def asked(): return (FOLDER / "asked").read_text("utf8").count("\n") if (FOLDER / "asked").exists() else 0
@@ -98,13 +100,22 @@ try:
         task = until("the scheduled task ran", lambda: out.exists() and "done" in (r := out.read_text("utf8", "replace")) and r); print(task); refused(task); ok("and so is one from a scheduled task")
         copy = WORK / "purepoint-windows.exe"; shutil.copy(APP, copy); told = run(copy, *yes); print(told); refused(told, "isn't the one that is installed"); ok("and one from a copy of the app elsewhere")
         told = run(APP, *yes); assert '"error"' not in told, told
-        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the step was done")
+        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the window was read")
+        asks({"app": "contract-form", "steps": [{"do": "click", "target": "Go"}]}, "act"); card = until("a press is asked about in the chat", cards, 60); print(json.dumps(card, indent=1))
+        def allow(program): return run(program, "answer", agent, card[0]["id"], next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"))
+        told = allow(SAYS); assert "APP_ONLY" in told, told; time.sleep(4); assert not pressed() and "RAN 3 " not in reads(); ok("without the person's yes the button isn't pressed")
+        def allowed():
+            global card
+            if card := cards(): allow(APP)
+            return "RAN 3 " in reads()
+        until("the press is over", allowed, 60); print(reads()[-900:]); assert pressed(), FORM.read_text("utf8", "replace"); ok("with the yes from the app's place it is")
     else:
-        since = time.time(); told = until("the chat says that the question is in the window", lambda: (r := reads().split("contract-form\\\"}")[-1]) and "has a question on" in r and r, 30); print(told)
+        since = time.time(); told = until("the chat says that the question is in the window", lambda: (r := reads().split("RUN [")[-1]) and "has a question on" in r and r, 30); print(told)
         while time.time() < since + 10: assert cards() == [], "the question is in the chat"; time.sleep(.5)
-        assert "RAN 2 " not in reads(), "nobody was asked"; ok("its question waits in thirdhand's window, and none is in the chat")
+        # The trial's thirdhand says no there at once, and the published one waits for the person.
+        assert new or "RAN 2 " not in reads(), "nobody was asked"; ok("its question is in thirdhand's window, and none in the chat")
         if new: assert WHY[mode] and WHY[mode] in told, told; assert asked() == 0; ok("for its reason, and nobody was asked to let it answer")
-        done = until("nobody answered it", lambda: (r := reads()) and "RAN 2 " in r and r, 90); assert "RAN 2 exit 1" in done, done; print(done[-900:]); ok("without an answer the agent hears so, and nothing was done")
+        done = until("nobody answered it", lambda: (r := reads()) and "RAN 2 " in r and r, 90); assert "RAN 2 exit 1" in done, done; print(done[-900:]); ok("without a yes there the agent hears so, and nothing was done")
     print("all fine")
 except BaseException:
     try: print("the chat:", reads()[-3000:], "\nthe cards:", cards())
