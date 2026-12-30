@@ -112,17 +112,33 @@ interface Ends {
 }
 const NEITHER: Ends = { first: false, last: false };
 
-/** Tells `see` of `end` once the person has looked at it for long enough. */
-function useSettled(looks: boolean, end: keyof Ends, see: (end: keyof Ends) => void) {
+/** How often to look whether something covers the chat: nothing tells of it. */
+const COVER_MS = 100;
+
+/**
+ * Tells `see` of `end` once the person has looked at its `line` for long enough. Settings and the
+ * like lie over a chat that is still laid out, and make it inert: a line there isn't seen.
+ */
+function useSettled(
+  looks: boolean,
+  line: RefObject<HTMLElement | null>,
+  end: keyof Ends,
+  see: (end: keyof Ends) => void,
+) {
   useEffect(() => {
     if (!looks) return undefined;
-    const timer = window.setTimeout(() => {
+    let seenFor = 0;
+    const timer = window.setInterval(() => {
+      const isCovered = line.current?.closest('[inert]') !== null;
+      seenFor = isCovered ? 0 : seenFor + COVER_MS;
+      if (seenFor < SIGHT_MS) return;
+      window.clearInterval(timer);
       see(end);
-    }, SIGHT_MS);
+    }, COVER_MS);
     return () => {
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
     };
-  }, [looks, end, see]);
+  }, [looks, line, end, see]);
 }
 
 interface TitleSight {
@@ -184,8 +200,8 @@ function useTitleSight(question: string | null): TitleSight {
     },
     [question],
   );
-  useSettled(looksAt('first'), 'first', see);
-  useSettled(looksAt('last'), 'last', see);
+  useSettled(looksAt('first'), first, 'first', see);
+  useSettled(looksAt('last'), last, 'last', see);
 
   const had = saw.of === question ? saw : NEITHER;
   return {
@@ -199,11 +215,7 @@ function useTitleSight(question: string | null): TitleSight {
   };
 }
 
-function CardTitle({
-  title,
-  first,
-  last,
-}: { title: string } & Pick<TitleSight, 'first' | 'last'>) {
+function CardTitle({ title, first, last }: { title: string } & Pick<TitleSight, 'first' | 'last'>) {
   return (
     <>
       <PurePointLogo size={22} />
@@ -222,12 +234,24 @@ const Moved = createContext<() => void>(() => undefined);
 /** Why nothing can be allowed: the title is out of view. It comes and goes above the buttons. */
 function TitleHint({ id }: { id: string }) {
   const moved = useContext(Moved);
+  const hint = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     moved();
     return moved;
   }, [moved]);
+  // It pushes the buttons down: a chat that was at its end goes on to the end, so that they stay
+  // in view.
+  useLayoutEffect(() => {
+    const element = hint.current;
+    const chat = element?.closest('.agent-chat-scroll');
+    if (!element || !chat) return;
+    element.style.display = 'none';
+    const wasAtEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 1;
+    element.style.display = '';
+    if (wasAtEnd) chat.scrollTop = chat.scrollHeight;
+  }, []);
   return (
-    <div id={id} className="agent-chat-plan-hint" role="status">
+    <div ref={hint} id={id} className="agent-chat-plan-hint" role="status">
       The question begins further up. Scroll up and read it before you allow it.
     </div>
   );

@@ -29,13 +29,30 @@ describe('a question that only the person can answer', () => {
     await DaemonFixture.current().pu(['send', agentId, `CALL ${JSON.stringify(params)}`]);
     await expect(card()).toHaveText(expect.stringContaining(TITLE));
   };
+  /** What the tool was told so far. */
+  const yeses = async () =>
+    (await $('[data-testid="agent-chat"]').getText()).split('"accept"').length - 1;
   const allowsIt = async () => {
+    const before = await yeses();
     await expect(allow()).toBeEnabled();
     await allow().click();
     await card().waitForExist({ reverse: true });
-    // The yes reached the tool.
-    await expect($('[data-testid="agent-chat"]')).toHaveText(expect.stringMatching(/"accept"/));
+    await browser.waitUntil(async () => (await yeses()) === before + 1, {
+      timeoutMsg: 'The yes did not reach the tool.',
+    });
   };
+  /** Scroll the chat to what matches, or to its end. */
+  const goTo = (selector: string | null) =>
+    browser.execute((to) => {
+      const chat = document.querySelector('.agent-chat-scroll');
+      if (chat === null) throw new Error('no chat');
+      if (to === null) chat.scrollTop = chat.scrollHeight;
+      else document.querySelector(to)?.scrollIntoView({ block: 'center' });
+    }, selector);
+  const FIRST = '.agent-chat-card-title-first';
+  const LAST = '.agent-chat-card-title-last';
+  // Longer than a line has to be in view.
+  const looks = () => browser.pause(1500);
 
   before(async () => {
     const add = ['tool', 'add', 'asker', '--', 'python', '-u', fakeTool];
@@ -48,44 +65,51 @@ describe('a question that only the person can answer', () => {
     await mkdir(join(workspace.artifactsDir, 'personQuestion'), { recursive: true });
   });
 
-  it('shows all of a plan with long names, and is allowed once all of it was in view', async () => {
-    await asks({ plan: [LONG, LONG] });
+  it('shows all of a plan with a long name, and is allowed once all of it was in view', async () => {
+    await asks({ plan: [LONG, 'Check it'] });
     await expect(card()).toHaveText(expect.stringContaining('What it will do'));
     await picture('plan');
     expect(await textsOutside()).toEqual([]);
+    for (const line of ['.agent-chat-plan-end', LAST, FIRST]) {
+      await goTo(line);
+      await looks();
+    }
+    await goTo(null);
     await allowsIt();
   });
 
   it('is not allowed while its title is out of view, and is once both of its ends were', async () => {
-    const inChat = (to: 'first' | 'last' | 'end') =>
-      browser.execute((where) => {
-        const chat = document.querySelector('.agent-chat-scroll');
-        if (!(chat instanceof HTMLElement)) throw new Error('no chat');
-        // Lower than the title: its ends can't be in view together.
-        chat.style.flex = 'none';
-        chat.style.height = '60px';
-        const line = document.querySelector(`.agent-chat-card-title-${where}`);
-        if (line) line.scrollIntoView({ block: 'center' });
-        else chat.scrollTop = chat.scrollHeight;
-      }, to);
-    await inChat('end');
+    // Lower than the title: its ends can't be in view together.
+    await browser.execute(() => {
+      const chat = document.querySelector('.agent-chat-scroll');
+      if (!(chat instanceof HTMLElement)) throw new Error('no chat');
+      chat.style.flex = 'none';
+      chat.style.height = '60px';
+    });
+    await goTo(null);
     await asks({});
-    await inChat('end');
     await expect(card()).toHaveText(expect.stringContaining(HINT));
-    // Longer than an end has to be in view.
-    await browser.pause(1500);
+    await looks();
+    await picture('as it arrives');
     await expect(allow()).toBeDisabled();
     await expect(card().$("button=Don't allow")).toBeEnabled();
+    // Nobody scrolled, and the hint that came didn't push the buttons out of the chat.
+    const below = await browser.execute(() => {
+      const bottom = (selector: string) =>
+        document.querySelector(selector)?.getBoundingClientRect().bottom ?? NaN;
+      return bottom('.agent-chat-approval-buttons') - bottom('.agent-chat-scroll');
+    });
+    expect(below).toBeLessThanOrEqual(1);
 
-    await inChat('last');
-    await browser.pause(1500);
+    await goTo(LAST);
+    await looks();
     await picture('last line');
     await expect(allow()).toBeDisabled();
 
-    await inChat('first');
+    await goTo(FIRST);
     await expect(allow()).toBeEnabled();
     await picture('first line');
-    await inChat('end');
+    await goTo(null);
     await expect(card()).not.toHaveText(expect.stringContaining(HINT));
     await allowsIt();
   });

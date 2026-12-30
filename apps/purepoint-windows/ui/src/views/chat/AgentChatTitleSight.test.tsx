@@ -131,6 +131,20 @@ describe('a question that only the person can answer', () => {
     expectAllowed(true);
   });
 
+  it('should not count while something covers the chat, such as Settings', () => {
+    const { container } = render(chat(asked));
+    container.setAttribute('inert', '');
+    sight.shows(FIRST, true);
+    sight.shows(LAST, true);
+    wait(5000);
+    expectAllowed(false);
+    container.removeAttribute('inert');
+    wait(400);
+    expectAllowed(false);
+    wait(100);
+    expectAllowed(true);
+  });
+
   it.each([
     ['title', { title: 'Upload the list to other.example' }],
     ['details', { detail: 'App: Mail' }],
