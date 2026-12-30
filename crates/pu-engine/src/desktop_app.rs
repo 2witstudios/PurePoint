@@ -154,6 +154,17 @@ impl TheApp {
         let app = program.ok();
         let app = app.filter(|it| is_named_so(it) || self.lies_there(it));
         let trusted = app.map(|it| (it, pu_core::win_security::check_trusted_binary(it)));
+        if let Some((program, trusted)) = &trusted {
+            let in_place = self.lies_there(program);
+            if !in_place || trusted.is_err() {
+                // Without its path, which names the person.
+                tracing::warn!(
+                    in_place,
+                    ?trusted,
+                    "a PurePoint app isn't taken for the person's"
+                );
+            }
+        }
         let refusal = match trusted {
             Some((program, Ok(()))) if self.lies_there(program) => return Ok(()),
             // Wherever it lies, as in a folder on a second drive, where every
