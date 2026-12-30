@@ -1,7 +1,9 @@
 """PurePoint's real daemon and thirdhand's real code, each where it is installed. For hosted machines alone.
 
-  join.py new BUILD     thirdhand as it will be: a question in the chat, and whose yes counts
-  join.py old           the published 0.3.2, which has to go on as before
+  join.py new BUILD     a release of PurePoint: a question in the chat, and whose yes counts
+  join.py below BUILD   a release from before thirdhand's SINCE: its questions come in thirdhand's window
+  join.py marked BUILD  a build that is marked as a trial, whatever its number: the same
+  join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
 import ctypes, json, os, pathlib, shutil, subprocess, sys, tempfile, time
@@ -12,7 +14,9 @@ LOCAL, BUILT = HOME / "AppData/Local", pathlib.Path(os.environ["PU_BUILT"])
 THIRDHAND, PLACE = LOCAL / "Programs/thirdhand/thirdhand.exe", LOCAL / "PurePoint"
 ENGINE, APP, PU = PLACE / "pu-engine.exe", PLACE / "purepoint-windows.exe", PLACE / "pu.exe"
 WORK = pathlib.Path(tempfile.mkdtemp(dir=HOME)); FOLDER = WORK / "says"; FOLDER.mkdir(); REPO = WORK / "repo"; REPO.mkdir()
-new = sys.argv[1] == "new"
+mode = sys.argv[1]; new = mode != "old"; BUILT = BUILT / "engines" / (mode if new else "new"); SAYS = WORK / "says.exe"
+# Why the question isn't in the chat, in thirdhand's words.
+WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", "")}
 
 def run(*args, fails=False, seconds=60):
     p = subprocess.run([str(a) for a in args], cwd=REPO, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=seconds, stdin=subprocess.DEVNULL)
@@ -51,7 +55,7 @@ for at in (ENGINE, APP, PU): assert not at.exists(), at
 PLACE.mkdir(parents=True, exist_ok=True)
 shutil.copy(BUILT / "pu-engine.exe", ENGINE); shutil.copy(BUILT / "pu.exe", PU)
 # In the app's place: a program that asks the daemon for what the app would.
-shutil.copy(BUILT / "pu.exe", APP)
+shutil.copy(BUILT / "says.exe", APP); shutil.copy(BUILT / "says.exe", SAYS)
 left = []
 if new:
     THIRDHAND.parent.mkdir(parents=True, exist_ok=True); shutil.copy(pathlib.Path(sys.argv[2]) / "vouching.exe", THIRDHAND)
@@ -67,40 +71,44 @@ try:
     (REPO / ".pu/config.yaml").write_text(f"agents:\n  trial:\n    name: Trial\n    command: {json.dumps(chr(34) + node + chr(34) + ' .pu/agent.mjs')}\n    driver: codex\n    mode: chat\n")
     run(PU, "tool", "add", "hand", "--", THIRDHAND, "mcp")
 
-    said = run(PU, "computer", "ask", fails=True); assert "can't be done in a terminal" in said, said; ok("the level is refused to a program that isn't the app")
-    run(APP, "computer", "ask"); ok("and taken from the one in the app's place")
+    said = run(SAYS, "level", "ask"); assert "APP_ONLY" in said, said; ok("the level is refused to a program that isn't the app")
+    said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place")
 
     spawned = run(PU, "spawn", "--root", "--agent", "trial", "--chat", "--json"); agent = next(v for v in json.loads(spawned[spawned.index("{"):]).values() if isinstance(v, str) and v.startswith("ag-"))
     def asks(args): run(PU, "send", agent, "RUN " + json.dumps([str(PU), "tool", "call", "hand__look", json.dumps(args)]))
     def reads(): return run(PU, "read", agent)
-    def approve(program=PU): return run(program, "approve", agent, fails=True)
+    def cards(): return json.loads(run(APP, "cards", agent))
+    def asked(): return (FOLDER / "asked").read_text("utf8").count("\n") if (FOLDER / "asked").exists() else 0
     asks({}); first = until("the agent has looked at what is open", lambda: (r := reads()) and "RAN 1 " in r and r, 90)
     assert "RAN 1 exit 0" in first, first; ok("the agent reaches thirdhand")
     print(first[-1500:])
 
-    if new:
-        assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
-        asks({"app": "contract-form"})
-        refused = until("the question is in the chat", lambda: (a := approve()) and "can't be done in a terminal" in a and a, 60); print(refused)
-        ok("the question is in the agent's chat, and a terminal can't say yes to it")
-        assert (FOLDER / "asked").read_text("utf8").count("\n") == 1; ok("thirdhand asked once whether PurePoint may answer")
+    if new: assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
+    else: assert relays(), "`thirdhand mcp` wasn't started"; ok("0.3.2 is started as its entry says")
+    asks({"app": "contract-form"})
+    if mode == "new":
+        card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
+        once = next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"); yes = ("answer", agent, card[0]["id"], once)
+        ok("the question is in the agent's chat"); assert asked() == 1; ok("thirdhand asked once whether PurePoint may answer")
+        def refused(told, *words): assert "APP_ONLY" in told and all(w in told for w in words), told; assert cards() == card and "RAN 2 " not in reads(), "it counted"
+        told = run(SAYS, *yes); print(told); refused(told); ok("a yes from a program that isn't the app is refused")
         out, bat = WORK / "task.txt", WORK / "task.cmd"
-        bat.write_text(f'@cd /d "{REPO}"\r\n@"{PU}" approve {agent} > "{out}" 2>&1\r\n@echo done >> "{out}"\r\n')
+        bat.write_text(f'@"{SAYS}" {" ".join(yes)} > "{out}" 2>&1\r\n@echo done >> "{out}"\r\n')
         run("schtasks", "/create", "/f", "/tn", "pu-trial", "/sc", "once", "/st", "00:00", "/it", "/tr", str(bat)); run("schtasks", "/run", "/tn", "pu-trial")
-        task = until("the scheduled task ran", lambda: out.exists() and "done" in (r := out.read_text("utf8", "replace")) and r); print(task)
-        assert "can't be done in a terminal" in task, task; assert "RAN 2 " not in reads(); ok("a scheduled task can't either, and nothing was done")
-        # The same program elsewhere, by the app's name.
-        copy = WORK / "purepoint-windows.exe"; shutil.copy(APP, copy); told = approve(copy); assert "isn't the one that is installed" in told, told; assert "RAN 2 " not in reads(); ok("nor a copy of the app elsewhere")
-        said = run(APP, "approve", agent); print(said)
+        task = until("the scheduled task ran", lambda: out.exists() and "done" in (r := out.read_text("utf8", "replace")) and r); print(task); refused(task); ok("and so is one from a scheduled task")
+        copy = WORK / "purepoint-windows.exe"; shutil.copy(APP, copy); told = run(copy, *yes); print(told); refused(told, "isn't the one that is installed"); ok("and one from a copy of the app elsewhere")
+        told = run(APP, *yes); assert '"error"' not in told, told
         done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the step was done")
     else:
-        assert relays(), "`thirdhand mcp` wasn't started"; ok("0.3.2 is started as its entry says")
-        asks({"app": "contract-form"}); time.sleep(12)
-        assert "RAN 2 " not in reads(), "nobody was asked"; told = approve(); print(told); assert "can't be done in a terminal" not in told, "the question is in the chat"
-        ok("its question waits in its own window, and none is in the chat")
-        done = until("nobody answered it", lambda: (r := reads()) and "RAN 2 " in r and r, 90); print(done[-1500:]); ok("without an answer the agent hears so")
+        since = time.time(); told = until("the chat says that the question is in the window", lambda: (r := reads().split("contract-form\\\"}")[-1]) and "has a question on" in r and r, 30); print(told)
+        while time.time() < since + 10: assert cards() == [], "the question is in the chat"; time.sleep(.5)
+        assert "RAN 2 " not in reads(), "nobody was asked"; ok("its question waits in thirdhand's window, and none is in the chat")
+        if new: assert WHY[mode] and WHY[mode] in told, told; assert asked() == 0; ok("for its reason, and nobody was asked to let it answer")
+        done = until("nobody answered it", lambda: (r := reads()) and "RAN 2 " in r and r, 90); assert "RAN 2 exit 1" in done, done; print(done[-900:]); ok("without an answer the agent hears so, and nothing was done")
     print("all fine")
 except BaseException:
+    try: print("the chat:", reads()[-3000:], "\nthe cards:", cards())
+    except BaseException as e: print("the chat can't be read:", e)
     log.flush(); print((WORK / "daemon.log").read_text("utf8", "replace")[-6000:]); raise
 finally:
     subprocess.run(["schtasks", "/delete", "/f", "/tn", "pu-trial"], capture_output=True); subprocess.run([THIRDHAND, "quit"], capture_output=True, timeout=30)

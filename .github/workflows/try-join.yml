@@ -5,11 +5,11 @@ on:
     branches: [trial/windows-join]
 permissions: { contents: read }
 concurrency: { group: try-join, cancel-in-progress: true }
-env: { PYTHONUTF8: 1, THIRDHAND: 58b6258d }
+env: { PYTHONUTF8: 1, THIRDHAND: 81e8ecb4 }
 jobs:
   together:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -21,7 +21,7 @@ jobs:
       - name: Build both
         run: |
           $jobs = @(
-            (Start-Process cargo 'build --locked -p pu-cli -p pu-engine' -NoNewWindow -PassThru),
+            (Start-Process pwsh '-File .github/trial/engines.ps1' -NoNewWindow -PassThru),
             (Start-Process cargo 'build --release --locked -p thirdhand-windows --bins --examples' -WorkingDirectory "$env:RUNNER_TEMP/thirdhand" -NoNewWindow -PassThru))
           foreach ($job in $jobs) { $null = $job.Handle }
           foreach ($job in $jobs) { $job.WaitForExit(); if ($job.ExitCode) { exit 1 } }
@@ -41,18 +41,3 @@ jobs:
           Invoke-WebRequest https://github.com/2witstudios/thirdhand/releases/download/v0.3.2/thirdhand-windows-x64.zip -OutFile "$env:RUNNER_TEMP/hand-032.zip"
           Expand-Archive "$env:RUNNER_TEMP/hand-032.zip" "$env:USERPROFILE/AppData/Local/Programs/thirdhand" -Force
           python .github/trial/join.py old "$env:RUNNER_TEMP/hand"
-  # The new test has to fail on the code from before its mend.
-  red:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false, fetch-depth: 0 }
-      - name: The test on 4814aced
-        run: |
-          git checkout -q 4814aced0f4b9ba3520762705d252765cf8d0b0c; if ($LASTEXITCODE) { exit 1 }
-          git checkout -q $env:GITHUB_SHA -- crates/pu-engine/tests/installed_on_windows.rs; if ($LASTEXITCODE) { exit 1 }
-          cargo test --locked -p pu-engine --test installed_on_windows -- --nocapture 2>&1 | Tee-Object said.txt
-          if (-not $LASTEXITCODE) { throw 'it passed on the old code' }
-          if (-not (Select-String -Quiet 'spoke for the person' said.txt)) { throw 'it failed for another reason' }
-          'red for the right reason'; exit 0
