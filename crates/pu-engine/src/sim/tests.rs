@@ -1321,7 +1321,12 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
         ("old", &["neold", "new"], 2, None),
         // The field's own, which stays.
         ("$", &["$new", "$new"], 2, None),
-        ("old", &["newold", "newnewold"], 2, Some("beside what the field had")),
+        (
+            "old",
+            &["newold", "newnewold"],
+            2,
+            Some("beside what the field had"),
+        ),
     ] {
         w.fake.inputs.lock().unwrap().clear();
         {
@@ -1340,11 +1345,22 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
             }
         }
         let inputs = w.fake.inputs.lock().unwrap();
-        let selected = inputs.iter().filter(|i| matches!(i, ScreenInput::SelectAll));
+        let selected = inputs
+            .iter()
+            .filter(|i| matches!(i, ScreenInput::SelectAll));
         let texts = inputs.iter().filter(|i| matches!(i, ScreenInput::Text(_)));
-        assert_eq!((selected.count(), texts.count()), (times, times), "{had} {reads:?}");
-        let entered = |i: &ScreenInput| matches!(i, ScreenInput::Key { code, .. } if code == "Enter");
-        assert_eq!(inputs.iter().any(entered), wrong.is_none(), "{had} {reads:?}");
+        assert_eq!(
+            (selected.count(), texts.count()),
+            (times, times),
+            "{had} {reads:?}"
+        );
+        let entered =
+            |i: &ScreenInput| matches!(i, ScreenInput::Key { code, .. } if code == "Enter");
+        assert_eq!(
+            inputs.iter().any(entered),
+            wrong.is_none(),
+            "{had} {reads:?}"
+        );
     }
 }
 
