@@ -173,6 +173,22 @@ pub fn holds_part(value: &str, text: &str) -> bool {
     !read.is_empty() && read.len() < text.len() && read.iter().all(|c| rest.any(|t| t == c))
 }
 
+/// Whether a field that reads `value` still has all it read before, `was`, with `text` or the
+/// beginning of it put somewhere into that instead of in its place.
+pub fn keeps_old(value: &str, was: &str, text: &str) -> bool {
+    if was.is_empty() || value == text {
+        return false;
+    }
+    let Some(more) = value.len().checked_sub(was.len()).filter(|more| *more > 0) else {
+        return false;
+    };
+    value.char_indices().any(|(at, _)| {
+        let put = value.get(at..at + more);
+        put.is_some_and(|put| text.starts_with(put))
+            && was.strip_prefix(&value[..at]) == Some(&value[at + more..])
+    })
+}
+
 /// The element `target` means, among those on the screen `now`; `None` for a point.
 /// `shown` is what the agent last saw.
 pub fn find<'a>(

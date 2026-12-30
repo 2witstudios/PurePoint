@@ -27,16 +27,11 @@ use crate::principal::Principal;
 const CALL_DEADLINE: Duration = Duration::from_secs(30);
 /// The reply goes out before the restart starts.
 const RESTART_AFTER: Duration = Duration::from_millis(300);
-/// The release installer `script` (`install.sh` or `install.ps1`) as it is
-/// in the release tagged `version`: the one being installed when an admin
-/// names it, else the running one's. Never `main`'s, whose copy carries the
-/// public key the archive is checked against and isn't pinned to any
-/// release (review of MESH-ADMIN).
-fn installer_url(script: &str, version: Option<&str>) -> String {
-    let tag = version.unwrap_or(pu_core::VERSION);
-    let tag = tag.strip_prefix('v').unwrap_or(tag);
-    format!("https://raw.githubusercontent.com/2witstudios/PurePoint/v{tag}/scripts/{script}")
-}
+/// This release's installers. They come with the daemon, so an update has
+/// only the release itself to download, and the public key it is checked
+/// against is one this machine already trusts.
+const INSTALL_SH: &str = include_str!("../../../../scripts/install.sh");
+const INSTALL_PS1: &str = include_str!("../../../../scripts/install.ps1");
 
 /// A restart asked for (C51): the server stops as on `Shutdown`, then main
 /// starts the daemon again.
@@ -404,25 +399,7 @@ pub(super) fn update_command(version: Option<&str>) -> Result<tokio::process::Co
     if cfg!(target_os = "macos") || !same(&dir, &release_dir) {
         return Err("PurePoint there can't be updated from another machine: neither its app nor the release installer manages it. Update it on that machine.".into());
     }
-    let mut command = if cfg!(windows) {
-        let mut command =
-            tokio::process::Command::from(pu_core::process::command("powershell.exe"));
-        command.args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &installer_script(true, &installer_url("install.ps1", version)),
-        ]);
-        command
-    } else {
-        let mut command = tokio::process::Command::from(pu_core::process::command("sh"));
-        command.args([
-            "-c",
-            &installer_script(false, &installer_url("install.sh", version)),
-        ]);
-        command
-    };
+    let mut command = installer(cfg!(windows));
     command.env("PU_INSTALL_DIR", &dir);
     match version {
         Some(version) => command.env("PU_VERSION", version),
@@ -431,33 +408,26 @@ pub(super) fn update_command(version: Option<&str>) -> Result<tokio::process::Co
     Ok(command)
 }
 
-/// The shell script that downloads the installer at `url` to a file and
-/// then runs it, failing (nonzero exit) if either step fails (code review
-/// 3): a piped `curl | sh` reports the shell's status, so a failed download
-/// read as success and restarted the daemon on the old binary. The download
-/// is tried three times, each given up when nothing arrives for 30 s, and
-/// its last error line says why it failed.
-fn installer_script(windows: bool, url: &str) -> String {
-    const FAILED: &str = "The installer could not be downloaded from GitHub";
+/// The command that runs the installer. It exits nonzero if the installer
+/// fails, whose last error line says why.
+fn installer(windows: bool) -> tokio::process::Command {
     if windows {
-        format!(
-            "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
-             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; \
+        // Too long for a command line, and a file tells it to exit with a status.
+        let run = "$ErrorActionPreference = 'Stop'; \
              $f = Join-Path ([IO.Path]::GetTempPath()) ('pu-install-' + [guid]::NewGuid() + '.ps1'); \
-             try {{ \
-             for ($try = 1; ; $try++) {{ \
-             try {{ Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri '{url}' -OutFile $f; break }} \
-             catch {{ if ($try -ge 3) {{ [Console]::Error.WriteLine('{FAILED}: ' + $_.Exception.Message); exit 1 }}; Start-Sleep -Seconds 1 }} }}; \
-             & $f; if (-not $?) {{ exit 1 }} }} \
-             finally {{ Remove-Item -Force -ErrorAction SilentlyContinue $f }}"
-        )
+             try { [IO.File]::WriteAllText($f, $env:PU_INSTALLER, [Text.Encoding]::UTF8); \
+             Remove-Item Env:PU_INSTALLER; \
+             & $f; if (-not $?) { exit 1 } } \
+             finally { Remove-Item -Force -ErrorAction SilentlyContinue $f }";
+        let powershell = pu_core::process::command("powershell.exe");
+        let mut command = tokio::process::Command::from(powershell);
+        command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", run]);
+        command.env("PU_INSTALLER", INSTALL_PS1);
+        command
     } else {
-        format!(
-            "set -eu; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; n=1; \
-             until curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 30 '{url}' -o \"$f\"; do \
-             [ \"$n\" -lt 3 ] || {{ echo '{FAILED}' >&2; exit 1; }}; n=$((n + 1)); sleep 1; done; \
-             sh \"$f\""
-        )
+        let mut command = tokio::process::Command::from(pu_core::process::command("sh"));
+        command.args(["-c", INSTALL_SH]);
+        command
     }
 }
 

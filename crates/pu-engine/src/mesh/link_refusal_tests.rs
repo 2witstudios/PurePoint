@@ -567,7 +567,8 @@ async fn given_presence_on_a_refusal_should_take_none_of_it() {
         code: "PEER_BUSY".into(),
     })
     .await;
-    raw.send(&presence).await;
+    // The third line is the last one that the refusal reads.
+    raw.send_to_the_end(&presence).await;
     // The fourth line: the three above use up the refusal's bound.
     raw.send_to_the_end(&Control::Policy { envelope: valid })
         .await;

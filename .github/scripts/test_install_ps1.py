@@ -324,7 +324,9 @@ class InstallPs1Tests(unittest.TestCase):
     def test_refuses_an_unsigned_release(self):
         result = self.install()
         self.assertRefused(result, "could not verify")
-        self.assertIn("the release has no signature", result.stderr)
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertIn("this release has no signature", last)
+        self.assertNotIn("minisign", last)
 
     def test_opt_out_installs_an_unsigned_release_with_a_warning(self):
         result = self.install(env={"PU_INSTALL_SKIP_VERIFY": "1"})

@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "scripts/install.sh"
+CHECK = ROOT / ".github/scripts/check-signatures.sh"
 SIGNER = ROOT / ".github/scripts/minisign.sh"
 VERSION = "9.9.9"
 NAME = f"purepoint-{VERSION}-x86_64-unknown-linux-musl"
@@ -151,7 +152,40 @@ cp "$file" "$out"
         self.assertRefused(self.install(), "signature check failed")
 
     def test_refuses_an_unsigned_release(self):
-        self.assertRefused(self.install(), "could not verify")
+        result = self.install()
+        self.assertRefused(result, "could not verify")
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertIn("GitHub gave no signature for this release", last)
+        self.assertNotIn("OpenSSL", last)
+
+    def test_a_signature_that_did_not_arrive_is_not_called_missing(self):
+        self.sign()
+        self.stub_curl("exit 28", "*.minisig")
+        result = self.install()
+        self.assertRefused(result, "its signature could not be downloaded: GitHub sent nothing for 30 seconds")
+        self.assertNotIn("gave no signature", result.stderr)
+
+    def test_says_what_checking_a_signature_takes(self):
+        self.sign()
+        (self.bin / "openssl").unlink()
+        write_executable(self.bin / "openssl", "#!/bin/sh\necho OpenSSL 1.1.1\n")
+        # Everything the system has, but no minisign.
+        for folder in SYSTEM_PATH.split(":"):
+            for tool in Path(folder).glob("*"):
+                if tool.name != "minisign" and not os.path.lexists(self.bin / tool.name):
+                    os.symlink(tool, self.bin / tool.name)
+        self.assertRefused(self.install(PATH=str(self.bin)), "takes minisign or OpenSSL 3, and neither is installed")
+
+    def test_unpacks_as_root_without_the_packers_user(self):
+        """Root's tar in a container can't give files to a user that isn't there."""
+        self.sign()
+        real = shutil.which("tar", path=SYSTEM_PATH)
+        write_executable(self.bin / "tar", f"""#!/bin/sh
+case " $* " in *" --no-same-owner "*) exec {real} "$@" ;; esac
+echo "tar: pu: Cannot change ownership to uid 1001, gid 1001: Invalid argument" >&2
+exit 2
+""")
+        self.assertInstalled(self.install())
 
     def test_opt_out_installs_an_unsigned_release_with_a_warning(self):
         result = self.install(PU_INSTALL_SKIP_VERIFY="1")
@@ -179,11 +213,11 @@ cp "$file" "$out"
         write_executable(self.bin / "gh", "#!/bin/sh\nexit 1\n")
         self.assertInstalled(self.install())
 
-    def stub_curl(self, body):
-        """A curl that counts its calls for the archive, then runs `body`."""
+    def stub_curl(self, body, asked="*.tar.gz"):
+        """A curl that counts its calls for the file `asked`, then runs `body`."""
         calls = self.work / "calls"
         stub = (self.bin / "curl").read_text().replace(
-            'case "$url" in', f'case "$url" in *.tar.gz) echo >> "{calls}"; {body} ;; esac\ncase "$url" in', 1)
+            'case "$url" in', f'case "$url" in {asked}) echo >> "{calls}"; {body} ;; esac\ncase "$url" in', 1)
         write_executable(self.bin / "curl", stub)
         write_executable(self.bin / "sleep", "#!/bin/sh\n")
         return lambda: len(calls.read_text().splitlines())
@@ -233,6 +267,47 @@ cp "$file" "$out"
         self.assertInstalled(result)
         lines = result.stdout.splitlines()
         self.assertLess(lines.index(f"downloading {NAME}"), lines.index(f"installing purepoint {VERSION}"))
+
+    def check_signatures(self, minisign):
+        """check-signatures.sh as it stands in a repository whose install.sh has our key."""
+        scripts = self.work / "repo/.github/scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        (self.work / "repo/scripts").mkdir(exist_ok=True)
+        shutil.copy(CHECK, scripts)
+        shutil.copy(self.script, self.work / "repo/scripts")
+        write_executable(self.bin / "minisign", minisign)
+        return subprocess.run(["bash", str(scripts / CHECK.name), str(self.release)], capture_output=True,
+                              text=True, env={"PATH": f"{self.bin}:{SYSTEM_PATH}"})
+
+    def test_a_release_is_checked_with_minisign_and_with_openssl(self):
+        accepts, refuses = "#!/bin/sh\nexit 0\n", "#!/bin/sh\nexit 1\n"
+        self.assertIn("is unsigned", self.check_signatures(refuses).stdout)
+        self.sign()
+        good = self.check_signatures(accepts)
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("accept all 1 signatures", good.stdout)
+        by_minisign = self.check_signatures(refuses)
+        self.assertEqual(by_minisign.returncode, 1)
+        self.assertIn(f"minisign refuses {NAME}.tar.gz", by_minisign.stdout)
+        self.assertNotIn("OpenSSL check refuses", by_minisign.stdout)
+        self.build_archive(b"#!/bin/sh\necho replaced\n")
+        by_openssl = self.check_signatures(accepts)
+        self.assertEqual(by_openssl.returncode, 1)
+        self.assertIn(f"OpenSSL check refuses {NAME}.tar.gz", by_openssl.stdout)
+
+    def test_checking_a_release_never_runs_the_installer(self):
+        self.sign()
+        self.script.write_text(self.script.read_text().replace("openssl_can_verify", "has_openssl_3"))
+        result = self.check_signatures("#!/bin/sh\nexit 0\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("install.sh has changed", result.stdout)
+        self.assertFalse((self.home / "bin").exists())
+
+    @unittest.skipUnless(shutil.which("minisign"), "minisign not installed")
+    def test_minisign_itself_accepts_a_release(self):
+        self.sign()
+        result = self.check_signatures(f'#!/bin/sh\nexec {shutil.which("minisign")} "$@"\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

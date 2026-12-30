@@ -141,6 +141,15 @@ relaunch. If recovery already ran, you're done.
 - **On Windows, only the PurePoint app speaks for you.** Answering a question that is only for you, the level for the apps, rules that allow something, turning **Never ask me** on, approving a role, choosing a command that fetches a key, and changing what a tool with a saved key runs: all of these now take the installed app, or a phone or machine you confirmed where it may do them. Before, any program that PurePoint couldn't trace to an agent counted as you, and an agent can have Windows start one. In a terminal, `pu computer` still shows what holds, and what only takes away still works, such as `pu computer rule never …`. **If you reach the PC only over SSH**, `pu computer ask`, `pu role approve` and `pu tool fetch` no longer work there: connect with Remote Desktop and [open the app](docs/guide/windows.md#a-pc-nobody-sits-at) for these. **If you installed PurePoint in a folder that other accounts on the PC can write to**, as on a second drive, the app is refused too and says so: install it again in the folder that the installer suggests. Linux has no app, so nothing changes there. Agents run under your account, so this [isn't a real limit](docs/reference/computer-trust.md#7-what-this-cant-stop) for one that sets out to cheat.
 - **On Windows, thirdhand goes on when PurePoint ends its tool**, so what you allowed it in its own window lasts.
 
+### Fixed
+
+- **Saving a chat with many long messages waiting takes less work again.** Since v0.22.2 such a chat was prepared about three times at each save.
+- **Text that an agent types into a simulator replaces what the field had, also on a slow phone.** A phone that was behind could keep the old text beside the new, and the agent was told that it had worked. Now the text is typed again in its place, and if the old text can still be seen there after that, the agent is told.
+- **On Linux, PurePoint waits a moment for an agent's program that is just being installed or updated.** Asked at that moment, it didn't learn the version, and could offer a chat with a pi that is too old for one.
+- **On Linux, PurePoint can be installed and updated as root in a container.** Unpacking tried to give the files to a user that a container may not have, and stopped with "Cannot change ownership".
+- **Updating a Linux or Windows machine from another no longer downloads the installer first.** It comes with PurePoint now. Some networks don't let a machine reach the website it came from, though they let it download the release.
+- **The installers say why they can't check a download.** On a computer with OpenSSL 3 you were told to install it, though what was missing was the release's signature. As long as releases aren't signed, both installers stop there, unless the GitHub CLI is installed and signed in on that machine, or you set PU_INSTALL_SKIP_VERIFY=1 to install without the check.
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed
