@@ -91,7 +91,7 @@ Before tagging `vX.Y.Z`, move that release's entries in `CHANGELOG.md` out of `#
 1. `build-macos` archives the universal app ad-hoc signed, with no secrets and a read-only token. `linux` builds the static musl tarballs the same way.
 2. `sign-macos`, in the protected `release` environment, re-signs the app inside-out with Developer ID (`.github/scripts/sign-macos-app.sh`), notarizes and staples it, builds the DMG, signs, notarizes and staples the DMG, and signs it for Sparkle. Sparkle's `sign_update` and `create-dmg` are downloaded at pinned versions and checked against committed SHA-256 sums.
 3. `check-release` looks at every finished file: that none is missing, the checksums and signatures, and that both update feeds offer this version. If anything is wrong, the release stops and nothing is public.
-4. `publish` makes a draft of the GitHub release with all files, compares them with the checked ones, makes it public, and then replaces both update feeds on the `appcast` release.
+4. `publish` makes a draft of the GitHub release with all files, compares them with the checked ones, makes it public, and then replaces both update feeds on the `appcast` release. If a higher version is public already, "Latest" and the feeds stay with that one.
 
 To try a signed Mac app on a test machine before a release, tag the commit `candidate-X.Y.Z-N` (`candidate-0.22.0-1`). The workflow then only builds, signs and notarizes that app. It makes no release and no update feed, and the changelog entries can still be under `## [Unreleased]`. `PurePoint-candidate-X.Y.Z-N.dmg` is an artifact of the run for 3 days, and **anyone signed in to GitHub can download it** in that time. So fetch it and delete it there:
 

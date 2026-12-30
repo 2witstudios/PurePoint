@@ -81,11 +81,13 @@ jobs:
             RELEASE_TAG="${RELEASE_TAG#candidate-}"
             RELEASE_TAG="v${RELEASE_TAG%-*}"
           fi
-          TAG="${RELEASE_TAG#v}"
-          if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::release tag must be vX.Y.Z, got: $RELEASE_TAG"
+          # The `v` is a small one and there are no leading zeros: conditions
+          # (startsWith) don't tell V from v, and v0.21.01 has v0.21.1's build number.
+          if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::release tag must be vX.Y.Z without leading zeros, got: $RELEASE_TAG"
             exit 1
           fi
+          TAG="${RELEASE_TAG#v}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "$TAG"
           BUILD_NUMBER=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
           echo "raw=${TAG}" >> "$GITHUB_OUTPUT"
@@ -1018,7 +1020,8 @@ jobs:
   # repository code.
   attest:
     name: Attest release artifacts
-    needs: [version, sign-macos, linux, sbom, sign-windows]
+    # An attestation is public for good, so only checked files get one.
+    needs: [version, sign-macos, linux, sbom, sign-windows, check-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1174,7 +1177,8 @@ jobs:
   # with every asset, which nobody else sees, compares what GitHub holds with what
   # check-release looked at, makes the draft public, and only then points the update
   # feeds at it. Versioned assets are never replaced; a re-run against a public
-  # release only checks that it has these very files.
+  # release only checks that it has these very files. "Latest" and the feeds stay
+  # with the highest version that is public, whichever run comes last.
   publish:
     name: Publish release
     needs: [version, sign-macos, linux, sbom, sign-linux, windows, sign-windows, attest, check-release]
@@ -1208,6 +1212,7 @@ jobs:
       # its bytes. The appcast must never carry a signature for a DMG other
       # than the published one, so a public release must match exactly.
       - name: Create GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ needs.version.outputs.release_notes }}
@@ -1222,6 +1227,32 @@ jobs:
             diff <(cd dist && sha256sum -- * | sed 's/^/sha256:/; s/  / /' | LC_ALL=C sort) \
               <(gh api "repos/$GH_REPO/releases/$1" --jq '.assets[] | "\(.digest) \(.name)"' | LC_ALL=C sort)
           }
+
+          # The tag can be moved or deleted while a run builds or waits, and GitHub makes a
+          # tag that is gone anew, at the default branch's newest commit.
+          tag_is_ours() {
+            local NOW
+            NOW="$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)" || NOW='no commit'
+            if [ "$NOW" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG is at $NOW now, and these files are from $GITHUB_SHA"
+              exit 1
+            fi
+          }
+          tag_is_ours
+
+          # By itself, not in the pipe below: there a failed call would pass for "none is higher".
+          TAGS="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')"
+          if ! grep -qx appcast <<< "$TAGS"; then
+            echo "::error::GitHub's list of releases lacks the one with the update feeds, so it is not complete"
+            exit 1
+          fi
+          HIGHEST="$(printf '%s\n' "$TAGS" "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          NEWEST=true
+          if [ "$HIGHEST" != "$TAG" ]; then
+            NEWEST=false
+            echo "::warning::$HIGHEST is public already, so $TAG does not become \"Latest\" and the update feeds stay as they are"
+          fi
+          echo "newest=$NEWEST" >> "$GITHUB_OUTPUT"
 
           PUBLIC="$(releases false .id)"
           if [ -n "$PUBLIC" ]; then
@@ -1265,12 +1296,14 @@ jobs:
             echo "::error::GitHub holds other files for $TAG than were checked, so the draft was not made public"
             exit 1
           fi
-          gh api --method PATCH "repos/$GH_REPO/releases/$DRAFT" -F draft=false -f make_latest=true --jq .html_url
+          tag_is_ours
+          gh api --method PATCH "repos/$GH_REPO/releases/$DRAFT" -F draft=false -f make_latest="$NEWEST" --jq .html_url
 
       # The `appcast` release is the moving update feed, so its appcast.xml and
       # latest-windows.json are the only assets replaced on every release. The
       # signing jobs generated and signed them.
       - name: Upload appcast
+        if: steps.release.outputs.newest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
