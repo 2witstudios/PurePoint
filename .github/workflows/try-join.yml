@@ -5,11 +5,25 @@ on:
     branches: [trial/windows-join]
 permissions: { contents: read }
 concurrency: { group: try-join, cancel-in-progress: true }
-env: { PYTHONUTF8: 1, THIRDHAND: 1c4682338974c74768bcc276300b07560739a272, WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can", WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can" }
+env:
+  PYTHONUTF8: 1
+  # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
+  # Without the last two, both are built here, and PurePoint says 99.0.0.
+  THIRDHAND: 8b4b826d9c6b6bdefaa76cb82869f2b3886d86cf
+  THIRDHAND_RUN: ""
+  PUREPOINT: ""
+  WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can"
+  WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.0 can"
+  # Once SINCE is set: PurePoint may ask you in its chat only once you have allowed that in thirdhand's own window
+  WHY_FINISHED: "no version of PurePoint for Windows is trusted with your answers yet"
 jobs:
   together:
-    runs-on: windows-2025
-    timeout-minutes: 50
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, chip: x64 }, { os: windows-11-arm, chip: arm64 }] } }
+    name: together (${{ matrix.chip }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults: { run: { shell: pwsh } }
+    env: { CHIP: "${{ matrix.chip }}", GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -18,18 +32,63 @@ jobs:
           git clone -q https://github.com/2witstudios/thirdhand "$env:RUNNER_TEMP/thirdhand"; if ($LASTEXITCODE) { exit 1 }
           git -C "$env:RUNNER_TEMP/thirdhand" checkout -q $env:THIRDHAND; if ($LASTEXITCODE) { exit 1 }
           git -C "$env:RUNNER_TEMP/thirdhand" log -1 --oneline; git log -1 --oneline
+          Select-String 'const SINCE' "$env:RUNNER_TEMP/thirdhand/app/windows/src/callers.rs" | ForEach-Object Line
+      - name: Finished files can be fetched here
+        if: env.PUREPOINT == '' && env.THIRDHAND_RUN == ''
+        run: |
+          ./.github/trial/finished.ps1 purepoint 0.22.2 "$env:RUNNER_TEMP/tried"
+          ./.github/trial/finished.ps1 thirdhand 52681552821 "$env:RUNNER_TEMP/tried"
+          ./.github/trial/chip.ps1 (Get-ChildItem "$env:RUNNER_TEMP/tried/*.exe").FullName
       - name: Build both
         run: |
           $jobs = @(
             (Start-Process pwsh '-File .github/trial/engines.ps1' -NoNewWindow -PassThru),
-            (Start-Process cargo 'build --release --locked -p thirdhand-windows --example vouching' -WorkingDirectory "$env:RUNNER_TEMP/thirdhand" -NoNewWindow -PassThru))
+            (Start-Process cargo 'build --release --locked -p thirdhand-windows --bins --example vouching' -WorkingDirectory "$env:RUNNER_TEMP/thirdhand" -NoNewWindow -PassThru))
           foreach ($job in $jobs) { $null = $job.Handle }
           foreach ($job in $jobs) { $job.WaitForExit(); if ($job.ExitCode) { exit 1 } }
           Push-Location "$env:RUNNER_TEMP/thirdhand"; cargo build --release --locked -p windows-hands --bin contract-form; if ($LASTEXITCODE) { exit 1 }
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/hand" | Out-Null
-          Copy-Item target/release/contract-form.exe, target/release/examples/vouching.exe "$env:RUNNER_TEMP/hand"; Pop-Location
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/hand", "$env:RUNNER_TEMP/finished" | Out-Null
+          Copy-Item target/release/contract-form.exe, target/release/examples/vouching.exe "$env:RUNNER_TEMP/hand"
+          Copy-Item target/release/thirdhand.exe "$env:RUNNER_TEMP/finished"; Pop-Location
           "PU_BUILT=$PWD/target/debug" >> $env:GITHUB_ENV
+      - name: The finished files in their place
+        run: |
+          if ($env:PUREPOINT) { ./.github/trial/finished.ps1 purepoint $env:PUREPOINT target/debug/engines/new }
+          if ($env:THIRDHAND_RUN) { ./.github/trial/finished.ps1 thirdhand $env:THIRDHAND_RUN "$env:RUNNER_TEMP/finished" }
+          $all = @('new', 'below', 'marked' | ForEach-Object { "target/debug/engines/$_/pu-engine.exe" }) + 'target/debug/engines/new/pu.exe', "$env:RUNNER_TEMP/finished/thirdhand.exe", "$env:RUNNER_TEMP/hand/vouching.exe"
+          ./.github/trial/chip.ps1 @all
+          Get-FileHash target/debug/engines/new/pu-engine.exe, "$env:RUNNER_TEMP/finished/thirdhand.exe" | ForEach-Object { "$($_.Hash) $($_.Path)" }
       - name: Clear the desktop
         run: '& "$env:RUNNER_TEMP/thirdhand/.github/clear-desktop.ps1"'
+      - name: The new thirdhand
+        run: python .github/trial/join.py new "$env:RUNNER_TEMP/hand"
+      - name: A PurePoint from before thirdhand's SINCE
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          python .github/trial/join.py below "$env:RUNNER_TEMP/hand"
+      - name: One that is marked as a trial
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          python .github/trial/join.py marked "$env:RUNNER_TEMP/hand"
       - name: The entry gets the installed one's path while an agent runs
-        run: python .github/trial/join.py edited "$env:RUNNER_TEMP/hand"
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          python .github/trial/join.py edited "$env:RUNNER_TEMP/hand"
+      - name: The thirdhand.exe that is given out
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          New-Item -ItemType Directory -Force "$env:USERPROFILE/AppData/Local/Programs/thirdhand" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/finished/thirdhand.exe" "$env:USERPROFILE/AppData/Local/Programs/thirdhand"
+          python .github/trial/join.py finished "$env:RUNNER_TEMP/hand"
+      - name: The published 0.3.2, as before
+        if: success() || failure()
+        run: |
+          ./.github/trial/clean.ps1
+          Invoke-WebRequest "https://github.com/2witstudios/thirdhand/releases/download/v0.3.2/thirdhand-windows-$env:CHIP.zip" -OutFile "$env:RUNNER_TEMP/hand-032.zip"
+          Expand-Archive "$env:RUNNER_TEMP/hand-032.zip" "$env:USERPROFILE/AppData/Local/Programs/thirdhand" -Force
+          ./.github/trial/chip.ps1 "$env:USERPROFILE/AppData/Local/Programs/thirdhand/thirdhand.exe"
+          python .github/trial/join.py old "$env:RUNNER_TEMP/hand"

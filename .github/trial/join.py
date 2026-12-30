@@ -4,6 +4,7 @@
   join.py below BUILD   a release from before thirdhand's SINCE: its questions come in thirdhand's window
   join.py marked BUILD  a build that is marked as a trial, whatever its number: the same
   join.py edited BUILD  the entry gets the installed one's path while an agent runs, as in the app
+  join.py finished BUILD  the thirdhand.exe that is given out: it joins, and nobody here can say its yes, so it asks in its window
   join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
@@ -14,9 +15,9 @@ LOCAL, BUILT = HOME / "AppData/Local", pathlib.Path(os.environ["PU_BUILT"])
 THIRDHAND, PLACE = LOCAL / "Programs/thirdhand/thirdhand.exe", LOCAL / "PurePoint"
 ENGINE, APP, PU = PLACE / "pu-engine.exe", PLACE / "purepoint-windows.exe", PLACE / "pu.exe"
 WORK = pathlib.Path(tempfile.mkdtemp(dir=HOME)); FOLDER = WORK / "says"; FOLDER.mkdir(); REPO = WORK / "repo"; REPO.mkdir()
-mode = sys.argv[1]; new = mode != "old"; BUILT = BUILT / "engines" / (mode if mode in ("below", "marked") else "new"); SAYS = WORK / "says.exe"
+mode = sys.argv[1]; new = mode != "old"; vouching = new and mode != "finished"; BUILT = BUILT / "engines" / (mode if mode in ("below", "marked") else "new"); SAYS = WORK / "says.exe"
 # Why the question isn't in the chat, in thirdhand's words.
-WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", "")}
+WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", ""), "finished": os.environ.get("WHY_FINISHED", "")}
 
 def run(*args, fails=False, seconds=60):
     p = subprocess.run([str(a) for a in args], cwd=REPO, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=seconds, stdin=subprocess.DEVNULL)
@@ -47,7 +48,8 @@ shutil.copy(BUILT / "pu-engine.exe", ENGINE); shutil.copy(BUILT / "pu.exe", PU)
 # In the app's place: a program that asks the daemon for what the app would.
 shutil.copy(BUILT / "says.exe", APP); shutil.copy(BUILT / "says.exe", SAYS)
 left = []
-if new:
+if mode == "finished": print("thirdhand's version:", its_version(THIRDHAND))  # PurePoint starts it itself
+if vouching:
     THIRDHAND.parent.mkdir(parents=True, exist_ok=True); shutil.copy(pathlib.Path(sys.argv[2]) / "vouching.exe", THIRDHAND)
     print("thirdhand's version:", its_version(THIRDHAND)); (FOLDER / "says").write_text("yes")
     left.append(subprocess.Popen([THIRDHAND, "serve", FOLDER], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
@@ -82,7 +84,7 @@ try:
     def reads(): return run(PU, "read", agent)
     def cards(): return json.loads(run(APP, "cards", agent))
     def asked(): return (FOLDER / "asked").read_text("utf8").count("\n") if (FOLDER / "asked").exists() else 0
-    asks({}); first = until("the agent has looked at what is open", lambda: (r := reads()) and "RAN 1 " in r and r, 90)
+    asks({}); first = until("the agent has looked at what is open", lambda: (r := reads()) and "RAN 1 " in r and r, 180)
     if mode == "edited":
         print(first[-900:]); assert "RAN 1 exit 0" not in first, "the entry as it was works"; ok("the agent runs, and its tool fails with the entry as it was")
         assert asked() == 0; before = [p["ProcessId"] for p in processes() if "agent.mjs" in (p["CommandLine"] or "")]; assert before
