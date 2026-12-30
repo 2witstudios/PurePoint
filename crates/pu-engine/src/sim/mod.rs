@@ -1568,21 +1568,28 @@ impl SimManager {
     }
 
     /// Fails if `field`, as it was before `text` was typed into it, still reads the same, or
-    /// has only part of the text.
+    /// has only part of the text. Gives the field as it is now if what it had is still there
+    /// beside the text.
     /// One that is gone, or cannot be read, tells nothing.
-    async fn check_typed(&self, sim: &Sim, field: &Node, text: &str) -> SimResult<()> {
+    async fn check_typed(&self, sim: &Sim, field: &Node, text: &str) -> SimResult<Option<Node>> {
         let deadline = Instant::now() + ARRIVES_IN;
         loop {
             let nodes = self.look(sim).await.unwrap_or_default();
             let Some(now) = outline::again(field, &nodes) else {
-                return Ok(());
+                return Ok(None);
             };
             let same = now.value == field.value && !outline::may_hold(&now.value, text);
             let part = outline::holds_part(&now.value, text);
-            if !same && !part {
-                return Ok(());
+            let old = outline::keeps_old(&now.value, &field.value, text);
+            if !same && !part && !old {
+                return Ok(None);
             }
-            if Instant::now() >= deadline {
+            let late = Instant::now() >= deadline;
+            // Until then, more of the text may be on its way.
+            if old && (late || now.value.len() >= field.value.len() + text.len()) {
+                return Ok(Some(now.clone()));
+            }
+            if late {
                 // What it reads may be a secret, so that is not said.
                 let why = if part {
                     "the field has only part of the text: some was lost, or the field does not \
@@ -1625,6 +1632,31 @@ impl SimManager {
                 }
             }
         }
+        self.enter(platform, right, text).await?;
+        let Some(field) = field else { return Ok(()) };
+        let Some(both) = self.check_typed(sim, &field, text).await? else {
+            return Ok(());
+        };
+        // A phone that is behind took the tap only after everything was to be selected. By now
+        // it has caught up. A field that puts something of its own beside the text, as a
+        // currency sign, reads the same after this too.
+        right.check(true)?;
+        sim.live()?.send(ScreenInput::SelectAll)?;
+        self.enter(platform, right, text).await?;
+        match self.check_typed(sim, &both, text).await? {
+            None => Ok(()),
+            // Nor is it said here what it reads.
+            Some(_) => Err(SimError::new(
+                "SIM_FAILED",
+                "the text was put beside what the field had, not in its place; take a snapshot \
+                 to see what it has",
+            )),
+        }
+    }
+
+    /// Types `text` where the keys go now.
+    async fn enter(&self, platform: &Platform, right: &Right<'_>, text: &str) -> SimResult<()> {
+        let sim = right.sim;
         right.check(true)?;
         let screen = sim.live()?;
         if screen.can_type(text) {
@@ -1654,10 +1686,7 @@ impl SimManager {
                 .type_text(&sim.native, &front, text)
                 .await?;
         }
-        match field {
-            Some(field) => self.check_typed(sim, &field, text).await,
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// One finger from `from` to `to`, staying `rest` before it lifts. It comes down only if
