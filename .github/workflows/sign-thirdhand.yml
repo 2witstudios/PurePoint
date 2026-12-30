@@ -3,10 +3,10 @@ name: Sign Third Hand
 # repository is public and builds the app in a run of its own, without secrets. Here nothing is built and nothing of the
 # app is started: the scripts are thirdhand's own, at the same commit, and use Apple's tools alone.
 #
-# What is signed stands below and nowhere else, so whoever reads this commit knows it. Only a tag sign-thirdhand-* on it
+# What is signed stands below and nowhere else, so whoever reads this commit knows it. Only the tag sign-thirdhand-0.3.0-1
 # starts it. It writes to no repository: the signed zip stays with the run, and a person takes it from there.
 on:
-  push: { tags: ["sign-thirdhand-*"] }
+  push: { tags: ["sign-thirdhand-0.3.0-1"] }
 permissions: { contents: read }
 concurrency: { group: sign-thirdhand, cancel-in-progress: false }
 
@@ -23,7 +23,7 @@ jobs:
     name: Sign, and have Apple check it
     runs-on: macos-26
     timeout-minutes: 45
-    environment: release
+    environment: sign-thirdhand
     steps:
       - name: Third Hand's scripts, at this commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
