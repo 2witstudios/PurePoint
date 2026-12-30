@@ -1134,7 +1134,7 @@ final class AppState {
             approve: { role in
                 guard await here.roles()?.contains(where: { $0.digest == role.digest }) == true else {
                     return "This computer doesn't have the role as it is there. "
-                        + "On that computer, run: pu role approve \(role.name)"
+                        + "Approve it on that computer, in the PurePoint app. On Linux, run: pu role approve \(role.name)"
                 }
                 return await here.approve(role)
             })

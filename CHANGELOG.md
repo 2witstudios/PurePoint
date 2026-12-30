@@ -132,6 +132,17 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+
+- **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** With thirdhand 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. With an older thirdhand it stays as it was. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
+
+### Changed
+
+- **On Windows, only the PurePoint app speaks for you.** Answering a question that is only for you, the level for the apps, rules that allow something, turning **Never ask me** on, approving a role, choosing a command that fetches a key, and changing what a tool with a saved key runs: all of these now take the installed app, or a phone or machine you confirmed where it may do them. Before, any program that PurePoint couldn't trace to an agent counted as you, and an agent can have Windows start one. In a terminal, `pu computer` still shows what holds, and what only takes away still works, such as `pu computer rule never …`. If nobody sits at the PC, open the app there over Remote Desktop. Linux has no app, so nothing changes there. Agents run under your account, so this [isn't a real limit](docs/reference/computer-trust.md#7-what-this-cant-stop) for one that sets out to cheat.
+- **On Windows, thirdhand goes on when PurePoint ends its tool**, so what you allowed it in its own window lasts.
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed

@@ -42,6 +42,8 @@ type ComputerRequest = Extract<
 >;
 
 const COMPUTER = 'this PC';
+/** Where thirdhand's install.ps1 puts it. It isn't on PATH. */
+const THIRDHAND_SETTINGS = '& "$env:LOCALAPPDATA\\Programs\\thirdhand\\thirdhand.exe" settings';
 /** How often the page reads again what a phone, a terminal or a card in a chat can change too. */
 const READ_EVERY_MS = 15_000;
 
@@ -260,6 +262,27 @@ export function SettingsComputerUseView({
             </Card>
             <SettingsCaption>{NEVER_ASK.details(COMPUTER)}</SettingsCaption>
           </div>
+          {current.tools.length > 0 && (
+            <div className="computer-use-part">
+              <Card title="On this PC itself">
+                <p className="machines-text">
+                  From version 0.3.3 on, thirdhand asks you once, in a window on this PC, whether
+                  PurePoint may answer for you. After your yes, its questions come in the agent’s
+                  chat, and all you choose here counts.
+                </p>
+                <p className="machines-text">
+                  Until then, and with an older thirdhand, only limits count: Off, Ask me first, and
+                  your “Ask first” and “Never” rules. It asks in its own window, also with Full or
+                  Never ask me, and each yes there is for one time only.
+                </p>
+                <p className="machines-text">
+                  To open thirdhand’s own settings, click its icon beside the clock, which Windows
+                  may keep under the arrow there, or run this in PowerShell:{' '}
+                  <code>{THIRDHAND_SETTINGS}</code>
+                </p>
+              </Card>
+            </div>
+          )}
           <ConfirmMembersCard roster={roster} whose={saysWhose(mesh)} />
           <div className="computer-use-part">
             <Card

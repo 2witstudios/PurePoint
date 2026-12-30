@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Request, Response, ShownComputerRule } from '../../protocol';
 import { pickProgram } from '../../services/dialog.ts';
@@ -102,6 +102,18 @@ describe('Settings › Computer use', () => {
       expect(await level('Ask me first')).toBeChecked();
     });
     expect(sent.at(-1)).toEqual({ type: 'computer_trust_set', trust: 'ask' });
+  });
+
+  it('should say how to open thirdhand’s own settings only where there is one', async () => {
+    renderView('ask', [], [true]);
+    expect(await screen.findByText(/thirdhand\.exe" settings$/)).toBeInTheDocument();
+    // Both what a newer one does and what an older one doesn't.
+    expect(screen.getByText(/After your yes, its questions come in the agent’s chat/)).toBeVisible();
+    expect(screen.getByText(/with an older thirdhand, only limits count/)).toBeVisible();
+    cleanup();
+    renderView('ask');
+    expect(await level('Ask me first')).toBeChecked();
+    expect(screen.queryByText(/thirdhand\.exe" settings$/)).not.toBeInTheDocument();
   });
 
   it('should choose Full only after it was confirmed', async () => {
