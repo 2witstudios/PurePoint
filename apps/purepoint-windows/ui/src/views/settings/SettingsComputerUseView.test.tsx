@@ -111,6 +111,11 @@ describe('Settings › Computer use', () => {
     expect(screen.getByText(/After your yes, its questions come in the agent’s chat/)).toBeVisible();
     expect(screen.getByText(/with an older thirdhand, only limits count/)).toBeVisible();
     cleanup();
+    // One that can't be held to a level keeps to no limit either.
+    renderView('ask', [], [false]);
+    expect(await screen.findByText(/thirdhand\.exe" settings$/)).toBeInTheDocument();
+    expect(screen.queryByText(/only limits count/)).not.toBeInTheDocument();
+    cleanup();
     renderView('ask');
     expect(await level('Ask me first')).toBeChecked();
     expect(screen.queryByText(/thirdhand\.exe" settings$/)).not.toBeInTheDocument();
