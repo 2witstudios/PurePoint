@@ -23,4 +23,8 @@ foreach ($form in 'old', 'new') {
     if ($place[0] -eq 'build' -and $red -notin 0, $times) { $bad = $true }
   }
 }
+# Without the registration it has to go red at the first request.
+$out = & "$env:DEPS\bare.exe" --exact $one --nocapture 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+if (-not $code -or $out -notmatch 'CALLER_REFUSED') { $bad = $true }
+"PLACE $env:RUNNER_ARCH bare: exit $code, says CALLER_REFUSED: $($out -match 'CALLER_REFUSED')"
 exit [int]$bad

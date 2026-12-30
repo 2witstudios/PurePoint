@@ -25,8 +25,12 @@ jobs:
           mkdir "$RUNNER_TEMP/out"
           build() { cargo test -p pu-engine --lib --no-run; mv "$CARGO_TARGET_DIR"/debug/deps/pu_engine-*.exe "$RUNNER_TEMP/out/$1.exe"; }
           build old
-          git fetch -q --depth 1 origin b187d2d38475e57a8e9c68d6f608ef4b9b35608f; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
+          git fetch -q --depth 1 origin eaed74bfa4dc956882e2e68a740fdc55c43e2a62; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
           build new
+          # The planted fault: nobody registers the copy that speaks.
+          sed -i '/let _app = daemon.engine.callers().register_app/d' crates/pu-engine/src/ipc_server/from_the_app_tests.rs
+          git diff --stat; [ -n "$(git diff)" ]
+          build bare
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: 'tests-${{ matrix.os }}', path: '${{ runner.temp }}/out', retention-days: 1 }
   places:
@@ -39,7 +43,7 @@ jobs:
         os: [windows-latest]
         include: [{ n: 1, os: windows-11-arm }, { n: 2, os: windows-11-arm }]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -52,7 +56,14 @@ jobs:
       - name: The test's check in each place
         working-directory: crates/pu-engine
         run: ../../.github/trial/places.ps1
-      - name: The old form among all the others, as in the full job
+      - name: Each form among all the others, as in the full job
         if: success() || failure()
         working-directory: crates/pu-engine
-        run: '& "$env:DEPS\old.exe"'
+        run: |
+          $red = 0
+          foreach ($form in 'old', 'new', 'new') {
+            $said = & "$env:DEPS\$form.exe" 2>&1 | Out-String; $code = $LASTEXITCODE
+            ($said -split "`r?`n" | Select-String '^test result|^test .*FAILED|given_the_installed_app') | ForEach-Object { "SUITE $form $_" }
+            if ($code) { $red++; $said.Substring([Math]::Max(0, $said.IndexOf('failures:'))) }
+          }
+          exit [int]($red -gt 0)
