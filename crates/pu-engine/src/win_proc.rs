@@ -310,6 +310,8 @@ pub(crate) fn parent_of(pid: u32) -> Option<u32> {
 /// Why nobody can say which program a caller runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotHeld {
+    /// The pipe doesn't say who connected.
+    Unnamed,
     /// It is gone.
     Gone,
     /// It began only just now, by the clock: it is another one that was given
