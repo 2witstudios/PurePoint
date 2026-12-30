@@ -108,6 +108,8 @@ Then remove `%USERPROFILE%\.pu\bin` from your user `PATH`: run `rundll32 sysdm.c
 
 What only you may do takes the PurePoint app on the PC: answering a question that only you can answer, choosing how much agents may do with your apps, rules that allow something, turning **Never ask me** on, approving a role, and choosing a command that fetches a key. `pu` in a terminal is refused there, also over SSH, because an agent can have Windows start a program that looks as if you had. Looking works, and so does what only takes away.
 
+**The app has to lie where only you can change it**, as in the folder that its installer suggests. In one that other accounts on the PC can write to, as folders on a second drive often are, another account could replace the app, so PurePoint refuses it there and says why. Install it again in the suggested folder.
+
 **Use Remote Desktop:** connect to the PC with it, signed in as the account PurePoint runs in, and open the PurePoint app there. A phone or machine you confirmed on that PC can answer the questions too, but it can't choose the level or approve a role. Do both once over Remote Desktop, and the PC works on without the app.
 
 ## Troubleshooting
