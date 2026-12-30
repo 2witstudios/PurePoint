@@ -135,6 +135,7 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **A message that waits is sent on also when your answer couldn't reach the agent.** The agent is stopped then, and the chat says that it carries on with the messages that wait. An agent that left by itself a moment sooner was taken for one that had crashed, and those messages were marked as not sent.
+- **On Windows, a question from Codex has one Deny.** It showed two buttons with that word, and one of them also stopped the agent. Now **Deny** only says no, as on the Mac; **Stop** stops the agent.
 
 ## [0.22.1] — 2026-12-29
 

@@ -471,6 +471,28 @@ describe('approvalCard', () => {
     ]);
   });
 
+  it('given Codex\'s "Deny" and "Deny and stop" should offer one Deny, which only denies', () => {
+    const deny = { id: 'decline', label: 'Deny', kind: 'deny' } as const;
+    const stop = { id: 'cancel', label: 'Deny and stop', kind: 'cancel' } as const;
+    const once = { id: 'accept', label: 'Allow once', kind: 'allow_once' } as const;
+    const offered = (options: RuntimeRequest['options']) =>
+      approvalCard(request({ options })).buttons.map((b) => [b.option.id, b.label]);
+    for (const options of [
+      [once, deny, stop],
+      [stop, once, deny],
+    ]) {
+      expect(offered(options)).toEqual([
+        ['accept', 'Allow'],
+        ['decline', 'Deny'],
+      ]);
+    }
+    // The only way to say no is always there.
+    expect(offered([once, stop])).toEqual([
+      ['accept', 'Allow'],
+      ['cancel', 'Deny'],
+    ]);
+  });
+
   it('given a question that only the person can answer should show its own answers', () => {
     const card = approvalCard(
       request({
