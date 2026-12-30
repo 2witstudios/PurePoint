@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "scripts/install.sh"
+CHECK = ROOT / ".github/scripts/check-signatures.sh"
 SIGNER = ROOT / ".github/scripts/minisign.sh"
 VERSION = "9.9.9"
 NAME = f"purepoint-{VERSION}-x86_64-unknown-linux-musl"
@@ -261,6 +262,39 @@ exit 2
         self.assertInstalled(result)
         lines = result.stdout.splitlines()
         self.assertLess(lines.index(f"downloading {NAME}"), lines.index(f"installing purepoint {VERSION}"))
+
+    def check_signatures(self, minisign):
+        """check-signatures.sh as it stands in a repository whose install.sh has our key."""
+        scripts = self.work / "repo/.github/scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        (self.work / "repo/scripts").mkdir(exist_ok=True)
+        shutil.copy(CHECK, scripts)
+        shutil.copy(self.script, self.work / "repo/scripts")
+        write_executable(self.bin / "minisign", minisign)
+        return subprocess.run(["bash", str(scripts / CHECK.name), str(self.release)], capture_output=True,
+                              text=True, env={"PATH": f"{self.bin}:{SYSTEM_PATH}"})
+
+    def test_a_release_is_checked_with_minisign_and_with_openssl(self):
+        accepts, refuses = "#!/bin/sh\nexit 0\n", "#!/bin/sh\nexit 1\n"
+        self.assertIn("is unsigned", self.check_signatures(refuses).stdout)
+        self.sign()
+        good = self.check_signatures(accepts)
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("accept all 1 signatures", good.stdout)
+        by_minisign = self.check_signatures(refuses)
+        self.assertEqual(by_minisign.returncode, 1)
+        self.assertIn(f"minisign refuses {NAME}.tar.gz", by_minisign.stdout)
+        self.assertNotIn("OpenSSL check refuses", by_minisign.stdout)
+        self.build_archive(b"#!/bin/sh\necho replaced\n")
+        by_openssl = self.check_signatures(accepts)
+        self.assertEqual(by_openssl.returncode, 1)
+        self.assertIn(f"OpenSSL check refuses {NAME}.tar.gz", by_openssl.stdout)
+
+    @unittest.skipUnless(shutil.which("minisign"), "minisign not installed")
+    def test_minisign_itself_accepts_a_release(self):
+        self.sign()
+        result = self.check_signatures(f'#!/bin/sh\nexec {shutil.which("minisign")} "$@"\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

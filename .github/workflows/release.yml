@@ -1175,6 +1175,12 @@ jobs:
           printf '%s\n' "$FILES"
           printf 'files<<END_OF_FILES\n%s\nEND_OF_FILES\n' "$FILES" >> "$GITHUB_OUTPUT"
 
+      # Also as a server does it. publish puts out only these files, byte for byte.
+      - name: Check the signatures with minisign and OpenSSL
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign
+          .github/scripts/check-signatures.sh dist
+
   # The only job with a write token. It runs no repository code. It makes a draft
   # with every asset, which nobody else sees, compares what GitHub holds with what
   # check-release looked at, makes the draft public, and only then points the update
