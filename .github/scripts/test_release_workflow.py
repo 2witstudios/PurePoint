@@ -830,6 +830,18 @@ answer(one)
         self.assertLess(names.index("Write checksums"), names.index("Sign archives"))
         self.assertLess(names.index("Sign archives"), names.index("Sign installers for the updater and write latest-windows.json"))
 
+    def test_the_daemons_version_is_read_from_the_finished_windows_files(self):
+        # thirdhand takes a daemon's word by this number, so a release without it mustn't go out.
+        job = self.jobs["sign-windows"]
+        names = [step.get("name") for step in steps(job)]
+        read = names.index("Read pu-engine.exe's version from the finished files")
+        self.assertLess(names.index("Authenticode-sign archives and installers"), read)
+        self.assertLess(read, names.index("Write checksums"))
+        step = steps(job)[read]
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(step["run"], "./.github/scripts/check-windows-version.ps1 -Version $env:VERSION -Dist dist")
+
     def test_authenticode_runs_only_with_a_certificate_and_leaves_none_behind(self):
         job = self.jobs["sign-windows"]
         check = next(step for step in steps(job) if step.get("id") == "authenticode")
