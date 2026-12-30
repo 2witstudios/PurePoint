@@ -333,8 +333,10 @@ impl Server {
     }
 
     async fn connect(start: &Start<'_>) -> Result<Self, Failure> {
-        if let Some(thirdhand) = start.thirdhand {
-            return joined(start, thirdhand).await;
+        if let Some(thirdhand) = start.thirdhand
+            && let Some(socket) = thirdhand.join().await.map_err(Failure::Other)?
+        {
+            return joined(start, socket).await;
         }
         match &start.tool.runs {
             Runs::Server {
@@ -994,8 +996,7 @@ pub(super) fn http_client() -> Result<reqwest::Client, String> {
 }
 
 /// thirdhand, by its socket or its pipe.
-async fn joined(start: &Start<'_>, thirdhand: &Thirdhand) -> Result<Server, Failure> {
-    let socket = thirdhand.join().await.map_err(Failure::Other)?;
+async fn joined(start: &Start<'_>, socket: super::thirdhand::Joined) -> Result<Server, Failure> {
     let (output, input) = socket.into_split();
     let shared = Shared::of(start);
     let transport = AsyncRwTransport::new_client(output, input).with_max_line_length(LONGEST_LINE);

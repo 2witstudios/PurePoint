@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::NamedPipeServer;
 
 use super::*;
 
@@ -18,8 +18,7 @@ fn a_name() -> PathBuf {
 }
 
 fn serve(name: &Path) -> NamedPipeServer {
-    let mut options = ServerOptions::new();
-    options.first_pipe_instance(true).create(name).unwrap()
+    pu_transport::serve_pipe(&name.to_string_lossy(), true).unwrap()
 }
 
 fn this_program() -> PathBuf {
@@ -53,7 +52,8 @@ async fn given_the_installed_program_behind_the_pipe_should_join_it() {
     let name = a_name();
     let server = tokio::spawn(welcomes(serve(&name)));
     let hand = installed_as(this_program(), &name);
-    let joined = hand.join().await.map_err(|why| panic!("{why}")).unwrap();
+    let joined = hand.join().await;
+    assert!(matches!(joined, Ok(Some(_))), "{:?}", joined.err());
     drop(joined);
     let hello: Value = serde_json::from_str(&server.await.unwrap()).unwrap();
     assert_eq!(hello, json!({"thirdhand": 1, "want": "mcp"}));
@@ -96,11 +96,65 @@ async fn given_no_pipe_should_start_it_and_join_what_comes() {
         }
     };
     let hand = Thirdhand::at(&name, starts, || Ok(()), move |it| win::is_it(it, &program));
-    assert!(hand.join().await.is_ok());
+    assert!(matches!(hand.join().await, Ok(Some(_))));
 
     let missing = installed_as(this_program(), &a_name()).missing();
     let why = missing.join().await.err().unwrap();
     assert!(why.contains("isn't installed"), "{why}");
+}
+
+/// 0.3.2 starts, and serves a pipe by another name only.
+#[tokio::test]
+async fn given_one_from_before_it_could_be_joined_should_leave_it_to_be_started() {
+    let hand = Thirdhand::at(
+        &a_name(),
+        || Ok(()),
+        || Ok(()),
+        |_| panic!("nobody was joined"),
+    );
+    assert!(matches!(hand.join().await, Ok(None)));
+}
+
+/// One that doesn't start is no reason to start it in another way.
+#[tokio::test]
+async fn given_one_that_does_not_start_should_say_so() {
+    let hand = installed_as(this_program(), &a_name());
+    assert_eq!(hand.join().await.err().unwrap(), "it was started");
+}
+
+#[test]
+fn given_what_an_update_moved_aside_should_know_it_by_its_place_and_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("thirdhand.exe");
+    let aside = |path: &str| win::is_set_aside(&dir.path().join(path), &program);
+    assert!(aside("thirdhand.exe.1b2c.old"));
+    assert!(aside("ThirdHand.exe.1b2c.OLD"));
+    std::fs::create_dir(dir.path().join("other")).unwrap();
+    for other in [
+        "thirdhand.exe",
+        "thirdhand.exe.old.exe",
+        "evil.exe.1.old",
+        r"other\thirdhand.exe.1.old",
+    ] {
+        assert!(!aside(other), "{other}");
+    }
+}
+
+/// What starts it has to come back with its answer, and to be asked rightly.
+#[test]
+fn given_a_program_should_have_it_start_and_say_how_it_went() {
+    // `cmd status` takes no such word, reads nothing and ends well.
+    let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
+    assert_eq!(win::start(&cmd), Ok(()));
+    let missing = win::start(Path::new(r"C:\nowhere\thirdhand.exe"));
+    assert!(missing.unwrap_err().contains("can't be trusted"));
+    // It finds no such thing to look for.
+    let finds = cmd.with_file_name("where.exe");
+    assert!(
+        win::start(&finds)
+            .unwrap_err()
+            .contains("doesn't start on this PC")
+    );
 }
 
 /// Every instance is taken for a moment, which doesn't mean that none runs.
@@ -115,11 +169,11 @@ async fn given_a_pipe_that_is_busy_should_wait_for_the_next_instance() {
         let name = name.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            welcomes(ServerOptions::new().create(&name).unwrap()).await
+            welcomes(pu_transport::serve_pipe(&name.to_string_lossy(), false).unwrap()).await
         })
     };
     let joined = installed_as(this_program(), &name).join().await;
-    assert!(joined.is_ok(), "{:?}", joined.err());
+    assert!(matches!(joined, Ok(Some(_))), "{:?}", joined.err());
     drop((joined, taken, first));
     assert!(next.await.unwrap().contains("mcp"));
 }

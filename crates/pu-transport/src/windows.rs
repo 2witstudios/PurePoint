@@ -106,15 +106,27 @@ impl Stream {
 
 impl Stream {
     /// The program of the process that serves this pipe, which is the same
-    /// user's and may serve this one.
+    /// user's and may serve this one, as is the pipe.
     pub fn served_by(&self) -> io::Result<std::path::PathBuf> {
+        let refused = |why: String| io::Error::new(io::ErrorKind::PermissionDenied, why);
         let Pipe::Client(pipe) = &self.0.pipe else {
             return Err(io::Error::other("this end serves the pipe itself"));
         };
-        let pid = win_sys::pipe_server_pid(pipe.as_raw_handle())?;
-        verify_user(pid, &win_sys::current_user_sid()?)?
-            .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why))?;
-        win_sys::process_image(pid)
+        let pipe = pipe.as_raw_handle();
+        let me = win_sys::current_user_sid()?;
+        let owner = win_sys::pipe_owner(pipe)?;
+        if owner != me {
+            return Err(refused(format!("the pipe belongs to {owner}")));
+        }
+        let pid = win_sys::pipe_server_pid(pipe)?;
+        // Until all is looked at, so that the number stays this process's.
+        let _held = win_sys::open_process(pid)?;
+        verify_user(pid, &me)?.map_err(refused)?;
+        let program = win_sys::process_image(pid)?;
+        if !win_sys::process_alive(pid) || win_sys::pipe_server_pid(pipe)? != pid {
+            return Err(refused(format!("its process has just ended (pid {pid})")));
+        }
+        Ok(program)
     }
 }
 
@@ -287,6 +299,11 @@ async fn open(name: &str) -> io::Result<NamedPipeClient> {
 /// not looked at yet: [`Stream::served_by`].
 pub async fn open_pipe(name: &str) -> io::Result<Stream> {
     Ok(Stream::new(Pipe::Client(open(name).await?)))
+}
+
+/// One instance of the pipe `name`, for this user alone, as the daemon's.
+pub fn serve_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    PipeSecurity::current_user()?.create(name, first)
 }
 
 /// The user this process runs as, as `S-1-…`.

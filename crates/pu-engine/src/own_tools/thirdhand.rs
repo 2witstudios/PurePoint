@@ -10,6 +10,8 @@
 //! Whether it knows us is thirdhand's to say: where it doesn't, it asks in its
 //! own window and tells us so. There is no other way to it: if it can't be
 //! joined or another program answers in its place, the call fails and says why.
+//! Only a thirdhand for Windows from before it could be joined (0.3.2) is
+//! started like any other tool. It asks in its own window, whoever calls.
 //!
 //! A connection begins with a line each way:
 //!
@@ -133,23 +135,35 @@ impl Thirdhand {
         self
     }
 
-    /// A connection that speaks MCP from here on.
-    pub async fn join(&self) -> Result<Joined, String> {
-        let socket = self.connect().await?;
-        let (socket, is_it) = {
-            let is_it = Arc::clone(&self.is_it);
+    /// A connection that speaks MCP from here on. None if the one that is
+    /// installed is from before it could be joined.
+    pub async fn join(&self) -> Result<Option<Joined>, String> {
+        let updated = Instant::now() + UPDATED_WITHIN;
+        loop {
+            let Some(socket) = self.connect().await? else {
+                return Ok(None);
+            };
+            let (is_it, app) = (Arc::clone(&self.is_it), self.app.clone());
             // The first time, all of its files are read.
-            tokio::task::spawn_blocking(move || {
+            let looked = tokio::task::spawn_blocking(move || {
                 let is_it = is_it(&socket);
-                (socket, is_it)
-            })
-            .await
-            .map_err(|_| "it couldn't be checked")?
-        };
-        is_it.map_err(|why| {
-            format!("nothing was said to what answers in its place, which can't be told to be thirdhand: {why}")
-        })?;
-        greet(socket).await
+                let ends = is_it.is_err() && is_ending(&socket, &app);
+                (socket, is_it, ends)
+            });
+            let (socket, is_it, ends) = looked.await.map_err(|_| "it couldn't be checked")?;
+            match is_it {
+                Ok(()) => return greet(socket).await.map(Some),
+                Err(_) if ends && Instant::now() < updated => {
+                    drop(socket);
+                    tokio::time::sleep(START_AGAIN).await;
+                }
+                Err(why) => {
+                    return Err(format!(
+                        "nothing was said to what answers in its place, which can't be told to be thirdhand: {why}"
+                    ));
+                }
+            }
+        }
     }
 
     /// An update exchanges the app in one step, so it is never away for a moment.
@@ -173,16 +187,16 @@ impl Thirdhand {
         pu_transport::open_pipe(&self.socket.to_string_lossy()).await
     }
 
-    async fn connect(&self) -> Result<Joined, String> {
+    async fn connect(&self) -> Result<Option<Joined>, String> {
         if let Ok(socket) = self.dial().await {
-            return Ok(socket);
+            return Ok(Some(socket));
         }
         self.is_installed()?;
         // While it is updated, it can't be started for a moment.
         let updated = Instant::now() + UPDATED_WITHIN;
         while let Err(why) = apart(&self.starts).await {
             if let Ok(socket) = self.dial().await {
-                return Ok(socket);
+                return Ok(Some(socket));
             }
             if Instant::now() < updated {
                 tokio::time::sleep(START_AGAIN).await;
@@ -196,7 +210,12 @@ impl Thirdhand {
         let until = Instant::now() + STARTS_WITHIN;
         loop {
             match self.dial().await {
-                Ok(socket) => return Ok(socket),
+                Ok(socket) => return Ok(Some(socket)),
+                // On Windows its program has just been answered by the process
+                // that stays, so that one has no such pipe.
+                Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
                 Err(error) if Instant::now() >= until => {
                     return Err(format!("its background process doesn't answer: {error}"));
                 }
@@ -204,6 +223,19 @@ impl Thirdhand {
             }
         }
     }
+}
+
+/// Whether an update has just replaced the program that answers, whose process
+/// still ends. On a Mac the update waits for that itself.
+#[cfg(unix)]
+fn is_ending(_: &Joined, _: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn is_ending(pipe: &Joined, program: &Path) -> bool {
+    let serves = pipe.served_by();
+    serves.is_ok_and(|serves| win::is_set_aside(&serves, program))
 }
 
 /// Off the threads that everything else runs on, since it waits.
@@ -363,6 +395,7 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use super::Joined;
 
@@ -400,36 +433,68 @@ mod win {
         })
     }
 
-    /// Starts its process that stays, as `thirdhand mcp` does: without a
-    /// window, and out of this daemon's job, whose end it outlives. If one
-    /// serves already, the new one ends by itself.
+    /// Has thirdhand start its process that stays, as it does for `thirdhand
+    /// mcp`, and waits until that one has answered it. It is in no job of this
+    /// daemon's, so what it starts outlives the agent that asked.
     pub fn start(program: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt as _;
-        use windows_sys::Win32::System::Threading::{
-            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
-            NORMAL_PRIORITY_CLASS,
-        };
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        /// It gives its process 5 s to answer.
+        const WITHIN: Duration = Duration::from_secs(20);
         pu_core::win_security::check_trusted_binary(program)
             .map_err(|why| format!("{} can't be trusted: {why}", program.display()))?;
-        let alone = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS;
-        let start = |flags| {
-            pu_core::process::command(program)
-                .arg("serve")
-                .current_dir(std::env::temp_dir())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(flags)
-                .spawn()
+        // What it starts may keep what it is given to write to.
+        let mut child = pu_core::process::command(program)
+            .arg("status")
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|error| format!("Windows doesn't start it: {error}"))?;
+        let until = Instant::now() + WITHIN;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    return Err(format!(
+                        "it doesn't start on this PC ({status}). `thirdhand status` in a terminal says why"
+                    ));
+                }
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(None) | Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("it took too long to start".into());
+                }
+            }
+        }
+    }
+
+    /// Whether `serves` is what an update of `program` moved aside:
+    /// `thirdhand.exe.<id>.old`.
+    pub fn is_set_aside(serves: &Path, program: &Path) -> bool {
+        let name = |path: &Path| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase());
+            name.unwrap_or_default()
         };
-        start(alone | CREATE_BREAKAWAY_FROM_JOB)
-            .or_else(|_| start(alone))
-            .map(drop)
-            .map_err(|error| format!("Windows doesn't start it: {error}"))
+        let folder = |path: &Path| {
+            path.parent()
+                .and_then(|dir| pu_core::canon::canonicalize(dir).ok())
+        };
+        let (old, now) = (name(serves), name(program));
+        old.strip_prefix(&format!("{now}."))
+            .is_some_and(|rest| rest.ends_with(".old"))
+            && folder(serves).is_some_and(|it| folder(program) == Some(it))
     }
 
     /// Whether the process that serves the pipe is the installed thirdhand's,
-    /// and the same user's. Its name alone says nothing: whoever comes first
+    /// and both are the same user's. Its name alone says nothing: whoever comes first
     /// can take it.
     pub fn is_it(pipe: &Joined, program: &Path) -> Result<(), String> {
         let serves = pipe.served_by().map_err(|error| error.to_string())?;

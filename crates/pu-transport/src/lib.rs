@@ -44,6 +44,10 @@ mod windows;
 use windows as imp;
 #[cfg(windows)]
 pub use windows::current_user;
+/// For tests that stand in for another program.
+#[cfg(windows)]
+#[doc(hidden)]
+pub use windows::serve_pipe;
 
 /// The pipe `name` of another program than the daemon. Ask
 /// [`Stream::served_by`] before anything is sent.
@@ -203,7 +207,8 @@ impl Stream {
         self.0.try_write(buf)
     }
 
-    /// The program that serves this pipe, whose process is the same user's.
+    /// The program that serves this pipe. The pipe and its process are the
+    /// same user's, or this fails.
     /// Pipe names are global: anyone can take one that is free.
     #[cfg(windows)]
     pub fn served_by(&self) -> io::Result<PathBuf> {

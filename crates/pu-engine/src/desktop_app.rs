@@ -87,22 +87,31 @@ pub(crate) struct TheApp {
 
 #[cfg(windows)]
 impl TheApp {
-    /// For a daemon that was installed: with the app beside it, or where `pu`
-    /// starts it from. There, only the app's usual folder counts, as Windows
-    /// has it: neither the environment, nor the registry, nor what an app says
-    /// of itself, since an agent can write each. One that somebody built goes
-    /// on as it did.
+    /// For a daemon that was installed: in the app's usual folder, with the
+    /// app beside it, or where `pu` starts it from. There, only the app's usual
+    /// folder counts. Windows names the folders: neither the environment, nor
+    /// the registry, nor what an app says of itself, since an agent can write
+    /// each. One that somebody built goes on as it did.
     pub(crate) fn here() -> Option<Self> {
         let me = std::env::current_exe().ok()?;
         let me = pu_core::canon::canonicalize(&me).unwrap_or(me);
+        let usual = crate::win_env::local_app_data().map(|dir| dir.join("PurePoint"));
+        let by_pu = crate::win_env::profile().map(|home| home.join(".pu").join("bin"));
+        Self::of(&me, usual.as_deref(), by_pu.as_deref())
+    }
+
+    /// `me` is the daemon's program, `usual` the app's folder, `by_pu` that of
+    /// `pu`.
+    fn of(me: &Path, usual: Option<&Path>, by_pu: Option<&Path>) -> Option<Self> {
+        let runs_in = |dir: Option<&Path>| dir.is_some_and(|dir| same(me.parent(), dir));
+        let by_pu = runs_in(by_pu);
         let beside = me.with_file_name(EXE);
-        let home = pu_core::paths::home_dir().ok();
-        let by_pu = home.is_some_and(|home| same(me.parent(), &home.join(".pu").join("bin")));
-        let usual = crate::win_env::local_app_data();
-        let usual = usual.map(|dir| dir.join("PurePoint").join(EXE));
         // Whatever lies beside the one of `pu`, no installer put it there.
         let beside = Some(beside).filter(|it| !by_pu && it.is_file());
-        (by_pu || beside.is_some()).then(|| Self::at(beside.into_iter().chain(usual).collect()))
+        // Also with the app gone from there: then nobody is the app.
+        let installed = by_pu || runs_in(usual) || beside.is_some();
+        let usual = usual.map(|dir| dir.join(EXE));
+        installed.then(|| Self::at(beside.into_iter().chain(usual).collect()))
     }
 
     pub(crate) fn at(places: Vec<std::path::PathBuf>) -> Self {
@@ -276,6 +285,32 @@ mod windows_tests {
         // Once it is gone from there, nothing else goes for it.
         std::fs::remove_file(&installed).unwrap();
         assert!(app.asks(Some(&installed), &asked).is_err());
+    }
+
+    /// Where the daemon runs from decides whether it wants the app, and not
+    /// whether the app is there: else taking it away would let anybody be the
+    /// person.
+    #[test]
+    fn given_an_installed_daemon_should_want_the_app_though_it_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let (usual, by_pu) = (folder("PurePoint"), folder("bin"));
+        let (own, built) = (folder("own"), folder("built"));
+        std::fs::write(own.join(EXE), "MZ").unwrap();
+        let places = |from: &Path| {
+            let me = from.join("pu-engine.exe");
+            TheApp::of(&me, Some(&usual), Some(&by_pu)).map(|app| app.places)
+        };
+        assert_eq!(places(&usual), Some(vec![usual.join(EXE)]));
+        assert_eq!(places(&own), Some(vec![own.join(EXE), usual.join(EXE)]));
+        assert_eq!(places(&built), None);
+        // Nothing but the usual folder counts for the one of `pu`.
+        std::fs::write(by_pu.join(EXE), "MZ").unwrap();
+        assert_eq!(places(&by_pu), Some(vec![usual.join(EXE)]));
     }
 
     /// This test isn't installed, so a daemon of its making goes on as before.

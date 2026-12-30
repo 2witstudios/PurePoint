@@ -128,14 +128,22 @@ fn utf8_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(String
 /// The user's folder for programs' own files, as Windows has it: the
 /// environment may name another.
 pub(crate) fn local_app_data() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+}
+
+/// The user's own folder, in the same way.
+pub(crate) fn profile() -> Option<PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile)
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path: *mut u16 = std::ptr::null_mut();
     // SAFETY: `path` receives a NUL-terminated string, freed below also when
     // the call failed, as its documentation asks for.
     unsafe {
-        let status =
-            SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut path);
+        let status = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path);
         let found = (status >= 0 && !path.is_null()).then(|| {
             let len = (0..).take_while(|&i| *path.add(i) != 0).count();
             PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)))
