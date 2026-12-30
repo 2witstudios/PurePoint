@@ -121,7 +121,7 @@ pu computer                               # the level, and each rule with its ID
 pu computer remove cr-7k2m9x1a            # take one back, also an Always or a Never
 ```
 
-The stricter of two rules counts. A rule can name a website too (`--site github.com`). It holds in the browsers thirdhand knows, and isn't sure to in any other. It is for exactly that website: `*.github.com` is every one under it, such as `gist.github.com`, and not `github.com` itself. On Windows a **Never** doesn't stop a click on a link that leads there, but the page is then neither read nor used. See thirdhand's limits [on a Mac](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits.md) and [on Windows](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits-windows.md).
+The stricter of two rules counts. A rule can name a website too (`--site github.com`). It holds in the browsers thirdhand knows, and isn't sure to in any other. It is for exactly that website: `*.github.com` is every one under it, such as `gist.github.com`, and not `github.com` itself. On Windows a **Never** doesn't stop a click on a link that leads there, but the page is then neither read nor used. Telling which website a page is from was tested in real browsers (Safari and Chrome on a Mac, Chrome and Edge on Windows), and the rules in a simulation. A **Never** for a website hasn't been tried in a real browser yet. See thirdhand's limits [on a Mac](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits.md) and [on Windows](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits-windows.md).
 
 A rule can also name a single button (`--button Send`), which can only be `ask` or `never`. That hasn't been tried in real apps yet, so don't rely on it.
 
