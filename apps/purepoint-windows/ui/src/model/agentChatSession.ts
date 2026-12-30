@@ -623,7 +623,7 @@ function requestReason(request: RuntimeRequest): string | null {
 
 /**
  * A request's card: its title and the agent's own options as buttons — exactly one primary (the
- * allow-once option, else the first allowing one), the rest outlined, Deny plain at the right.
+ * allow-once option, else the first allowing one), the rest outlined, one Deny plain at the right.
  */
 export function approvalCard(request: RuntimeRequest): ApprovalCard {
   const kind = approvalKind(request);
@@ -631,10 +631,17 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
   const primary =
     options.find((option) => option.kind === 'allow_once') ?? options.find(isAllow) ?? null;
   const allows = options.filter(isAllow);
+  // One Deny, as on the Mac, iPhone and iPad: Codex's "Deny and stop" too would be a second button
+  // with the same word. Stop in the composer stops the agent. PurePoint's own ways to say no
+  // ("Don't allow", "Never") each have their words.
+  const deny = options.find((option) => option.kind === 'deny') ?? options.find(isDeny);
+  const denies = options.filter(
+    (option) => isDeny(option) && (isPersonOnly(request) || option === deny),
+  );
   const ordered = [
     ...(primary === null ? [] : [primary]),
     ...allows.filter((option) => option !== primary),
-    ...options.filter(isDeny),
+    ...denies,
   ];
   const buttons = ordered.map((option): ApprovalButton => ({
     option,

@@ -12,14 +12,16 @@ fi
 dmg=$1
 version=$2
 build=$3
-developer_id='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]'
+# PurePoint's team at Apple, as in ExportOptions.plist.
+team=M96WTV3CKX
+signer="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$team\""
 
 # `notarized` asks Apple's ticket, whatever Gatekeeper is set to on this Mac (a hosted runner
 # can have it off, and then spctl accepts anything).
 check() { /usr/bin/codesign --verify --strict --check-notarization -R="notarized and $1" "${@:2}"; }
 
 /usr/bin/hdiutil verify -quiet "$dmg"
-check "$developer_id" "$dmg"
+check "$signer" "$dmg"
 /usr/bin/xcrun stapler validate -q "$dmg"
 
 mount=$(mktemp -d)
@@ -27,8 +29,6 @@ trap '/usr/bin/hdiutil detach -quiet "$mount" || true; rmdir "$mount" || true' E
 /usr/bin/hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount" "$dmg"
 app="$mount/PurePoint.app"
 
-team=$(/usr/bin/codesign -dv "$dmg" 2>&1 | sed -n 's/^TeamIdentifier=//p')
-signer="$developer_id and certificate leaf[subject.OU] = \"$team\""
 check "$signer and identifier \"com.2witstudios.PurePoint\"" --deep --all-architectures "$app"
 check "$signer and identifier \"pu-engine\"" --all-architectures "$app/Contents/MacOS/pu-engine"
 /usr/bin/xcrun stapler validate -q "$app"
