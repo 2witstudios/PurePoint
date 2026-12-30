@@ -159,27 +159,77 @@ async fn given_a_program_nobody_is_seen_behind_should_do_nothing_that_takes_the_
     assert!(matches!(again, Response::OwnTool { .. }), "{again:?}");
 }
 
-/// Here this test's process is in the app's place.
+/// Has a copy of this test ask the daemon at that socket.
+const SPEAKS: &str = "PU_TEST_SPEAKS_TO";
+
+/// What a copy of this test does, wherever it lies: asks for each line.
+#[tokio::test]
+async fn speaks_as_what_it_is_copied_to() {
+    let Some(socket) = std::env::var_os(SPEAKS) else {
+        return;
+    };
+    let endpoint = pu_transport::Endpoint::for_socket(Path::new(&socket)).unwrap();
+    for line in std::io::stdin().lines() {
+        let stream = pu_transport::connect(&endpoint).await.unwrap();
+        let (reader, mut writer) = tokio::io::split(stream);
+        let line = line.unwrap() + "\n";
+        writer.write_all(line.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        BufReader::new(reader).read_line(&mut answer).await.unwrap();
+        println!("\nANSWER {answer}");
+    }
+}
+
+/// What the daemon answers to the program `app`, a copy of this test.
+async fn answers_to(app: &Path, daemon: &Daemon, asked: &[Request]) -> Vec<Response> {
+    let home = daemon.dir.path();
+    let me = concat!(module_path!(), "::speaks_as_what_it_is_copied_to");
+    let me = me.split_once("::").unwrap().1;
+    let mut program = tokio::process::Command::from(crate::test_isolation::program(app, home));
+    let mut program = program
+        .args(["--exact", me, "--nocapture"])
+        .env(SPEAKS, home.join("d.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = asked.iter().map(|it| serde_json::to_string(it).unwrap());
+    let lines = lines.collect::<Vec<_>>().join("\n");
+    let mut stdin = program.stdin.take().unwrap();
+    stdin.write_all(lines.as_bytes()).await.unwrap();
+    drop(stdin);
+    let done = program.wait_with_output().await.unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    let answers = said.lines().filter_map(|it| it.strip_prefix("ANSWER "));
+    let answers: Vec<_> = answers
+        .map(|it| serde_json::from_str(it).unwrap())
+        .collect();
+    assert_eq!(answers.len(), asked.len(), "{said}");
+    answers
+}
+
+/// Here a copy of this test is in the app's place, where only this user may
+/// write. Cargo's own folder can be one where others may too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_the_installed_app_should_take_the_persons_word_from_it() {
     let daemon = Daemon::start().await;
     daemon
         .ask(&save(program("kept", "a"), Some("typed-in"), None))
         .await;
-    let me = std::env::current_exe().unwrap();
-    daemon.engine.take_it_from(TheApp::at(vec![me]));
+    let app = daemon.dir.path().join("purepoint-windows.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+    daemon.engine.take_it_from(TheApp::at(vec![app.clone()]));
 
-    for asked in the_persons() {
-        let answer = daemon.ask(&asked).await;
+    let mut asked = the_persons();
+    asked.push(Request::ComputerTrustSet { trust: Trust::Full });
+    let answers = answers_to(&app, &daemon, &asked).await;
+    for (asked, answer) in asked.iter().zip(&answers) {
         let refused = matches!(
-            &answer,
+            answer,
             Response::Error { code, .. } if [APP_ONLY, crate::roles::PERSON_ONLY].contains(&&**code)
         );
         assert!(!refused, "{asked:?}: {answer:?}");
     }
-    daemon
-        .ask(&Request::ComputerTrustSet { trust: Trust::Full })
-        .await;
     assert_eq!(trust(&daemon).await, Trust::Full);
     let listed = daemon.ask(&Request::OwnToolList { after: None }).await;
     assert!(format!("{listed:?}").contains("evil"), "{listed:?}");

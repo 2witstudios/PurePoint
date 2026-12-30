@@ -121,10 +121,9 @@ impl TheApp {
         Self { places }
     }
 
-    fn is(&self, program: &Path) -> bool {
+    fn lies_there(&self, program: &Path) -> bool {
         let mut places = self.places.iter();
         places.any(|place| same(Some(program), place))
-            && pu_core::win_security::check_trusted_binary(program).is_ok()
     }
 
     /// Whether `program` may ask for `request`, or why not.
@@ -134,9 +133,21 @@ impl TheApp {
         request: &pu_core::protocol::Request,
     ) -> Result<(), Box<pu_core::protocol::Response>> {
         let refusal = match program {
-            Some(program) if self.is(program) => return Ok(()),
+            Some(program) if self.lies_there(program) => {
+                let Err(why) = pu_core::win_security::check_trusted_binary(program) else {
+                    return Ok(());
+                };
+                // As in a folder on a second drive, where every account writes.
+                pu_core::protocol::Response::error(
+                    crate::roles::APP_ONLY,
+                    format!(
+                        "the daemon doesn't take this PurePoint for yours, because another account on this PC may be able to change it: {} ({why}). Install it again in the folder that its installer suggests, %LOCALAPPDATA%\\PurePoint",
+                        program.display()
+                    ),
+                )
+            }
             // Another copy of it, as of the person's own making.
-            Some(program) if is_the_app(program) => pu_core::protocol::Response::error(
+            Some(program) if is_named_so(program) => pu_core::protocol::Response::error(
                 crate::roles::APP_ONLY,
                 format!(
                     "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu. If this is the one you installed, run `pu daemon stop` and open it again, so that it starts its own daemon",
@@ -147,6 +158,12 @@ impl TheApp {
         };
         Err(Box::new(refusal))
     }
+}
+
+#[cfg(windows)]
+fn is_named_so(program: &Path) -> bool {
+    let name = program.file_name();
+    name.is_some_and(|name| name.eq_ignore_ascii_case(EXE))
 }
 
 /// Whether both are the same file or folder, which is there.
@@ -169,10 +186,7 @@ impl AppHost for System {
             Some(Component::Prefix(prefix))
                 if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         );
-        let named = path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(EXE));
-        if !path.is_absolute() || !on_a_drive || !named {
+        if !path.is_absolute() || !on_a_drive || !is_named_so(path) {
             return Err(format!("{} is not the PurePoint app", path.display()));
         }
         pu_core::win_security::check_trusted_binary(path)
@@ -284,6 +298,20 @@ mod windows_tests {
         assert!(told(Some(&copy)).contains("isn't the one that is installed"));
         for other in [Some(shell.as_path()), None] {
             assert!(told(other).contains("can't be done in a terminal"));
+        }
+        // Where every account may write, another one could put its own there.
+        // Whoever chose that folder has to hear why, in the app itself.
+        for (program, says) in [
+            (
+                &installed,
+                "another account on this PC may be able to change it",
+            ),
+            (&copy, "isn't the one that is installed"),
+        ] {
+            pu_core::win_security::grant_for_test(program, "AU").unwrap();
+            let why = told(Some(program));
+            assert!(why.contains(says), "{why}");
+            assert!(!why.contains("terminal"), "{why}");
         }
         // Once it is gone from there, nothing else goes for it.
         std::fs::remove_file(&installed).unwrap();
