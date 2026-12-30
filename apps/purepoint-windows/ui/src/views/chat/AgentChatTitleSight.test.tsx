@@ -145,6 +145,20 @@ describe('a question that only the person can answer', () => {
     expectAllowed(true);
   });
 
+  it('should not count behind a dialog, such as Software Update', () => {
+    render(chat(asked));
+    const { unmount } = render(<div role="dialog" aria-modal="true" />);
+    sight.shows(FIRST, true);
+    sight.shows(LAST, true);
+    wait(5000);
+    expectAllowed(false);
+    unmount();
+    wait(400);
+    expectAllowed(false);
+    wait(100);
+    expectAllowed(true);
+  });
+
   it.each([
     ['title', { title: 'Upload the list to other.example' }],
     ['details', { detail: 'App: Mail' }],

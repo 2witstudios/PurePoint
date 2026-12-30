@@ -116,9 +116,16 @@ const NEITHER: Ends = { first: false, last: false };
 const COVER_MS = 100;
 
 /**
- * Tells `see` of `end` once the person has looked at its `line` for long enough. Settings and the
- * like lie over a chat that is still laid out, and make it inert: a line there isn't seen.
+ * Whether something lies over `line` in a chat that is still laid out: Settings make it inert, and
+ * a dialog such as Software Update, or the command palette, stands in front of all it isn't part of.
  */
+function isCovered(line: HTMLElement | null): boolean {
+  if (line === null || line.closest('[inert]') !== null) return true;
+  const dialogs = document.querySelectorAll('[aria-modal="true"]');
+  return [...dialogs].some((dialog) => !dialog.contains(line));
+}
+
+/** Tells `see` of `end` once the person has looked at its `line` for long enough. */
 function useSettled(
   looks: boolean,
   line: RefObject<HTMLElement | null>,
@@ -129,8 +136,7 @@ function useSettled(
     if (!looks) return undefined;
     let seenFor = 0;
     const timer = window.setInterval(() => {
-      const isCovered = line.current?.closest('[inert]') !== null;
-      seenFor = isCovered ? 0 : seenFor + COVER_MS;
+      seenFor = isCovered(line.current) ? 0 : seenFor + COVER_MS;
       if (seenFor < SIGHT_MS) return;
       window.clearInterval(timer);
       see(end);
