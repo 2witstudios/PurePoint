@@ -125,6 +125,38 @@ fn utf8_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(String
         .collect()
 }
 
+/// The user's folder for programs' own files, as Windows has it: the
+/// environment may name another.
+pub(crate) fn local_app_data() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+    let mut path: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `path` receives a NUL-terminated string, freed below also when
+    // the call failed, as its documentation asks for.
+    unsafe {
+        let status =
+            SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut path);
+        let found = (status >= 0 && !path.is_null()).then(|| {
+            let len = (0..).take_while(|&i| *path.add(i) != 0).count();
+            PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)))
+        });
+        CoTaskMemFree(path.cast());
+        found
+    }
+}
+
+/// The folder that the app's installer put it in, as it wrote down: the person
+/// may have chosen another than the usual one.
+pub(crate) fn installed_in() -> Option<PathBuf> {
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PurePoint";
+    let values = read_string_values(HKEY_CURRENT_USER, UNINSTALL);
+    let (_, folder) = values
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("InstallLocation"))?;
+    let folder = PathBuf::from(folder.trim_matches('"'));
+    folder.is_absolute().then_some(folder)
+}
+
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
         .encode_wide()

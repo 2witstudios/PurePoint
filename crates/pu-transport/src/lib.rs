@@ -42,6 +42,15 @@ mod win_sys;
 mod windows;
 #[cfg(windows)]
 use windows as imp;
+#[cfg(windows)]
+pub use windows::current_user;
+
+/// The pipe `name` of another program than the daemon. Ask
+/// [`Stream::served_by`] before anything is sent.
+#[cfg(windows)]
+pub async fn open_pipe(name: &str) -> io::Result<Stream> {
+    windows::open_pipe(name).await.map(Stream)
+}
 
 /// Where a daemon listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +201,13 @@ impl Stream {
     /// Write without waiting; `WouldBlock` when the peer is not ready.
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
         self.0.try_write(buf)
+    }
+
+    /// The program that serves this pipe, whose process is the same user's.
+    /// Pipe names are global: anyone can take one that is free.
+    #[cfg(windows)]
+    pub fn served_by(&self) -> io::Result<PathBuf> {
+        self.0.served_by()
     }
 
     /// Settle `peer`, as [`Listener::accept`] reported it for this stream,

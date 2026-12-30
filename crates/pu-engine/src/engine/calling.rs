@@ -139,6 +139,44 @@ impl Engine {
         }
     }
 
+    /// From now on, what only the person may ask on this PC has to come from
+    /// the app that is installed here. A daemon that wasn't installed can't
+    /// tell which that is, and changes nothing. Called once, at startup.
+    #[cfg(windows)]
+    pub fn take_it_from_the_app_alone(&self) {
+        match crate::desktop_app::TheApp::here() {
+            Some(app) => self.take_it_from(app),
+            None => tracing::info!("not installed: the person isn't told by the app"),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_it_from(&self, app: crate::desktop_app::TheApp) {
+        let _ = self.the_app.set(app);
+    }
+
+    /// Whether `request`, which seems to come from the person, has to come
+    /// from the app, and does: `program` is what the caller runs. The refusal,
+    /// if it doesn't.
+    #[cfg(windows)]
+    pub(crate) fn from_the_app(
+        &self,
+        program: Option<&std::path::Path>,
+        request: &Request,
+    ) -> Result<bool, Box<Response>> {
+        let Some(app) = self.the_app.get() else {
+            return Ok(false);
+        };
+        if !self.the_app_proves(request) {
+            return Ok(false);
+        }
+        let Err(refusal) = app.asks(program, request) else {
+            return Ok(true);
+        };
+        self.turned_away(Some(request), &refusal);
+        Err(refusal)
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn want_proofs(&self, proofs: Arc<crate::app_proof::AppProofs>) {
         assert!(self.app_proofs.set(proofs).is_ok());

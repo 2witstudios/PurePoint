@@ -257,6 +257,8 @@ async fn daemon_run() {
     engine.replay_mesh_revocations().await;
     #[cfg(target_os = "macos")]
     engine.want_proof_of_the_app();
+    #[cfg(windows)]
+    engine.take_it_from_the_app_alone();
     let server = match IpcServer::bind(&socket, engine) {
         Ok(s) => s,
         Err(e) => {

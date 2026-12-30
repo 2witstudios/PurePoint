@@ -16,12 +16,13 @@ pub(super) struct Caller {
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
+    /// What its process ran as it connected.
     #[cfg(windows)]
-    pid: Option<u32>,
+    program: Option<std::path::PathBuf>,
     /// The request that it still has to prove to be the app's.
     #[cfg(any(target_os = "macos", test))]
     proving: Option<crate::app_proof::Proving>,
-    /// It proved the last one.
+    /// It proved the last one, or on Windows is the app that may ask for it.
     proven: bool,
 }
 
@@ -46,19 +47,19 @@ impl Caller {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
             #[cfg(windows)]
-            pid,
+            program: pid.and_then(crate::win_proc::program_of),
             #[cfg(any(target_os = "macos", test))]
             proving: None,
             proven: false,
         }
     }
 
-    /// Whether its process runs PurePoint's app. Until the app is signed on
-    /// Windows, this is no proof: a program of an agent's can take its name.
+    /// Whether its process runs a PurePoint app, as a daemon that isn't
+    /// installed can tell: by its name.
     #[cfg(windows)]
     fn is_the_app(&self) -> bool {
-        let program = self.pid.and_then(crate::win_proc::program_of);
-        program.is_some_and(|program| crate::desktop_app::is_the_app(&program))
+        let program = self.program.as_deref();
+        self.proven || program.is_some_and(crate::desktop_app::is_the_app)
     }
 
     /// There is none for this system.
@@ -117,6 +118,15 @@ impl Caller {
             && let Ok(request) = &request
         {
             match engine.proven(&mut self.proving, line, request).await {
+                Ok(proven) => self.proven = proven,
+                Err(refusal) => return Said::Unreadable(refusal, None),
+            }
+        }
+        #[cfg(windows)]
+        if self.principal == Principal::Local
+            && let Ok(request) = &request
+        {
+            match engine.from_the_app(self.program.as_deref(), request) {
                 Ok(proven) => self.proven = proven,
                 Err(refusal) => return Said::Unreadable(refusal, None),
             }

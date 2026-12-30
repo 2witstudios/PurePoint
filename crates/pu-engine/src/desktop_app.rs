@@ -62,18 +62,99 @@ impl AppHost for System {
     }
 }
 
-/// Whether `program` goes for PurePoint's app, as long as that has no
-/// signature to go by.
+/// The app's program.
+#[cfg(windows)]
+const EXE: &str = "purepoint-windows.exe";
+
+/// Whether `program` goes for PurePoint's app by its name.
 #[cfg(windows)]
 pub(crate) fn is_the_app(program: &Path) -> bool {
     System.check(program).is_ok()
+}
+
+/// The app that is installed on this PC. What only the person may do is taken
+/// from it alone (HAND-5.19), since any other program nobody is seen behind
+/// may be one that an agent had Windows start, as by a scheduled task.
+///
+/// It is told by its place, because it has no signature. That holds what
+/// merely runs elsewhere, and not a program of this user that means to
+/// deceive: one can put itself in the app's place, or work the app's window.
+#[cfg(windows)]
+pub(crate) struct TheApp {
+    /// Where it may be installed, looked up each time: it may come later than
+    /// this daemon.
+    places: Box<dyn Fn() -> Vec<std::path::PathBuf> + Send + Sync>,
+}
+
+#[cfg(windows)]
+impl TheApp {
+    /// For a daemon that was installed: with the app beside it, or where the
+    /// app and `pu` put it. One that somebody built goes on as it did.
+    pub(crate) fn here() -> Option<Self> {
+        let me = std::env::current_exe().ok()?;
+        let me = pu_core::canon::canonicalize(&me).unwrap_or(me);
+        let beside = me.with_file_name(EXE);
+        let home = pu_core::paths::home_dir().ok();
+        let by_pu = home.is_some_and(|home| same(me.parent(), &home.join(".pu").join("bin")));
+        (beside.is_file() || by_pu).then(|| {
+            Self::at(move || {
+                let mut places = vec![beside.clone()];
+                places.extend(crate::win_env::installed_in().map(|dir| dir.join(EXE)));
+                let usual = crate::win_env::local_app_data();
+                places.extend(usual.map(|dir| dir.join("PurePoint").join(EXE)));
+                places
+            })
+        })
+    }
+
+    pub(crate) fn at(places: impl Fn() -> Vec<std::path::PathBuf> + Send + Sync + 'static) -> Self {
+        Self {
+            places: Box::new(places),
+        }
+    }
+
+    fn is(&self, program: &Path) -> bool {
+        let there = (self.places)();
+        there.iter().any(|place| same(Some(program), place))
+            && pu_core::win_security::check_trusted_binary(program).is_ok()
+    }
+
+    /// Whether `program` may ask for `request`, or why not.
+    pub(crate) fn asks(
+        &self,
+        program: Option<&Path>,
+        request: &pu_core::protocol::Request,
+    ) -> Result<(), Box<pu_core::protocol::Response>> {
+        let refusal = match program {
+            Some(program) if self.is(program) => return Ok(()),
+            // Another copy of it, as of the person's own making.
+            Some(program) if is_the_app(program) => pu_core::protocol::Response::error(
+                crate::roles::APP_ONLY,
+                format!(
+                    "this PurePoint isn't the one that is installed on this PC, so the daemon doesn't take it for the person's: it runs from {}. Quit it, and open PurePoint from the Start menu",
+                    program.display()
+                ),
+            ),
+            _ => crate::roles::only_in_the_app(request),
+        };
+        Err(Box::new(refusal))
+    }
+}
+
+/// Whether both are the same file or folder, which is there.
+#[cfg(windows)]
+fn same(one: Option<&Path>, other: &Path) -> bool {
+    let real = |path: &Path| pu_core::canon::canonicalize(path).ok();
+    match (one.and_then(real), real(other)) {
+        (Some(one), Some(other)) => one.as_os_str().eq_ignore_ascii_case(other.as_os_str()),
+        _ => false,
+    }
 }
 
 #[cfg(windows)]
 impl AppHost for System {
     fn check(&self, path: &Path) -> Result<(), String> {
         use std::path::{Component, Prefix};
-        const EXE: &str = "purepoint-windows.exe";
         // On a drive of this machine: a share would run what another serves.
         let on_a_drive = matches!(
             path.components().next(),
@@ -156,5 +237,55 @@ mod tests {
             System.check(Path::new("PurePoint.app")).is_err(),
             "relative"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use pu_core::protocol::{Request, Response};
+    use pu_core::roles::Trust;
+
+    use super::*;
+
+    #[test]
+    fn given_a_program_should_take_only_the_one_in_the_apps_place_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |folder: &str, name: &str| {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), "MZ").unwrap();
+            folder.join(name)
+        };
+        let installed = put("PurePoint", EXE);
+        let copy = put("agents", EXE);
+        let shell = put("PurePoint", "powershell.exe");
+        let place = installed.clone();
+        let app = TheApp::at(move || vec!["C:\\nowhere\\x.exe".into(), place.clone()]);
+
+        let asked = Request::ComputerTrustSet { trust: Trust::Full };
+        assert!(app.asks(Some(&installed), &asked).is_ok());
+        let shouted = installed.to_string_lossy().to_uppercase();
+        assert!(app.asks(Some(Path::new(&shouted)), &asked).is_ok());
+        let told = |program: Option<&Path>| {
+            let refusal = app.asks(program, &asked).unwrap_err();
+            let Response::Error { code, message, .. } = *refusal else {
+                panic!("{refusal:?}")
+            };
+            assert_eq!(code, crate::roles::APP_ONLY);
+            message
+        };
+        assert!(told(Some(&copy)).contains("isn't the one that is installed"));
+        for other in [Some(shell.as_path()), None] {
+            assert!(told(other).contains("can't be done in a terminal"));
+        }
+        // Once it is gone from there, nothing else goes for it.
+        std::fs::remove_file(&installed).unwrap();
+        assert!(app.asks(Some(&installed), &asked).is_err());
+    }
+
+    /// This test isn't installed, so a daemon of its making goes on as before.
+    #[test]
+    fn given_a_daemon_that_was_built_should_not_want_the_app() {
+        assert!(TheApp::here().is_none());
     }
 }

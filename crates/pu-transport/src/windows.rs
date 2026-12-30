@@ -104,6 +104,20 @@ impl Stream {
     }
 }
 
+impl Stream {
+    /// The program of the process that serves this pipe, which is the same
+    /// user's and may serve this one.
+    pub fn served_by(&self) -> io::Result<std::path::PathBuf> {
+        let Pipe::Client(pipe) = &self.0.pipe else {
+            return Err(io::Error::other("this end serves the pipe itself"));
+        };
+        let pid = win_sys::pipe_server_pid(pipe.as_raw_handle())?;
+        verify_user(pid, &win_sys::current_user_sid()?)?
+            .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why))?;
+        win_sys::process_image(pid)
+    }
+}
+
 impl ReadHalf {
     pub fn peer_sent_or_closed(&self) -> bool {
         self.0.peer_sent_or_closed()
@@ -218,28 +232,12 @@ pipe_io!(WriteHalf);
 
 /// Verify who owns the pipe before sending anything (pipe names are global).
 fn verify_server(client: &NamedPipeClient, endpoint: &Endpoint, me: &Sid) -> io::Result<()> {
+    let refused = |why: String| {
+        let why = format!("refusing {}: {why}", endpoint.display());
+        io::Error::new(io::ErrorKind::PermissionDenied, why)
+    };
     let pid = win_sys::pipe_server_pid(client.as_raw_handle())?;
-    let sid = win_sys::process_user_sid(pid)?;
-    if &sid != me {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "refusing {}: served by another user ({sid}, pid {pid})",
-                endpoint.display()
-            ),
-        ));
-    }
-    // A sandboxed or lower-integrity process of the same user passes the
-    // SID check but must not serve a more trusted client.
-    let client_integrity = win_sys::current_token_trust()?.integrity;
-    if let Some(reason) =
-        win_sys::untrusted_server_reason(win_sys::process_trust(pid)?, client_integrity)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("refusing {}: {reason} (pid {pid})", endpoint.display()),
-        ));
-    }
+    verify_user(pid, me)?.map_err(refused)?;
     // A same-user impostor passes the SID check; the daemon's pid file
     // names the real server. A pid file whose process is gone is stale.
     if let Some(expected) = std::fs::read_to_string(endpoint.pid_path())
@@ -248,29 +246,57 @@ fn verify_server(client: &NamedPipeClient, endpoint: &Endpoint, me: &Sid) -> io:
         && expected != pid
         && win_sys::process_alive(expected)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "refusing {}: served by pid {pid}, but the daemon is pid {expected}",
-                endpoint.display()
-            ),
-        ));
+        return Err(refused(format!(
+            "served by pid {pid}, but the daemon is pid {expected}"
+        )));
     }
     Ok(())
 }
 
-pub async fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
-    let me = win_sys::current_user_sid()?;
+/// Whether the process `pid` may serve this one: it is the same user's, and
+/// not a sandboxed or lower-integrity one, which has that user too but must
+/// not serve a more trusted client. Why not, if it can be told.
+fn verify_user(pid: u32, me: &Sid) -> io::Result<Result<(), String>> {
+    let sid = win_sys::process_user_sid(pid)?;
+    if &sid != me {
+        return Ok(Err(format!("served by another user ({sid}, pid {pid})")));
+    }
+    let client_integrity = win_sys::current_token_trust()?.integrity;
+    let server = win_sys::process_trust(pid)?;
+    Ok(
+        match win_sys::untrusted_server_reason(server, client_integrity) {
+            Some(reason) => Err(format!("{reason} (pid {pid})")),
+            None => Ok(()),
+        },
+    )
+}
+
+async fn open(name: &str) -> io::Result<NamedPipeClient> {
     let deadline = Instant::now() + BUSY_WAIT;
-    let client = loop {
-        match ClientOptions::new().open(endpoint.pipe_name()) {
-            Ok(c) => break c,
+    loop {
+        match ClientOptions::new().open(name) {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            Err(e) => return Err(e),
+            opened => return opened,
         }
-    };
+    }
+}
+
+/// The pipe `name` of another program than the daemon. Whoever serves it is
+/// not looked at yet: [`Stream::served_by`].
+pub async fn open_pipe(name: &str) -> io::Result<Stream> {
+    Ok(Stream::new(Pipe::Client(open(name).await?)))
+}
+
+/// The user this process runs as, as `S-1-…`.
+pub fn current_user() -> io::Result<String> {
+    Ok(win_sys::current_user_sid()?.to_string())
+}
+
+pub async fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
+    let me = win_sys::current_user_sid()?;
+    let client = open(endpoint.pipe_name()).await?;
     verify_server(&client, endpoint, &me)?;
     Ok(Stream::new(Pipe::Client(client)))
 }

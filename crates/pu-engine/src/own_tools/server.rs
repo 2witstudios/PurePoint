@@ -34,7 +34,6 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::store::{Blank, Lacks, without};
-#[cfg(unix)]
 use super::thirdhand::Thirdhand;
 use super::{MOST_WINDOWS, Tasks, Update, Window, clean};
 use crate::callers::Registered;
@@ -88,7 +87,6 @@ pub(super) struct Start<'a> {
     /// It is for a chat whose person can answer on their phone.
     pub signs: bool,
     /// It is thirdhand, which is joined instead of started.
-    #[cfg(unix)]
     pub thirdhand: Option<&'a Thirdhand>,
     /// It is known to speak only older versions.
     pub old: bool,
@@ -335,7 +333,6 @@ impl Server {
     }
 
     async fn connect(start: &Start<'_>) -> Result<Self, Failure> {
-        #[cfg(unix)]
         if let Some(thirdhand) = start.thirdhand {
             return joined(start, thirdhand).await;
         }
@@ -996,8 +993,7 @@ pub(super) fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
-/// thirdhand, by its socket.
-#[cfg(unix)]
+/// thirdhand, by its socket or its pipe.
 async fn joined(start: &Start<'_>, thirdhand: &Thirdhand) -> Result<Server, Failure> {
     let socket = thirdhand.join().await.map_err(Failure::Other)?;
     let (output, input) = socket.into_split();

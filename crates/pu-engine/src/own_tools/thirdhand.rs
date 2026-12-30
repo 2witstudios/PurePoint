@@ -1,13 +1,15 @@
-//! The way to thirdhand, which uses the apps on this Mac: this daemon joins
-//! the process of it that stays, by its socket, and speaks MCP with it there.
+//! The way to thirdhand, which uses the apps on this computer: this daemon
+//! joins the process of it that stays, by its socket or its pipe, and speaks
+//! MCP with it there.
 //!
 //! What an agent starts, `thirdhand mcp`, only passes lines on, and thirdhand
 //! can't tell who is behind that. It has to know this daemon to let it put
-//! the questions to the person, in the chat (HAND-5.3). PurePoint's app
-//! introduces it (contract C14). Whether that happened is thirdhand's to say:
-//! where it didn't, thirdhand asks in its own window and tells us so. There is
-//! no other way to it: if the socket can't be joined or is another program's,
-//! the call fails and says why.
+//! the questions to the person, in the chat (HAND-5.3). On a Mac PurePoint's
+//! app introduces it (contract C14). On Windows thirdhand looks at the
+//! daemon's program and the person's own pipe, and asks the person once.
+//! Whether it knows us is thirdhand's to say: where it doesn't, it asks in its
+//! own window and tells us so. There is no other way to it: if it can't be
+//! joined or another program answers in its place, the call fails and says why.
 //!
 //! A connection begins with a line each way:
 //!
@@ -22,17 +24,22 @@ use std::time::Duration;
 use pu_core::protocol::{OwnTool, Runs};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::UnixStream;
 use tokio::time::Instant;
 
 use super::clean;
+
+/// A connection to it.
+#[cfg(unix)]
+pub(super) type Joined = tokio::net::UnixStream;
+#[cfg(windows)]
+pub(super) type Joined = pu_transport::Stream;
 
 /// How long its process may take to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
 /// How long it may take to answer the first line.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(8);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-/// How long an update of it may take, while launchd doesn't know it.
+/// How long an update of it may take, while it can't be started.
 const UPDATED_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 const START_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 500 });
 /// The longest first line taken from it.
@@ -44,24 +51,37 @@ type Does = Arc<dyn Fn() -> Fallible + Send + Sync>;
 /// How this daemon joins it.
 #[derive(Clone)]
 pub(super) struct Thirdhand {
+    /// The socket's place, or the pipe's name.
     socket: std::path::PathBuf,
+    /// The app on a Mac, on Windows its program.
     app: std::path::PathBuf,
     /// Has its process start, if none answers.
     starts: Does,
     /// Has it see to itself, after an update that was cut off.
     mends: Does,
     /// Whether it is thirdhand at the other end.
-    is_it: Arc<dyn Fn(&UnixStream) -> Fallible + Send + Sync>,
+    is_it: Arc<dyn Fn(&Joined) -> Fallible + Send + Sync>,
 }
 
 /// Where it is installed.
+#[cfg(unix)]
 pub(super) const PROGRAM: &str = "/Applications/thirdhand.app/Contents/MacOS/thirdhand";
 
 /// Whether `tool` is the thirdhand that is installed here. One from anywhere
 /// else, as the person built it or over SSH, is a server like any other.
 pub(super) fn is_it(tool: &OwnTool) -> bool {
     matches!(&tool.runs, Runs::Server { command, args, .. }
-        if command == PROGRAM && args.as_slice() == ["mcp"])
+        if is_installed_as(command) && args.as_slice() == ["mcp"])
+}
+
+#[cfg(unix)]
+fn is_installed_as(command: &str) -> bool {
+    command == PROGRAM
+}
+
+#[cfg(windows)]
+fn is_installed_as(command: &str) -> bool {
+    win::program().is_some_and(|program| win::names(command, &program))
 }
 
 impl Thirdhand {
@@ -77,8 +97,14 @@ impl Thirdhand {
         })
     }
 
-    /// Nowhere else it has a socket, and tests bring their own.
-    #[cfg(not(all(target_os = "macos", not(test))))]
+    /// The one on this PC.
+    #[cfg(all(windows, not(test)))]
+    pub fn here(_home: &Path) -> Option<Self> {
+        win::here(win::program()?)
+    }
+
+    /// Nowhere else it can be joined, and tests bring their own.
+    #[cfg(not(all(any(target_os = "macos", windows), not(test))))]
     pub fn here(_home: &Path) -> Option<Self> {
         None
     }
@@ -88,12 +114,12 @@ impl Thirdhand {
         socket: &Path,
         starts: impl Fn() -> Fallible + Send + Sync + 'static,
         mends: impl Fn() -> Fallible + Send + Sync + 'static,
-        is_it: impl Fn(&UnixStream) -> Fallible + Send + Sync + 'static,
+        is_it: impl Fn(&Joined) -> Fallible + Send + Sync + 'static,
     ) -> Self {
         Self {
             socket: socket.to_owned(),
-            // Some folder that is there.
-            app: socket.parent().unwrap().to_owned(),
+            // Something that is there.
+            app: std::env::current_exe().unwrap(),
             starts: Arc::new(starts),
             mends: Arc::new(mends),
             is_it: Arc::new(is_it),
@@ -108,7 +134,7 @@ impl Thirdhand {
     }
 
     /// A connection that speaks MCP from here on.
-    pub async fn join(&self) -> Result<UnixStream, String> {
+    pub async fn join(&self) -> Result<Joined, String> {
         let socket = self.connect().await?;
         let (socket, is_it) = {
             let is_it = Arc::clone(&self.is_it);
@@ -128,7 +154,7 @@ impl Thirdhand {
 
     /// An update exchanges the app in one step, so it is never away for a moment.
     fn is_installed(&self) -> Fallible {
-        match self.app.is_dir() {
+        match self.app.exists() {
             true => Ok(()),
             false => Err(format!(
                 "it isn't installed: there is no {}",
@@ -137,15 +163,25 @@ impl Thirdhand {
         }
     }
 
-    async fn connect(&self) -> Result<UnixStream, String> {
-        if let Ok(socket) = UnixStream::connect(&self.socket).await {
+    #[cfg(unix)]
+    async fn dial(&self) -> std::io::Result<Joined> {
+        Joined::connect(&self.socket).await
+    }
+
+    #[cfg(windows)]
+    async fn dial(&self) -> std::io::Result<Joined> {
+        pu_transport::open_pipe(&self.socket.to_string_lossy()).await
+    }
+
+    async fn connect(&self) -> Result<Joined, String> {
+        if let Ok(socket) = self.dial().await {
             return Ok(socket);
         }
         self.is_installed()?;
-        // While it is updated, launchd doesn't know it for a moment.
+        // While it is updated, it can't be started for a moment.
         let updated = Instant::now() + UPDATED_WITHIN;
         while let Err(why) = apart(&self.starts).await {
-            if let Ok(socket) = UnixStream::connect(&self.socket).await {
+            if let Ok(socket) = self.dial().await {
                 return Ok(socket);
             }
             if Instant::now() < updated {
@@ -159,7 +195,7 @@ impl Thirdhand {
         }
         let until = Instant::now() + STARTS_WITHIN;
         loop {
-            match UnixStream::connect(&self.socket).await {
+            match self.dial().await {
                 Ok(socket) => return Ok(socket),
                 Err(error) if Instant::now() >= until => {
                     return Err(format!("its background process doesn't answer: {error}"));
@@ -178,7 +214,7 @@ async fn apart(does: &Does) -> Fallible {
 }
 
 /// Asks for MCP, and gives back the connection for it.
-async fn greet(mut socket: UnixStream) -> Result<UnixStream, String> {
+async fn greet(mut socket: Joined) -> Result<Joined, String> {
     let asked = async {
         let line = format!("{}\n", json!({"thirdhand": 1, "want": "mcp"}));
         socket.write_all(line.as_bytes()).await?;
@@ -213,11 +249,9 @@ mod mac {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use pu_core::process::command;
-    use tokio::net::UnixStream;
-
-    use super::{LONGEST_ANSWER, clean};
+    use super::{Joined, LONGEST_ANSWER, clean};
     use crate::app_proof::{Token, app_is_delivered_as, is_delivered_as};
+    use pu_core::process::command;
 
     /// Its identifier, which is its launch agent's name too.
     pub const ID: &str = "dev.purepoint.thirdhand";
@@ -300,7 +334,7 @@ mod mac {
     /// `thirdhand mcp`, which looks at nobody. What closes it is a value good
     /// once in the first line: thirdhand's Mach service then says which process
     /// it came from, and that has to be this one (HAND-ISSUE.12).
-    pub fn is_it(socket: &UnixStream) -> Result<(), String> {
+    pub fn is_it(socket: &Joined) -> Result<(), String> {
         /// `LOCAL_PEERTOKEN`, at the level `SOL_LOCAL`.
         const PEER_TOKEN: i32 = 0x006;
         const SOL_LOCAL: i32 = 0;
@@ -322,3 +356,94 @@ mod mac {
         is_delivered_as(&token, ID)
     }
 }
+
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+mod win {
+    use std::path::{Path, PathBuf};
+    use std::process::Stdio;
+    use std::sync::Arc;
+
+    use super::Joined;
+
+    /// Where its installer puts it.
+    pub fn program() -> Option<PathBuf> {
+        let programs = crate::win_env::local_app_data()?.join("Programs");
+        Some(programs.join("thirdhand").join("thirdhand.exe"))
+    }
+
+    /// Whether `command` is `program`, as Windows reads a path.
+    pub fn names(command: &str, program: &Path) -> bool {
+        let command = command.replace('/', "\\");
+        program
+            .to_str()
+            .is_some_and(|program| program.to_lowercase() == command.to_lowercase())
+    }
+
+    /// The name of its pipe: contract in thirdhand's docs/questions.md.
+    pub fn pipe_of(user: &str) -> String {
+        format!(r"\\.\pipe\thirdhand-{user}")
+    }
+
+    pub fn here(program: PathBuf) -> Option<super::Thirdhand> {
+        let user = pu_transport::current_user()
+            .inspect_err(|error| tracing::error!(%error, "thirdhand can't be joined"))
+            .ok()?;
+        let (starts, is) = (program.clone(), program.clone());
+        Some(super::Thirdhand {
+            socket: pipe_of(&user).into(),
+            app: program,
+            starts: Arc::new(move || start(&starts)),
+            // It has nothing registered that could be missing.
+            mends: Arc::new(|| Ok(())),
+            is_it: Arc::new(move |pipe| is_it(pipe, &is)),
+        })
+    }
+
+    /// Starts its process that stays, as `thirdhand mcp` does: without a
+    /// window, and out of this daemon's job, whose end it outlives. If one
+    /// serves already, the new one ends by itself.
+    pub fn start(program: &Path) -> Result<(), String> {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+            NORMAL_PRIORITY_CLASS,
+        };
+        pu_core::win_security::check_trusted_binary(program)
+            .map_err(|why| format!("{} can't be trusted: {why}", program.display()))?;
+        let alone = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS;
+        let start = |flags| {
+            pu_core::process::command(program)
+                .arg("serve")
+                .current_dir(std::env::temp_dir())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+        };
+        start(alone | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| start(alone))
+            .map(drop)
+            .map_err(|error| format!("Windows doesn't start it: {error}"))
+    }
+
+    /// Whether the process that serves the pipe is the installed thirdhand's,
+    /// and the same user's. Its name alone says nothing: whoever comes first
+    /// can take it.
+    pub fn is_it(pipe: &Joined, program: &Path) -> Result<(), String> {
+        let serves = pipe.served_by().map_err(|error| error.to_string())?;
+        let real = |path: &Path| pu_core::canon::canonicalize(path).ok();
+        let it = real(&serves)
+            .zip(real(program))
+            .is_some_and(|(one, other)| one.as_os_str().eq_ignore_ascii_case(other.as_os_str()));
+        match it {
+            true => Ok(()),
+            false => Err(format!("it is {}", serves.display())),
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[path = "thirdhand_windows_tests.rs"]
+mod windows_tests;
