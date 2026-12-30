@@ -1,0 +1,32 @@
+name: Try - what a caller that is gone is told, on ARM (HAND-ISSUE.54)
+# Signs, publishes and keeps nothing. This branch is thrown away.
+on:
+  push:
+    branches: [trial/gone]
+permissions: { contents: read }
+env: { CARGO_TERM_COLOR: never }
+jobs:
+  gone:
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ form: main, sha: 878df742c3f8832de8770d620b1519747627b4da }, { form: new, sha: 90bcfca6efe3c614d23e8236950c3c7386323884 }] }
+    name: gone (${{ matrix.form }})
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with: { toolchain: "1.95" }
+      - run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rust-ci-cargo"; cp .github/trial/gone.py "$RUNNER_TEMP/"
+          git fetch -q --depth 1 origin ${{ matrix.sha }}; git checkout -q --detach FETCH_HEAD; git log -1 --oneline
+          python "$RUNNER_TEMP/gone.py"; git diff --stat
+          cargo test -p pu-engine --lib trial_gone_but_held -- --nocapture
+      - run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rust-ci-cargo"; T=callers::tests::given_a_process_that_is_gone_should_be_nobody
+          for n in $(seq 60); do
+            cargo test -q -p pu-engine --lib -- --show-output callers:: ipc_server:: win_proc:: own_tools::thirdhand engine_state::process_identity > "$RUNNER_TEMP/out" 2>&1 || true
+            grep -hoE "GONE [0-9]+ ms: .*" "$RUNNER_TEMP/out" | sed "s/^/$n /" || { echo "$n: it said nothing"; grep -A6 "$T" "$RUNNER_TEMP/out" | head -20; }
+          done
