@@ -10,7 +10,7 @@ A tool that uses the apps on a person's computer ([your tools](../guide/your-too
 
 PurePoint settles who is held to what and tells the tool with each call. The tool keeps to it, since only the tool knows what a step does. This page is the contract between the two. Every name here is matched letter by letter.
 
-**Today nothing in thirdhand can keep `site`** (HAND-2.8). A rule about a website reaches it, and a page can still take an agent somewhere else. Don't rely on one yet. **Neither does it match the name of a button** that a person wrote in a rule (HAND-2.9): such a rule stops nothing yet.
+**thirdhand keeps `site` in the browsers it knows.** In any other a rule about a website isn't sure to hold. On Windows it can't tell where a link leads: a `never` doesn't stop the click, but the page is then neither read nor used. A part of a page from another website goes by that website's rules and by those of the page around it. If nobody can tell whose a part is, any `never` for a website closes it. See thirdhand's limits [on a Mac](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits.md) and [on Windows](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits-windows.md). **The name of a button** that a person wrote in a rule (HAND-2.9) hasn't been tried in real apps yet: don't rely on such a rule.
 
 ## 1. What counts
 
