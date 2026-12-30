@@ -137,7 +137,9 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
-## [0.23.0] — 2026-12-30
+## [0.23.1] — 2026-12-30
+
+There is no v0.23.0: its files couldn't be signed, so it was never published.
 
 ### Changed
 
