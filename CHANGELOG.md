@@ -132,6 +132,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Saving a chat with many long messages waiting takes less work again.** Since v0.22.2 such a chat was prepared about three times at each save.
+
 ## [0.22.2] — 2026-12-29
 
 ### Fixed
