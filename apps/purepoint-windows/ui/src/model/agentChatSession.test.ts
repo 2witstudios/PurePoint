@@ -475,7 +475,7 @@ describe('approvalCard', () => {
     const deny = { id: 'decline', label: 'Deny', kind: 'deny' } as const;
     const stop = { id: 'cancel', label: 'Deny and stop', kind: 'cancel' } as const;
     const once = { id: 'accept', label: 'Allow once', kind: 'allow_once' } as const;
-    const offered = (options: RuntimeRequest['options']) =>
+    const offered = (options: NonNullable<RuntimeRequest['options']>) =>
       approvalCard(request({ options })).buttons.map((b) => [b.option.id, b.label]);
     for (const options of [
       [once, deny, stop],
