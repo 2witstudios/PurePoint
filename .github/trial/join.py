@@ -95,7 +95,10 @@ class One { [STAThread] static void Main(string[] a) { var f = new Form { Text =
     left.append(subprocess.Popen([ONE, PRESSED]))
 def pressed(): return PRESSED.exists()
 log = open(WORK / "daemon.log", "w")
-left.append(subprocess.Popen([ENGINE], stdin=subprocess.DEVNULL, stdout=log, stderr=log))
+# A hosted machine has no TPM, where a PC keeps the key it needs for a mesh: there it stands in a file. The one setting of the trial's.
+mesh = {"PU_MACHINE_KEY": "file"} if mode == "phone" else {}
+if mesh: print("the daemon's own setting here, for want of a TPM:", mesh)
+left.append(subprocess.Popen([ENGINE], env=os.environ | mesh, stdin=subprocess.DEVNULL, stdout=log, stderr=log))
 try:
     until("the daemon answers", lambda: "PurePoint" in run(PU, "daemon", "status", fails=True) or "running" in run(PU, "daemon", "status", fails=True).lower())
     for line in (["init", "-q"], ["config", "user.email", "trial@example.invalid"], ["config", "user.name", "Trial"], ["commit", "-q", "--allow-empty", "-m", "first"]): run("git", *line)
@@ -181,7 +184,9 @@ try:
 except BaseException:
     try: print("the chat:", reads()[-3000:], "\nthe cards:", cards())
     except BaseException as e: print("the chat can't be read:", e)
-    log.flush(); print((WORK / "daemon.log").read_text("utf8", "replace")[-6000:]); raise
+    log.flush()
+    if (WORK / "relay.log").exists(): print("the other machine's log:", (WORK / "relay.log").read_text("utf8", "replace")[-3000:])
+    print((WORK / "daemon.log").read_text("utf8", "replace")[-6000:]); raise
 finally:
     subprocess.run(["schtasks", "/delete", "/f", "/tn", "pu-trial"], capture_output=True); subprocess.run([THIRDHAND, "quit"], capture_output=True, timeout=30)
     for p in left: p.kill()
