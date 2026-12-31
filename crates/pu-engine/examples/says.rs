@@ -31,9 +31,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "type": "own_tool_save", "change": name,
             "tool": { "name": name, "runs": { "kind": "server", "command": command, "args": ["mcp"], "env": [] } },
         }))?,
+        // Whatever else the app asks, in its own words.
+        ["raw", request] => serde_json::from_str(request)?,
         _ => {
             return Err(
-                "save NAME COMMAND | level TRUST | cards AGENT | answer AGENT CARD OPTION".into(),
+                "raw JSON | save NAME COMMAND | level TRUST | cards AGENT | answer AGENT CARD OPTION".into(),
             );
         }
     };

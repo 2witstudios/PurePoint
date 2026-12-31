@@ -6,6 +6,7 @@
   join.py edited BUILD  the entry gets the installed one's path while an agent runs, as in the app
   join.py finished BUILD  the thirdhand.exe that is given out: it asks for its yes in its window, nobody here can say it, and nothing is done
   join.py before BUILD  that one with the published PurePoint 0.22.2, which is never offered the chat
+  join.py phone BUILD   a phone of the mesh answers: whose yes counts, straight and through another machine
   join.py old BUILD     with the published 0.3.2, which has to go on as before
 
 BUILD holds thirdhand's vouching.exe: the shipped code, but what the person presses in its own window stands in a file."""
@@ -129,7 +130,7 @@ try:
         assert not others(), SHOWN
     if joins: assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
     else: assert relays(), "`thirdhand mcp` wasn't started"; ok("`thirdhand mcp` is started, as its entry says")
-    asks({"app": "contract-form"})
+    if mode != "phone": asks({"app": "contract-form"})
     if mode == "edited":
         card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
         assert asked() == 1; ok("the running agent's next look: thirdhand asked once whether PurePoint may answer, and then the card is in the chat")
@@ -138,6 +139,8 @@ try:
         told = run(APP, "answer", agent, card[0]["id"], once["id"]); assert '"error"' not in told, told
         done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-900:]); ok("with the yes from the app's place the window was read"); believed("its question is in the chat, and the app's yes there counts")
         assert not SHOWN and asked() == 1, (SHOWN, asked()); ok("no question ever stood in thirdhand's own window")
+    elif mode == "phone":
+        from phone import rows; rows(globals())
     elif mode == "new":
         card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
         once = next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"); yes = ("answer", agent, card[0]["id"], once)

@@ -1,0 +1,87 @@
+name: Try - a phone's yes on Windows (HAND-5.19)
+# Signs, publishes and keeps nothing. This branch is thrown away.
+on:
+  push:
+    branches: [trial/windows-phone]
+permissions: { contents: read }
+concurrency: { group: try-phone, cancel-in-progress: true }
+env:
+  PYTHONUTF8: 1
+  # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
+  # Without the last two, both are built here: PurePoint says 99.0.0, and thirdhand is built as if SINCE were 0.23.1.
+  THIRDHAND: 4898b1629cec5fb7eda9c4b0fcfe286d3606d176
+  THIRDHAND_RUN: "52871751936"
+  THIRDHAND_SAYS: "0.3.3"
+  # The sums of that run's two zips, as thirdhand's lane gave them. Exactly these are published later.
+  SUM_x64: "53fdece6d66df38d771596490148c95597ddc46c9cb61f7eec651aefbe6e57d0"
+  SUM_arm64: "cc940cb31010cf497f2d8d80cce53a1e146e39b45c9a01c9b6f39c1f7418849f"
+  PUREPOINT: "0.23.1"
+  # PurePoint's published files, as its release lane gave their sums.
+  PU_ZIP_x64: bd2bb83669f863bd5fb76e26ca90495c4c076bc5da8bddc6a72b7c4384bdd7da
+  PU_ZIP_arm64: e88bf808108ea78ee6da2da9c3e5fe9f525b833a082b6c2ee770268ef974d015
+  PU_SETUP_x64: af16f4658cfe85255728cb2b5b21c4ab58b90ab5b70138a9ebfb7c139d1a319a
+  PU_SETUP_arm64: 250e9c780a67d79de14a2435f4e6cc437f6e4e1c8114d72553738ea549f27be1
+  WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
+  WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
+jobs:
+  together:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, chip: x64 }, { os: windows-11-arm, chip: arm64 }] } }
+    name: phone (${{ matrix.chip }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults: { run: { shell: pwsh } }
+    env: { CHIP: "${{ matrix.chip }}", GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: thirdhand's code
+        run: |
+          git clone -q https://github.com/2witstudios/thirdhand "$env:RUNNER_TEMP/thirdhand"; if ($LASTEXITCODE) { exit 1 }
+          git -C "$env:RUNNER_TEMP/thirdhand" checkout -q $env:THIRDHAND; if ($LASTEXITCODE) { exit 1 }
+          git -C "$env:RUNNER_TEMP/thirdhand" log -1 --oneline; git log -1 --oneline
+          $callers = "$env:RUNNER_TEMP/thirdhand/app/windows/src/callers.rs"; $text = Get-Content $callers -Raw
+          "as committed: $(Select-String 'const SINCE' $callers | ForEach-Object Line)"
+          if ($env:THIRDHAND_RUN) {
+            if (-not $text.Contains("const SINCE: Option<Version> = Some([$($env:PUREPOINT.Replace('.', ', '))]);")) { throw "SINCE isn't $env:PUREPOINT" }
+          } elseif ($text.Contains('const SINCE: Option<Version> = None;')) {
+            Set-Content $callers $text.Replace('const SINCE: Option<Version> = None;', 'const SINCE: Option<Version> = Some([0, 23, 1]);') -NoNewline
+            "as built here: $(Select-String 'const SINCE' $callers | ForEach-Object Line)"
+          }
+      - name: Finished files can be fetched here
+        if: env.THIRDHAND_RUN == ''
+        run: |
+          ./.github/trial/finished.ps1 thirdhand 52681552821 "$env:RUNNER_TEMP/tried"
+          ./.github/trial/chip.ps1 (Get-ChildItem "$env:RUNNER_TEMP/tried/*.exe").FullName
+      - name: Build both
+        run: |
+          $jobs = @(
+            (Start-Process cargo 'build --locked -p pu-cli -p pu-engine --example says --example phone' -NoNewWindow -PassThru),
+            (Start-Process cargo 'build --release --locked -p thirdhand-windows --bins --example vouching' -WorkingDirectory "$env:RUNNER_TEMP/thirdhand" -NoNewWindow -PassThru))
+          foreach ($job in $jobs) { $null = $job.Handle }
+          foreach ($job in $jobs) { $job.WaitForExit(); if ($job.ExitCode) { exit 1 } }
+          Push-Location "$env:RUNNER_TEMP/thirdhand"; cargo build --release --locked -p windows-hands --bin contract-form; if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/hand", "$env:RUNNER_TEMP/finished" | Out-Null
+          Copy-Item target/release/contract-form.exe, target/release/examples/vouching.exe "$env:RUNNER_TEMP/hand"
+          $at = git rev-parse HEAD; $changed = @(git status --porcelain --untracked-files=no)
+          "vouching.exe is built from $at, changed files: $($changed.Count), sha256 $((Get-FileHash "$env:RUNNER_TEMP/hand/vouching.exe").Hash)"
+          if ($at -ne $env:THIRDHAND -or ($env:THIRDHAND_RUN -and $changed)) { throw "vouching isn't of $env:THIRDHAND" }
+          Copy-Item target/release/thirdhand.exe "$env:RUNNER_TEMP/finished"; Pop-Location
+          New-Item -ItemType Directory -Force target/debug/engines/new | Out-Null; Copy-Item target/debug/examples/says.exe target/debug/engines/new
+          "PU_BUILT=$PWD/target/debug" >> $env:GITHUB_ENV
+      - name: The finished files in their place
+        id: placed
+        run: |
+          $sum = [Environment]::GetEnvironmentVariable("SUM_$env:CHIP")
+          if ([bool]$env:PUREPOINT -ne [bool]$env:THIRDHAND_RUN -or [bool]$env:THIRDHAND_RUN -ne [bool]$sum) { throw 'all of the finished files with their sums, or none' }
+          if ($env:PUREPOINT) { ./.github/trial/finished.ps1 purepoint $env:PUREPOINT target/debug/engines/new $env:PUREPOINT -pinned }
+          if ($env:THIRDHAND_RUN) { ./.github/trial/finished.ps1 thirdhand $env:THIRDHAND_RUN "$env:RUNNER_TEMP/finished" $env:THIRDHAND_SAYS $env:THIRDHAND $sum }
+          $all = 'target/debug/engines/new/pu-engine.exe', 'target/debug/engines/new/pu.exe', "$env:RUNNER_TEMP/finished/thirdhand.exe", "$env:RUNNER_TEMP/hand/vouching.exe"
+          ./.github/trial/chip.ps1 @all
+          Get-FileHash target/debug/engines/new/pu-engine.exe, "$env:RUNNER_TEMP/finished/thirdhand.exe" | ForEach-Object { "$($_.Hash) $($_.Path)" }
+      - name: Clear the desktop
+        run: '& "$env:RUNNER_TEMP/thirdhand/.github/clear-desktop.ps1"'
+      - name: A phone's answers
+        run: |
+          Copy-Item target/debug/examples/phone.exe target/debug/engines/new
+          ./.github/trial/chip.ps1 target/debug/engines/new/phone.exe target/debug/engines/new/says.exe
+          python .github/trial/join.py phone "$env:RUNNER_TEMP/hand"
