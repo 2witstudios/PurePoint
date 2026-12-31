@@ -58,6 +58,10 @@ def processes():
     return json.loads(out)
 def relays(of=THIRDHAND): return [p for p in processes() if (p["ExecutablePath"] or "").lower() == str(of).lower() and (p["CommandLine"] or "").strip().endswith(" mcp")]
 
+def believed(how):
+    """Only a PurePoint that thirdhand trusts by its place, its pipe and its version comes this far."""
+    import hashlib
+    print("BELIEVED", its_version(ENGINE), "sha256", hashlib.sha256(ENGINE.read_bytes()).hexdigest(), "by thirdhand", its_version(THIRDHAND), "sha256", hashlib.sha256(THIRDHAND.read_bytes()).hexdigest() + ":", how, flush=True)
 def its_version(path):
     """What thirdhand.exe says of itself. Without it PurePoint takes it for an old one."""
     said = run("powershell", "-NoProfile", "-Command", f"(Get-Item '{path}').VersionInfo.FileVersionRaw.ToString()").strip(); assert said and said != "0.0.0.0", "thirdhand.exe says no version"; return said
@@ -117,7 +121,7 @@ try:
     print(first[-1500:])
 
     if mode == "finished":
-        assert offered() and installed(offered()), SHOWN; ok(f"thirdhand's own window asked: {HEADING}")
+        assert offered() and installed(offered()), SHOWN; ok(f"thirdhand's own window asked: {HEADING}"); believed("the thirdhand.exe that is given out asks whether it may answer")
         assert not others(), SHOWN
     if joins: assert not relays(), "`thirdhand mcp` was started"; ok("the daemon joined it and started no `thirdhand mcp`")
     else: assert relays(), "`thirdhand mcp` wasn't started"; ok("`thirdhand mcp` is started, as its entry says")
@@ -142,7 +146,7 @@ try:
         print(run("icacls", SAYS))  # mkdtemp's own rights, for which PurePoint trusts no program there
         copy = HOME / "elsewhere/purepoint-windows.exe"; copy.parent.mkdir(); shutil.copy(APP, copy); print(run("icacls", copy)); told = run(copy, *yes); print(told); refused(told, "isn't the one that is installed"); ok("and one from a copy of the app elsewhere")
         told = run(APP, *yes); assert '"error"' not in told, told
-        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the window was read")
+        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-1500:]); ok("a yes from the app's place counts, and the window was read"); believed("its question is in the chat, and the app's yes there counts")
         one_button(); time.sleep(3); asks({"app": "one-button", "steps": [{"do": "click", "target": "Go"}]}, "act"); card = until("a press is asked about in the chat", cards, 60); print(json.dumps(card, indent=1))
         def allow(program): return run(program, "answer", agent, card[0]["id"], next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"))
         told = allow(SAYS); assert "APP_ONLY" in told, told; time.sleep(4); assert not pressed() and "RAN 3 " not in reads(); ok("without the person's yes the button isn't pressed")

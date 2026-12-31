@@ -4,6 +4,12 @@ on:
   push:
     branches: [trial/windows-files]
 permissions: { contents: read }
+env:
+  # PurePoint's published files, as its release lane gave their sums.
+  PU_ZIP_x64: bd2bb83669f863bd5fb76e26ca90495c4c076bc5da8bddc6a72b7c4384bdd7da
+  PU_ZIP_arm64: e88bf808108ea78ee6da2da9c3e5fe9f525b833a082b6c2ee770268ef974d015
+  PU_SETUP_x64: af16f4658cfe85255728cb2b5b21c4ab58b90ab5b70138a9ebfb7c139d1a319a
+  PU_SETUP_arm64: 250e9c780a67d79de14a2435f4e6cc437f6e4e1c8114d72553738ea549f27be1
 jobs:
   files:
     strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, chip: x64 }, { os: windows-11-arm, chip: arm64 }] } }
@@ -18,7 +24,7 @@ jobs:
       - name: What is right is taken
         run: |
           $to = "$env:RUNNER_TEMP/got"
-          ./.github/trial/finished.ps1 purepoint 0.23.1 $to 0.23.1
+          ./.github/trial/finished.ps1 purepoint 0.23.1 $to 0.23.1 -pinned
           ./.github/trial/finished.ps1 thirdhand 52681552821 $to '' e04f31df532fb0207e6ad365915122e0b15f4366
           ./.github/trial/chip.ps1 (Get-ChildItem "$to/*.exe").FullName
       - name: What is wrong is refused, for its reason
@@ -28,6 +34,9 @@ jobs:
             @("isn't a green run", 'thirdhand', '52694174033', '', ''), @("isn't on", 'thirdhand', '52681552821', '', ('0' * 40)),
             @('and not', 'thirdhand', '52681552821', '', $e, ('0' * 64)), @("doesn't say", 'thirdhand', '52681552821', '0.3.3', $e),
             @("doesn't say", 'purepoint', '0.22.2', '0.22.2'))
+          Set-Item "env:PU_SETUP_$env:CHIP" ('0' * 64)
+          $why = try { ./.github/trial/finished.ps1 purepoint 0.23.1 "$env:RUNNER_TEMP/not" 0.23.1 -pinned | Out-Null; 'it was taken' } catch { "$_" }
+          "purepoint 0.23.1 with another sum: $why"; if (-not $why.Contains("isn't the published one")) { throw 'not refused for its reason' }
           foreach ($one in $wrong) {
             $env:RUNNER_TEMP = (New-Item -ItemType Directory "$env:TEMP/$([guid]::NewGuid())").FullName
             $more = @(@($one[4], $one[5]) | Where-Object { $null -ne $_ })

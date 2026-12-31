@@ -16,6 +16,11 @@ env:
   SUM_x64: ""
   SUM_arm64: ""
   PUREPOINT: "0.23.1"
+  # PurePoint's published files, as its release lane gave their sums.
+  PU_ZIP_x64: bd2bb83669f863bd5fb76e26ca90495c4c076bc5da8bddc6a72b7c4384bdd7da
+  PU_ZIP_arm64: e88bf808108ea78ee6da2da9c3e5fe9f525b833a082b6c2ee770268ef974d015
+  PU_SETUP_x64: af16f4658cfe85255728cb2b5b21c4ab58b90ab5b70138a9ebfb7c139d1a319a
+  PU_SETUP_arm64: 250e9c780a67d79de14a2435f4e6cc437f6e4e1c8114d72553738ea549f27be1
   WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
   WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
 jobs:
@@ -64,7 +69,7 @@ jobs:
         run: |
           $sum = [Environment]::GetEnvironmentVariable("SUM_$env:CHIP")
           if ([bool]$env:PUREPOINT -ne [bool]$env:THIRDHAND_RUN -or [bool]$env:THIRDHAND_RUN -ne [bool]$sum) { throw 'all of the finished files with their sums, or none' }
-          if ($env:PUREPOINT) { ./.github/trial/finished.ps1 purepoint $env:PUREPOINT target/debug/engines/new $env:PUREPOINT }
+          if ($env:PUREPOINT) { ./.github/trial/finished.ps1 purepoint $env:PUREPOINT target/debug/engines/new $env:PUREPOINT -pinned }
           if ($env:THIRDHAND_RUN) { ./.github/trial/finished.ps1 thirdhand $env:THIRDHAND_RUN "$env:RUNNER_TEMP/finished" $env:THIRDHAND_SAYS $env:THIRDHAND $sum }
           ./.github/trial/finished.ps1 purepoint 0.22.2 target/debug/engines/before; Copy-Item target/debug/engines/new/says.exe target/debug/engines/before
           $all = @('new', 'below', 'marked', 'before' | ForEach-Object { "target/debug/engines/$_/pu-engine.exe" }) + 'target/debug/engines/new/pu.exe', "$env:RUNNER_TEMP/finished/thirdhand.exe", "$env:RUNNER_TEMP/hand/vouching.exe"

@@ -1,7 +1,7 @@
 # Puts files that are given out into a folder: finished.ps1 purepoint VERSION TO, or finished.ps1 thirdhand RUN TO
 # (RUN: thirdhand's release.yml, whose files are the ones that its release gets). PurePoint's come out of its installer, as people
 # get them, and are compared with those in the archive for the command line.
-param($whose, $which, $to, $version, $commit, $expected)
+param($whose, $which, $to, $version, $commit, $expected, [switch]$pinned)
 $ErrorActionPreference = 'Stop'
 $from = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/from-$whose-$which"
 if ($whose -eq 'purepoint') {
@@ -10,6 +10,8 @@ if ($whose -eq 'purepoint') {
   gh release download "v$which" -R 2witstudios/PurePoint -p "$name.zip*" -p "$setup*" -D $from; if ($LASTEXITCODE) { exit 1 }
   foreach ($file in "$name.zip", $setup) {
     $sum = (Get-FileHash "$from/$file").Hash; "${file}: sha256 $sum"
+    $pin = [Environment]::GetEnvironmentVariable("PU_$(if ($file -eq $setup) { 'SETUP' } else { 'ZIP' })_$env:CHIP")
+    if ($pinned -and $sum -ne $pin) { throw "$file isn't the published one, whose sum is $pin" }
     if ((Get-Content "$from/$file.sha256" -Raw).Trim().Split(' ')[0] -ne $sum) { throw "$file isn't what its sum says" }
   }
   Expand-Archive "$from/$name.zip" $from
