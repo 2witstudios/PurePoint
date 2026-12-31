@@ -169,6 +169,8 @@ describe('CommandPalettePanel filtering', () => {
     fireEvent.change(search(), { target: { value: 'zzz' } });
     expect(rowNames()).toEqual([]);
     key(search(), 'Enter');
+    // It covers the whole window: a chat's question behind it isn't being read.
+    expect(screen.getByTestId('command-palette')).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByTestId('command-palette')).toHaveAttribute('data-phase', 'selection');
   });
 

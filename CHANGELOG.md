@@ -145,7 +145,7 @@ relaunch. If recovery already ran, you're done.
 
 - **PurePoint works with thirdhand 0.3.0 and newer.** It doesn't use an older one that can be held to a level, since that would refuse rules it doesn't know. The tool's page and the agent's error say that it is too old and that you have to update it.
 - **What was missing from 0.22.0's notes: rules about giving websites files.** With thirdhand 0.3.0 or newer, agents at **Ask me first** ask before they give a website a file, and you see which file goes to which website. On a Mac, **Always** then counts for one folder and one website. No rule can allow every file: `pu computer`, Settings and a role's file say so and leave such a rule out. See [roles](docs/guide/roles.md#the-apps-on-your-computer).
-- **Allow waits until you have seen the question's title to its end**, on the Mac, iPhone and iPad. A question that only you can answer names the app or website it is about, and the end of a long name is often what says whose it is. If the title has scrolled out of view, the card says so, and you can allow it once its first and last line have been on the screen. Saying no works at once.
+- **Allow waits until you have seen the question's title to its end**, on the Mac, Windows, iPhone and iPad. A question that only you can answer names the app or website it is about, and the end of a long name is often what says whose it is. If the title has scrolled out of view, the card says so, and you can allow it once its first and last line have been on the screen. Saying no works at once.
 
 ## [0.23.1] — 2026-12-30
 
