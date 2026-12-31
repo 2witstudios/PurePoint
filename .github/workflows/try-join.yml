@@ -2,9 +2,9 @@ name: Try - PurePoint and thirdhand on Windows (HAND-5.19)
 # Signs, publishes and keeps nothing. This branch is thrown away.
 on:
   push:
-    branches: [trial/windows-join]
+    branches: [trial/windows-rehearsal]
 permissions: { contents: read }
-concurrency: { group: try-join, cancel-in-progress: true }
+concurrency: { group: try-rehearsal, cancel-in-progress: true }
 env:
   PYTHONUTF8: 1
   # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
@@ -15,7 +15,7 @@ env:
   # The sums of that run's two zips, as thirdhand's lane gave them. Exactly these are published later.
   SUM_x64: ""
   SUM_arm64: ""
-  PUREPOINT: "0.23.1"
+  PUREPOINT: ""
   # PurePoint's published files, as its release lane gave their sums.
   PU_ZIP_x64: bd2bb83669f863bd5fb76e26ca90495c4c076bc5da8bddc6a72b7c4384bdd7da
   PU_ZIP_arm64: e88bf808108ea78ee6da2da9c3e5fe9f525b833a082b6c2ee770268ef974d015
