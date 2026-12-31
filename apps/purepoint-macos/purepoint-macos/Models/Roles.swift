@@ -503,7 +503,7 @@ nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
 
     /// What a step does. The daemon has two more, which only a tool can tell.
     enum Step: String, Encodable, CaseIterable, Sendable {
-        case send, delete, pay, publish, install, share, upload
+        case send, delete, pay, publish, install, share, upload, keep
         case signIn = "sign_in"
         case change
 
@@ -516,9 +516,15 @@ nonisolated struct NewComputerRule: Encodable, Equatable, Sendable {
             case .install: "Install"
             case .share: "Share something"
             case .upload: "Upload files"
+            case .keep: "Save on websites"
             case .signIn: "Sign in"
             case .change: "Change anything"
             }
+        }
+
+        /// What the title leaves open, below the choice.
+        var meaning: String? {
+            self == .keep ? "Save or create something on a web page, where other people may see it." : nil
         }
     }
 

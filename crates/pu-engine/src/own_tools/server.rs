@@ -487,6 +487,13 @@ impl Server {
         extensions.is_some_and(|all| all.contains_key(super::computer::USES))
     }
 
+    /// What the person is told if it is too old for PurePoint.
+    pub fn too_old(&self) -> Option<String> {
+        let info = self.peer.peer_info().filter(|_| self.uses_computer())?;
+        let said = info.server_info.as_ref()?;
+        super::computer::too_old(&said.name, &said.version)
+    }
+
     /// Its tools, and how many can't be used.
     pub async fn tools(&self) -> Result<(Vec<Value>, usize), Failure> {
         // It may have none, and only give prompts, say.

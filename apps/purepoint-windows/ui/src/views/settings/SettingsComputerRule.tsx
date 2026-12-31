@@ -2,6 +2,7 @@
 // Swift's counterpart is `AddComputerRuleSheet` in SettingsComputerUseView.swift.
 import { useState } from 'react';
 import {
+  KEEP_MEANS,
   newRule,
   type NewRule,
   programName,
@@ -136,6 +137,7 @@ export function AddComputerRule({
           change({ what: what === AT_ALL ? null : what });
         }}
       />
+      {draft.what === 'keep' && <p className="settings-caption">{KEEP_MEANS}</p>}
       {draft.place === 'app' && (
         <p className="settings-caption">
           An app from the Microsoft Store has no program to choose here. Answer “Never” when an
