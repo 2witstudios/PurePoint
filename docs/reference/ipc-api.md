@@ -142,7 +142,7 @@ All three are optional. `credential` is what the daemon gave the chat's own `pu 
 
 **Request**: `{"type": "app_proof"}`
 
-**Response**: `{"type": "ok"}`, once PurePoint's app has [proved](../architecture/daemon-engine.md) to the daemon of its Mac that it is the one that asks. Refused with `APP_ONLY` like everything that only the app may do there: with `detail.prove`, which says how to prove it, and after a proof that doesn't count with `detail.unproven`, which says why. `PERSON_ONLY`: an agent could be behind whoever asks, so its answers don't count. A daemon that asks for no proof answers `ok` to everyone else.
+**Response**: `{"type": "ok"}`, once PurePoint's app has [proved](../architecture/daemon-engine.md) to the daemon of its Mac that it is the one that asks. On Windows, the daemon looks whether the installed app asks, and there is nothing to prove. Refused with `APP_ONLY` like everything that only the app may do, on a Mac with `detail.prove`, which says how to prove it, and after a proof that doesn't count with `detail.unproven`, which says why. `PERSON_ONLY`: an agent could be behind whoever asks, so its answers don't count. A daemon that asks for no proof answers `ok` to everyone else.
 
 ### Audit
 
@@ -191,7 +191,7 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 |---|---|
 | `{"type": "own_tool_list", "after": "<revision>"}` | `{"type": "own_tools", "revision": "…", "tools": [{"tool": {…}, "added_by": {"agent_id": "ag-…", "name": "…"}, "added_at": 1766000000, "state": "ready", "problem": "…", "missing": ["API_KEY"], "changeable": true, "offers": [{"name": "search", "about": "…"}], "sign_in": {"state": "signed_in", "until": 1766000000}}]}`. With `after`, once the list is something else than at that revision, or after 20 seconds |
 | `{"type": "own_tool_save", "tool": {…}, "secrets": {"API_KEY": "…"}, "change": "<name>"}` | `{"type": "own_tool", "tool": {…}}`. `change` names the tool it takes the place of; without it the tool is new. Of `secrets` only new values are sent |
-| `{"type": "own_tool_fetch", "name": "mail", "runs": {…}, "secret": "API_KEY", "from": {"from": "command", "run": ["pass", "show", "mail/key"]}}` | `own_tool`, with `fetched` (`{"API_KEY": {"from": "command", …}}`). From now on the command is run each time the tool starts, and no value is kept; without `from`, no longer. `runs` is what the person sees the tool run: `TOOL_CHANGED` if that is something else by now. `TOOL_INVALID` for a secret in an address, or for `op`. Only the person's (`PERSON_ONLY`), on this machine, and on a Mac with the app's proof |
+| `{"type": "own_tool_fetch", "name": "mail", "runs": {…}, "secret": "API_KEY", "from": {"from": "command", "run": ["pass", "show", "mail/key"]}}` | `own_tool`, with `fetched` (`{"API_KEY": {"from": "command", …}}`). From now on the command is run each time the tool starts, and no value is kept; without `from`, no longer. `runs` is what the person sees the tool run: `TOOL_CHANGED` if that is something else by now. `TOOL_INVALID` for a secret in an address, or for `op`. Only the person's (`PERSON_ONLY`), on this machine, and on a Mac or on Windows from the app (`APP_ONLY`) |
 | `own_tool_switch` (`name`, `on`), `own_tool_try` (`name`) | `own_tool` |
 | `own_tool_remove` (`name`) | `ok` |
 | `own_tools_find` | `{"type": "own_tools_found", "found": [{"tool": {…}, "from": ["Codex"], "already": "linear", "problem": "…"}]}`: servers in the harnesses' own settings |
@@ -203,7 +203,7 @@ The person's [own tools](../guide/your-tools.md) on this daemon's machine. A too
 | `{"type": "own_tool_catalog", "after": "<revision>"}` | `{"type": "own_tool_catalog", "revision": "…", "sets": [{"entry": "linear", "same": "…", "tools": […]}], "has": ["…"]}`: what the caller has, in MCP's words. `has` names the servers its harness has itself |
 | `{"type": "own_tool_call", "call": {"entry": "linear", "tool": "search", "arguments": {…}, "can_ask": true, "chat": "…"}}` | Streams `own_tool_progress`, then `{"type": "own_tool_result", "result": {…}}`, MCP's own result or its question for the person. A question that [only the person can answer](person-only-questions.md) isn't sent to the caller: the daemon asks it in the chat. The next call brings the `answers` and the `state` that came with it. Hanging up cancels it |
 
-`changeable` says that agents can change what it runs, so they can get at its secrets: a shell, or something in a folder that they work in. `state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID`, `SIGN_IN_FAILED` and, for anyone but the person who would change what runs with a kept secret or its command, `SECRET_KEPT` (on a Mac, the app has to prove that it asks: `APP_ONLY`). An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
+`changeable` says that agents can change what it runs, so they can get at its secrets: a shell, or something in a folder that they work in. `state` is `off`, `ready` (starts when it is used), `starting`, `running`, `needs_sign_in` or `failed`. Errors are `TOOL_NOT_FOUND`, `TOOL_INVALID`, `SIGN_IN_FAILED` and, for anyone but the person who would change what runs with a kept secret or its command, `SECRET_KEPT` (on a Mac or on Windows it has to come from the app: `APP_ONLY`). An agent's role is applied to the catalog and to each call. On another machine they come with the `spawn` grant.
 
 An entry that uses the apps on the computer has `computer`, the most agents may do with them. An agent's call at `off` is refused with `COMPUTER_OFF`.
 
@@ -242,7 +242,7 @@ Changing it is local. Reading it is too, but for a phone or tablet that may answ
 Both are the person's alone: `PERSON_ONLY` for an agent and in PurePoint's terminals, also while **Never ask me** is on. No terminal can say `mine`, on any system, since an agent can have the system start a program that looks like the person:
 
 - On a Mac, the app has to prove that it asks (`APP_ONLY`).
-- On Windows, the daemon takes it from a program that has the app's name and that no other user can change, and refuses any other (`PERSON_ONLY`). That is no proof: until the app is signed there, an agent can give a program that name.
+- On Windows, the daemon takes it from the installed app, by the place of its program, and refuses any other (`APP_ONLY`). That is no proof: the app isn't signed there, so an agent can put a program in its place. A daemon that wasn't installed goes by the app's name (`PERSON_ONLY`).
 - On Linux there is no app, so it is refused (`PERSON_ONLY`).
 - On all of them, a phone or tablet can say it that is connected to this machine directly, may answer its agents' questions (`conversation_respond`, for every project) and is confirmed here (`NOT_CONFIRMED`). `confirm_first` in the answer says what the person has to do for that. Another machine can't, nor a phone through one.
 

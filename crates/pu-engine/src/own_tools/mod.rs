@@ -21,8 +21,7 @@ mod server;
 mod sign_in;
 pub(crate) mod signed;
 mod store;
-#[cfg(unix)]
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 mod thirdhand;
 mod using;
 
@@ -140,8 +139,7 @@ pub struct OwnTools {
     callers: Arc<Callers>,
     login_env: Arc<LoginEnvironment>,
     home: PathBuf,
-    /// How to join thirdhand, where that has a socket.
-    #[cfg(unix)]
+    /// How to join thirdhand, where that can be.
     thirdhand: Option<thirdhand::Thirdhand>,
     looks: OnceLock<()>,
     tasks: Tasks,
@@ -265,16 +263,8 @@ impl OwnTools {
         login_env: Arc<LoginEnvironment>,
         home: PathBuf,
     ) -> Arc<Self> {
-        #[cfg(unix)]
         let thirdhand = thirdhand::Thirdhand::here(&home);
-        Self::joining(
-            dir,
-            callers,
-            login_env,
-            home,
-            #[cfg(unix)]
-            thirdhand,
-        )
+        Self::joining(dir, callers, login_env, home, thirdhand)
     }
 
     fn joining(
@@ -282,7 +272,7 @@ impl OwnTools {
         callers: Arc<Callers>,
         login_env: Arc<LoginEnvironment>,
         home: PathBuf,
-        #[cfg(unix)] thirdhand: Option<thirdhand::Thirdhand>,
+        thirdhand: Option<thirdhand::Thirdhand>,
     ) -> Arc<Self> {
         let store = open(dir.as_deref())
             .inspect_err(|error| tracing::error!(%error, "the person's tools can't be read"));
@@ -298,7 +288,6 @@ impl OwnTools {
             changed: watch::channel(0).0,
             callers,
             login_env,
-            #[cfg(unix)]
             thirdhand,
             home,
             looks: OnceLock::new(),
@@ -466,7 +455,7 @@ impl OwnTools {
 
     /// The secret that `tool`, in place of `change`, would run something else
     /// with than its value or its command was given for.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn takes_along(&self, tool: &OwnTool, given: &Secrets, change: &str) -> bool {
         let takes = |store: &mut Store| store.takes_along(tool, given, change).is_some();
         // Unread, there may be one.
@@ -517,7 +506,7 @@ impl OwnTools {
                 let way = match agents {
                     true => "ask them to, or give every value again",
                     false => {
-                        "in PurePoint's own terminals an agent could type this too. They do it in the app under Agents & skills › Tools or, but not on a Mac, in a terminal outside PurePoint. Or give every value again"
+                        "in PurePoint's own terminals an agent could type this too. They do it in the app under Agents & skills › Tools or, on Linux, in a terminal outside PurePoint. Or give every value again"
                     }
                 };
                 return Err(Box::new(refused(
@@ -932,7 +921,6 @@ impl OwnTools {
             env: Vec::new(),
             home: &self.home,
             signs,
-            #[cfg(unix)]
             thirdhand: self.thirdhand.as_ref().filter(|_| thirdhand::is_it(tool)),
             old,
             auth: auth.clone(),

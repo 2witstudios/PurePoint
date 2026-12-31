@@ -285,7 +285,7 @@ pub(crate) async fn with_proof<T>(proved: bool, answer: impl Future<Output = T>)
 }
 
 /// Whether this is part of a request that the app proved to be its own.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn is_proven() -> bool {
     PROVEN.try_with(|proved| *proved).unwrap_or(false)
 }

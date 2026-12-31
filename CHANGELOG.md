@@ -2,6 +2,11 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from v0.22
+
+- **You can update one machine at a time.** v0.23 works with v0.22 in one mesh. What's new on Windows is there once that PC is updated.
+- **If you use a Windows PC only over SSH**, open the app there over Remote Desktop to choose the level for your apps, approve a role or choose a command that fetches a key. `pu computer ask`, `pu role approve` and `pu tool fetch` are now refused in every terminal on Windows; only `pu tool fetch … --stop` still works. Questions that only you can answer can also be answered on a phone or machine that you confirmed on that PC. [What to do on such a PC](docs/guide/windows.md#a-pc-nobody-sits-at).
+
 ## Upgrading from v0.21
 
 - **Update every machine, iPhone and iPad together**, each machine with its app, CLI and daemon. Until then, what needs both sides is refused: every use of a tool on another machine by an agent, and a question that only you can answer there. The message names the machine that is too old.
@@ -135,6 +140,30 @@ relaunch. If recovery already ran, you're done.
 ### Fixed
 
 - **On Windows, you can allow what only you can decide once its whole title was in view.** Before, **Allow once** could be pressed while the beginning of the question was scrolled away. While it is, the card says so next to the buttons. You can say no at any time.
+
+## [0.23.1] — 2026-12-30
+
+There is no v0.23.0: its files couldn't be signed, so it was never published.
+
+### Changed
+
+- **On Windows, `pu computer ask`, `pu role approve` and `pu tool fetch` no longer work in a terminal. Do these in the PurePoint app.** If you reach the PC only over SSH, connect with Remote Desktop and [open the app there](docs/guide/windows.md#a-pc-nobody-sits-at). `pu tool fetch … --stop` still works.
+- **On Windows, only the PurePoint app speaks for you.** Answering a question that is only for you, the level for the apps, rules that allow something, turning **Never ask me** on, approving a role, choosing a command that fetches a key, and changing what a tool with a saved key runs: all of these now take the installed app, or a phone or machine you confirmed where it may do them. Before, any program that PurePoint couldn't trace to an agent counted as you, and an agent can have Windows start one. In a terminal, `pu computer` still shows what holds, and what only takes away still works, such as `pu computer rule never …`. **If you installed PurePoint in a folder that other accounts on the PC can write to**, as on a second drive, the app is refused too and says so: install it again in the folder that the installer suggests. Linux has no app, so nothing changes there. Agents run under your account, so this [isn't a real limit](docs/reference/computer-trust.md#7-what-this-cant-stop) for one that sets out to cheat.
+- **On Windows, thirdhand goes on when PurePoint ends its tool**, so what you allowed it in its own window lasts.
+
+### Added
+
+- **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** thirdhand 0.3.3 isn't out yet; until it is, thirdhand on Windows asks in its own window as before. With 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
+- **The downloads for Linux and Windows are signed from this release on.** The installers check that by themselves, so installing no longer needs the GitHub CLI. On Linux that takes OpenSSL 3, which most systems have, or `minisign`. If you set `PU_INSTALL_SKIP_VERIFY=1` somewhere to install without a check, remove it. Only an older version that you ask for by its number still has no signature.
+
+### Fixed
+
+- **Saving a chat with many long messages waiting takes less work again.** Since v0.22.2 such a chat was prepared about three times at each save.
+- **Text that an agent types into a simulator replaces what the field had, also on a slow phone.** A phone that was behind could keep the old text beside the new, and the agent was told that it had worked. Now the text is typed again in its place, and if the old text can still be seen there after that, the agent is told.
+- **On Linux, PurePoint waits a moment for an agent's program that is just being installed or updated.** Asked at that moment, it didn't learn the version, and could offer a chat with a pi that is too old for one.
+- **On Linux, PurePoint can be installed and updated as root in a container.** Unpacking tried to give the files to a user that a container may not have, and stopped with "Cannot change ownership".
+- **Updating a Linux or Windows machine from another no longer downloads the installer first.** It comes with PurePoint now. Some networks don't let a machine reach the website it came from, though they let it download the release.
+- **The installers say why they can't check a download.** On a computer with OpenSSL 3 you were told to install it, though what was missing was the release's signature. Now they name what is missing.
 
 ## [0.22.2] — 2026-12-29
 

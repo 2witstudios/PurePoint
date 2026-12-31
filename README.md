@@ -1,10 +1,12 @@
 # PurePoint
 
-**The multiplexer for coding agents.**
+**Ship more code with the agents you already pay for.**
 
-Agents, terminals, files and a browser in one workspace. Orchestrate them from the `pu` CLI, steer them from your phone, and bring the agents you already pay for: Claude Code, Codex, OpenCode, Pi, any ACP agent or any CLI.
+Put Claude Code on the feature, Codex on the bug and OpenCode on the tests, all at once. Each works on its own branch, so they stay out of each other's way. Close your laptop and the ones on your server keep going. Check in from your iPhone, approve the next step, and review the diffs when you're back.
 
-Free and open source. No account needed. Runs on macOS, Windows and Linux servers, with iPad and iPhone apps.
+PurePoint is the multiplexer for coding agents: agents, terminals, files and a browser in one workspace, across all your machines. Free and open source. No account needed.
+
+[**Download for Mac or Windows**](https://github.com/2witstudios/purepoint/releases/latest) · [**iPhone**](https://apps.apple.com/us/app/purepoint/id6821400403) · [**iPad**](https://apps.apple.com/us/app/purepoint-ipad/id6825501102) · [Linux server](docs/guide/linux-server.md) · [Docs](https://purepoint.dev/docs)
 
 [![CI](https://github.com/2witstudios/purepoint/actions/workflows/rust.yml/badge.svg)](https://github.com/2witstudios/purepoint/actions/workflows/rust.yml)
 [![macOS](https://github.com/2witstudios/purepoint/actions/workflows/macos.yml/badge.svg)](https://github.com/2witstudios/purepoint/actions/workflows/macos.yml)
@@ -13,18 +15,18 @@ Free and open source. No account needed. Runs on macOS, Windows and Linux server
 
 ![PurePoint on a Mac: a Claude chat in the middle pane, a browser pane showing a site on localhost, the Files tree on the right, and the sidebar of projects with nested worktrees](docs/images/workspace.png)
 
-## One workspace per task.
+## Stop hunting for the right window.
 
-Split the window into panes and stack tabs in each one. Any tab can hold an agent, a terminal, a file, a diff or a browser page, so everything a task needs sits on one screen.
+Go from the agent's answer to its diff to the running page without leaving the task. Split the window into panes and stack tabs in each one: any tab can hold an agent, a terminal, a file, a diff or a browser page.
 
 - **Chat agents.** Claude Code, Codex, OpenCode, Pi or any ACP agent as a conversation, with replies, tool output, edits as diffs, plans, approvals and questions. An agent that can't run as a chat opens in a terminal.
 - **Terminals.** Real shells for dev servers, builds and log tails, and for agents you'd rather run in their own interface. Type into any of them and take over mid-run.
 - **Files and diffs.** Open the file an agent just changed in the editor beside its chat, and see what its branch changed, all at once or commit by commit.
 - **Browser.** The same browser agents drive with `pu browser`. Watch the page an agent is testing, and take control of its tab when you want to drive.
 
-## Worktrees shaped like the work.
+## Ship the big feature in pieces you can review.
 
-Big changes break into smaller ones. PurePoint gives each piece its own branch and checkout, nested under the task it belongs to.
+Nobody wants to review one giant agent diff. Split the job, put an agent on each piece, and merge small pull requests instead. PurePoint gives each piece its own branch and checkout, nested under the task it belongs to.
 
 <img align="right" width="240" src="docs/images/sidebar-worktrees.png" alt="The PurePoint sidebar: worktrees such as gh-issue-triage hold child worktrees like triage-cli-reliability and triage-macos-views, each with its own agent and status">
 
@@ -35,9 +37,11 @@ Big changes break into smaller ones. PurePoint gives each piece its own branch a
 
 <br clear="right">
 
-## An orchestration CLI for you and your agents.
+## Hand off the whole job, not just the next prompt.
 
-`pu` drives the same agents, worktrees, panes and browser you see in the app. Every command can print JSON, and sends come back with a durable receipt you can wait on. Agents run the same commands to hand subtasks to other agents, check on them, and put their work on your screen.
+Give one agent the goal and let it run the others. It can split the work, start an agent on each part, check on them and put the result on your screen, all with the `pu` command line.
+
+`pu` drives the same agents, worktrees, panes and browser you see in the app. Every command can print JSON, and sends come back with a durable receipt you can wait on.
 
 ```console
 $ pu spawn "Add the pricing table" --parent-worktree wt-landing --agent codex
@@ -47,9 +51,9 @@ receipt req-5d1: queued for the next turn
 $ pu browser show http://localhost:3000/pricing
 ```
 
-## Run anywhere, steer from anywhere.
+## Close the laptop. Keep shipping.
 
-Put your Macs, Windows PCs and Linux boxes in one mesh, and each machine's projects, worktrees, agents, terminals, files and git changes appear in your sidebar next to your local ones. Agents run on the machine that holds the code, so they keep working when you close the laptop and leave.
+Start work at your desk, leave it running on a machine that stays awake, and keep it moving from your phone. Put your Macs, Windows PCs and Linux boxes in one mesh, and each machine's projects, worktrees, agents, terminals, files and git changes appear in your sidebar next to your local ones. Agents run on the machine that holds the code, so work on a server or desktop carries on when you close the laptop and leave.
 
 - **Where you work:** Mac, Windows PC, iPad, iPhone and the `pu` command line.
 - **How they connect:** directly, with every session encrypted end to end between the two machines. When they can't reach each other, one of your own machines can be the [hub](docs/guide/mesh-hub.md). There is no hosted relay. Phones pair with a one-time code.
@@ -60,18 +64,18 @@ Put your Macs, Windows PCs and Linux boxes in one mesh, and each machine's proje
   <img height="420" src="docs/images/ipad-workspace.webp" alt="PurePoint on iPad: a sidebar of nested worktrees, an OpenCode chat with the new-tab picker, and a browser pane">
 </p>
 
-## Stay as far in the loop as you want.
+## Dig into the hard parts. Let the rest run.
 
-Pair with one agent on a tricky bug while a swarm audits another repo overnight. Each agent sits wherever you put it on this scale, and you can move it at any time from any device.
+Spend your attention where it counts. Pair with one agent on a tricky bug while a swarm audits another repo overnight. Each agent sits wherever you put it on this scale, and you can move it at any time from any device.
 
 - **Hands on.** Read its diff, fix the code yourself in the built-in editor, or type into its terminal and take over mid-run. No second app needed.
-- **Watching.** Keep live output and status for every agent on screen, on your Mac, Windows PC, iPad or a view-only phone.
-- **On call.** Walk away. Your phone buzzes when an agent needs permission, asks a question, finishes or fails, and you answer from there.
+- **Watching.** Keep live output and status for every agent on screen, on your Mac, Windows PC, iPad or iPhone.
+- **On call.** Walk away. Open the app to see which agents need permission or have a question, and answer from there.
 - **Hands off.** Start swarms on a server, let one agent run them, and read what they did when you're back.
 
-## Bring your own agents.
+## Get more from the plans you already have.
 
-PurePoint has no hosted model and no account to create. Each agent runs its own program under the plan you're already signed into. `pu doctor` shows which agents are installed, their versions, whether they're signed in and whether they can open as a chat.
+Use the best agent for each job, and switch when a better one ships. PurePoint works with Claude Code, Codex, OpenCode, Pi, any ACP agent or any CLI. It has no hosted model and no account to create. Each agent runs its own program under the plan you're already signed into. `pu doctor` shows which agents are installed, their versions, whether they're signed in and whether they can open as a chat.
 
 PurePoint's chat layer is open source as a Rust crate, [BYO Agent Kit](https://github.com/2witstudios/byo-agent-kit). It gives your app one conversation model for Claude Code, Codex and OpenCode: streaming replies, tool activity, edits and approvals.
 
@@ -89,6 +93,8 @@ Three steps. That's it.
    pu init
    pu spawn "fix the typo in README"
    ```
+
+**On your iPhone or iPad**, get the app for [iPhone](https://apps.apple.com/us/app/purepoint/id6821400403) or [iPad](https://apps.apple.com/us/app/purepoint-ipad/id6825501102) and pair it with your computer using a one-time code.
 
 **On a Linux server**, for agents that keep working while your laptop sleeps:
 
@@ -179,7 +185,7 @@ Run `pu --help` for full usage.
 
 ## Current Status
 
-The desktop app runs on macOS and Windows 11, with a companion iPhone/iPad app for watching and steering agents remotely. On Windows the daemon and CLI run natively, with no WSL needed; see [PurePoint on Windows](docs/guide/windows.md). The daemon and CLI also run on Linux servers; see [Run PurePoint on a Linux server](docs/guide/linux-server.md).
+The desktop app runs on macOS and Windows 11, with iPhone and iPad apps for running your agents from anywhere. On Windows the daemon and CLI run natively, with no WSL needed; see [PurePoint on Windows](docs/guide/windows.md). The daemon and CLI also run on Linux servers; see [Run PurePoint on a Linux server](docs/guide/linux-server.md).
 
 PurePoint is early and under active development — the core works, but some features are still in design. See [`docs/`](docs/) for specs and architecture.
 

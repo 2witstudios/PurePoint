@@ -852,13 +852,14 @@ pub(crate) fn only_the_person(request: &Request) -> Option<Response> {
     }
 }
 
-/// Whether PurePoint's app has to prove that it asks for `request`, on a Mac.
+/// Whether `request` has to come from PurePoint's app: on a Mac the app proves
+/// it, on Windows it is told by its place ([`crate::desktop_app`]).
 /// Letting a phone or a machine in isn't among them, nor confirming one: a Mac
 /// without a screen joins over SSH. Nor is a "never" for good, which only ever takes away, and
 /// which the app has no page to make. One that ends would take the place of a
 /// rule that doesn't. Nor is being asked again, or that an agent isn't the
 /// person's: that only takes away too.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn the_app_proves(request: &Request) -> bool {
     match carried(request) {
         Request::ComputerRuleAdd { rule } => {
@@ -885,16 +886,57 @@ pub(crate) fn not_the_persons_app() -> Response {
     )
 }
 
-/// Where the person does what takes the app on a Mac: also on one that nobody
+/// The error code of a request that only the app may make.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) const APP_ONLY: &str = "APP_ONLY";
+
+/// Whether there is a PurePoint app for this system, which alone may do what
+/// only the person may. On Linux a terminal of theirs has to do.
+pub(crate) const HAS_AN_APP: bool = cfg!(any(target_os = "macos", windows));
+
+/// Where the person does what takes the app: also on a computer that nobody
 /// sits at.
-pub(crate) const IN_THE_APP_ON_A_MAC: &str =
-    "in the PurePoint app on this Mac, over Screen Sharing if it has no screen";
+pub(crate) const IN_THE_APP: &str = if cfg!(windows) {
+    "in the PurePoint app on this PC, over Remote Desktop if it has no screen"
+} else {
+    "in the PurePoint app on this Mac, over Screen Sharing if it has no screen"
+};
+
+/// Refuses `request` from a terminal, and says where the person does it.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn only_in_the_app(request: &Request) -> Response {
+    let place = match carried(request) {
+        Request::ConversationRespond { .. } => {
+            "answer it in the PurePoint app, or on a paired phone"
+        }
+        Request::ComputerRuleAdd { .. } => {
+            "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never, for good, can be made here"
+        }
+        Request::RoleApprove { .. } => &format!("approve it {IN_THE_APP}"),
+        Request::OwnToolFetch { .. } => {
+            "choose it in the PurePoint app, under Agents & skills › Tools"
+        }
+        Request::OwnToolSave { .. } => {
+            "a saved key or its command was given for what the tool runs now. Change it in the PurePoint app, under Agents & skills › Tools, or type every value again"
+        }
+        Request::AgentsSayWhose { .. } => &format!("say it {WHERE_TO_SAY_MINE}"),
+        Request::AppProof => "it is how the PurePoint app finds out whether it can",
+        _ => &format!("choose it under Settings › Computer use {IN_THE_APP}"),
+    };
+    let on = if cfg!(windows) { "Windows" } else { "a Mac" };
+    Response::error(
+        APP_ONLY,
+        format!(
+            "on {on}, this can't be done in a terminal, because an agent could do it there too: {place}"
+        ),
+    )
+}
 
 /// Choosing what agents may do with the apps here, asked from where an agent
 /// could be asking.
 pub(crate) fn not_the_persons_choice() -> Response {
-    let place = match cfg!(target_os = "macos") {
-        true => format!("under Settings › Computer use {IN_THE_APP_ON_A_MAC}"),
+    let place = match HAS_AN_APP {
+        true => format!("under Settings › Computer use {IN_THE_APP}"),
         false => "in the app's Settings › Computer use, or with `pu computer` in a terminal outside PurePoint".into(),
     };
     Response::error(
@@ -910,7 +952,7 @@ pub(crate) fn not_the_persons_choice() -> Response {
 pub(crate) fn not_theirs_to_fetch() -> Response {
     Response::error(
         PERSON_ONLY,
-        "only the person can say what is run to fetch a secret, on the computer that runs the tool, and in PurePoint's own terminals an agent could type this too: they do it in the app under Agents & skills › Tools or, but not on a Mac, with `pu tool fetch` in a terminal outside PurePoint",
+        "only the person can say what is run to fetch a secret, on the computer that runs the tool, and in PurePoint's own terminals an agent could type this too: they do it in the app under Agents & skills › Tools or, on Linux, with `pu tool fetch` in a terminal outside PurePoint",
     )
 }
 
@@ -978,8 +1020,8 @@ pub(crate) fn person_only() -> Response {
 
 /// Approving a role, asked from where an agent could be asking.
 pub(crate) fn not_the_person() -> Response {
-    let place = match cfg!(target_os = "macos") {
-        true => IN_THE_APP_ON_A_MAC,
+    let place = match HAS_AN_APP {
+        true => IN_THE_APP,
         false => "in the app, or in a terminal outside PurePoint",
     };
     Response::error(

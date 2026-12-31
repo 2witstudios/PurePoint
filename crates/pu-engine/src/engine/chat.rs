@@ -2142,6 +2142,10 @@ fn probe_key(agent_type: &str, agent_cfg: &AgentConfig, program: &Path) -> Strin
 
 /// How long one probe command may take before its answer is "unknown".
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a probe waits for a program that something still has open for writing, such as
+/// its installer: Linux doesn't run it until then.
+#[cfg(unix)]
+const BEING_WRITTEN: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a probe's answer is reused.
 const PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 /// The same when the program did not say its version in time: long enough that
@@ -2185,12 +2189,24 @@ async fn probe(
     )
     .map_err(|_| ProbeError::CouldNotRun)?;
     #[cfg(unix)]
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| ProbeError::CouldNotRun)?;
+    let child = {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let deadline = std::time::Instant::now() + BEING_WRITTEN;
+        loop {
+            match cmd.spawn() {
+                Ok(child) => break child,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(_) => return Err(ProbeError::CouldNotRun),
+            }
+        }
+    };
     let result = tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await;
     // On Windows the job owns the shim and every child, including a child
     // holding an output pipe open after the wrapper has already exited.
@@ -3577,6 +3593,30 @@ mod tests {
         assert_eq!(health.chat, pu_core::protocol::ChatSupport::Unsupported);
         let reason = health.chat_fallback_reason.unwrap();
         assert!(reason.contains("Update it to 0.99.0"), "{reason}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn given_a_program_still_being_written_should_wait_and_ask_it() {
+        // given
+        let (engine, pr, tmp) = project_with_pi().await;
+        let program = tmp.path().join("bin/pi");
+        let writing = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&program)
+            .unwrap();
+        let cfg = pu_core::config::load_config(Path::new(&pr));
+
+        // when
+        let written = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(writing);
+        };
+        let health = engine.reported_health("pi", &cfg.agents["pi"], &pr);
+        let (health, ()) = tokio::join!(health, written);
+
+        // then
+        assert_eq!(health.version.as_deref(), Some("1.1.0"));
     }
 
     #[cfg(unix)]

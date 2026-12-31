@@ -374,15 +374,14 @@ function Get-Download([string]$Url, [string]$OutFile) {
     }
 }
 
-function Test-Download([string]$Url, [string]$OutFile) {
-    try { Get-Download $Url $OutFile; return $true } catch { return $false }
-}
-
 # "verified", "unavailable" (nothing to check with) or "failed".
 function Get-SignatureStatus([string]$File, [string]$SignatureUrl, [string]$Work) {
     $sig = Join-Path $Work 'archive.minisig'
-    if (-not (Test-Download $SignatureUrl $sig)) {
-        Warn "the release has no signature ($SignatureUrl)"
+    try { Get-Download $SignatureUrl $sig } catch {
+        $why = $_.Exception.Message
+        $script:Unchecked = "its signature could not be downloaded: $why"
+        if ($why -eq 'GitHub answered 404') { $script:Unchecked = 'this release has no signature' }
+        Warn $script:Unchecked
         return 'unavailable'
     }
     $minisign = Get-Command minisign -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -393,7 +392,8 @@ function Get-SignatureStatus([string]$File, [string]$SignatureUrl, [string]$Work
     if (Initialize-Verifier) {
         if (Test-MinisignSignature $File $sig) { return 'verified' } else { return 'failed' }
     }
-    Warn 'install minisign to check the release signature'
+    $script:Unchecked = 'checking its signature takes minisign here, and it is not installed'
+    Warn $script:Unchecked
     return 'unavailable'
 }
 
@@ -420,7 +420,7 @@ function Confirm-Download([string]$File, [string]$SignatureUrl, [string]$Work) {
         Warn "PU_INSTALL_SKIP_VERIFY=1: installing $name without verifying who built it"
         return
     }
-    Fail "could not verify ${name}: install minisign, or sign in with the GitHub CLI (gh auth login). To install anyway, set PU_INSTALL_SKIP_VERIFY=1."
+    Fail "could not verify ${name}: $script:Unchecked. Signing in with the GitHub CLI (gh auth login) lets this check where it was built. To install it unchecked, set PU_INSTALL_SKIP_VERIFY=1."
 }
 
 function Get-TargetArch {

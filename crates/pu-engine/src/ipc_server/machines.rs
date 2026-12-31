@@ -356,11 +356,11 @@ async fn accept_loop(
         let closed = closed.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let pid = peer.pid;
+            // First: its process may be gone while it is waited for.
+            let caller = Caller::of(&engine, peer.pid);
             if !confirm_peer(&stream, peer, peer_allowed, FIRST_LINE_TIMEOUT).await {
                 return;
             }
-            let caller = Caller::of(&engine, pid);
             handle_connection(stream, engine, caller, member, closed).await;
         });
     }
