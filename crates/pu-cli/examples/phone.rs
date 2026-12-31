@@ -198,11 +198,9 @@ async fn serve(file: &str, address: &str, computer: &str) -> Result<(), Failure>
     println!("{}", answer(&mux, &hello).await?);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
-        let said = tokio::time::timeout(
-            Duration::from_secs(40),
-            answer(&mux, &serde_json::from_str(&line)?),
-        );
-        let said = match said.await {
+        let asks: Value = serde_json::from_str(&line)?;
+        let said = tokio::time::timeout(Duration::from_secs(40), answer(&mux, &asks)).await;
+        let said = match said {
             Ok(Ok(said)) => said,
             Ok(Err(error)) => json!({"type": "trial_failed", "why": error.to_string()}),
             Err(_) => json!({"type": "trial_failed", "why": "no answer in 40 s"}),
