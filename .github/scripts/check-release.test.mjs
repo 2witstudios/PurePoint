@@ -60,20 +60,20 @@ function windowsFeed(dist, { version = VERSION, signed = VERSION, key = updater,
 }
 
 /** What checkRelease finds wrong in a good release after `change`. */
-function problems(change = () => {}, { signed = false } = {}) {
+function problems(change = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-release-'));
   const [dist, feeds] = ['dist', 'build'].map((name) => path.join(root, name));
   try {
     fs.mkdirSync(dist);
     fs.mkdirSync(feeds);
     const at = (name) => path.join(dist, name);
-    const payload = releaseFiles(VERSION, false).filter((name) => !name.endsWith('.sha256'));
+    const payload = releaseFiles(VERSION).filter((name) => !/\.(sha256|minisig)$/.test(name));
     for (const name of payload) fs.writeFileSync(at(name), `bytes of ${name}`);
-    for (const name of releaseFiles(VERSION, false).filter((file) => file.endsWith('.sha256'))) {
+    for (const name of releaseFiles(VERSION).filter((file) => file.endsWith('.sha256'))) {
       const file = name.slice(0, -7);
       const sum = crypto.createHash('sha256').update(fs.readFileSync(at(file))).digest('hex');
       fs.writeFileSync(at(name), `${sum}  ${file}\n`);
-      if (signed) fs.writeFileSync(at(`${file}.minisig`), minisign(release, fs.readFileSync(at(file)), `timestamp:1\tfile:${file}\thashed`));
+      fs.writeFileSync(at(`${file}.minisig`), minisign(release, fs.readFileSync(at(file)), `timestamp:1\tfile:${file}\thashed`));
     }
     const mac = (options) => fs.writeFileSync(path.join(feeds, 'appcast.xml'), appcast(fs.readFileSync(at(DMG)), options));
     const windows = (options) =>
@@ -88,22 +88,28 @@ function problems(change = () => {}, { signed = false } = {}) {
   }
 }
 
-const finds = (pattern, change, options) => {
-  const found = problems(change, options);
+const finds = (pattern, change) => {
+  const found = problems(change);
   assert.match(found.join('\n'), pattern);
 };
 
-test('a release has 15 files, and 21 once the archives are signed', () => {
-  assert.equal(releaseFiles(VERSION, false).length, 15);
-  assert.equal(releaseFiles(VERSION, true).length, 21);
+test('a release has 21 files, and six of them are signatures', () => {
+  assert.equal(releaseFiles(VERSION).length, 21);
+  assert.equal(releaseFiles(VERSION).filter((name) => name.endsWith('.minisig')).length, 6);
+});
+
+test('a release without any signature is found', () => {
+  const found = problems(({ at }) => {
+    for (const name of releaseFiles(VERSION).filter((file) => file.endsWith('.minisig'))) fs.rmSync(at(name));
+  });
+  assert.equal(found.filter((problem) => problem.endsWith('.minisig is missing')).length, 6);
 });
 
 test('a good release has nothing wrong, and every file with both feeds is listed', () => {
   const found = problems();
   assert.deepEqual([...found], []);
-  assert.equal(found.sums.length, 17);
+  assert.equal(found.sums.length, 23);
   for (const line of found.sums) assert.match(line, /^[0-9a-f]{64} {2}(dist|build)\/\S+$/);
-  assert.deepEqual([...problems(undefined, { signed: true })], []);
 });
 
 test('a missing file and one too much are found', () => {
@@ -121,13 +127,12 @@ test('a checksum of other bytes or another name is found', () => {
 });
 
 test('an archive signature that is missing, of other bytes, by another key or for another file is found', () => {
-  const signed = { signed: true };
-  finds(/zip\.minisig is missing/, ({ at }) => fs.rmSync(at(`${ZIP}.minisig`)), signed);
-  finds(/zip\.minisig is not a signature/, ({ at }) => fs.appendFileSync(at(ZIP), 'x'), signed);
+  finds(/zip\.minisig is missing/, ({ at }) => fs.rmSync(at(`${ZIP}.minisig`)));
+  finds(/zip\.minisig is not a signature/, ({ at }) => fs.appendFileSync(at(ZIP), 'x'));
   const by = (key, name) => ({ at }) =>
     fs.writeFileSync(at(`${ZIP}.minisig`), minisign(key, fs.readFileSync(at(ZIP)), `timestamp:1\tfile:${name}\thashed`));
-  finds(/zip\.minisig is not a signature/, by(stranger, ZIP), signed);
-  finds(/zip\.minisig is not a signature/, by(release, X64), signed);
+  finds(/zip\.minisig is not a signature/, by(stranger, ZIP));
+  finds(/zip\.minisig is not a signature/, by(release, X64));
 });
 
 test('a Mac feed that would not bring this DMG is found', () => {

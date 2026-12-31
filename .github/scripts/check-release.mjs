@@ -29,8 +29,8 @@ const TARGETS = [
   'x86_64-pc-windows-msvc.zip',
 ];
 
-/** The files of a release. `signed`: with a .minisig for each archive and installer. */
-export function releaseFiles(version, signed) {
+/** The files of a release, with a .minisig for each archive and installer. */
+export function releaseFiles(version) {
   const archives = [
     ...TARGETS.map((target) => `purepoint-${version}-${target}`),
     `PurePoint_${version}_arm64-setup.exe`,
@@ -40,7 +40,7 @@ export function releaseFiles(version, signed) {
     `PurePoint-${version}.dmg`,
     `purepoint-${version}-pu-cli.cdx.json`,
     `purepoint-${version}-pu-engine.cdx.json`,
-    ...archives.flatMap((file) => [file, `${file}.sha256`, ...(signed ? [`${file}.minisig`] : [])]),
+    ...archives.flatMap((file) => [file, `${file}.sha256`, `${file}.minisig`]),
   ].sort();
 }
 
@@ -142,9 +142,7 @@ export function checkRelease({ dist, feeds, version, sparkleKey, updaterKey, rel
     for (const file of found.filter((name) => !wanted.includes(name))) problems.push(`${file} does not belong to a release`);
     return found;
   };
-  // One .minisig asks for all of them.
-  const signed = fs.readdirSync(dist).some((name) => name.endsWith('.minisig'));
-  const files = compare(dist, releaseFiles(version, signed));
+  const files = compare(dist, releaseFiles(version));
   const feedFiles = compare(feeds, ['appcast.xml', 'latest-windows.json']);
 
   for (const file of files.filter((name) => name.endsWith('.sha256')))
