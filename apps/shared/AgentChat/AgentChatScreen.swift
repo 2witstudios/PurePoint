@@ -597,7 +597,8 @@ private struct AgentChatIsCoveredKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Something in front of the chat has the keyboard, so its composer must not take it.
+    /// Something is in front of the chat and has the keyboard: its composer must not take that, and what the chat shows
+    /// has not been seen.
     var agentChatIsCovered: Bool {
         get { self[AgentChatIsCoveredKey.self] }
         set { self[AgentChatIsCoveredKey.self] = newValue }

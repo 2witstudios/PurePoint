@@ -137,6 +137,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Changed
+
+- **Allow waits until you have seen the question's title to its end**, on the Mac, iPhone and iPad. A question that only you can answer names the app or website it is about, and the end of a long name is often what says whose it is. If the title has scrolled out of view, the card says so, and you can allow it once its first and last line have been on the screen. Saying no works at once.
+
 ## [0.23.1] — 2026-12-30
 
 There is no v0.23.0: its files couldn't be signed, so it was never published.
