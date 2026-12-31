@@ -117,6 +117,29 @@ final class DeviceMachinesTests: XCTestCase {
         XCTAssertTrue(laptop.requests("inventory").isEmpty)
     }
 
+    func testGivenAProjectThatCannotBeReadOnlyItsWorktreesShouldBeUnknown() async throws {
+        serve(studio)
+        studio.always("inventory") { request in
+            var report: Frame = ["type": "inventory", "complete": false]
+            report["projects"] = [
+                ["project_root": "/repo", "name": "repo", "available": true] as Frame,
+                ["project_root": "/broken", "name": "broken", "available": false, "error": "not initialized"] as Frame,
+            ]
+            if request["kind"] as? String == "worktrees" { report["worktrees"] = [Self.worktree] }
+            return [report]
+        }
+        let partial = try await inventory()[0]
+        XCTAssertEqual(partial.metadataStatus, "partial")
+        XCTAssertEqual(partial.worktreesRead, ["/repo"])
+
+        studio.always("inventory") { request in
+            if request["kind"] as? String == "worktrees" { return [Self.error("IO_ERROR", "failed")] }
+            return [["type": "inventory", "complete": true, "projects": [["project_root": "/repo", "name": "repo", "available": true] as Frame]] as Frame]
+        }
+        let failed = try await inventory()[0]
+        XCTAssertEqual(failed.worktreesRead, [])
+    }
+
     func testGivenAMachineThatHangsTheOthersShouldAnswerFirst() async throws {
         serve(studio)
         laptop.always("health") { _ in nil }

@@ -41,6 +41,7 @@ import Foundation
         try await AgentControlScenarios.homeDoesNotComeBackFromTheCache()
         try await AgentControlScenarios.workspaceGrantToggleDoesNotInvalidatePrompt()
         try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
+        try await AgentControlScenarios.aRemovedWorktreeLeavesWhileAnotherProjectIsUnreadable()
         try await AgentControlScenarios.duplicateInventoryKeepsFirstScopedIdentity()
         try await AgentControlScenarios.heldWorkspaceSpawnReceiptPreservesDurableRecoveryAndNeverReplays()
         try await AgentControlScenarios.attachmentsUploadInOrderAndAddPathsToTheDraft()

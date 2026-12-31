@@ -760,7 +760,8 @@ import UserNotifications
                     result.registeredProjects = (result.registeredProjects ?? []) + projects.filter { !registered.contains($0.id) }
                 }
                 if machine.metadataStatus == "partial", let worktrees = shown.worktrees {
-                    let retainedRoots = Set(result.registeredProjects?.map(\.id) ?? [])
+                    // Only a project whose worktrees weren't read keeps those shown before.
+                    let retainedRoots = Set(result.registeredProjects?.map(\.id) ?? []).subtracting(machine.worktreesRead ?? [])
                     let observed = Set(result.worktrees?.map { WorkspaceLocation.key([$0.projectId, $0.id]) } ?? [])
                     result.worktrees = (result.worktrees ?? []) + worktrees.filter {
                         retainedRoots.contains($0.projectId) && !observed.contains(WorkspaceLocation.key([$0.projectId, $0.id]))

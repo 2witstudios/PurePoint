@@ -803,6 +803,31 @@ extension AgentControlScenarios {
         try check(model.machines.first?.registeredProjects?.isEmpty == true, "An authoritative registry can evict a project even when other metadata is partial")
     }
 
+    /// One project that can't be read says nothing against what the others report.
+    static func aRemovedWorktreeLeavesWhileAnotherProjectIsUnreadable() async throws {
+        let (model, mesh, defaults, suite) = try await setup()
+        defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
+        func answer(_ worktrees: [(project: String, id: String)], read: String, status: String = "partial") -> String {
+            let rows = worktrees.map {
+                #"{"projectId":"\#($0.project)","id":"\#($0.id)","name":"\#($0.id)","path":"/w/\#($0.id)","branch":"pu/\#($0.id)","status":"active","agentIds":[]}"#
+            }.joined(separator: ",")
+            return #"{"machines":[{"id":"studio","name":"Mac","online":true,"complete":false,"metadataStatus":"\#(status)","projectListAuthoritative":true,"worktreesRead":\#(read),"agents":[],"projects":[{"id":"/repo","name":"Repo","available":true},{"id":"/other","name":"Other","available":true}],"worktrees":[\#(rows)]}]}"#
+        }
+        func shown() -> [String] { (model.machines.first?.worktrees ?? []).map(\.id).sorted() }
+        mesh.inventoryJSON = answer([("/repo", "wt-1"), ("/repo", "wt-2"), ("/other", "wt-3")], read: #"["/repo","/other"]"#, status: "complete")
+        _ = await model.refresh()
+        try check(shown() == ["wt-1", "wt-2", "wt-3"], "The fleet starts with every worktree")
+        mesh.inventoryJSON = answer([("/repo", "wt-2")], read: #"["/repo"]"#)
+        _ = await model.refresh()
+        try check(shown() == ["wt-2", "wt-3"], "A worktree gone from a project that was read leaves; the unread project keeps its own")
+        mesh.inventoryJSON = answer([], read: "[]")
+        _ = await model.refresh()
+        try check(shown() == ["wt-2", "wt-3"], "An answer that read no worktrees proves no removal")
+        mesh.inventoryJSON = answer([], read: #"["/repo","/other"]"#)
+        _ = await model.refresh()
+        try check(shown().isEmpty, "Projects read without worktrees have none")
+    }
+
     static func duplicateInventoryKeepsFirstScopedIdentity() async throws {
         let (model, mesh, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }

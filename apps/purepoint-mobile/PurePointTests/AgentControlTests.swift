@@ -487,6 +487,11 @@ extension AgentControlTests {
     func testRemovalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects() async throws {
         try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
     }
+
+    @MainActor
+    func testARemovedWorktreeLeavesWhileAnotherProjectIsUnreadable() async throws {
+        try await AgentControlScenarios.aRemovedWorktreeLeavesWhileAnotherProjectIsUnreadable()
+    }
 }
 
 // MARK: - MESH-TREE.3: projects by project ID
