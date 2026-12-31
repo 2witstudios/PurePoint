@@ -142,7 +142,8 @@ nonisolated final class DeviceMachines: AgentService {
             id: machine.id, name: machine.name, online: true, protocolVersion: version, error: nil, complete: agents.complete,
             agents: ((homeFound?.agents ?? []) + agents.agents).map(ControlledAgent.init), registeredProjects: metadata.projects,
             machineHome: homeFound?.project, worktrees: metadata.worktrees, metadataStatus: metadata.complete ? "complete" : "partial",
-            metadataError: metadata.error, projectListAuthoritative: metadata.listAuthoritative, grants: grants)
+            metadataError: metadata.error, projectListAuthoritative: metadata.listAuthoritative,
+            worktreesRead: metadata.worktreesRead, grants: grants)
     }
 
     /// The machine account's own workspace and the sessions in it, where this device may use it.
@@ -757,6 +758,8 @@ private nonisolated final class DeviceBrowserStream: AgentBrowserStream, @unchec
 private nonisolated struct ProjectMetadata {
     let projects: [WorkspaceProject]
     let worktrees: [WorkspaceWorktree]
+    /// The projects whose worktrees are all in `worktrees`.
+    let worktreesRead: Set<String>
     let complete: Bool
     /// Whether a project missing here has left the machine.
     let listAuthoritative: Bool
@@ -784,6 +787,7 @@ private nonisolated struct ProjectMetadata {
             return project
         }
         self.worktrees = (worktrees?.worktrees ?? []).map(WorkspaceWorktree.init)
+        worktreesRead = Set((worktrees?.projects ?? []).filter(\.available).map(\.projectRoot))
     }
 }
 

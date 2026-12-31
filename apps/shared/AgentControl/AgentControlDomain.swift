@@ -35,13 +35,15 @@ nonisolated struct AgentMachine: Codable, Identifiable, Sendable {
     var metadataStatus: String?
     var metadataError: String?
     var projectListAuthoritative: Bool? = nil
+    /// The projects whose worktrees this answer has, all of them: one missing here is gone.
+    var worktreesRead: Set<String>? = nil
     /// What this device may do there, as that machine last said. Never cached.
     var grants: DeviceGrants? = nil
     /// Not answered yet: whether it is on isn't known. Never cached.
     var pending = false
 
     enum CodingKeys: String, CodingKey {
-        case id, name, online, protocolVersion, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
+        case id, name, online, protocolVersion, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, worktreesRead, machineHome
         case registeredProjects = "projects"
     }
 

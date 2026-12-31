@@ -137,6 +137,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A worktree removed on a computer leaves the iPhone's list too.** If any project on that computer couldn't be read, such as one whose `.pu` folder is gone, the iPhone kept showing every worktree removed there since, also after the app was opened again.
+
 ## [0.23.1] — 2026-12-30
 
 There is no v0.23.0: its files couldn't be signed, so it was never published.
