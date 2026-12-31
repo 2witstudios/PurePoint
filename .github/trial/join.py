@@ -75,7 +75,7 @@ shutil.copy(BUILT / "pu-engine.exe", ENGINE); shutil.copy(BUILT / "pu.exe", PU)
 # In the app's place: a program that asks the daemon for what the app would.
 shutil.copy(BUILT / "says.exe", APP); shutil.copy(BUILT / "says.exe", SAYS)
 import hashlib
-print("ROW", mode, "pu-engine.exe says", subprocess.run(["powershell", "-NoProfile", "-Command", f"$v = (Get-Item '{ENGINE}').VersionInfo; $v.FileVersionRaw.ToString() + ', marked as a trial: ' + $v.IsPreRelease"], capture_output=True, text=True).stdout.strip(), "sha256", hashlib.sha256(ENGINE.read_bytes()).hexdigest(), "in", ENGINE, "| of PurePoint or thirdhand in the environment:", [n for n in os.environ if re.match(r"(PU|THIRDHAND|PUREPOINT)", n.upper())], flush=True)
+print("ROW", mode, "pu-engine.exe says", subprocess.run(["powershell", "-NoProfile", "-Command", f"$v = (Get-Item '{ENGINE}').VersionInfo; $v.FileVersionRaw.ToString() + ', marked as a trial: ' + $v.IsPreRelease"], capture_output=True, text=True).stdout.strip(), "sha256", hashlib.sha256(ENGINE.read_bytes()).hexdigest(), "in", ENGINE, "| of PurePoint or thirdhand in the environment:", [n for n in os.environ if re.match(r"(PU|THIRDHAND|PUREPOINT)(_|$)", n.upper())], flush=True)
 left = []
 if given: assert THIRDHAND.exists()  # PurePoint starts it itself
 else:
