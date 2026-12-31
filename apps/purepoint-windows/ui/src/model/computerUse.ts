@@ -131,6 +131,9 @@ const untilWords = (until: string): string =>
 export const RULE_REPLACES =
   'If you have a rule about exactly the same already, this one replaces it.';
 
+/** What “Save on websites” is about, below the choice. */
+export const KEEP_MEANS = 'Save or create something on a web page, where other people may see it.';
+
 /** What a step does, in a rule that the person writes. Only a tool can tell the other two. */
 export const RULE_STEPS: readonly (readonly [ComputerStep, string])[] = [
   ['send', 'Send something'],
@@ -140,6 +143,7 @@ export const RULE_STEPS: readonly (readonly [ComputerStep, string])[] = [
   ['install', 'Install'],
   ['share', 'Share something'],
   ['upload', 'Upload files'],
+  ['keep', 'Save on websites'],
   ['sign_in', 'Sign in'],
   ['change', 'Change anything'],
 ];

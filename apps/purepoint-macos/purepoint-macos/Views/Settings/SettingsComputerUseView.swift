@@ -230,6 +230,7 @@ struct AddComputerRuleSheet: View {
                 .accessibilityIdentifier("computer-rule-what")
             }
             .formStyle(.columns)
+            if let meaning = what?.meaning { SettingsCaption(meaning) }
             SettingsCaption(NewComputerRule.replaces)
             if let failure {
                 Text(verbatim: failure).foregroundStyle(Color(nsColor: Theme.sidebarErrorText))

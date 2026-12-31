@@ -896,6 +896,156 @@ fn given_a_never_should_hold_for_that_and_what_is_under_it_and_nothing_else() {
         let rules = [every(), Rule::new(Answer::Ask, about(own))];
         assert_eq!(forbids(&rules, &about(in_app)), holds, "{own}");
     }
+    // Its own is on the same port, and none about the place lifts a button's.
+    for what in ["keep", "unclear", "send"] {
+        let every = format!(r#"{{"what":"{what}","site":"*"}}"#);
+        let button = format!(r#"{{"what":"{what}","site":"*","control":"Save"}}"#);
+        let on = |site: &str| format!(r#"{{"what":"{what}","site":"{site}","control":"Save"}}"#);
+        let own = |site: &str| format!(r#"{{"what":"{what}","site":"{site}"}}"#);
+        for (never, own, asked, holds) in [
+            (&every, own("x.com"), on("x.com"), false),
+            (&every, own("x.com"), on("x.com:8443"), true),
+            (&every, own("x.com"), on("x.com:80"), true),
+            (&every, own("*.com"), on("x.com:80"), true),
+            (&every, own("x.com:80"), on("x.com:80"), false),
+            (&every, own("x.com:80"), on("x.com"), true),
+            (&button, own("x.com"), on("x.com"), true),
+        ] {
+            for answer in [Answer::Allow, Answer::Ask] {
+                let rules = [
+                    Rule::new(Answer::Never, about(never)),
+                    Rule::new(answer, about(&own)),
+                ];
+                assert_eq!(forbids(&rules, &about(&asked)), holds, "{rules:?} {asked}");
+            }
+        }
+    }
+}
+
+/// `keep` was `unclear` once: what a person closed then stays closed.
+#[test]
+fn given_a_save_on_a_page_should_hold_to_what_is_said_of_unclear_unless_a_closer_rule_lifts_it() {
+    let about = |text: &str| serde_json::from_str::<About>(text).unwrap();
+    let asked = r#"{"what":"keep","site":"x.com","control":"Save"}"#;
+    let on_port = r#"{"what":"keep","site":"x.com:8443","control":"Save"}"#;
+    let in_app = r#"{"what":"keep","app":"com.a"}"#;
+    let none = r#"{"what":"unclear"}"#;
+    let every = r#"{"what":"unclear","site":"*"}"#;
+    let here = r#"{"what":"unclear","site":"x.com"}"#;
+    let button = r#"{"what":"unclear","site":"x.com","control":"Save"}"#;
+    let every_button = r#"{"what":"unclear","site":"*","control":"Save"}"#;
+    let keep = r#"{"what":"keep"}"#;
+    let keep_every = r#"{"what":"keep","site":"*"}"#;
+    let keep_here = r#"{"what":"keep","site":"x.com"}"#;
+    let keep_port = r#"{"what":"keep","site":"x.com:8443"}"#;
+    for (never, other, asked, holds) in [
+        // A never of before holds, wherever it is.
+        (none, None, asked, true),
+        (every, None, asked, true),
+        (here, None, asked, true),
+        (button, None, asked, true),
+        (none, None, in_app, true),
+        (r#"{"what":"unclear","site":"y.com"}"#, None, asked, false),
+        // One about this does too, and says nothing of the other.
+        (keep, None, asked, true),
+        (keep, None, r#"{"what":"unclear","site":"x.com"}"#, false),
+        // As close or closer lifts it, and no other.
+        (none, Some(keep), asked, false),
+        (none, Some(keep_every), asked, false),
+        (none, Some(keep_here), asked, false),
+        (every, Some(keep), asked, true),
+        (every, Some(keep_every), asked, false),
+        (every, Some(keep_here), asked, false),
+        (here, Some(keep), asked, true),
+        (here, Some(keep_every), asked, true),
+        (here, Some(keep_here), asked, false),
+        (
+            here,
+            Some(r#"{"what":"keep","site":"*.com"}"#),
+            asked,
+            false,
+        ),
+        (here, Some(r#"{"what":"keep","site":"y.com"}"#), asked, true),
+        // Another place of the same page: only the rule that names it.
+        (here, Some(keep_here), on_port, true),
+        (here, Some(keep_port), on_port, false),
+        // Every website is that on every port, as thirdhand has it.
+        (every, Some(keep_every), on_port, false),
+        (every, Some(keep_here), on_port, true),
+        (here, Some(keep_every), on_port, true),
+        (
+            here,
+            Some(r#"{"what":"keep","site":"*.com:8443"}"#),
+            on_port,
+            false,
+        ),
+        (here, Some(keep_port), asked, true),
+        // For this very button it always holds, and one lifts nothing.
+        (button, Some(keep_here), asked, true),
+        (every_button, Some(here), asked, true),
+        (every_button, Some(keep_here), asked, true),
+        (
+            here,
+            Some(r#"{"what":"keep","site":"x.com","control":"Save"}"#),
+            asked,
+            true,
+        ),
+        // Nor does one about another kind, or another website.
+        (here, Some(r#"{"what":"send","site":"x.com"}"#), asked, true),
+        (none, Some(r#"{"what":"keep","site":"y.com"}"#), asked, true),
+        // What lifts it is only about this kind.
+        (
+            here,
+            Some(keep_here),
+            r#"{"what":"unclear","site":"x.com"}"#,
+            true,
+        ),
+        (r#"{"site":"x.com"}"#, Some(keep_here), asked, true),
+    ] {
+        for answer in [Answer::Allow, Answer::Ask] {
+            let other = other.map(|it| Rule::new(answer, about(it)));
+            let rules: Vec<_> = [Rule::new(Answer::Never, about(never))]
+                .into_iter()
+                .chain(other)
+                .collect();
+            assert_eq!(forbids(&rules, &about(asked)), holds, "{rules:?} {asked}");
+        }
+    }
+    // A yes to the one is none to the other.
+    let rules = [
+        Rule::new(Answer::Allow, about(here)),
+        Rule::new(Answer::Never, about(keep_here)),
+    ];
+    assert!(forbids(&rules, &about(asked)));
+}
+
+#[test]
+fn given_a_rule_about_saving_on_websites_should_promise_no_more_than_it_does() {
+    for (about, says) in [
+        (
+            r#"{"what":"keep"}"#,
+            "save or create something on websites, unless a closer rule says otherwise",
+        ),
+        (
+            r#"{"what":"keep","site":"x.com"}"#,
+            "save or create something on x.com",
+        ),
+        (
+            r#"{"what":"keep","site":"*"}"#,
+            "save or create something on any website without a rule of its own",
+        ),
+        (
+            r#"{"what":"keep","app":"com.a","app_name":"A"}"#,
+            "save or create something on websites in “A” (com.a)",
+        ),
+    ] {
+        let rule = Rule::new(Answer::Allow, serde_json::from_str(about).unwrap());
+        assert_eq!(rule.check_written(), Ok(()));
+        assert_eq!(rule.about.says(), says);
+        assert_eq!(rule.sent("cr-1")["what"], "keep");
+    }
+    let role = role("permissions: []\ncomputer: {rules: [{what: keep, answer: never}]}");
+    assert_eq!(role.computer.unwrap().rules[0].what, Some(Step::Keep));
 }
 
 /// The window that opens files, as the tool words the question about it.

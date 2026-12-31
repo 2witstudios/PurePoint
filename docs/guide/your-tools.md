@@ -24,7 +24,7 @@ A new tool reaches chats that are already open, usually within seconds. It takes
 
 ## Keys and sign-ins
 
-- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too.
+- **Keys.** Name the environment variables (`--env API_KEY`) or, for a server on the web, the headers (`--header Authorization`) it needs, and give each a value. `${NAME}` in an argument, address or folder stands for one too. On a Mac, thirdhand's `app-store` (`/Applications/thirdhand.app/Contents/Helpers/app-store.app/Contents/MacOS/app-store`) gets its values another way, since its key reaches every app of your team: PurePoint checks that the program that runs is really thirdhand's and only then hands them over, never in its environment, where your other programs could read them.
 - **Sign in.** If a server on the web asks for it, choose **Sign in** on the tool's page, or run `pu tool sign-in linear`. Your browser opens. You can do this from any of your computers. The sign-in is renewed by itself where the service allows that; when it ends for good, the tool says so. It is good only for the address you signed in at: change the address, and you sign in again. Only you can sign in, not an agent.
 
 - **A key stays with what the tool runs.** Once a key is saved, or a command for it, only you can change what the tool runs and keep it, since that decides where the key goes. That holds with **Never ask me** on too. Change it in the app. A terminal inside PurePoint is refused, because agents can type there, and so is any terminal on a Mac or a Windows PC, unless you give every value again (`pu tool change mail --env API_KEY -- mail2`). A tool without saved keys is as free to change as before.
@@ -67,7 +67,9 @@ A tool such as thirdhand uses the apps on your computer. You choose how much age
 - **Ask me first**: agents ask you before they use an app or website for the first time, and before they send, delete, pay, publish or install anything.
 - **Full**: agents use your apps for anything, without asking you, except where your rules say otherwise.
 
-An older thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
+PurePoint works with thirdhand 0.3.0 and newer. With an older one that takes a level, the tool's page says to update thirdhand, and agents can't use it until then.
+
+The first thirdhand can't be held to a level. PurePoint then says so and offers only Off, or On as it is now: what agents ask you first is up to thirdhand, and your rules don't count for it. Once a thirdhand is there that can be held to one, **On, as it is now** is **Ask me first**.
 
 On a Mac, thirdhand's questions come in the agent's chat, on any of your devices, so nobody has to be at the Mac. That takes thirdhand in Applications, with the tool entry `/Applications/thirdhand.app/Contents/MacOS/thirdhand mcp` (one you built or keep elsewhere asks as it did before), and PurePoint's app there: it tells thirdhand which program is PurePoint. If the app didn't start PurePoint's service itself, as after `pu daemon start` or on a Mac that runs without the app, thirdhand asks on that Mac's screen for a minute instead. The chat then says so, and why.
 
@@ -127,7 +129,9 @@ pu computer                               # the level, and each rule with its ID
 pu computer remove cr-7k2m9x1a            # take one back, also an Always or a Never
 ```
 
-The stricter of two rules counts. A rule can name a website too (`--site github.com`), but thirdhand can't hold an agent to one yet, so don't rely on that. The same goes for a single button (`--button Send`), which can only be `ask` or `never`.
+The stricter of two rules counts. A rule can name a website too (`--site github.com`). It holds in the browsers thirdhand knows, and isn't sure to in any other. It is for exactly that website: `*.github.com` is every one under it, such as `gist.github.com`, and not `github.com` itself. On Windows a **Never** doesn't stop a click on a link that leads there, but the page is then neither read nor used. Telling which website a page is from was tested in real browsers (Safari and Chrome on a Mac, Chrome and Edge on Windows), and the rules in a simulation. A **Never** for a website hasn't been tried in a real browser yet. See thirdhand's limits [on a Mac](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits.md) and [on Windows](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits-windows.md).
+
+A rule can also name a single button (`--button Send`), which can only be `ask` or `never`. That hasn't been tried in real apps yet, so don't rely on it.
 
 `pu audit` lists each call with what was allowed. [What this can't stop](../reference/computer-trust.md#7-what-this-cant-stop) says where it ends.
 
