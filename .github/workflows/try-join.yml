@@ -9,13 +9,13 @@ env:
   PYTHONUTF8: 1
   # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
   # Without the last two, both are built here: PurePoint says 99.0.0, and thirdhand is built as if SINCE were 0.23.1.
-  THIRDHAND: 8b4b826d9c6b6bdefaa76cb82869f2b3886d86cf
+  THIRDHAND: eed8b7827bfb26a2ead53ad7d9478d8d2762e40c
   THIRDHAND_RUN: ""
   THIRDHAND_SAYS: "0.3.3"
   # The sums of that run's two zips, as thirdhand's lane gave them. Exactly these are published later.
   SUM_x64: ""
   SUM_arm64: ""
-  PUREPOINT: ""
+  PUREPOINT: "0.23.1"
   WHY_BELOW: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
   WHY_MARKED: "this PurePoint is too old to ask you in its chat on Windows. PurePoint 0.23.1 can"
 jobs:

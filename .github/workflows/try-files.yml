@@ -18,7 +18,7 @@ jobs:
       - name: What is right is taken
         run: |
           $to = "$env:RUNNER_TEMP/got"
-          ./.github/trial/finished.ps1 purepoint 0.22.2 $to
+          ./.github/trial/finished.ps1 purepoint 0.23.1 $to 0.23.1
           ./.github/trial/finished.ps1 thirdhand 52681552821 $to '' e04f31df532fb0207e6ad365915122e0b15f4366
           ./.github/trial/chip.ps1 (Get-ChildItem "$to/*.exe").FullName
       - name: What is wrong is refused, for its reason
