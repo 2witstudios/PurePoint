@@ -59,6 +59,8 @@ function windowsFeed(dist, { version = VERSION, signed = VERSION, key = updater,
   return { ...feed, version };
 }
 
+const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
+
 /** What checkRelease finds wrong in a good release after `change`. */
 function problems(change = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-release-'));
@@ -69,6 +71,7 @@ function problems(change = () => {}) {
     const at = (name) => path.join(dist, name);
     const payload = releaseFiles(VERSION).filter((name) => !/\.(sha256|minisig)$/.test(name));
     for (const name of payload) fs.writeFileSync(at(name), `bytes of ${name}`);
+    for (const name of ['install.sh', 'install.ps1']) fs.copyFileSync(script(name), at(name));
     for (const name of releaseFiles(VERSION).filter((file) => file.endsWith('.sha256'))) {
       const file = name.slice(0, -7);
       const sum = crypto.createHash('sha256').update(fs.readFileSync(at(file))).digest('hex');
@@ -93,8 +96,8 @@ const finds = (pattern, change) => {
   assert.match(found.join('\n'), pattern);
 };
 
-test('a release has 21 files, and six of them are signatures', () => {
-  assert.equal(releaseFiles(VERSION).length, 21);
+test('a release has 23 files, and six of them are signatures', () => {
+  assert.equal(releaseFiles(VERSION).length, 23);
   assert.equal(releaseFiles(VERSION).filter((name) => name.endsWith('.minisig')).length, 6);
 });
 
@@ -108,7 +111,7 @@ test('a release without any signature is found', () => {
 test('a good release has nothing wrong, and every file with both feeds is listed', () => {
   const found = problems();
   assert.deepEqual([...found], []);
-  assert.equal(found.sums.length, 23);
+  assert.equal(found.sums.length, 25);
   for (const line of found.sums) assert.match(line, /^[0-9a-f]{64} {2}(dist|build)\/\S+$/);
 });
 
@@ -117,6 +120,17 @@ test('a missing file and one too much are found', () => {
   finds(/notes\.txt does not belong/, ({ at }) => fs.writeFileSync(at('notes.txt'), ''));
   finds(/latest-windows\.json is missing/, ({ feeds }) => fs.rmSync(path.join(feeds, 'latest-windows.json')));
   finds(/appcast\.xml is missing/, ({ feeds }) => fs.rmSync(path.join(feeds, 'appcast.xml')));
+});
+
+test('an install script that is missing or not the one in the repository is found', () => {
+  finds(/install\.sh is missing/, ({ at }) => fs.rmSync(at('install.sh')));
+  finds(/install\.sh is not the one in scripts/, ({ at }) => fs.appendFileSync(at('install.sh'), '\n'));
+  finds(/install\.ps1 is not the one in scripts/, ({ at }) => fs.appendFileSync(at('install.ps1'), '\n'));
+});
+
+// A release's file comes without a charset, and Windows PowerShell then reads it as Latin-1.
+test('install.ps1 is plain ASCII', () => {
+  assert.ok(fs.readFileSync(script('install.ps1')).every((byte) => byte < 0x80));
 });
 
 test('a checksum of other bytes or another name is found', () => {

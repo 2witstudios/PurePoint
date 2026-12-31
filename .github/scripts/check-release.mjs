@@ -29,6 +29,9 @@ const TARGETS = [
   'x86_64-pc-windows-msvc.zip',
 ];
 
+/** The scripts of a first install, as they are in this repository. */
+const SCRIPTS = ['install.ps1', 'install.sh'];
+
 /** The files of a release, with a .minisig for each archive and installer. */
 export function releaseFiles(version) {
   const archives = [
@@ -40,6 +43,7 @@ export function releaseFiles(version) {
     `PurePoint-${version}.dmg`,
     `purepoint-${version}-pu-cli.cdx.json`,
     `purepoint-${version}-pu-engine.cdx.json`,
+    ...SCRIPTS,
     ...archives.flatMap((file) => [file, `${file}.sha256`, `${file}.minisig`]),
   ].sort();
 }
@@ -153,6 +157,11 @@ export function checkRelease({ dist, feeds, version, sparkleKey, updaterKey, rel
     });
   for (const file of files.filter((name) => name.endsWith('.minisig')))
     attempt(() => checkMinisig(path.join(dist, file.slice(0, -'.minisig'.length)), releaseKey));
+  for (const name of SCRIPTS.filter((script) => files.includes(script)))
+    attempt(() => {
+      if (!fs.readFileSync(path.join(dist, name)).equals(fs.readFileSync(path.join(ROOT, 'scripts', name))))
+        throw new Error(`${name} is not the one in scripts/`);
+    });
   attempt(() => checkMacFeed({ dist, feeds, version, sparkleKey }));
   attempt(() => checkWindowsFeed({ dist, feeds, version, updaterKey }));
 

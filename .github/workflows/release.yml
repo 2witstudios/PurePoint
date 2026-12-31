@@ -679,6 +679,32 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The two scripts of a first install, as files of the release: a network that lets GitHub's
+  # downloads through may still block raw.githubusercontent.com (MESH-ISSUE.143).
+  installers:
+    name: Take the install scripts
+    needs: version
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Upload install scripts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers
+          path: |
+            scripts/install.sh
+            scripts/install.ps1
+          if-no-files-found: error
+          retention-days: 14
+
   # Signs the Linux archives with the release minisign key that
   # scripts/install.sh embeds. Runs only this repository's OpenSSL wrapper.
   # Without the key nothing is released.
@@ -992,7 +1018,7 @@ jobs:
   attest:
     name: Attest release artifacts
     # An attestation is public for good, so only checked files get one.
-    needs: [version, sign-macos, linux, sbom, sign-windows, check-release]
+    needs: [version, sign-macos, linux, sbom, installers, sign-windows, check-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1027,6 +1053,12 @@ jobs:
           name: sboms
           path: sbom
 
+      - name: Download install scripts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers
+          path: dist
+
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1035,6 +1067,8 @@ jobs:
             dist/*.dmg
             dist/*.zip
             dist/*-setup.exe
+            dist/install.sh
+            dist/install.ps1
 
       - name: Attest pu SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -1062,7 +1096,7 @@ jobs:
   # only read, and hands publish the SHA-256 of each file.
   check-release:
     name: Check the release's files
-    needs: [version, sign-macos, linux, sbom, sign-linux, windows, sign-windows]
+    needs: [version, sign-macos, linux, sbom, installers, sign-linux, windows, sign-windows]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1111,6 +1145,13 @@ jobs:
           name: sboms
           path: dist
 
+      - &release-installers
+        name: Download install scripts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers
+          path: dist
+
       - &release-linux-signatures
         name: Download Linux signatures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1157,7 +1198,7 @@ jobs:
   # with the highest version that is public, whichever run comes last.
   publish:
     name: Publish release
-    needs: [version, sign-macos, linux, sbom, sign-linux, windows, sign-windows, attest, check-release]
+    needs: [version, sign-macos, linux, sbom, installers, sign-linux, windows, sign-windows, attest, check-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1171,6 +1212,7 @@ jobs:
       - *release-dmg
       - *release-windows-release
       - *release-sboms
+      - *release-installers
       - *release-linux-signatures
       - *release-appcast
       - *release-windows-update-feed
