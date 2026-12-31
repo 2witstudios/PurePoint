@@ -9,12 +9,12 @@ env:
   PYTHONUTF8: 1
   # For thirdhand 0.3.3: its commit with SINCE set, the run of its release.yml on that commit, and PurePoint's published version.
   # Without the last two, both are built here: PurePoint says 99.0.0, and thirdhand is built as if SINCE were 0.23.1.
-  THIRDHAND: eed8b7827bfb26a2ead53ad7d9478d8d2762e40c
-  THIRDHAND_RUN: "52870033534"
+  THIRDHAND: 4898b1629cec5fb7eda9c4b0fcfe286d3606d176
+  THIRDHAND_RUN: "52871751936"
   THIRDHAND_SAYS: "0.3.3"
   # The sums of that run's two zips, as thirdhand's lane gave them. Exactly these are published later.
-  SUM_x64: "92487b00d414d79698dac2a8ab9f4bdaff0c84db688664e1a702125221eb3567"
-  SUM_arm64: "0633ea2cab6abc8e4abe9ab5e867c992a8c9e3a1b36c03c38e31a7cd1228836e"
+  SUM_x64: "53fdece6d66df38d771596490148c95597ddc46c9cb61f7eec651aefbe6e57d0"
+  SUM_arm64: "cc940cb31010cf497f2d8d80cce53a1e146e39b45c9a01c9b6f39c1f7418849f"
   PUREPOINT: "0.23.1"
   # PurePoint's published files, as its release lane gave their sums.
   PU_ZIP_x64: bd2bb83669f863bd5fb76e26ca90495c4c076bc5da8bddc6a72b7c4384bdd7da
