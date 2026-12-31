@@ -137,6 +137,10 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Fixed
+
+- **On Windows, you can allow what only you can decide once its whole title was in view.** Before, **Allow once** could be pressed while the beginning of the question was scrolled away. While it is, the card says so next to the buttons. You can say no at any time.
+
 ## [0.23.1] — 2026-12-30
 
 There is no v0.23.0: its files couldn't be signed, so it was never published.

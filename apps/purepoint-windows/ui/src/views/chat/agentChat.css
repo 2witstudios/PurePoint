@@ -1240,6 +1240,28 @@ button.agent-chat-tool-line:focus-visible {
   font-weight: 600;
 }
 
+.agent-chat-card-title {
+  position: relative;
+}
+
+/* Its first line and its last, for whether they are in view. */
+.agent-chat-card-title-first,
+.agent-chat-card-title-last {
+  position: absolute;
+  left: 0;
+  width: 1px;
+  height: 1lh;
+  pointer-events: none;
+}
+
+.agent-chat-card-title-first {
+  top: 0;
+}
+
+.agent-chat-card-title-last {
+  bottom: 0;
+}
+
 .agent-chat-approval-reason {
   margin: 0;
   color: var(--ac-warning-text);
