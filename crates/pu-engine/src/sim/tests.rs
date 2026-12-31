@@ -1383,6 +1383,22 @@ async fn given_a_field_that_kept_its_old_text_should_replace_it_or_say_so() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn given_the_same_sign_typed_over_a_sign_should_find_it_there() {
+    let w = world(&[]);
+    let ag = agent("ag-1");
+    w.open(A, &ag, OPEN).await;
+    w.fake.show(&[("Name", 100.0)]);
+    {
+        let field = &mut w.fake.nodes.lock().unwrap()[0];
+        (field.kind, field.value) = ("text-field".into(), "$".into());
+    }
+    *w.fake.reads_next.lock().unwrap() = ["$$".into(), "$".into()].into();
+    let into = r#"{"action":"type","target":{"by":"label","label":"Name"},"text":"$"}"#;
+    assert_eq!(w.code(A, &ag, into).await, "ok");
+    assert!(w.fake.reads_next.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn given_a_phone_still_behind_should_wait_for_the_old_text_to_go() {
     let w = world(&[]);
     let ag = agent("ag-1");

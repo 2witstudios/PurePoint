@@ -942,6 +942,9 @@ impl OwnTools {
             .await;
         }
         let server = Arc::new(started?);
+        if let Some(why) = server.too_old() {
+            return Err(Failure::Other(why));
+        }
         // First, so that no change is missed between the two.
         let changes = server.changes().await;
         self.learn(tool, &server).await?;

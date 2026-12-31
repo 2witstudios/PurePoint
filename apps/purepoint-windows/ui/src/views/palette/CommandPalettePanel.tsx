@@ -328,6 +328,7 @@ export function CommandPalettePanel({
       <div
         className="palette-panel"
         role="dialog"
+        aria-modal="true"
         aria-label="Command Palette"
         data-testid="command-palette"
         data-phase={phase.kind}

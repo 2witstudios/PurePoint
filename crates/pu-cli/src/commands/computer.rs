@@ -51,8 +51,9 @@ pub struct NewRule {
     /// What it says
     answer: Says,
     /// What a step does: see, change, send, delete, pay, publish, install,
-    /// share, upload, sign_in, front, or unclear. Without it, the rule is
-    /// about using the app or the website at all
+    /// share, upload, sign_in, front, keep (save or create something on a web
+    /// page), or unclear. Without it, the rule is about using the app or the
+    /// website at all
     #[arg(value_parser = step)]
     what: Option<Step>,
     /// An app, by its name or its ID. `*`: every app without a rule

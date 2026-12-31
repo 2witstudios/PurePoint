@@ -137,6 +137,16 @@ relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
+### Added
+
+- **A rule of its own for saving on websites.** With thirdhand 0.3.0 or newer, rules can be about **Save on websites**: to save or create something on a web page, where other people may see it. Choose it in Settings › Computer use, or name it `keep` in `pu computer rule` or in a role's file. It was among the steps that nobody can tell (`unclear`) before, so what you said **Never** to there still holds for it until you say otherwise about saving. See [the rules](docs/reference/computer-trust.md).
+
+### Changed
+
+- **PurePoint works with thirdhand 0.3.0 and newer.** It doesn't use an older one that can be held to a level, since that would refuse rules it doesn't know. The tool's page and the agent's error say that it is too old and that you have to update it.
+- **What was missing from 0.22.0's notes: rules about giving websites files.** With thirdhand 0.3.0 or newer, agents at **Ask me first** ask before they give a website a file, and you see which file goes to which website. On a Mac, **Always** then counts for one folder and one website. No rule can allow every file: `pu computer`, Settings and a role's file say so and leave such a rule out. See [roles](docs/guide/roles.md#the-apps-on-your-computer).
+- **Allow waits until you have seen the question's title to its end**, on the Mac, Windows, iPhone and iPad. A question that only you can answer names the app or website it is about, and the end of a long name is often what says whose it is. If the title has scrolled out of view, the card says so, and you can allow it once its first and last line have been on the screen. Saying no works at once.
+
 ## [0.23.1] — 2026-12-30
 
 There is no v0.23.0: its files couldn't be signed, so it was never published.
@@ -149,7 +159,7 @@ There is no v0.23.0: its files couldn't be signed, so it was never published.
 
 ### Added
 
-- **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** thirdhand 0.3.3 isn't out yet; until it is, thirdhand on Windows asks in its own window as before. With 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
+- **On Windows, thirdhand's questions come in the agent's chat, as on a Mac.** PurePoint 0.23.1 with thirdhand 0.3.3 or later lets you answer thirdhand's questions in the chat on Windows, after you allow it once in thirdhand's window. With 0.3.3 or later, you allow it once, in thirdhand's window on the PC. From then on you answer in the chat, on any of your devices, and the level, **Always** and **Never**, your rules and **Never ask me** count there too. That takes the tool entry with the installed thirdhand's path, `%LOCALAPPDATA%\Programs\thirdhand\thirdhand.exe`. Settings › Computer use on Windows says what counts for which, and how to open thirdhand's own settings.
 - **The downloads for Linux and Windows are signed from this release on.** The installers check that by themselves, so installing no longer needs the GitHub CLI. On Linux that takes OpenSSL 3, which most systems have, or `minisign`. If you set `PU_INSTALL_SKIP_VERIFY=1` somewhere to install without a check, remove it. Only an older version that you ask for by its number still has no signature.
 
 ### Fixed

@@ -1621,7 +1621,7 @@ impl SimManager {
                     // The text was just seen beside it, so signs alone tell enough here.
                     let words = |text: &str| text.contains(char::is_alphanumeric);
                     let may_hold = words(had) && words(text) && outline::may_hold(had, text);
-                    let back = now.value == had && !may_hold;
+                    let back = now.value == had && now.value != text && !may_hold;
                     let beside_had = outline::keeps_old(&now.value, had, text);
                     let beside_both = outline::keeps_old(&now.value, &both.value, text);
                     if !same && !part && !back && !beside_had && !beside_both {

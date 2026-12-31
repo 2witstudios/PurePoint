@@ -10,7 +10,7 @@ A tool that uses the apps on a person's computer ([your tools](../guide/your-too
 
 PurePoint settles who is held to what and tells the tool with each call. The tool keeps to it, since only the tool knows what a step does. This page is the contract between the two. Every name here is matched letter by letter.
 
-**Today nothing in thirdhand can keep `site`** (HAND-2.8). A rule about a website reaches it, and a page can still take an agent somewhere else. Don't rely on one yet. **Neither does it match the name of a button** that a person wrote in a rule (HAND-2.9): such a rule stops nothing yet.
+**thirdhand keeps `site` in the browsers it knows.** In any other a rule about a website isn't sure to hold. On Windows it can't tell where a link leads: a `never` doesn't stop the click, but the page is then neither read nor used. A part of a page from another website goes by that website's rules and by those of the page around it. If nobody can tell whose a part is, any `never` for a website closes it. Telling which website a page is from was tested in real browsers (Safari and Chrome on a Mac, Chrome and Edge on Windows), and how the rules combine on a simulated desktop. A `never` for a website hasn't been tried in a real browser yet. See thirdhand's limits [on a Mac](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits.md) and [on Windows](https://github.com/2witstudios/thirdhand/blob/main/docs/known-limits-windows.md). **The name of a button** that a person wrote in a rule (HAND-2.9) hasn't been tried in real apps yet: don't rely on such a rule.
 
 ## 1. What counts
 
@@ -31,7 +31,7 @@ For an agent on one machine that uses the apps of another, the layer of the **ot
 | Field | |
 |---|---|
 | `answer` | `allow`, `ask` or `never` |
-| `what` | What the step does: `see`, `change`, `send`, `delete`, `pay`, `publish`, `install`, `share`, `upload`, `sign_in`, `front` (it needs the front of the screen) or `unclear` (nobody can tell). Left out, the rule is about using the place at all |
+| `what` | What the step does: `see`, `change`, `send`, `delete`, `pay`, `publish`, `install`, `share`, `upload`, `sign_in`, `front` (it needs the front of the screen), `keep` (it saves or creates something on a web page, where other people may see it) or `unclear` (nobody can tell). Left out, the rule is about using the place at all |
 | `app` | The system's own name for an app: its bundle ID on the Mac, thirdhand's `key` on Windows. That is a Store app's ID (`Example.Notes_8wekyb3d8bbwe!App`), and for any other program the full path of its `.exe`. An update that puts a program in another folder makes it another app: no rule for the old path holds for it, a `never` neither. Never the name it shows, which any program can choose. Capitals don't matter. At most 2048 characters. `*` is every app without a rule of its own |
 | `site` | An exact host in lower case, other letters as `xn--…`, with `:port` if it isn't 443. `*.example.com` is every host under it, and not `example.com` itself. It can't be an ending that strangers share, such as `*.github.io`. An address is written in full: `127.0.0.1`, not `127.1`. `*` is every website without a rule of its own. A rule about one step there leaves what `*` says of the website itself as it is, and the same goes for apps. Without a port, an `allow` holds only on https and its usual port, and an `ask` or `never` on every port, also without encryption. With a port, any answer holds on that port alone, so an unencrypted page is `example.com:80`. Such an `allow` can only be written by hand |
 | `control` | One button, by the name the app shows, such as `Send`. Capitals and spaces around it don't matter. Only with a place. It counts for any control of that name the step reaches, by click, key or menu. At most 1000 characters |
@@ -40,6 +40,8 @@ For an agent on one machine that uses the apps of another, the layer of the **ot
 | `times` | How often it still counts. Only with `allow`, and not in a role's file |
 
 A rule has `what`, a place, or both, and never `app` and `site` together. With `control`, an `ask` or a `never` can leave out `what`, and then holds whatever the step does. "Only these" is `*` with `never`, and the others with `allow`.
+
+**`keep` was `unclear` once**, so in each layer the stricter counts of what it says of the two. A `never` about `unclear` holds for a Save on a web page too, and an `allow` about `unclear` doesn't allow one. Only a rule about `keep` that is as close or closer lifts what is said of `unclear`: `keep: allow` for one website lifts an `unclear: never` for it and for every website, while `keep: allow` without a place leaves one for that website as it is. For a page on another port, a rule about one website lifts it only if it names that port, while one for every website (`*`) is about every port. A rule about a button lifts nothing, and an `unclear` rule for that very button always holds. In an app's own window nothing is `keep`. A question names the kind it is about, `keep` or `unclear`, and its answer is kept as just that. thirdhand settles all this for itself. PurePoint does it for a tool that isn't told the rules, before it answers for a person who [doesn't want to be asked](person-only-questions.md#a-person-who-doesnt-want-to-be-asked). There a `never` without a place holds everywhere, also where a closer rule allows the same.
 
 **No rule allows every file.** An agent at `ask` asks before it gives a website a file. "Always" then allows the files of one folder for one website: `upload` with that `site`, the window's button as `control`, and `exactly` as a text that holds JSON, `{"folder":"C:\\Photos\\"}`. PurePoint keeps and sends that text as it came, and shows it as "upload files in “C:\Photos\” to shop.example.org". Any other `exactly` is kept too, and shown whole. A rule that allows `upload` without a `control` is refused where it is written. In a role's file it is left out: the role's other rules count, and Settings and `pu role show` name the file and the line.
 
@@ -69,6 +71,8 @@ An entry that runs a program called `thirdhand` (also inside `env …` or `sh -c
 The name is only a help for a tool that doesn't say so itself yet. PurePoint can't see what a script or a renamed copy starts, and an agent with `configure` can add one. If that server doesn't name the extension either, PurePoint doesn't hold it to the level: it isn't told who calls, so it has to ask in its own window.
 
 So while there is such a tool, Settings › Computer use says that it can't be held to a level yet, and offers only Off and to leave it as it is.
+
+**PurePoint works with thirdhand 0.3.0 and newer.** A server that names the extension, calls itself `thirdhand` in its `serverInfo` and gives an older `version`, or none that can be read, isn't used: its page and the agent's error say to update thirdhand. PurePoint never leaves a rule out or changes one for an older version. Any other tool is left as it is, also one that doesn't name the extension.
 
 A new tool of this kind names the extension. No other tool is told who calls.
 
