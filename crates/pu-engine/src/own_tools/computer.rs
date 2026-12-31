@@ -325,7 +325,7 @@ fn is_it(word: &str) -> bool {
 fn off() -> Refusal {
     Box::new(refused(
         OFF,
-        "Agents may not use apps on this computer. Only the person can change that, in the app's Settings › Computer use (or, but not on a Mac, with `pu computer ask` in a terminal outside PurePoint), or in this agent's role. Don't look for another way: say what you would have done",
+        "Agents may not use apps on this computer. Only the person can change that, in the app's Settings › Computer use (or, on Linux, with `pu computer ask` in a terminal outside PurePoint), or in this agent's role. Don't look for another way: say what you would have done",
     ))
 }
 

@@ -504,7 +504,7 @@ pu role list                # built in, the project's and this machine's
 pu role show reviewer       # what it allows
 pu role approve fixer       # allow it as its file is now; shows what changed
 pu computer                 # what agents may do with the apps on this computer
-pu computer ask             # or: off, full; only outside PurePoint, and not on a Mac
+pu computer ask             # or: off, full; only on Linux, outside PurePoint
 pu computer never-ask on    # agents send, pay, publish and submit without asking you; or: off
 pu computer rule never delete       # a rule for every agent; also with --app or --site
 pu computer remove cr-7k2m9x1a      # take a rule back, also an Always or a Never
@@ -517,7 +517,7 @@ Each change to a role's file has to be approved again. Only you can do that: `ap
 
 **Which agents are yours?** PurePoint notes who started each agent and told it something. Where it has no note, or lost it, the agent works as before, but can't act for you while Never ask me is on, or add or change your tools and skills. `pu whose` lists these agents, and `pu status` says when there are any. With `--not-mine` you say that some aren't yours: they stay as they are, and you aren't asked about them again, but you can change it where you say which are yours. That one is yours, no command can say, because an agent could run it too. Say it in the app under Settings › Computer use, or on your iPhone or iPad once it is confirmed on that machine: under Devices, or on the machine's page. For a Linux machine that is the only way. Without one of them, start a new agent there. Only you can answer, never an agent.
 
-**On a Mac, use the app** to approve a role or change `pu computer`: a terminal is refused, because an agent can start a program that looks as if you had. Looking works everywhere, and so does `pu computer rule never …` without `--until`, which only takes away.
+**On a Mac or a Windows PC, use the app** to approve a role or change `pu computer`: a terminal is refused, because an agent can start a program that looks as if you had. Looking works everywhere, and so does `pu computer rule never …` without `--until`, which only takes away.
 
 ## tool
 

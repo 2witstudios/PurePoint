@@ -307,16 +307,102 @@ pub(crate) fn parent_of(pid: u32) -> Option<u32> {
         .flatten()
 }
 
-/// The file that `pid` runs, or None if it is gone or not ours to query.
-pub(crate) fn program_of(pid: u32) -> Option<std::path::PathBuf> {
+/// Why nobody can say which program a caller runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotHeld {
+    /// The pipe doesn't say who connected.
+    Unnamed,
+    /// It is gone.
+    Gone,
+    /// It began only just now, by the clock: it is another one that was given
+    /// the number, or the clock was set back since it began.
+    JustNow,
+    /// Windows doesn't say. The error's code.
+    Unsaid(i32),
+}
+
+impl NotHeld {
+    fn last() -> Self {
+        Self::Unsaid(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+    }
+}
+
+/// A process and what it runs, by a handle that is kept: its number can't
+/// become another's meanwhile.
+pub(crate) struct Held {
+    process: OwnedHandle,
+    program: std::path::PathBuf,
+}
+
+impl Held {
+    /// The process `pid`, which has just connected, or why it isn't known. One
+    /// that got the number before this was asked can't be told. One that began
+    /// long after now is from before the PC's clock was set back.
+    pub(crate) fn caller(pid: u32) -> Result<Self, NotHeld> {
+        Self::caller_at(pid, SystemTime::now())
+    }
+
+    fn caller_at(pid: u32, now: SystemTime) -> Result<Self, NotHeld> {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+        // SAFETY: OpenProcess has no pointer arguments.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            // What it says of a number that nobody has.
+            return Err(match NotHeld::last() {
+                NotHeld::Unsaid(code) if code == ERROR_INVALID_PARAMETER as i32 => NotHeld::Gone,
+                why => why,
+            });
+        }
+        // SAFETY: the handle was just opened, and nobody else has it.
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        // While the handle is open, the number stays this process's.
+        let began = creation_filetime(pid).and_then(filetime_to_system_time);
+        let began = began.ok_or_else(NotHeld::last)?;
+        let program = program_of(&process).ok_or_else(NotHeld::last);
+        // Of one that ended, Windows may not say what it ran.
+        if !runs(&process) {
+            return Err(NotHeld::Gone);
+        }
+        let held = Self {
+            program: program?,
+            process,
+        };
+        match began > now && began <= now + Duration::from_secs(5) {
+            true => {
+                tracing::warn!(pid, ?began, ?now, "a caller began after it connected");
+                Err(NotHeld::JustNow)
+            }
+            false => Ok(held),
+        }
+    }
+
+    /// The file that it ran as it connected, while it still runs.
+    pub(crate) fn program(&self) -> Option<&std::path::Path> {
+        runs(&self.process).then_some(&*self.program)
+    }
+}
+
+fn runs(process: &OwnedHandle) -> bool {
+    let mut code = 0u32;
+    // SAFETY: the handle is open with query rights; `code` is a valid out-pointer.
+    let queried = unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } != 0;
+    queried && code == STILL_ACTIVE as u32
+}
+
+/// The file that `process` runs.
+fn program_of(process: &OwnedHandle) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
-    let process = open_process(pid)?;
     // The longest path that Windows has.
     let mut path = vec![0u16; 1 << 15];
     let mut len = path.len() as u32;
     // SAFETY: the handle is open with query rights and `path` holds `len`.
     let ok = unsafe {
-        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len)
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            path.as_mut_ptr(),
+            &mut len,
+        )
     };
     (ok != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
 }
@@ -397,10 +483,33 @@ mod tests {
         let same = |a: &std::path::Path, b: &std::path::Path| {
             pu_core::canon::canonicalize(a).unwrap() == pu_core::canon::canonicalize(b).unwrap()
         };
-        let mine = program_of(std::process::id()).unwrap();
-        assert!(same(&mine, &std::env::current_exe().unwrap()), "{mine:?}");
-        assert!(!crate::desktop_app::is_the_app(&mine));
-        assert!(program_of(u32::MAX - 3).is_none());
+        let mine = Held::caller(std::process::id()).unwrap();
+        let me = std::env::current_exe().unwrap();
+        assert!(same(mine.program().unwrap(), &me));
+        assert_eq!(Held::caller(u32::MAX - 3).err(), Some(NotHeld::Gone));
+
+        // The clock was set back since it began, or the number is another's.
+        let began = process_start_time(std::process::id()).unwrap();
+        let at = |now| Held::caller_at(std::process::id(), now).err();
+        assert_eq!(
+            at(began - Duration::from_millis(100)),
+            Some(NotHeld::JustNow)
+        );
+        assert_eq!(at(began), None);
+        assert_eq!(at(began - Duration::from_secs(60)), None);
+
+        // Once it ended, nothing it ran counts, though the handle is kept.
+        let mut other = std::process::Command::new("cmd")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let held = Held::caller(other.id()).unwrap();
+        assert!(held.program().unwrap().ends_with("cmd.exe"));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert_eq!(held.program(), None);
+        assert_eq!(Held::caller(other.id()).err(), Some(NotHeld::Gone));
     }
 
     #[test]

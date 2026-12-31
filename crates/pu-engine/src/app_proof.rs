@@ -29,7 +29,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::audit::Entry;
-use crate::roles::IN_THE_APP_ON_A_MAC;
+use crate::roles::APP_ONLY;
 
 #[cfg(target_os = "macos")]
 mod mach;
@@ -39,9 +39,6 @@ mod signature;
 pub(crate) use mach::{Token, token_of};
 #[cfg(target_os = "macos")]
 pub(crate) use signature::{app_is_delivered_as, is_delivered_as};
-
-/// The error code of a request that needs the app's proof.
-pub const APP_ONLY: &str = "APP_ONLY";
 
 /// How long a value that is good once is good.
 const GOOD_FOR: Duration = Duration::from_secs(10);
@@ -323,34 +320,17 @@ impl AppProofs {
     }
 }
 
-/// Says where the person does it instead, and `why` the proof wasn't taken.
+/// Says where the person does it instead, or `why` the proof wasn't taken.
 fn refusal(request: &Request, why: Option<&str>) -> Response {
-    let place = match crate::roles::carried(request) {
-        Request::ConversationRespond { .. } => {
-            "answer it in the PurePoint app, or on a paired phone"
-        }
-        Request::ComputerRuleAdd { .. } => {
-            "answer “Always” in the PurePoint app when an agent asks. Only a rule that says never, for good, can be made here"
-        }
-        Request::RoleApprove { .. } => &format!("approve it {IN_THE_APP_ON_A_MAC}"),
-        Request::OwnToolFetch { .. } => {
-            "choose it in the PurePoint app, under Agents & skills › Tools"
-        }
-        Request::OwnToolSave { .. } => {
-            "a saved key or its command was given for what the tool runs now. Change it in the PurePoint app, under Agents & skills › Tools, or type every value again"
-        }
-        Request::AppProof => "it is how the PurePoint app finds out whether it can",
-        _ => &format!("choose it under Settings › Computer use {IN_THE_APP_ON_A_MAC}"),
+    let Some(why) = why else {
+        return crate::roles::only_in_the_app(request);
     };
-    let told = match why {
-        Some(why) => format!(
+    Response::error(
+        APP_ONLY,
+        format!(
             "the daemon of this Mac couldn't tell that it is the PurePoint app that asks: {why}. Quit PurePoint and open it again. Until it works, agents' questions can be answered on a paired phone"
         ),
-        None => format!(
-            "on a Mac, this can't be done in a terminal, because an agent could do it there too: {place}"
-        ),
-    };
-    Response::error(APP_ONLY, told)
+    )
 }
 
 #[cfg(test)]

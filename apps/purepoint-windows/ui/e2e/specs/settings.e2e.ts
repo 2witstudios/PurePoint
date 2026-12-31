@@ -5,10 +5,12 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { closeLibrary, libraryPage } from '../fixtures/library.ts';
+import { workspace } from '../fixtures/paths.ts';
 
 interface HookWindow {
   __puTerminals: { list(): { agentId: string; fontSize: number | null }[] };
@@ -202,5 +204,26 @@ describe('Settings', () => {
 
     const opened = await browser.execute(() => (window as unknown as HookWindow).__PU_OPENER_SPY__);
     expect(opened).toEqual([]);
+  });
+
+  it('says on Computer use what counts for thirdhand here, and how to open its settings', async () => {
+    const fakeTool = join(workspace.repoRoot, 'crates/pu-engine/tests/fixtures/fake_mcp.py');
+    const add = ['tool', 'add', 'desk', '--', 'python', '-u', fakeTool];
+    await fixture.pu([...add, '--speaks', 'new', '--computer']);
+    await fixture.pu(['computer', 'ask']);
+    await openSettings();
+    await section('computerUse');
+    const page = $('[data-testid="settings-computer-use"]');
+    await expect(page).toHaveText(expect.stringContaining('On this PC itself'));
+    await expect(page).toHaveText(expect.stringContaining('only limits count'));
+    const command = page.$('.machines-text code');
+    await expect(command).toHaveText(expect.stringContaining('thirdhand.exe" settings'));
+    await command.scrollIntoView({ block: 'center' });
+    await expect(command).toBeDisplayed();
+    const pictures = join(workspace.artifactsDir, 'settings');
+    await mkdir(pictures, { recursive: true });
+    await browser.saveScreenshot(join(pictures, 'computer-use.png'));
+    await closeSettings();
+    await fixture.pu(['tool', 'remove', 'desk']);
   });
 });

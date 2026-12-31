@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Minisign-format Ed25519 signatures made with OpenSSL 3, so the release job
+# Minisign-format Ed25519 signatures made with OpenSSL 3 or later, so the release job
 # needs no extra signing tool. Signatures use minisign's prehashed format
 # (BLAKE2b-512) and verify with `minisign -Vm` or with scripts/install.sh.
 #

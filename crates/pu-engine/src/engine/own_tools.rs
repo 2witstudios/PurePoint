@@ -90,9 +90,8 @@ impl Engine {
         self.own_tools().say_changeable(answer, &theirs)
     }
 
-    /// Whether PurePoint's app has to prove that it asks for `request`, on a
-    /// Mac.
-    #[cfg(any(target_os = "macos", test))]
+    /// Whether `request` has to come from PurePoint's app, where there is one.
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) fn the_app_proves(&self, request: &Request) -> bool {
         let Request::OwnToolSave {
             tool,
@@ -112,15 +111,20 @@ impl Engine {
     /// Whether the app would have to prove that it asks, for what only the
     /// person may do, and `principal` didn't.
     fn lacks_proof(&self, principal: &Principal) -> bool {
-        #[cfg(any(target_os = "macos", test))]
-        let lacks = *principal == Principal::Local
-            && self.app_proofs.get().is_some()
-            && !crate::callers::is_proven();
         #[cfg(not(any(target_os = "macos", test)))]
         let lacks = {
             let _ = principal;
             false
         };
+        #[cfg(any(target_os = "macos", test))]
+        let lacks = *principal == Principal::Local
+            && self.app_proofs.get().is_some()
+            && !crate::callers::is_proven();
+        #[cfg(windows)]
+        let lacks = lacks
+            || *principal == Principal::Local
+                && self.the_app.get().is_some()
+                && !crate::callers::is_proven();
         lacks
     }
 

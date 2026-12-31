@@ -21,8 +21,9 @@ name: Release
 #   good: read DIST-010 (docs/architecture/distribution.md) before you tag.
 # - A manual run (workflow_dispatch, on any branch) is a Windows dry run: it
 #   builds version 0.0.0 for both Windows architectures and runs sign-windows
-#   with no environment and no secrets (its unsigned path). It signs and
-#   publishes nothing.
+#   with no environment and no secrets. It signs the archives and installers
+#   with a key that it makes itself, to see that this can be done, takes the
+#   signatures away again, and publishes nothing.
 #
 # Linux, Windows, SBOMs, attest, check-release and publish never run for a candidate.
 # .github/scripts/test_release_workflow.py works out which jobs run for each of
@@ -605,7 +606,9 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/${TARGET}/release/pu" "target/${TARGET}/release/pu-engine" "dist/${NAME}/"
           cp LICENSE* README.md "dist/${NAME}/" 2>/dev/null || true
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          # Owned by root in the archive: root's tar on a server gives files to the owner it
+          # reads there, and a container may not have this runner's user.
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
 
@@ -678,8 +681,7 @@ jobs:
 
   # Signs the Linux archives with the release minisign key that
   # scripts/install.sh embeds. Runs only this repository's OpenSSL wrapper.
-  # Until the RELEASE_MINISIGN_KEY secret exists, releases ship without
-  # signatures (and say so); install.sh then relies on build provenance.
+  # Without the key nothing is released.
   sign-linux:
     name: Sign Linux archives
     needs: linux
@@ -703,30 +705,11 @@ jobs:
           merge-multiple: true
 
       - name: Sign archives
-        id: sign
         env:
           RELEASE_MINISIGN_KEY: ${{ secrets.RELEASE_MINISIGN_KEY }}
-        run: |
-          if [ -z "$RELEASE_MINISIGN_KEY" ]; then
-            echo "::warning title=Linux archives are unsigned::RELEASE_MINISIGN_KEY is not set in the release environment, so this release has no .minisig files. See docs/architecture/distribution.md."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          KEY="$RUNNER_TEMP/release-minisign.pem"
-          (umask 077 && printf '%s\n' "$RELEASE_MINISIGN_KEY" > "$KEY")
-          EXPECTED=$(sed -n 's/^RELEASE_PUBLIC_KEY="\(.*\)"$/\1/p' scripts/install.sh)
-          ACTUAL=$(bash .github/scripts/minisign.sh pubkey "$KEY")
-          if [ "$EXPECTED" != "$ACTUAL" ]; then
-            rm -f "$KEY"
-            echo "::error::RELEASE_MINISIGN_KEY does not match the public key in scripts/install.sh"
-            exit 1
-          fi
-          bash .github/scripts/minisign.sh sign "$KEY" dist/*.tar.gz
-          rm -f "$KEY"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/sign-archives.sh dist/*.tar.gz
 
       - name: Upload signatures
-        if: steps.sign.outputs.signed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-signatures
@@ -839,15 +822,15 @@ jobs:
   # WIN-10.6), then the archives and installers with the release minisign key that
   # scripts/install.sh and scripts/install.ps1 embed, then each installer for the updater and
   # the combined latest-windows.json feed. Runs only signtool, this repository's OpenSSL and
-  # feed wrappers, and the lockfile's Tauri CLI (installed with scripts off). Each signature
-  # is skipped with a warning until its secret exists, as for the Linux archives.
+  # feed wrappers and its look at pu-engine.exe's version, and the lockfile's Tauri CLI (installed with scripts off). Authenticode
+  # and the updater's signature are skipped with a warning until their secrets exist.
   sign-windows:
     name: Sign Windows artifacts
     needs: [version, windows]
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: windows-latest
     timeout-minutes: 20
-    # A dry run gets no environment and no secrets, so it takes every unsigned path.
+    # A dry run gets no environment and no secrets, so it signs the archives with a throwaway key.
     environment: ${{ github.event_name == 'push' && 'release' || '' }}
     permissions:
       contents: read
@@ -930,6 +913,13 @@ jobs:
             Remove-Item $pfx -Force -ErrorAction SilentlyContinue
           }
 
+      # As they are published, and before they are summed and signed. A dry run says 0.0.0 and is
+      # marked as a trial. No Windows build but the release may ever carry the release's number
+      # unmarked: thirdhand would take it for the release.
+      - name: Read pu-engine.exe's version from the finished files
+        shell: pwsh
+        run: ./.github/scripts/check-windows-version.ps1 -Version $env:VERSION -Dist dist
+
       - name: Write checksums
         run: |
           cd dist
@@ -937,32 +927,13 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$FILE" | cut -d ' ' -f 1)" "$FILE" > "$FILE.sha256"
           done
 
-      # The same key and wrapper as sign-linux, with Git for Windows' OpenSSL 3 first on PATH.
+      # The same key and script as sign-linux, with Git for Windows' OpenSSL first on PATH. A dry run
+      # signs with a key that the script makes, so it shows what this machine's OpenSSL does.
       - name: Sign archives
-        id: sign
         env:
           RELEASE_MINISIGN_KEY: ${{ github.event_name == 'push' && secrets.RELEASE_MINISIGN_KEY || '' }}
-        run: |
-          if [ -z "$RELEASE_MINISIGN_KEY" ]; then
-            echo "::warning title=Windows archives are unsigned::RELEASE_MINISIGN_KEY is not set in the release environment, so this release has no Windows .minisig files. See docs/architecture/distribution.md."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          export PATH="/usr/bin:$PATH"
-          case "$(openssl version)" in "OpenSSL 3."*) ;; *) echo "::error::need OpenSSL 3, got $(openssl version)"; exit 1 ;; esac
-          KEY="$RUNNER_TEMP/release-minisign.pem"
-          (umask 077 && printf '%s\n' "$RELEASE_MINISIGN_KEY" > "$KEY")
-          EXPECTED=$(sed -n 's/^RELEASE_PUBLIC_KEY="\(.*\)"$/\1/p' scripts/install.sh)
-          EXPECTED_PS1=$(sed -n "s/^\$ReleasePublicKey = '\(.*\)'\$/\1/p" scripts/install.ps1)
-          ACTUAL=$(bash .github/scripts/minisign.sh pubkey "$KEY")
-          if [ "$EXPECTED" != "$ACTUAL" ] || [ "$EXPECTED_PS1" != "$ACTUAL" ]; then
-            rm -f "$KEY"
-            echo "::error::RELEASE_MINISIGN_KEY does not match the public key in scripts/install.sh and scripts/install.ps1"
-            exit 1
-          fi
-          bash .github/scripts/minisign.sh sign "$KEY" dist/*.zip dist/*-setup.exe
-          rm -f "$KEY"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
+          TRIAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: PATH="/usr/bin:$PATH" .github/scripts/sign-archives.sh dist/*.zip dist/*-setup.exe
 
       - name: Install the Tauri CLI
         working-directory: apps/purepoint-windows
@@ -1013,7 +984,7 @@ jobs:
 
       - name: Cleanup signing material
         if: always()
-        run: rm -f "$RUNNER_TEMP/authenticode.pfx" "$RUNNER_TEMP/release-minisign.pem"
+        run: rm -f "$RUNNER_TEMP/authenticode.pfx"
 
   # Records GitHub build provenance for every release binary and attests the
   # SBOMs against them (verify with `gh attestation verify`). Runs no
@@ -1140,7 +1111,6 @@ jobs:
           name: sboms
           path: dist
 
-      # Absent when the release environment has no signing key yet.
       - &release-linux-signatures
         name: Download Linux signatures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1172,6 +1142,12 @@ jobs:
           FILES="$(node .github/scripts/check-release.mjs dist build "$VERSION")"
           printf '%s\n' "$FILES"
           printf 'files<<END_OF_FILES\n%s\nEND_OF_FILES\n' "$FILES" >> "$GITHUB_OUTPUT"
+
+      # Also as a server does it. publish puts out only these files, byte for byte.
+      - name: Check the signatures with minisign and OpenSSL
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign
+          .github/scripts/check-signatures.sh dist
 
   # The only job with a write token. It runs no repository code. It makes a draft
   # with every asset, which nobody else sees, compares what GitHub holds with what

@@ -10,18 +10,21 @@ use crate::audit::Entry;
 use crate::callers::{Known, Refusal};
 use crate::engine::Engine;
 use crate::principal::Principal;
+#[cfg(windows)]
+use crate::win_proc::NotHeld;
 
 pub(super) struct Caller {
     /// Finds out who its process is, until it says who it is, or asks for
     /// something.
     process: Option<JoinHandle<Result<Known, Refusal>>>,
     principal: Principal,
+    /// Its process, as it connected, or why that isn't known.
     #[cfg(windows)]
-    pid: Option<u32>,
+    held: Result<crate::win_proc::Held, NotHeld>,
     /// The request that it still has to prove to be the app's.
     #[cfg(any(target_os = "macos", test))]
     proving: Option<crate::app_proof::Proving>,
-    /// It proved the last one.
+    /// It proved the last one, or on Windows is the app that may ask for it.
     proven: bool,
 }
 
@@ -37,6 +40,26 @@ pub(super) enum Said {
     Refused(Refusal),
 }
 
+#[cfg(windows)]
+fn held(pid: Option<u32>) -> Result<crate::win_proc::Held, NotHeld> {
+    let held = pid.ok_or(NotHeld::Unnamed);
+    held.and_then(crate::win_proc::Held::caller)
+        .inspect_err(|why| match why {
+            // Ordinary: a hook that says something and ends.
+            NotHeld::Gone => tracing::debug!(?pid, "a caller ended at once"),
+            NotHeld::Unnamed => tracing::warn!("the pipe doesn't say which process connected"),
+            // Said there, with its times.
+            NotHeld::JustNow => {}
+            NotHeld::Unsaid(code) => {
+                tracing::warn!(
+                    ?pid,
+                    code,
+                    "Windows doesn't say which program a caller runs"
+                );
+            }
+        })
+}
+
 impl Caller {
     /// The caller whose process is `pid`, as the system names it. It is looked
     /// at now: it may be gone by the time its request is read.
@@ -46,19 +69,25 @@ impl Caller {
             process: Some(tokio::spawn(async move { callers.by_process(pid).await })),
             principal: Principal::Local,
             #[cfg(windows)]
-            pid,
+            held: held(pid),
             #[cfg(any(target_os = "macos", test))]
             proving: None,
             proven: false,
         }
     }
 
-    /// Whether its process runs PurePoint's app. Until the app is signed on
-    /// Windows, this is no proof: a program of an agent's can take its name.
+    #[cfg(windows)]
+    fn program(&self) -> Result<&std::path::Path, NotHeld> {
+        let held = self.held.as_ref().map_err(|why| *why)?;
+        held.program().ok_or(NotHeld::Gone)
+    }
+
+    /// Whether its process runs a PurePoint app, as a daemon that isn't
+    /// installed can tell: by its name.
     #[cfg(windows)]
     fn is_the_app(&self) -> bool {
-        let program = self.pid.and_then(crate::win_proc::program_of);
-        program.is_some_and(|program| crate::desktop_app::is_the_app(&program))
+        let program = self.program();
+        self.proven || program.is_ok_and(crate::desktop_app::is_the_app)
     }
 
     /// There is none for this system.
@@ -117,6 +146,15 @@ impl Caller {
             && let Ok(request) = &request
         {
             match engine.proven(&mut self.proving, line, request).await {
+                Ok(proven) => self.proven = proven,
+                Err(refusal) => return Said::Unreadable(refusal, None),
+            }
+        }
+        #[cfg(windows)]
+        if self.principal == Principal::Local
+            && let Ok(request) = &request
+        {
+            match engine.told_by_the_app(self.program(), request) {
                 Ok(proven) => self.proven = proven,
                 Err(refusal) => return Said::Unreadable(refusal, None),
             }

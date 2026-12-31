@@ -53,8 +53,9 @@ pub enum Action {
     /// Change one: what you don't give stays as it is
     ///
     /// A saved secret was given for what the tool runs. In PurePoint's own
-    /// terminals, and in any terminal on a Mac, changing that takes every value
-    /// again: name each with `--env` or `--header`. The app keeps them.
+    /// terminals, and in any terminal on a Mac or on Windows, changing that takes
+    /// every value again: name each with `--env` or `--header`. The app keeps
+    /// them.
     Change {
         name: String,
         /// A new name
@@ -72,7 +73,7 @@ pub enum Action {
     /// It has to print the value as one line, within 30 seconds, and not ask
     /// anything in the terminal. No shell reads it, but `~/` at the start of an
     /// argument is your home folder. Only on the machine that runs the tool, and on
-    /// a Mac only in the app. It keeps the value out of PurePoint's files. An
+    /// a Mac or on Windows only in the app. It keeps the value out of PurePoint's files. An
     /// agent that may run commands there can run this one too, and agents can read
     /// the command: don't write a key in it. Shows what the tool runs and asks
     /// first.

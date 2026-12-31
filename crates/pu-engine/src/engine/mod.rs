@@ -191,6 +191,9 @@ pub struct Engine {
     /// Set once the app has to prove what only the person may ask.
     #[cfg(any(target_os = "macos", test))]
     app_proofs: std::sync::OnceLock<Arc<crate::app_proof::AppProofs>>,
+    /// Set once what only the person may ask has to come from the app here.
+    #[cfg(windows)]
+    the_app: std::sync::OnceLock<crate::desktop_app::TheApp>,
     /// Whom agents let into the mesh.
     let_in_notes: let_in::Notes,
     /// Who may answer for the person here.
@@ -679,6 +682,8 @@ impl Engine {
             agents_audit: Arc::default(),
             #[cfg(any(target_os = "macos", test))]
             app_proofs: std::sync::OnceLock::new(),
+            #[cfg(windows)]
+            the_app: std::sync::OnceLock::new(),
             let_in_notes: Default::default(),
             confirming: Default::default(),
             had_a_say: Default::default(),

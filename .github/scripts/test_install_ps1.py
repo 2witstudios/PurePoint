@@ -2,7 +2,7 @@
 
 Runs on Windows only. Releases are served from a local HTTP server; signatures come from a
 throwaway key, made by the pure-Python minisign signer below (RFC 8032 Ed25519 over BLAKE2b-512,
-independent of the script's own verifier) and, when Git Bash's OpenSSL 3 is available, by the
+independent of the script's own verifier) and, when Git Bash's OpenSSL is 3 or later, by the
 release signer .github/scripts/minisign.sh itself.
 """
 
@@ -11,6 +11,7 @@ import functools
 import hashlib
 import http.server
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -123,7 +124,7 @@ class MinisignKey:
 # --- helpers ----------------------------------------------------------------------------
 
 def git_bash():
-    """Git for Windows' bash (never WSL's System32\\bash.exe), when its OpenSSL is 3.x."""
+    """Git for Windows' bash (never WSL's System32\\bash.exe), when its OpenSSL is 3 or later."""
     git = shutil.which("git")
     if not git:
         return None
@@ -131,7 +132,7 @@ def git_bash():
         bash = parent / "bin/bash.exe"
         if bash.exists():
             version = subprocess.run([str(bash), "-c", "openssl version"], capture_output=True, text=True)
-            return str(bash) if version.stdout.startswith("OpenSSL 3") else None
+            return str(bash) if re.match(r"OpenSSL (?![01]\.)", version.stdout) else None
     return None
 
 
@@ -277,7 +278,7 @@ class InstallPs1Tests(unittest.TestCase):
     def test_verifies_signatures_made_by_the_release_signer(self):
         bash = git_bash()
         if not bash:
-            self.skipTest("needs Git Bash with OpenSSL 3")
+            self.skipTest("needs Git Bash with OpenSSL 3 or later")
         pem = self.work / "release.pem"
         run = functools.partial(subprocess.run, check=True, capture_output=True, text=True)
         public = run([bash, SIGNER.as_posix(), "keygen", pem.as_posix()]).stdout.strip()
@@ -324,7 +325,9 @@ class InstallPs1Tests(unittest.TestCase):
     def test_refuses_an_unsigned_release(self):
         result = self.install()
         self.assertRefused(result, "could not verify")
-        self.assertIn("the release has no signature", result.stderr)
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertIn("this release has no signature", last)
+        self.assertNotIn("minisign", last)
 
     def test_opt_out_installs_an_unsigned_release_with_a_warning(self):
         result = self.install(env={"PU_INSTALL_SKIP_VERIFY": "1"})

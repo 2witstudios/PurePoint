@@ -76,12 +76,12 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `apps/shared/Notifications/PushKeys.swift` | 52 | — | — | excluded | Preview key in the Apple Keychain. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/PushPayload.swift` | 88 | — | — | excluded | Opening sealed `pp1` push previews with CryptoKit. Windows is not an APNs push target: these are the iOS and iPad push client (PUSH-4.x). The daemon's push requests reach Windows only as generated protocol bindings. |
 | `apps/shared/Notifications/checks/PushChecks.swift` | 43 | — | — | excluded | Standalone CI check for the Apple push sources (`check-push.sh`). |
-| `apps/shared/Signing/PhoneConnectView.swift` | 122 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
-| `apps/shared/Signing/PhoneConnecting.swift` | 181 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
-| `apps/shared/Signing/SignedAnswering.swift` | 203 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
-| `apps/shared/Signing/SignedQuestion.swift` | 258 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
-| `apps/shared/Signing/SignedQuestionView.swift` | 182 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
-| `apps/shared/Signing/SigningKeys.swift` | 159 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in thirdhand’s own window. |
+| `apps/shared/Signing/PhoneConnectView.swift` | 122 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in the chat or in thirdhand’s own window, and signs nothing. |
+| `apps/shared/Signing/PhoneConnecting.swift` | 181 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in the chat or in thirdhand’s own window, and signs nothing. |
+| `apps/shared/Signing/SignedAnswering.swift` | 203 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in the chat or in thirdhand’s own window, and signs nothing. |
+| `apps/shared/Signing/SignedQuestion.swift` | 258 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in the chat or in thirdhand’s own window, and signs nothing. |
+| `apps/shared/Signing/SignedQuestionView.swift` | 182 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in the chat or in thirdhand’s own window, and signs nothing. |
+| `apps/shared/Signing/SigningKeys.swift` | 159 | — | — | excluded | Answers that an iPhone or iPad signs for a PC with its Secure Enclave (HAND-5.3). A PC answers in the chat or in thirdhand’s own window, and signs nothing. |
 | `ContentView.swift` | 405 | `ui/src/views/shell/ContentView.tsx`, `ui/src/views/shell/bootstrap.ts`, `ui/src/views/shell/sidebarWidth.ts` | WIN-7.1 | ported | — |
 | `Models/AgentSignalPendingTaps.swift` | 21 | `ui/src/model/agentSignalPendingTaps.ts` | WIN-7.7 | ported | — |
 | `Models/AgentSignalPolicy.swift` | 59 | `ui/src/model/agentSignalPolicy.ts` | WIN-7.7 | ported | — |

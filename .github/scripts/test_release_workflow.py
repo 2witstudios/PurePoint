@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,11 +18,16 @@ WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml"))
 RELEASE = ROOT / ".github/workflows/release.yml"
 RELEASE_PROOF = ROOT / ".github/workflows/release-proof.yml"
 MACOS = ROOT / ".github/workflows/macos.yml"
+SCRIPTS = ROOT / ".github/scripts"
 INSTALL = ROOT / "scripts/install.sh"
 INSTALL_PS1 = ROOT / "scripts/install.ps1"
 INFO_PLIST = ROOT / "apps/purepoint-macos/Info.plist"
 PBXPROJ = ROOT / "apps/purepoint-macos/purepoint-macos.xcodeproj/project.pbxproj"
 PACKAGE_RESOLVED = ROOT / "apps/purepoint-macos/purepoint-macos.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+# macOS has LibreSSL, which can't do what minisign.sh needs.
+OLD_OPENSSL = not shutil.which("openssl") or not re.match(
+    r"OpenSSL (?![01]\.)", subprocess.run(["openssl", "version"], capture_output=True, text=True).stdout)
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -558,19 +564,59 @@ answer(one)
         self.assertRegex(self.jobs["sbom"]["env"]["CARGO_CYCLONEDX_VERSION"], r"^\d+\.\d+\.\d+$")
         self.assertIn('--locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"', sbom)
 
-    def test_linux_archives_are_signed_with_the_key_install_sh_embeds(self):
+    def test_linux_archives_are_signed_with_the_release_key(self):
         sign = next(step for step in steps(self.jobs["sign-linux"]) if step.get("name") == "Sign archives")
         self.assertEqual(sign["env"], {"RELEASE_MINISIGN_KEY": "${{ secrets.RELEASE_MINISIGN_KEY }}"})
-        script = sign["run"]
-        # Without the secret the release still ships, with a visible warning.
-        self.assertIn('if [ -z "$RELEASE_MINISIGN_KEY" ]', script)
-        self.assertIn("::warning", script)
-        self.assertIn("RELEASE_PUBLIC_KEY", script)
-        self.assertIn("scripts/install.sh", script)
-        self.assertIn(".github/scripts/minisign.sh sign", script)
-        self.assertGreaterEqual(script.count('rm -f "$KEY"'), 2)
-        self.assertIn("umask 077", script)
+        self.assertEqual(sign["run"], ".github/scripts/sign-archives.sh dist/*.tar.gz")
+        self.assertNotIn("continue-on-error", sign)
         self.assertRegex(INSTALL.read_text(), r'(?m)^RELEASE_PUBLIC_KEY="RWS[A-Za-z0-9+/]{53}"$')
+
+    def sign(self, env, openssl=None):
+        """sign-archives.sh over one file: its result, and the files that are there afterwards."""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "tmp").mkdir()
+            (work / "dist").mkdir()
+            (work / "dist/a.zip").write_text("an archive")
+            path = os.environ["PATH"]
+            if openssl:
+                (work / "bin").mkdir()
+                (work / "bin/openssl").write_text(openssl)
+                (work / "bin/openssl").chmod(0o755)
+                path = f"{work / 'bin'}:{path}"
+            result = subprocess.run([str(SCRIPTS / "sign-archives.sh"), str(work / "dist/a.zip")], capture_output=True,
+                                    text=True, env={"PATH": path, "TMPDIR": str(work / "tmp"), **env})
+            self.assertEqual(os.listdir(work / "tmp"), [], "a key was left behind")
+            return result, sorted(os.listdir(work / "dist"))
+
+    @unittest.skipIf(OLD_OPENSSL, "needs OpenSSL 3 or later")
+    def test_a_dry_run_signs_with_a_key_of_its_own_and_leaves_no_signature(self):
+        result, files = self.sign({"TRIAL": "true"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count("OpenSSL accepts all 1 signatures"), 2)
+        self.assertEqual(files, ["a.zip"])
+
+    @unittest.skipIf(OLD_OPENSSL, "needs OpenSSL 3 or later")
+    def test_a_release_without_the_right_key_stops(self):
+        result, files = self.sign({})
+        self.assertEqual((result.returncode, files), (1, ["a.zip"]))
+        self.assertIn("RELEASE_MINISIGN_KEY is not set", result.stdout)
+        other = subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519"], check=True, capture_output=True, text=True).stdout
+        result, files = self.sign({"RELEASE_MINISIGN_KEY": other})
+        self.assertEqual((result.returncode, files), (1, ["a.zip"]))
+        self.assertIn("does not match the public key", result.stdout)
+
+    @unittest.skipIf(OLD_OPENSSL, "needs OpenSSL 3 or later")
+    def test_an_openssl_that_signs_otherwise_stops_before_the_key_is_written(self):
+        real = shutil.which("openssl")
+        # As if a later version hashed otherwise when it signs: no signature of its own checks out.
+        odd = f'''#!/bin/sh
+case "$*" in "pkeyutl -sign"*) "{real}" rand 64 ;; *) exec "{real}" "$@" ;; esac
+'''
+        result, files = self.sign({"RELEASE_MINISIGN_KEY": "never looked at"}, odd)
+        self.assertEqual((result.returncode, files), (1, ["a.zip"]))
+        self.assertIn("doesn't sign as install.sh checks it", result.stdout)
+        self.assertNotIn("does not match", result.stdout)
 
     def test_appcast_is_signed_by_the_update_key_holder(self):
         sign = run_text(self.jobs["sign-macos"])
@@ -810,16 +856,14 @@ answer(one)
         job = self.jobs["sign-windows"]
         self.assertEqual(set(job["needs"]), {"version", "windows"})
         sign = next(step for step in steps(job) if step.get("name") == "Sign archives")
-        self.assertEqual(sign["env"], {"RELEASE_MINISIGN_KEY": "${{ github.event_name == 'push' && secrets.RELEASE_MINISIGN_KEY || '' }}"})
-        script = sign["run"]
-        self.assertIn('if [ -z "$RELEASE_MINISIGN_KEY" ]', script)
-        self.assertIn("::warning", script)
-        self.assertIn("scripts/install.sh", script)
-        self.assertIn("scripts/install.ps1", script)
-        self.assertIn(".github/scripts/minisign.sh sign \"$KEY\" dist/*.zip dist/*-setup.exe", script)
-        self.assertGreaterEqual(script.count('rm -f "$KEY"'), 2)
-        self.assertIn("umask 077", script)
-        self.assertIn('"OpenSSL 3."*', script)
+        self.assertEqual(sign["env"], {
+            "RELEASE_MINISIGN_KEY": "${{ github.event_name == 'push' && secrets.RELEASE_MINISIGN_KEY || '' }}",
+            "TRIAL": "${{ github.event_name == 'workflow_dispatch' }}",
+        })
+        # Also in a dry run: this step stopped v0.23.0, where it ran for the first time.
+        self.assertNotIn("if", sign)
+        self.assertNotIn("continue-on-error", sign)
+        self.assertEqual(sign["run"], 'PATH="/usr/bin:$PATH" .github/scripts/sign-archives.sh dist/*.zip dist/*-setup.exe')
         self.assertRegex(INSTALL_PS1.read_text(), r"(?m)^\$ReleasePublicKey = 'RWS[A-Za-z0-9+/]{53}'$")
         ps1_key = re.search(r"(?m)^\$ReleasePublicKey = '(.*)'$", INSTALL_PS1.read_text()).group(1)
         sh_key = re.search(r'(?m)^RELEASE_PUBLIC_KEY="(.*)"$', INSTALL.read_text()).group(1)
@@ -829,6 +873,18 @@ answer(one)
         self.assertLess(names.index("Authenticode-sign archives and installers"), names.index("Write checksums"))
         self.assertLess(names.index("Write checksums"), names.index("Sign archives"))
         self.assertLess(names.index("Sign archives"), names.index("Sign installers for the updater and write latest-windows.json"))
+
+    def test_the_daemons_version_is_read_from_the_finished_windows_files(self):
+        # thirdhand takes a daemon's word by this number, so a release without it mustn't go out.
+        job = self.jobs["sign-windows"]
+        names = [step.get("name") for step in steps(job)]
+        read = names.index("Read pu-engine.exe's version from the finished files")
+        self.assertLess(names.index("Authenticode-sign archives and installers"), read)
+        self.assertLess(read, names.index("Write checksums"))
+        step = steps(job)[read]
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(step["run"], "./.github/scripts/check-windows-version.ps1 -Version $env:VERSION -Dist dist")
 
     def test_authenticode_runs_only_with_a_certificate_and_leaves_none_behind(self):
         job = self.jobs["sign-windows"]
@@ -845,7 +901,6 @@ answer(one)
         cleanup = steps(job)[-1]
         self.assertEqual(cleanup["if"], "always()")
         self.assertIn("authenticode.pfx", cleanup["run"])
-        self.assertIn("release-minisign.pem", cleanup["run"])
 
     def test_windows_update_feed_is_signed_checked_and_replaces_only_its_own_asset(self):
         job = self.jobs["sign-windows"]

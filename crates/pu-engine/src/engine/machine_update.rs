@@ -918,7 +918,7 @@ async fn installed(engine: &Weak<Engine>, id: &str, mut command: Command) -> Res
         NOT_STARTED.to_string()
     };
     // Everything it downloads goes here: growing is how a slow download
-    // differs from one that stopped, whichever release's installer it is.
+    // differs from one that stopped.
     let work = tempfile::Builder::new()
         .prefix("pu-update-")
         .tempdir()
