@@ -7,7 +7,7 @@ $from = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/from-$whose-$which
 if ($whose -eq 'purepoint') {
   $name = "purepoint-$which-$(if ($env:CHIP -eq 'arm64') { 'aarch64' } else { 'x86_64' })-pc-windows-msvc"
   $setup = "PurePoint_${which}_$env:CHIP-setup.exe"
-  gh release download "v$which" -R 2witstudios/PurePoint -p "$name.zip*" -p "$setup*" -D $from; if ($LASTEXITCODE) { exit 1 }
+  gh release download "v$which" -R 2witstudios/PurePoint -p "$name.zip*" -p "$setup*" -D $from; if ($LASTEXITCODE) { throw "GitHub didn't give $whose $which" }
   foreach ($file in "$name.zip", $setup) {
     $sum = (Get-FileHash "$from/$file").Hash; "${file}: sha256 $sum"
     $pin = [Environment]::GetEnvironmentVariable("PU_$(if ($file -eq $setup) { 'SETUP' } else { 'ZIP' })_$env:CHIP")
@@ -23,12 +23,12 @@ if ($whose -eq 'purepoint') {
     $in[0].FullName
   }
 } else {
-  $of = gh api "repos/2witstudios/thirdhand/actions/runs/$which" | ConvertFrom-Json; if ($LASTEXITCODE) { exit 1 }
+  $of = gh api "repos/2witstudios/thirdhand/actions/runs/$which" | ConvertFrom-Json; if ($LASTEXITCODE) { throw "GitHub didn't give $whose $which" }
   "run ${which}: $($of.path) by $($of.event), $($of.status) $($of.conclusion), attempt $($of.run_attempt), on $($of.head_sha)"
   # What thirdhand's draft.sh asks for later.
   if ($of.path -ne '.github/workflows/release.yml' -or $of.event -ne 'workflow_dispatch' -or $of.conclusion -ne 'success') { throw "that isn't a green run of release.yml that was started by hand" }
   if ($commit -and $of.head_sha -ne $commit) { throw "that run isn't on $commit" }
-  gh run download $which -R 2witstudios/thirdhand -n "release-windows-$env:CHIP" -D $from; if ($LASTEXITCODE) { exit 1 }
+  gh run download $which -R 2witstudios/thirdhand -n "release-windows-$env:CHIP" -D $from; if ($LASTEXITCODE) { throw "GitHub didn't give $whose $which" }
   $zip = "$from/thirdhand-windows-$env:CHIP.zip"; $sum = (Get-FileHash $zip).Hash
   Expand-Archive $zip $from; $files = , "$from/thirdhand.exe"
 }

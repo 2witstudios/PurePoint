@@ -19,6 +19,8 @@ WORK = pathlib.Path(tempfile.mkdtemp(dir=HOME)); FOLDER = WORK / "says"; FOLDER.
 mode = sys.argv[1]; joins, given = mode not in ("old", "before"), mode in ("old", "before", "finished"); BUILT = BUILT / "engines" / (mode if mode in ("below", "marked", "before") else "new"); SAYS = WORK / "says.exe"
 # Why the question isn't in the chat, in thirdhand's words.
 WHY = {"below": os.environ.get("WHY_BELOW", ""), "marked": os.environ.get("WHY_MARKED", ""), "finished": "PurePoint may ask you in its chat only once you have allowed that in thirdhand's own window", "before": "thirdhand can't tell that this program speaks for you"}
+# Nothing of the trial's reaches either program by its environment.
+for name in [n for n in os.environ if re.match(r"(PU|SUM|THIRDHAND|PUREPOINT|WHY)(_|$)", n.upper())]: del os.environ[name]
 # Every question that thirdhand's own window ever held, read from outside: the whole question is its name.
 HEADING, SHOWN, u, k = "Let PurePoint answer for you from now on?", {}, ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
 u.FindWindowExW.restype = w.HWND; u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]; u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
@@ -72,6 +74,8 @@ PLACE.mkdir(parents=True, exist_ok=True)
 shutil.copy(BUILT / "pu-engine.exe", ENGINE); shutil.copy(BUILT / "pu.exe", PU)
 # In the app's place: a program that asks the daemon for what the app would.
 shutil.copy(BUILT / "says.exe", APP); shutil.copy(BUILT / "says.exe", SAYS)
+import hashlib
+print("ROW", mode, "pu-engine.exe says", subprocess.run(["powershell", "-NoProfile", "-Command", f"$v = (Get-Item '{ENGINE}').VersionInfo; $v.FileVersionRaw.ToString() + ', marked as a trial: ' + $v.IsPreRelease"], capture_output=True, text=True).stdout.strip(), "sha256", hashlib.sha256(ENGINE.read_bytes()).hexdigest(), "in", ENGINE, "| of PurePoint or thirdhand in the environment:", [n for n in os.environ if re.match(r"(PU|THIRDHAND|PUREPOINT)", n.upper())], flush=True)
 left = []
 if given: assert THIRDHAND.exists()  # PurePoint starts it itself
 else:
@@ -102,7 +106,7 @@ try:
     added = run(PU, "tool", "add", "hand", "--", OTHER if mode == "edited" else THIRDHAND, "mcp", fails=mode == "edited"); assert "Added hand" in added, added
 
     if mode != "before": said = run(SAYS, "level", "ask"); assert "APP_ONLY" in said, said; ok("the level is refused to a program that isn't the app")
-    said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place")
+    said = run(APP, "level", "ask"); assert '"error"' not in said and "ask" in said, said; ok("and taken from the one in the app's place"); print("the level is now:", said.strip()[:300])
 
     spawned = run(PU, "spawn", "--root", "--agent", "trial", "--chat", "--json"); agent = next(v for v in json.loads(spawned[spawned.index("{"):]).values() if isinstance(v, str) and v.startswith("ag-"))
     def asks(args, tool="look"): run(PU, "send", agent, "RUN " + json.dumps([str(PU), "tool", "call", "hand__" + tool, json.dumps(args)]))
@@ -132,11 +136,12 @@ try:
         assert before == [p["ProcessId"] for p in processes() if "agent.mjs" in (p["CommandLine"] or "")], "the agent was started again"; ok("the agent wasn't started again")
         once = next(o for o in card[0]["options"] if o["kind"] == "allow_once"); print("the buttons:", [o["label"] for o in card[0]["options"]])
         told = run(APP, "answer", agent, card[0]["id"], once["id"]); assert '"error"' not in told, told
-        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-900:]); ok("with the yes from the app's place the window was read")
+        done = until("the agent has the answer", lambda: (r := reads()) and "RAN 2 " in r and r, 60); assert "RAN 2 exit 0" in done, done; print(done[-900:]); ok("with the yes from the app's place the window was read"); believed("its question is in the chat, and the app's yes there counts")
+        assert not SHOWN and asked() == 1, (SHOWN, asked()); ok("no question ever stood in thirdhand's own window")
     elif mode == "new":
         card = until("the question is in the chat", cards, 60); print(json.dumps(card, indent=1)); assert len(card) == 1 and card[0]["id"].startswith("person:"), card
         once = next(o["id"] for o in card[0]["options"] if o["kind"] == "allow_once"); yes = ("answer", agent, card[0]["id"], once)
-        ok("the question is in the agent's chat"); assert asked() == 1; ok("thirdhand asked once whether PurePoint may answer")
+        ok("the question is in the agent's chat"); assert "RAN 2 " not in reads(); ok("nothing is done before the yes there"); assert asked() == 1; ok("thirdhand asked once whether PurePoint may answer")
         def refused(told, *words): assert "APP_ONLY" in told and all(w in told for w in words), told; assert cards() == card and "RAN 2 " not in reads(), "it counted"
         told = run(SAYS, *yes); print(told); refused(told); ok("a yes from a program that isn't the app is refused")
         out, bat = WORK / "task.txt", WORK / "task.cmd"
@@ -155,6 +160,7 @@ try:
             if card := cards(): allow(APP)
             return "RAN 3 " in reads()
         until("the press is over", allowed, 60); print(reads()[-900:]); assert pressed() and PRESSED.read_text() == "Go\n", "not pressed once"; ok("with the yes from the app's place it is")
+        assert not SHOWN and asked() == 1, (SHOWN, asked()); ok("no question ever stood in thirdhand's own window; the only thing the trial's file said yes to there, once: " + HEADING)
     else:
         since = time.time(); told = until("the chat says that the question is in the window", lambda: (r := reads().split("RUN [")[-1]) and "has a question on" in r and r, 30); print(told)
         while time.time() < since + 10: assert cards() == [], "the question is in the chat"; time.sleep(.5)

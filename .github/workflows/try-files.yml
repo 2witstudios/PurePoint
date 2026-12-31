@@ -34,6 +34,9 @@ jobs:
             @("isn't a green run", 'thirdhand', '52694174033', '', ''), @("isn't on", 'thirdhand', '52681552821', '', ('0' * 40)),
             @('and not', 'thirdhand', '52681552821', '', $e, ('0' * 64)), @("doesn't say", 'thirdhand', '52681552821', '0.3.3', $e),
             @("doesn't say", 'purepoint', '0.22.2', '0.22.2'))
+          $why = try { ./.github/trial/finished.ps1 purepoint 0.23.0 "$env:RUNNER_TEMP/not" | Out-Null; 'it went on' } catch { "$_" }
+          "purepoint 0.23.0, which was never published: $why"; if (-not $why.Contains("didn't give")) { throw 'not refused for its reason' }
+          $env:RUNNER_TEMP = (New-Item -ItemType Directory "$env:TEMP/$([guid]::NewGuid())").FullName
           Set-Item "env:PU_SETUP_$env:CHIP" ('0' * 64)
           $why = try { ./.github/trial/finished.ps1 purepoint 0.23.1 "$env:RUNNER_TEMP/not" 0.23.1 -pinned | Out-Null; 'it was taken' } catch { "$_" }
           "purepoint 0.23.1 with another sum: $why"; if (-not $why.Contains("isn't the published one")) { throw 'not refused for its reason' }
